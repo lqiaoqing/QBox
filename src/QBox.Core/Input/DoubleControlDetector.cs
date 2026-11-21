@@ -1,10 +1,20 @@
 namespace QBox.Core.Input;
 
-public sealed class DoubleControlDetector(uint interval = 400, uint maximumPress = 300)
+public sealed class DoubleControlDetector(uint interval = 450, uint maximumPress = 350)
 {
     private int _controls, _modifiers;
     private bool _chord, _pending;
     private uint _pressedAt, _releasedAt;
+
+    /// <summary>
+    /// 用系统实时按键状态清理已松开但钩子漏收抬起事件的修饰键或另一侧 Ctrl 残留状态。
+    /// </summary>
+    public void SyncState(int pressedControls, int pressedModifiers)
+    {
+        _controls &= pressedControls;
+        _modifiers &= pressedModifiers;
+        if (_controls == 0) _chord = false;
+    }
 
     public bool OnKey(uint virtualKey, bool down, uint time)
     {

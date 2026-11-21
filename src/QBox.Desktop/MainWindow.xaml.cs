@@ -47,7 +47,7 @@ public partial class MainWindow : Window
     private int _limit = SearchChromeLayout.QuickResultCap, _total;
     private TimeSpan _searchElapsed;
     private bool _loading, _searching, _silentRefresh, _loaded, _quitting, _opening;
-    private bool _dragging;
+    private bool _dragging, _activating;
     private Point _resultPressPosition;
     private ListBoxItem? _resultPressItem;
     private bool _monitorRunning;
@@ -158,11 +158,8 @@ public partial class MainWindow : Window
         if (!wasVisible) PlaceWindow(true);
         Show();
         WindowState = WindowState.Normal;
-        Activate();
-        Topmost = true;
-        Topmost = false;
-        QueryBox.Focus();
-        QueryBox.SelectAll();
+        ActivateWindow();
+        FocusQueryBox(selectAll: true);
     }
     private void ShowWorkbench()
     {
@@ -174,18 +171,18 @@ public partial class MainWindow : Window
         ApplyChromeAfterKindChange();
         if (!wasVisible) PlaceWindow(true);
         WindowState = WindowState.Normal;
-        Activate();
+        ActivateWindow();
     }
     private void ToggleSearch()
     {
         if (!IsVisible) { ShowSearch(); return; }
         if (!IsActive)
         {
-            if (_chrome.Kind == SearchChromeKind.Full) { SetPage("Search"); Activate(); QueryBox.Focus(); }
+            if (_chrome.Kind == SearchChromeKind.Full) { SetPage("Search"); ActivateWindow(); FocusQueryBox(); }
             else ShowSearch();
             return;
         }
-        if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") { SetPage("Search"); QueryBox.Focus(); return; }
+        if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") { SetPage("Search"); ActivateWindow(); FocusQueryBox(); return; }
         if (!_chrome.TryExpandToFull()) { Hide(); return; }
         SetPage("Search");
         ApplyChromeAfterKindChange();
@@ -206,8 +203,67 @@ public partial class MainWindow : Window
     {
         ApplyChrome();
         _limit = SearchChromeLayout.ResultLimit(_chrome.Kind);
-        QueryBox.Focus();
+        FocusQueryBox();
         if (IsVisible && QueryBox.Text.Length != 0) _ = SearchAsync();
+    }
+
+    // 低级键盘钩子回调不自动授予前台激活权限，通过临时挂载当前前台线程输入队列确保窗口置前并接收键盘输入。
+    private void ActivateWindow()
+    {
+        if (!ShowActivated)
+        {
+            Activate();
+            return;
+        }
+        _activating = true;
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0)
+            {
+                var foreground = GetForegroundWindow();
+                var currentThread = GetCurrentThreadId();
+                var foregroundThread = foreground != 0 && foreground != hwnd ? GetWindowThreadProcessId(foreground, out _) : 0;
+                if (foregroundThread != 0 && foregroundThread != currentThread && AttachThreadInput(currentThread, foregroundThread, true))
+                {
+                    try
+                    {
+                        BringWindowToTop(hwnd);
+                        SetForegroundWindow(hwnd);
+                    }
+                    finally { AttachThreadInput(currentThread, foregroundThread, false); }
+                }
+                else
+                {
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+            Activate();
+            Topmost = true;
+            Topmost = false;
+        }
+        finally { _activating = false; }
+    }
+
+    private void FocusQueryBox(bool selectAll = false)
+    {
+        if (_quitting || !IsVisible || _chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
+        QueryBox.Focus();
+        Keyboard.Focus(QueryBox);
+        if (selectAll && QueryBox.Text.Length != 0) QueryBox.SelectAll();
+        // 窗口刚显示或布局切换时，同步聚焦可能早于输入/渲染管线就绪；在 Input 优先级兜底确保光标进入输入框。
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (_quitting || !IsVisible || _chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
+            if (!IsActive && ShowActivated) ActivateWindow();
+            if (!QueryBox.IsKeyboardFocused)
+            {
+                QueryBox.Focus();
+                Keyboard.Focus(QueryBox);
+                if (selectAll && QueryBox.Text.Length != 0) QueryBox.SelectAll();
+            }
+        });
     }
     private void OnHide(object sender, RoutedEventArgs e) => Hide();
     private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -261,7 +317,7 @@ public partial class MainWindow : Window
         _update?.RequestWarmup();
         _searchWarmup.Begin(_liveIndexes.Select(source => source.View));
     }
-    private void OnFocus(object sender, RoutedEventArgs e) => QueryBox.Focus();
+    private void OnFocus(object sender, RoutedEventArgs e) => FocusQueryBox();
     private void OnDrag(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
@@ -285,7 +341,7 @@ public partial class MainWindow : Window
     // 快捷窗口在失活时收起；拖动、上下文菜单或拖出屏幕时的短暂失活不算点到窗外。
     private void OnDeactivated(object? sender, EventArgs e)
     {
-        if (_quitting || !IsVisible || _dragging || !SearchChromeLayout.HideOnDeactivation(_chrome.Kind)) return;
+        if (_quitting || _activating || !IsVisible || _dragging || !SearchChromeLayout.HideOnDeactivation(_chrome.Kind)) return;
         if (HasOpenContextMenu()) return;
         Hide();
     }
@@ -1076,4 +1132,19 @@ public partial class MainWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool DestroyIcon(nint icon);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] bool attach);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(nint hwnd);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 }

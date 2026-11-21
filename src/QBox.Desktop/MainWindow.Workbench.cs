@@ -44,7 +44,7 @@ public partial class MainWindow
             ToolHost.Content = page == "Settings" ? BuildSettings() : BuildToolPage(page);
         }
         ApplyChrome();
-        if (page == "Search" && IsVisible) QueryBox.Focus();
+        if (page == "Search" && IsVisible) FocusQueryBox();
     }
 
     private void UpdateNavigation()

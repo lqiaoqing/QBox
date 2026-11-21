@@ -63,13 +63,32 @@ internal sealed class HotkeyRegistration : IDisposable
         if (code >= 0 && (message == 0x100 || message == 0x101 || message == 0x104 || message == 0x105))
         {
             var key = unchecked((uint)Marshal.ReadInt32(data));
+            var down = message == 0x100 || message == 0x104;
             var time = unchecked((uint)Marshal.ReadInt32(data, 12));
-            if (_doubleControl.OnKey(key, message == 0x100 || message == 0x104, time) && !_source.Dispatcher.HasShutdownStarted)
+            SyncDoubleControlState(key, down);
+            if (_doubleControl.OnKey(key, down, time) && !_source.Dispatcher.HasShutdownStarted)
                 _source.Dispatcher.BeginInvoke(_toggle);
         }
         // 不拦截或保存用户按键，界面切换排到消息队列，保持全局钩子回调短小。
         return CallNextHookEx(_keyboardHook, code, message, data);
     }
+
+    private void SyncDoubleControlState(uint currentKey, bool down)
+    {
+        var currentControl = currentKey switch { 0x11 or 0xa2 => 1, 0xa3 => 2, _ => 0 };
+        if (currentControl == 0) return;
+        // 锁屏、UAC 或管理员窗口切换时低级钩子可能丢失按键抬起事件，按系统异步状态清理残留修饰键和另一侧 Ctrl。
+        var pressedControls = (IsKeyPressed(0xa2) ? 1 : 0) | (IsKeyPressed(0xa3) ? 2 : 0);
+        if (down) pressedControls |= currentControl;
+        var pressedModifiers =
+            (IsKeyPressed(0xa0) ? 1 : 0) | (IsKeyPressed(0xa1) ? 2 : 0) |
+            (IsKeyPressed(0xa4) ? 4 : 0) | (IsKeyPressed(0xa5) ? 8 : 0) |
+            (IsKeyPressed(0x5b) ? 16 : 0) | (IsKeyPressed(0x5c) ? 32 : 0) |
+            (IsKeyPressed(0x10) ? 64 : 0) | (IsKeyPressed(0x12) ? 128 : 0);
+        _doubleControl.SyncState(pressedControls, pressedModifiers);
+    }
+
+    private static bool IsKeyPressed(int virtualKey) => (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
 
     private nint Hook(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
@@ -98,6 +117,8 @@ internal sealed class HotkeyRegistration : IDisposable
     private static extern bool UnhookWindowsHookEx(nint hook);
     [DllImport("user32.dll")]
     private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern nint GetModuleHandleW(string? name);
 }

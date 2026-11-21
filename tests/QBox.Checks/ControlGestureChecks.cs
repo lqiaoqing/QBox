@@ -73,5 +73,21 @@ internal static class ControlGestureChecks
             True(!Tap(detector, 0xa2, uint.MaxValue - 100));
             True(Tap(detector, 0xa2, 20));
         });
+        checks.Run("修饰键漏收抬起事件后经状态同步可恢复双击 Ctrl", () =>
+        {
+            var detector = new DoubleControlDetector();
+            True(!detector.OnKey(0x5b, true, 0));
+            detector.SyncState(0, 0);
+            True(!Tap(detector, 0xa2, 50));
+            True(Tap(detector, 0xa2, 120));
+        });
+        checks.Run("另一侧 Ctrl 漏收抬起事件后经状态同步可恢复双击", () =>
+        {
+            var detector = new DoubleControlDetector();
+            True(!detector.OnKey(0xa2, true, 0));
+            detector.SyncState(2, 0);
+            True(!Tap(detector, 0xa3, 50));
+            True(Tap(detector, 0xa3, 120));
+        });
     }
 }
