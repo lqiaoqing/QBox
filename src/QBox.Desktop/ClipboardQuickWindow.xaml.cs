@@ -18,12 +18,18 @@ namespace QBox.Desktop;
 public partial class ClipboardQuickWindow : Window
 {
     private const int WmActivate = 0x0006;
+    private const int WhMouseLl = 14;
+    private const int WmLButtonDown = 0x0201;
+    private const int WmRButtonDown = 0x0204;
+    private const int WmMButtonDown = 0x0207;
     private readonly ClipboardService _service;
     private readonly Action<string, ClipboardFilterKind, string?> _expandToWorkbench;
     private readonly Action<double, double> _savePosition;
+    private readonly MouseHookCallback _mouseCallback;
     private ClipboardFilterKind _filter = ClipboardFilterKind.All;
     private ClipboardTargetPaster.TargetAnchor _target;
     private HwndSource? _hwndSource;
+    private nint _mouseHook;
     private bool _dragging, _closing, _suppressHideOnDeactivate, _stayOpen, _contextMenuOpen;
     private string? _selectedId, _editingId;
 
@@ -35,7 +41,9 @@ public partial class ClipboardQuickWindow : Window
         _service = service;
         _expandToWorkbench = expandToWorkbench;
         _savePosition = savePosition;
+        _mouseCallback = OnGlobalMouse;
         InitializeComponent();
+        IsVisibleChanged += OnVisibilityChanged;
         _service.Changed += OnServiceChanged;
     }
 
@@ -59,10 +67,48 @@ public partial class ClipboardQuickWindow : Window
     public void ShutdownClose()
     {
         _closing = true;
+        UninstallMouseHook();
         _service.Changed -= OnServiceChanged;
         _hwndSource?.RemoveHook(WndProc);
         _hwndSource = null;
         Close();
+    }
+
+    private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (IsVisible) InstallMouseHook();
+        else UninstallMouseHook();
+    }
+
+    private void InstallMouseHook()
+    {
+        if (_mouseHook != 0 || _closing) return;
+        // 仅在浮窗可见期间挂载全局鼠标监听，弥补高权限窗口或后台未夺焦时 Deactivated 不触发的问题。
+        _mouseHook = SetWindowsHookExW(WhMouseLl, _mouseCallback, GetModuleHandleW(null), 0);
+    }
+
+    private void UninstallMouseHook()
+    {
+        if (_mouseHook == 0) return;
+        UnhookWindowsHookEx(_mouseHook);
+        _mouseHook = 0;
+    }
+
+    private nint OnGlobalMouse(int code, nint message, nint data)
+    {
+        if (code >= 0 && (message == WmLButtonDown || message == WmRButtonDown || message == WmMButtonDown) &&
+            IsVisible && !_stayOpen && !_dragging && !_contextMenuOpen)
+        {
+            var hwnd = _hwndSource?.Handle ?? new WindowInteropHelper(this).Handle;
+            if (hwnd != 0 && GetWindowRect(hwnd, out var rect))
+            {
+                var x = Marshal.ReadInt32(data, 0);
+                var y = Marshal.ReadInt32(data, 4);
+                if (x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom)
+                    Dispatcher.BeginInvoke(HideIfAllowed);
+            }
+        }
+        return CallNextHookEx(_mouseHook, code, message, data);
     }
 
     private void EnsureHwndHook()
@@ -567,6 +613,10 @@ public partial class ClipboardQuickWindow : Window
         return null;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+    private delegate nint MouseHookCallback(int code, nint message, nint data);
+
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]
@@ -580,6 +630,18 @@ public partial class ClipboardQuickWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool BringWindowToTop(nint hwnd);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint SetWindowsHookExW(int kind, MouseHookCallback callback, nint module, uint thread);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(nint hook);
+    [DllImport("user32.dll")]
+    private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetModuleHandleW(string? name);
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 }
