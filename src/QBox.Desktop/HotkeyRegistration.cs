@@ -12,7 +12,9 @@ internal sealed class HotkeyRegistration : IDisposable
     private readonly HwndSource _source;
     private readonly Action _toggle;
     private readonly Action? _clipboardToggle;
-    private int _id, _clipboardId;
+    private readonly Action? _captureTrigger;
+    private readonly Action? _pinClipboardTrigger;
+    private int _id, _clipboardId, _captureId, _pinClipboardId;
     private int _nextId = 0x5140;
     private nint _keyboardHook;
     private DoubleControlDetector _doubleControl = new();
@@ -21,14 +23,25 @@ internal sealed class HotkeyRegistration : IDisposable
     public string Setting { get; private set; } = "";
     public string ClipboardDisplay { get; private set; } = "未启用";
     public string ClipboardSetting { get; private set; } = "";
+    public string CaptureDisplay { get; private set; } = "未启用";
+    public string CaptureSetting { get; private set; } = "";
+    public string PinClipboardDisplay { get; private set; } = "未启用";
+    public string PinClipboardSetting { get; private set; } = "";
     public int LastError { get; private set; }
 
-    public HotkeyRegistration(Window window, Action toggle, Action? clipboardToggle = null)
+    public HotkeyRegistration(
+        Window window,
+        Action toggle,
+        Action? clipboardToggle = null,
+        Action? captureTrigger = null,
+        Action? pinClipboardTrigger = null)
     {
         _handle = new WindowInteropHelper(window).Handle;
         _source = HwndSource.FromHwnd(_handle)!;
         _toggle = toggle;
         _clipboardToggle = clipboardToggle;
+        _captureTrigger = captureTrigger;
+        _pinClipboardTrigger = pinClipboardTrigger;
         _keyboardCallback = OnKeyboard;
         _source.AddHook(Hook);
     }
@@ -53,7 +66,7 @@ internal sealed class HotkeyRegistration : IDisposable
             setting = "Ctrl+Alt+Space";
             _ = TryParseHotkey(setting, out modifiers, out virtualKey, out display);
         }
-        if (!string.IsNullOrEmpty(ClipboardSetting) && string.Equals(setting, ClipboardSetting, StringComparison.OrdinalIgnoreCase))
+        if (HasConflict(setting, excludeSlot: 0))
         {
             LastError = 1409;
             return false;
@@ -71,18 +84,27 @@ internal sealed class HotkeyRegistration : IDisposable
         return true;
     }
 
-    public bool SetClipboard(string setting)
+    public bool SetClipboard(string setting) =>
+        SetAuxSlot(ref _clipboardId, v => ClipboardSetting = v, v => ClipboardDisplay = v, ClipboardSetting, setting, 1);
+
+    public bool SetCapture(string setting) =>
+        SetAuxSlot(ref _captureId, v => CaptureSetting = v, v => CaptureDisplay = v, CaptureSetting, setting, 2);
+
+    public bool SetPinClipboard(string setting) =>
+        SetAuxSlot(ref _pinClipboardId, v => PinClipboardSetting = v, v => PinClipboardDisplay = v, PinClipboardSetting, setting, 3);
+
+    private bool SetAuxSlot(ref int slotId, Action<string> setSetting, Action<string> setDisplay, string currentSetting, string setting, int slotIndex)
     {
         setting ??= "";
         if (string.IsNullOrWhiteSpace(setting))
         {
-            if (_clipboardId != 0) { UnregisterHotKey(_handle, _clipboardId); _clipboardId = 0; }
-            ClipboardSetting = "";
-            ClipboardDisplay = "已禁用";
+            if (slotId != 0) { UnregisterHotKey(_handle, slotId); slotId = 0; }
+            setSetting("");
+            setDisplay("已禁用");
             LastError = 0;
             return true;
         }
-        if (string.Equals(setting, Setting, StringComparison.OrdinalIgnoreCase))
+        if (HasConflict(setting, slotIndex))
         {
             LastError = 1409;
             return false;
@@ -92,7 +114,7 @@ internal sealed class HotkeyRegistration : IDisposable
             LastError = 87;
             return false;
         }
-        if (_clipboardId != 0 && string.Equals(ClipboardSetting, setting, StringComparison.OrdinalIgnoreCase))
+        if (slotId != 0 && string.Equals(currentSetting, setting, StringComparison.OrdinalIgnoreCase))
             return true;
         var id = ++_nextId;
         if (!RegisterHotKey(_handle, id, modifiers | 0x4000, virtualKey))
@@ -101,11 +123,21 @@ internal sealed class HotkeyRegistration : IDisposable
             return false;
         }
         LastError = 0;
-        if (_clipboardId != 0) UnregisterHotKey(_handle, _clipboardId);
-        _clipboardId = id;
-        ClipboardSetting = setting;
-        ClipboardDisplay = display;
+        if (slotId != 0) UnregisterHotKey(_handle, slotId);
+        slotId = id;
+        setSetting(setting);
+        setDisplay(display);
         return true;
+    }
+
+    private bool HasConflict(string candidate, int excludeSlot)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        bool Same(string other) => !string.IsNullOrWhiteSpace(other) && string.Equals(candidate, other, StringComparison.OrdinalIgnoreCase);
+        return (excludeSlot != 0 && Same(Setting)) ||
+               (excludeSlot != 1 && Same(ClipboardSetting)) ||
+               (excludeSlot != 2 && Same(CaptureSetting)) ||
+               (excludeSlot != 3 && Same(PinClipboardSetting));
     }
 
     public static string FormatSearchDisplay(string setting) =>
@@ -230,6 +262,7 @@ internal sealed class HotkeyRegistration : IDisposable
             "RIGHT" => (0x27U, "→"),
             _ when keyToken.Length == 1 && keyToken[0] is >= 'A' and <= 'Z' => ((uint)keyToken[0], keyToken),
             _ when keyToken.Length == 1 && keyToken[0] is >= '0' and <= '9' => ((uint)keyToken[0], keyToken),
+            _ when keyToken.Length == 2 && keyToken[0] == 'D' && keyToken[1] is >= '0' and <= '9' => ((uint)keyToken[1], keyToken[1].ToString()),
             _ when keyToken.Length is 2 or 3 && keyToken[0] == 'F' && int.TryParse(keyToken[1..], out var fn) && fn is >= 1 and <= 12 => ((uint)(0x6F + fn), keyToken),
             _ => (0U, "")
         };
@@ -278,6 +311,8 @@ internal sealed class HotkeyRegistration : IDisposable
         {
             if (wParam == _id) { handled = true; _toggle(); }
             else if (wParam == _clipboardId) { handled = true; _clipboardToggle?.Invoke(); }
+            else if (wParam == _captureId) { handled = true; _captureTrigger?.Invoke(); }
+            else if (wParam == _pinClipboardId) { handled = true; _pinClipboardTrigger?.Invoke(); }
         }
         return 0;
     }
@@ -286,6 +321,8 @@ internal sealed class HotkeyRegistration : IDisposable
     {
         if (_id != 0) { UnregisterHotKey(_handle, _id); _id = 0; }
         if (_clipboardId != 0) { UnregisterHotKey(_handle, _clipboardId); _clipboardId = 0; }
+        if (_captureId != 0) { UnregisterHotKey(_handle, _captureId); _captureId = 0; }
+        if (_pinClipboardId != 0) { UnregisterHotKey(_handle, _pinClipboardId); _pinClipboardId = 0; }
         if (_keyboardHook != 0) { UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
         _source.RemoveHook(Hook);
     }

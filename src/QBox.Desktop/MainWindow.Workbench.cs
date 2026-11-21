@@ -17,6 +17,7 @@ public partial class MainWindow
     private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(36, 102, 209));
     private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(116, 129, 152));
     private Action? _cancelActiveHotkeyCapture;
+    private Action? _capturePageRefresh;
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
     private readonly string[] _clipboardItems = ["项目会议纪要 · 明天上午 10 点", "图片 · 产品草图.png", "文件 · 工作计划.docx", "已置顶 · 常用地址"];
@@ -29,6 +30,11 @@ public partial class MainWindow
     private void SetPage(string page)
     {
         _hotkeyCaptureHandler = null;
+        if (_capture != null && _capturePageRefresh != null)
+        {
+            _capture.PinsChanged -= _capturePageRefresh;
+            _capturePageRefresh = null;
+        }
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
             previousClipboardView.Detach();
         _previewOpen = false;
@@ -91,6 +97,26 @@ public partial class MainWindow
         SaveSettings();
     }
 
+    private void StartCapture()
+    {
+        if (_quitting || _capture == null) return;
+        _capture.StartCapture();
+    }
+
+    private async void StartCaptureFromWorkbench()
+    {
+        if (_quitting || _capture == null) return;
+        Hide();
+        await Task.Delay(180);
+        if (!_quitting) _capture.StartCapture();
+    }
+
+    private void PinFromClipboard()
+    {
+        if (_quitting || _capture == null) return;
+        _capture.PinFromClipboard();
+    }
+
     private void UpdateNavigation()
     {
         if (!IsInitialized) return;
@@ -137,6 +163,8 @@ public partial class MainWindow
                     _clipboardSelected = selected;
                 });
         }
+        if (page == "Capture" && _capture != null)
+            return BuildRealCapturePage();
         var p = Page(page switch { "Clipboard" => "剪贴板", "Capture" => "截图与贴图", "Desktop" => "桌面整理", _ => "翻译" });
         if (page == "Clipboard")
         {
@@ -414,17 +442,148 @@ public partial class MainWindow
         backupMessage.Margin = new Thickness(0, 0, 0, 18);
         p.Children.Add(backupMessage);
 
-        // 三、通用与数据
+        // 三、截图与贴图设置
+        p.Children.Add(Text("截图与贴图", 17));
+        p.Children.Add(Text("截图唤起键", 14, Muted));
+        var capturePresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+D1", "Ctrl + 1（默认）"),
+            new KeyValuePair<string, string>("F1", "F1"),
+            new KeyValuePair<string, string>("Ctrl+Alt+A", "Ctrl + Alt + A"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        p.Children.Add(BuildHotkeySelector(
+            capturePresets,
+            _hotkey?.CaptureSetting ?? _settings.CaptureHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetCaptureHotkey,
+            () => _hotkey?.CaptureSetting ?? _settings.CaptureHotkey,
+            () => _hotkey?.CaptureDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)));
+
+        p.Children.Add(Text("贴图剪贴板图片键", 14, Muted));
+        var pinPresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+Shift+D1", "Ctrl + Shift + 1（默认）"),
+            new KeyValuePair<string, string>("F3", "F3"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        p.Children.Add(BuildHotkeySelector(
+            pinPresets,
+            _hotkey?.PinClipboardSetting ?? _settings.PinClipboardHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetPinClipboardHotkey,
+            () => _hotkey?.PinClipboardSetting ?? _settings.PinClipboardHotkey,
+            () => _hotkey?.PinClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.PinClipboardHotkey)));
+
+        var defaultSaveDir = string.IsNullOrWhiteSpace(_settings.CaptureSaveDirectory)
+            ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "QBox")
+            : _settings.CaptureSaveDirectory;
+        var saveDirText = Text("默认保存目录：" + defaultSaveDir, 13, Muted);
+        p.Children.Add(saveDirText);
+        var saveDirActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
+        saveDirActions.Children.Add(Button("选择保存目录…", (_, _) => ChooseCaptureSaveDirectory(saveDirText)));
+        p.Children.Add(saveDirActions);
+
+        // 四、通用与数据
         p.Children.Add(Text("通用与数据", 17));
         var generalActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
         generalActions.Children.Add(Button("打开数据目录", (_, _) => OpenDataDirectory()));
         generalActions.Children.Add(Button("退出 QBox", (_, _) => Quit()));
         p.Children.Add(generalActions);
 
-        // 四、其他模块（未启用）
+        // 五、其他模块（未启用）
         p.Children.Add(Text("其他模块快捷键 · 未启用", 16));
-        p.Children.Add(Text("截图   Ctrl + 1\n翻译   Ctrl + 2\n桌面整理   暂无默认", 14, Muted));
+        p.Children.Add(Text("翻译   Ctrl + 2\n桌面整理   暂无默认", 14, Muted));
         return Scroll(p);
+    }
+
+    private UIElement BuildRealCapturePage()
+    {
+        var capture = _capture!;
+        var p = new StackPanel { Margin = new Thickness(28, 20, 28, 24) };
+        p.Children.Add(Text("截图与贴图", 24));
+        p.Children.Add(Text($"按 {HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)} 开始截图，支持窗口/UI 元素吸附、WASD 1px 微调、取色、基础标注及桌面贴图。", 13, Muted));
+
+        var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
+        actions.Children.Add(Button("开始截图（隐藏本窗口）", (_, _) => StartCaptureFromWorkbench()));
+        actions.Children.Add(Button("贴图剪贴板图片", (_, _) => PinFromClipboard()));
+        actions.Children.Add(Button("关闭全部贴图", (_, _) => capture.CloseAllPins()));
+        p.Children.Add(actions);
+
+        p.Children.Add(Text("当前桌面贴图", 16));
+        var pinsHost = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var emptyPins = Text("当前桌面上没有活动的贴图浮窗。截图后按 Ctrl+T 或点击工具栏「📌」即可将图片贴在桌面上。", 13, Muted);
+        p.Children.Add(emptyPins);
+        p.Children.Add(pinsHost);
+
+        void RefreshPins()
+        {
+            pinsHost.Children.Clear();
+            var active = capture.ActivePins;
+            emptyPins.Visibility = active.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var pin in active)
+            {
+                var card = new Border
+                {
+                    Background = Brushes.White,
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 241)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10),
+                    Margin = new Thickness(0, 0, 10, 10),
+                    Width = 220
+                };
+                var box = new StackPanel();
+                box.Children.Add(new Image { Source = pin.SourceBitmap, Height = 100, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 0, 8) });
+                box.Children.Add(new TextBlock { Text = pin.SummaryText, FontSize = 12.5, Foreground = Brushes.Black, Margin = new Thickness(0, 0, 0, 6) });
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                row.Children.Add(Button("置前查看", (_, _) => pin.FocusAndReveal()));
+                row.Children.Add(Button("关闭", (_, _) => pin.Close()));
+                box.Children.Add(row);
+                card.Child = box;
+                pinsHost.Children.Add(card);
+            }
+        }
+
+        _capturePageRefresh = () => Dispatcher.BeginInvoke(RefreshPins);
+        capture.PinsChanged += _capturePageRefresh;
+        RefreshPins();
+        return Scroll(p);
+    }
+
+    private bool SetCaptureHotkey(string setting)
+    {
+        if (_hotkey!.SetCapture(setting))
+        {
+            _settings = _settings with { CaptureHotkey = setting }; SaveSettings();
+            _notice = null;
+        }
+        else _notice = "该快捷键已被占用或与其他模块冲突，当前保持为 " + _hotkey.CaptureDisplay;
+        RefreshStatus();
+        return _notice == null;
+    }
+
+    private bool SetPinClipboardHotkey(string setting)
+    {
+        if (_hotkey!.SetPinClipboard(setting))
+        {
+            _settings = _settings with { PinClipboardHotkey = setting }; SaveSettings();
+            _notice = null;
+        }
+        else _notice = "该快捷键已被占用或与其他模块冲突，当前保持为 " + _hotkey.PinClipboardDisplay;
+        RefreshStatus();
+        return _notice == null;
+    }
+
+    private void ChooseCaptureSaveDirectory(TextBlock targetLabel)
+    {
+        var picker = new Microsoft.Win32.OpenFolderDialog { Title = "选择截图默认保存目录", Multiselect = false };
+        if (!string.IsNullOrWhiteSpace(_settings.CaptureSaveDirectory) && Directory.Exists(_settings.CaptureSaveDirectory))
+            picker.InitialDirectory = _settings.CaptureSaveDirectory;
+        if (picker.ShowDialog(this) != true) return;
+        _settings = _settings with { CaptureSaveDirectory = picker.FolderName };
+        SaveSettings();
+        targetLabel.Text = "默认保存目录：" + picker.FolderName;
     }
 
     private UIElement BuildHotkeySelector(

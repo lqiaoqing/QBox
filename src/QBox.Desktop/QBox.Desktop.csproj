@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>QBox</AssemblyName>
-    <Version>0.2.18</Version>
+    <Version>0.2.19</Version>
     <Product>QBox</Product>
     <Description>Windows 文件与应用搜索</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>

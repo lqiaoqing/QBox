@@ -19,6 +19,8 @@ internal static class DesktopDefaults
     public const string SearchEngine = "csharp";
 #endif
     public const string ClipboardHotkey = "Ctrl+Oem3";
+    public const string CaptureHotkey = "Ctrl+D1";
+    public const string PinClipboardHotkey = "Ctrl+Shift+D1";
 }
 
 public sealed record DesktopSettings(
@@ -31,7 +33,10 @@ public sealed record DesktopSettings(
     int ClipboardMaxEntries = ClipboardLimits.DefaultMaxEntries,
     int ClipboardRetentionDays = ClipboardLimits.DefaultRetentionDays,
     double? ClipboardQuickLeft = null,
-    double? ClipboardQuickTop = null);
+    double? ClipboardQuickTop = null,
+    string CaptureHotkey = DesktopDefaults.CaptureHotkey,
+    string PinClipboardHotkey = DesktopDefaults.PinClipboardHotkey,
+    string? CaptureSaveDirectory = null);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine)
@@ -79,7 +84,9 @@ internal sealed class DesktopStore(string stateDirectory)
             {
                 ClipboardHotkey = settings.ClipboardHotkey ?? DesktopDefaults.ClipboardHotkey,
                 ClipboardMaxEntries = settings.ClipboardMaxEntries <= 0 ? ClipboardLimits.DefaultMaxEntries : Math.Clamp(settings.ClipboardMaxEntries, 10, 5000),
-                ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650)
+                ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650),
+                CaptureHotkey = settings.CaptureHotkey ?? DesktopDefaults.CaptureHotkey,
+                PinClipboardHotkey = settings.PinClipboardHotkey ?? DesktopDefaults.PinClipboardHotkey
             };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
