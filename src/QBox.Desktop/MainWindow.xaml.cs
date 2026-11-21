@@ -121,7 +121,7 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "剪贴板快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
-        if (_options.StartHidden) Hide(); else ShowSearch();
+        if (_options.StartHidden) Hide(); else ShowWorkbench();
         await ReloadAsync();
         _ = MonitorIndexesAsync();
         if (_settings.AutoUpdate) await UpdateAsync();
@@ -145,7 +145,7 @@ public partial class MainWindow : Window
             _tray = new() { Icon = (System.Drawing.Icon)temporary.Clone(), Text = DesktopDefaults.DisplayName + " · " + _hotkey!.Display, Visible = true };
         }
         finally { DestroyIcon(handle); }
-        _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ShowSearch);
+        _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ShowWorkbench);
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("打开搜索", null, (_, _) => Dispatcher.BeginInvoke(ShowSearch));
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
@@ -170,7 +170,7 @@ public partial class MainWindow : Window
         ActivateWindow();
         FocusQueryBox(selectAll: true);
     }
-    private void ShowWorkbench()
+    public void ShowWorkbench()
     {
         if (_quitting) return;
         var wasVisible = IsVisible;
@@ -782,6 +782,15 @@ public partial class MainWindow : Window
             ResultsPane.Visibility = search && kind != SearchChromeKind.Compact ? Visibility.Visible : Visibility.Collapsed;
             ToolHost.Visibility = full && !search ? Visibility.Visible : Visibility.Collapsed;
             ResizeMode = full ? ResizeMode.CanResizeWithGrip : ResizeMode.NoResize;
+            // 配合 WindowStyle="None" 移除完整可缩放模式下系统保留的顶部非客户区边框，消除双层横条。
+            System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
+            {
+                CaptionHeight = 0,
+                GlassFrameThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(0),
+                ResizeBorderThickness = full ? new Thickness(6) : new Thickness(0),
+                UseAeroCaptionButtons = false
+            });
             var work = SystemParameters.WorkArea;
             MinHeight = 56; MinWidth = Math.Min(480, work.Width); MaxWidth = Math.Max(MinWidth, work.Width - 24);
             MaxHeight = Math.Max(56, work.Height - 24);

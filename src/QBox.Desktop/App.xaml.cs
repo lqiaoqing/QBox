@@ -43,7 +43,7 @@ public partial class App : System.Windows.Application
             {
                 var handles = new[] { _show, token.WaitHandle };
                 while (WaitHandle.WaitAny(handles) == 0)
-                    Dispatcher.BeginInvoke(window.ShowSearch);
+                    Dispatcher.BeginInvoke(window.ShowWorkbench);
             }, token);
         }
         catch (Exception error)
