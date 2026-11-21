@@ -19,6 +19,7 @@ public partial class CaptureOverlayWindow : Window
 
     private readonly CapturedScreen _screen;
     private readonly CaptureRegionHistory _regionHistory;
+    private readonly UiElementInspector _inspector = new();
     private readonly Action<BitmapSource> _onCopy;
     private readonly Action<BitmapSource, double, double> _onPin;
     private readonly Action<BitmapSource> _onSave;
@@ -424,7 +425,7 @@ public partial class CaptureOverlayWindow : Window
             return;
         _lastHoverPhysX = px;
         _lastHoverPhysY = py;
-        _hoverChain = UiElementInspector.HitTestHierarchy(_screen, px, py, _detectElements);
+        _hoverChain = _inspector.HitTestHierarchy(_screen, px, py, _detectElements);
         _hoverChainIndex = 0;
         UpdateOverlayVisuals();
     }
