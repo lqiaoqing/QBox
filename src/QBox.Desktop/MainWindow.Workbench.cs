@@ -275,61 +275,61 @@ public partial class MainWindow
 
     private UIElement BuildSettings()
     {
-        var p = new StackPanel { Margin = new Thickness(28, 20, 28, 20) };
+        var p = new StackPanel { Margin = new Thickness(28, 20, 28, 24) };
         p.Children.Add(Text("设置", 24));
-        p.Children.Add(Text("搜索唤起键", 16));
-        var keys = new ComboBox { ItemsSource = new[] { "DoubleCtrl", "Ctrl+Alt+Space", "Ctrl+Shift+Space", "Ctrl+Space" }, SelectedItem = _hotkey?.Setting ?? _settings.Hotkey, Width = 190, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) };
-        var message = Text("双击 Ctrl 或选择已有组合键", 12, Muted);
-        var restoringKey = false;
-        keys.SelectionChanged += (_, _) =>
+
+        // 一、文件搜索设置
+        p.Children.Add(Text("文件搜索", 17));
+        p.Children.Add(Text("搜索唤起键", 14, Muted));
+        var searchPresets = new[]
         {
-            if (restoringKey || keys.SelectedItem is not string key) return;
-            if (SetSearchHotkey(key)) { message.Text = "当前：" + _hotkey?.Display; return; }
-            message.Text = _notice;
-            restoringKey = true;
-            keys.SelectedItem = _hotkey?.Setting;
-            restoringKey = false;
+            new KeyValuePair<string, string>("DoubleCtrl", "双击 Ctrl"),
+            new KeyValuePair<string, string>("Ctrl+Alt+Space", "Ctrl + Alt + 空格"),
+            new KeyValuePair<string, string>("Ctrl+Shift+Space", "Ctrl + Shift + 空格"),
+            new KeyValuePair<string, string>("Ctrl+Space", "Ctrl + 空格")
         };
-        p.Children.Add(keys); p.Children.Add(message);
-        var result = new CheckBox { Content = "启用 Alt+1～9 结果快捷键", IsChecked = _settings.ResultShortcuts, Margin = new Thickness(0, 0, 0, 12) };
+        p.Children.Add(BuildHotkeySelector(
+            searchPresets,
+            _hotkey?.Setting ?? _settings.Hotkey,
+            HotkeyRegistration.FormatSearchDisplay,
+            SetSearchHotkey,
+            () => _hotkey?.Setting ?? _settings.Hotkey,
+            () => _hotkey?.Display ?? HotkeyRegistration.FormatSearchDisplay(_settings.Hotkey)));
+
+        var result = new CheckBox { Content = "启用 Alt+1～9 结果快捷键", IsChecked = _settings.ResultShortcuts, Margin = new Thickness(0, 4, 0, 10) };
         result.Click += (_, _) => ToggleResultShortcuts(); p.Children.Add(result);
-        var realtime = new CheckBox { Content = "启动时实时更新索引", IsChecked = _settings.AutoUpdate, Margin = new Thickness(0, 0, 0, 12) };
+        var realtime = new CheckBox { Content = "启动时实时更新索引", IsChecked = _settings.AutoUpdate, Margin = new Thickness(0, 0, 0, 10) };
         realtime.Click += (_, _) => ToggleAutoUpdate(); p.Children.Add(realtime);
         p.Children.Add(Text("索引目录：" + _indexDirectory, 13, Muted));
-        p.Children.Add(Button("选择索引目录…", async (_, _) => { await ChooseIndexDirectoryAsync(); SetPage("Settings"); }));
-        p.Children.Add(Button("打开数据目录", (_, _) => OpenDataDirectory()));
-        p.Children.Add(Button("更新索引", async (_, _) => await UpdateAsync()));
-        p.Children.Add(Text("剪贴板唤起键", 16));
-        var clipKeys = new ComboBox
-        {
-            ItemsSource = new[]
-            {
-                new KeyValuePair<string, string>("Ctrl+Oem3", "Ctrl + `（默认）"),
-                new KeyValuePair<string, string>("Ctrl+Shift+V", "Ctrl + Shift + V"),
-                new KeyValuePair<string, string>("Alt+Oem3", "Alt + `"),
-                new KeyValuePair<string, string>("", "已禁用")
-            },
-            DisplayMemberPath = "Value",
-            SelectedValuePath = "Key",
-            SelectedValue = _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
-            Width = 190,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 0, 0, 8)
-        };
-        var clipMessage = Text("当前：" + (_hotkey?.ClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.ClipboardHotkey)), 12, Muted);
-        var restoringClipKey = false;
-        clipKeys.SelectionChanged += (_, _) =>
-        {
-            if (restoringClipKey || clipKeys.SelectedValue is not string key) return;
-            if (SetClipboardHotkey(key)) { clipMessage.Text = "当前：" + _hotkey?.ClipboardDisplay; return; }
-            clipMessage.Text = _notice;
-            restoringClipKey = true;
-            clipKeys.SelectedValue = _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey;
-            restoringClipKey = false;
-        };
-        p.Children.Add(clipKeys); p.Children.Add(clipMessage);
 
-        var retentionPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
+        var indexActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
+        indexActions.Children.Add(Button("选择索引目录…", async (_, _) => { await ChooseIndexDirectoryAsync(); SetPage("Settings"); }));
+        indexActions.Children.Add(Button("更新索引", async (_, _) => { await UpdateAsync(); if (_page == "Settings") SetPage("Settings"); }));
+        var cancelUpdateBtn = Button("取消索引更新", (_, _) => _update?.Cancel());
+        cancelUpdateBtn.IsEnabled = _update != null;
+        indexActions.Children.Add(cancelUpdateBtn);
+        indexActions.Children.Add(Button("重新载入索引 (Ctrl+R)", async (_, _) => await ReloadAsync()));
+        p.Children.Add(indexActions);
+
+        // 二、剪贴板设置
+        p.Children.Add(Text("剪贴板", 17));
+        p.Children.Add(Text("剪贴板唤起键", 14, Muted));
+        var clipPresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+Oem3", "Ctrl + `（默认）"),
+            new KeyValuePair<string, string>("Ctrl+Shift+V", "Ctrl + Shift + V"),
+            new KeyValuePair<string, string>("Alt+Oem3", "Alt + `"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        p.Children.Add(BuildHotkeySelector(
+            clipPresets,
+            _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetClipboardHotkey,
+            () => _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
+            () => _hotkey?.ClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.ClipboardHotkey)));
+
+        var retentionPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 18) };
         var maxCombo = new ComboBox { Width = 110, Margin = new Thickness(0, 0, 12, 0), ItemsSource = new[] { 100, 200, 500, 1000, 2000 }, SelectedItem = _settings.ClipboardMaxEntries };
         var daysCombo = new ComboBox { Width = 110, ItemsSource = new[] { 7, 14, 30, 90, 365 }, SelectedItem = _settings.ClipboardRetentionDays };
         maxCombo.SelectionChanged += (_, _) =>
@@ -356,10 +356,124 @@ public partial class MainWindow
         retentionPanel.Children.Add(daysCombo);
         p.Children.Add(retentionPanel);
 
+        // 三、通用与数据
+        p.Children.Add(Text("通用与数据", 17));
+        var generalActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
+        generalActions.Children.Add(Button("打开数据目录", (_, _) => OpenDataDirectory()));
+        generalActions.Children.Add(Button("退出 QBox", (_, _) => Quit()));
+        p.Children.Add(generalActions);
+
+        // 四、其他模块（未启用）
         p.Children.Add(Text("其他模块快捷键 · 未启用", 16));
         p.Children.Add(Text("截图   Ctrl + 1\n翻译   Ctrl + 2\n桌面整理   暂无默认", 14, Muted));
-        var future = Button("录入快捷键 / 检查重复 / 禁用 / 恢复默认", (_, _) => { }); future.IsEnabled = false; p.Children.Add(future);
         return Scroll(p);
+    }
+
+    private UIElement BuildHotkeySelector(
+        KeyValuePair<string, string>[] presets,
+        string initialSetting,
+        Func<string, string> formatDisplay,
+        Func<string, bool> apply,
+        Func<string> getCurrentSetting,
+        Func<string> getCurrentDisplay)
+    {
+        var container = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        var combo = new ComboBox { DisplayMemberPath = "Value", SelectedValuePath = "Key", Width = 200, VerticalContentAlignment = VerticalAlignment.Center };
+        var captureBtn = new Button { Content = "录入自定义…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(10, 0, 0, 0), Cursor = Cursors.Hand };
+        var message = Text("当前：" + getCurrentDisplay(), 12, Muted);
+        message.Margin = new Thickness(0);
+
+        var updating = false;
+        void RebuildItems(string selected)
+        {
+            updating = true;
+            try
+            {
+                var list = presets.ToList();
+                if (!list.Any(x => string.Equals(x.Key, selected, StringComparison.OrdinalIgnoreCase)))
+                    list.Add(new KeyValuePair<string, string>(selected, "自定义：" + formatDisplay(selected)));
+                combo.ItemsSource = list;
+                combo.SelectedValue = list.First(x => string.Equals(x.Key, selected, StringComparison.OrdinalIgnoreCase)).Key;
+            }
+            finally { updating = false; }
+        }
+
+        RebuildItems(initialSetting);
+
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (updating || combo.SelectedValue is not string key) return;
+            if (apply(key))
+            {
+                message.Foreground = Muted;
+                message.Text = "当前：" + getCurrentDisplay();
+                return;
+            }
+            message.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+            message.Text = _notice ?? "注册失败";
+            RebuildItems(getCurrentSetting());
+        };
+
+        var capturing = false;
+        void StopCapture(bool cancelled = false)
+        {
+            if (!capturing) return;
+            capturing = false;
+            _capturingHotkey = false;
+            captureBtn.Content = "录入自定义…";
+            captureBtn.Background = new SolidColorBrush(Color.FromRgb(221, 221, 221));
+            captureBtn.ClearValue(Control.BackgroundProperty);
+            captureBtn.ClearValue(Control.ForegroundProperty);
+            if (cancelled)
+            {
+                message.Foreground = Muted;
+                message.Text = "当前：" + getCurrentDisplay();
+            }
+        }
+
+        captureBtn.Click += (_, _) =>
+        {
+            if (capturing) { StopCapture(cancelled: true); return; }
+            capturing = true;
+            _capturingHotkey = true;
+            captureBtn.Content = "请按组合键 (Esc 取消)…";
+            captureBtn.Background = new SolidColorBrush(Color.FromRgb(221, 233, 253));
+            captureBtn.Foreground = Accent;
+            message.Foreground = Accent;
+            message.Text = "请按下带修饰键的组合（如 Ctrl+Alt+Q 或 F9）";
+            captureBtn.Focus();
+        };
+
+        captureBtn.LostKeyboardFocus += (_, _) => StopCapture(cancelled: false);
+        captureBtn.PreviewKeyDown += (_, e) =>
+        {
+            if (!capturing) return;
+            e.Handled = true;
+            var actualKey = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (actualKey == Key.Escape) { StopCapture(cancelled: true); return; }
+            if (!HotkeyRegistration.TryFormatCapturedHotkey(Keyboard.Modifiers, actualKey, out var setting, out string _))
+                return;
+            StopCapture(cancelled: false);
+            if (apply(setting))
+            {
+                RebuildItems(setting);
+                message.Foreground = Muted;
+                message.Text = "当前：" + getCurrentDisplay();
+            }
+            else
+            {
+                message.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                message.Text = _notice ?? "该快捷键已被占用或冲突";
+                RebuildItems(getCurrentSetting());
+            }
+        };
+
+        row.Children.Add(combo);
+        row.Children.Add(captureBtn);
+        container.Children.Add(row);
+        container.Children.Add(message);
+        return container;
     }
 
     private bool SetClipboardHotkey(string setting)

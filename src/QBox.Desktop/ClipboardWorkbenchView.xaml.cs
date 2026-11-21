@@ -214,7 +214,25 @@ public partial class ClipboardWorkbenchView : UserControl
 
     private void OnOpenQuickClick(object sender, RoutedEventArgs e) => _openQuickPanel();
 
-    private void OnClearUnpinnedClick(object sender, RoutedEventArgs e) => _service.ClearUnpinned();
+    private void OnClearUnpinnedClick(object sender, RoutedEventArgs e)
+    {
+        var unpinnedCount = _service.Store.Query(null, ClipboardFilterKind.All, 5000).Count(entry => !entry.IsPinned);
+        if (unpinnedCount == 0)
+        {
+            ActionNotice.Text = "暂无可清空的未置顶记录";
+            return;
+        }
+        // 高危操作强制二次确认且默认焦点停在“否”，避免误按回车或空格清空历史。
+        var confirm = MessageBox.Show(
+            Window.GetWindow(this),
+            $"将永久删除 {unpinnedCount} 条未置顶剪贴板记录（置顶条目会保留），确定继续吗？",
+            "确认清空未置顶",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        if (confirm == MessageBoxResult.Yes)
+            _service.ClearUnpinned();
+    }
 
     private void OnCopyClick(object sender, RoutedEventArgs e)
     {

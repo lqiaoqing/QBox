@@ -69,18 +69,13 @@
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
             <TextBlock x:Name="BrandText" Text="QBOX" FontFamily="Bahnschrift" FontWeight="SemiBold" FontSize="15" Foreground="#2466D1" VerticalAlignment="Center"/>
             <TextBlock Text="文件 · 应用" FontSize="12" Foreground="#8490A3" Margin="12,0,0,0" VerticalAlignment="Center"/>
           </StackPanel>
-          <Button x:Name="CollapseQuickButton" Grid.Column="1" Style="{StaticResource SwitchIconButton}" Margin="0,0,12,0"
-                  VerticalAlignment="Center" Click="OnCollapseToQuick" ToolTip="快捷窗口" AutomationProperties.Name="回到快捷窗口">
-            <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
-          </Button>
-          <Button x:Name="MenuButton" Grid.Column="2" Content="☰" FontSize="16" Width="32" Height="32" Padding="0" Click="OnMenu" ToolTip="设置与索引" AutomationProperties.Name="设置与索引"/>
-          <Button Grid.Column="3" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
+          <Button x:Name="MenuButton" Grid.Column="1" Content="☰" FontSize="16" Width="32" Height="32" Padding="0" Click="OnMenu" ToolTip="全局菜单" AutomationProperties.Name="全局菜单"/>
+          <Button Grid.Column="2" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
         </Grid>
         <Border x:Name="Navigation" Grid.Row="1" Grid.RowSpan="3" Background="#F2F5FA" BorderBrush="#E2E8F1" BorderThickness="0,0,1,0" Visibility="Collapsed">
           <DockPanel Margin="8,8,8,12">
@@ -115,10 +110,14 @@
               </Style>
             </TextBlock.Style>
           </TextBlock>
-          <!-- 跳转箭头放在搜索行右侧原关闭按钮位置，避免再叠到卡片顶边把高度撑开。 -->
+          <!-- 跳转箭头放在搜索行右侧：快捷模式显示展开，完整工作台搜索页显示收起回快捷窗口。 -->
           <Button x:Name="ExpandFullButton" Grid.Column="1" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
                   Click="OnExpandToFull" ToolTip="完整界面" AutomationProperties.Name="打开完整界面">
             <Path Style="{StaticResource SwitchChevron}" Data="M1,5 L6,1 L11,5"/>
+          </Button>
+          <Button x:Name="CollapseQuickButton" Grid.Column="1" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
+                  Visibility="Collapsed" Click="OnCollapseToQuick" ToolTip="回到快捷窗口" AutomationProperties.Name="回到快捷窗口">
+            <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
           </Button>
         </Grid>
         <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="2" Margin="8,0,8,8" Visibility="Collapsed">

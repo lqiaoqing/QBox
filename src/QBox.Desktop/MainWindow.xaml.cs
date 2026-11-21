@@ -50,7 +50,7 @@ public partial class MainWindow : Window
     private int _limit = SearchChromeLayout.QuickResultCap, _total;
     private TimeSpan _searchElapsed;
     private bool _loading, _searching, _silentRefresh, _loaded, _quitting, _opening;
-    private bool _dragging, _activating;
+    private bool _dragging, _activating, _capturingHotkey;
     private Point _resultPressPosition;
     private ListBoxItem? _resultPressItem;
     private bool _monitorRunning;
@@ -689,7 +689,7 @@ public partial class MainWindow : Window
 
     private async void OnKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (e.Key == Key.ImeProcessed) return;
+        if (_capturingHotkey || e.Key == Key.ImeProcessed) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var modifiers = Keyboard.Modifiers;
         if (key == Key.Escape && _previewOpen) { ClosePreview(); e.Handled = true; }
@@ -767,6 +767,7 @@ public partial class MainWindow : Window
             var full = kind == SearchChromeKind.Full;
             var search = !full || _page == "Search";
             ExpandFullButton.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+            CollapseQuickButton.Visibility = full && search ? Visibility.Visible : Visibility.Collapsed;
             TitleBar.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
             Navigation.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
             NavColumn.Width = full ? new GridLength(Width < 700 ? 64 : 170) : new GridLength(0);
@@ -888,22 +889,9 @@ public partial class MainWindow : Window
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
-        Item("更新索引", async () => await UpdateAsync(), _update == null);
-        Item("取消索引更新", () => _update?.Cancel(), _update != null);
-        Item(_settings.AutoUpdate ? "关闭启动时实时更新" : "开启启动时实时更新", ToggleAutoUpdate);
-        Item("重新载入索引    Ctrl+R", async () => await ReloadAsync());
-        Item(_settings.ResultShortcuts ? "关闭 Alt+1～9 结果快捷键" : "启用 Alt+1～9 结果快捷键", ToggleResultShortcuts);
-        Item("选择索引目录…", async () => await ChooseIndexDirectoryAsync(), _update == null);
-        var keys = new MenuItem { Header = "唤起快捷键" };
-        foreach (var setting in new[] { "DoubleCtrl", "Ctrl+Alt+Space", "Ctrl+Shift+Space", "Ctrl+Space" })
-        {
-            var key = new MenuItem { Header = setting == "DoubleCtrl" ? "双击 Ctrl" : setting.Replace("Space", "空格"), IsCheckable = true, IsChecked = _hotkey?.Setting == setting };
-            key.Click += (_, _) => SetSearchHotkey(setting);
-            keys.Items.Add(key);
-        }
-        menu.Items.Add(keys);
-        menu.Items.Add(new Separator());
+        Item("打开设置", () => SetPage("Settings"));
         Item("打开数据目录", OpenDataDirectory);
+        menu.Items.Add(new Separator());
         Item("退出 QBox", Quit);
         menu.IsOpen = true;
     }

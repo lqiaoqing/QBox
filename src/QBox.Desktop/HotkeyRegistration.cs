@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using QBox.Core.Input;
 
@@ -47,18 +48,26 @@ internal sealed class HotkeyRegistration : IDisposable
             LastError = 0;
             return true;
         }
-        setting = setting is "Ctrl+Space" or "Ctrl+Shift+Space" ? setting : "Ctrl+Alt+Space";
-        if (_id != 0 && Setting == setting) return true;
-        var modifiers = setting switch { "Ctrl+Space" => 2U, "Ctrl+Shift+Space" => 6U, _ => 3U };
+        if (string.IsNullOrWhiteSpace(setting) || !TryParseHotkey(setting, out var modifiers, out var virtualKey, out var display))
+        {
+            setting = "Ctrl+Alt+Space";
+            _ = TryParseHotkey(setting, out modifiers, out virtualKey, out display);
+        }
+        if (!string.IsNullOrEmpty(ClipboardSetting) && string.Equals(setting, ClipboardSetting, StringComparison.OrdinalIgnoreCase))
+        {
+            LastError = 1409;
+            return false;
+        }
+        if (_id != 0 && string.Equals(Setting, setting, StringComparison.OrdinalIgnoreCase)) return true;
         var id = ++_nextId;
-        if (!RegisterHotKey(_handle, id, modifiers | 0x4000, 0x20)) { LastError = Marshal.GetLastPInvokeError(); return false; }
+        if (!RegisterHotKey(_handle, id, modifiers | 0x4000, virtualKey)) { LastError = Marshal.GetLastPInvokeError(); return false; }
         LastError = 0;
         // 新组合注册成功后再释放旧组合，注册失败时仍保留可用的唤起入口。
         if (_id != 0) UnregisterHotKey(_handle, _id);
         if (_keyboardHook != 0) { UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
         _id = id;
         Setting = setting;
-        Display = setting switch { "Ctrl+Space" => "Ctrl + 空格", "Ctrl+Shift+Space" => "Ctrl + Shift + 空格", _ => "Ctrl + Alt + 空格" };
+        Display = display;
         return true;
     }
 
@@ -99,9 +108,73 @@ internal sealed class HotkeyRegistration : IDisposable
         return true;
     }
 
+    public static string FormatSearchDisplay(string setting) =>
+        setting == "DoubleCtrl" ? "双击 Ctrl" :
+        TryParseHotkey(setting, out _, out _, out var display) ? display : setting;
+
     public static string FormatClipboardDisplay(string setting) =>
         string.IsNullOrWhiteSpace(setting) ? "已禁用" :
         TryParseHotkey(setting, out _, out _, out var display) ? display : setting;
+
+    /// <summary>
+    /// 将 WPF 键盘录入的修饰键与主键格式化为标准配置串与友好展示名。
+    /// </summary>
+    public static bool TryFormatCapturedHotkey(ModifierKeys modifiers, Key key, out string setting, out string display)
+    {
+        setting = "";
+        display = "";
+        var actual = key == Key.System ? Key.None : key;
+        if (actual == Key.None || actual is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.DeadCharProcessed or Key.ImeProcessed)
+            return false;
+
+        var modParts = new List<string>(4);
+        if ((modifiers & ModifierKeys.Control) != 0) modParts.Add("Ctrl");
+        if ((modifiers & ModifierKeys.Alt) != 0) modParts.Add("Alt");
+        if ((modifiers & ModifierKeys.Shift) != 0) modParts.Add("Shift");
+        if ((modifiers & ModifierKeys.Windows) != 0) modParts.Add("Win");
+
+        var isFunctionKey = actual is >= Key.F1 and <= Key.F12;
+        if (modParts.Count == 0 && !isFunctionKey) return false;
+
+        var token = actual switch
+        {
+            Key.Space => "Space",
+            Key.Oem3 => "Oem3",
+            Key.OemMinus => "OemMinus",
+            Key.OemPlus => "OemPlus",
+            Key.OemOpenBrackets => "Oem4",
+            Key.Oem6 => "Oem6",
+            Key.Oem5 => "Oem5",
+            Key.Oem1 => "Oem1",
+            Key.OemQuotes => "Oem7",
+            Key.OemComma => "OemComma",
+            Key.OemPeriod => "OemPeriod",
+            Key.OemQuestion => "Oem2",
+            Key.Tab => "Tab",
+            Key.Return => "Enter",
+            Key.Insert => "Insert",
+            Key.Delete => "Delete",
+            Key.Home => "Home",
+            Key.End => "End",
+            Key.PageUp => "PageUp",
+            Key.PageDown => "PageDown",
+            Key.Up => "Up",
+            Key.Down => "Down",
+            Key.Left => "Left",
+            Key.Right => "Right",
+            >= Key.A and <= Key.Z => actual.ToString(),
+            >= Key.D0 and <= Key.D9 => ((char)('0' + (actual - Key.D0))).ToString(),
+            >= Key.F1 and <= Key.F12 => actual.ToString(),
+            _ => ""
+        };
+        if (token.Length == 0) return false;
+
+        var candidate = modParts.Count == 0 ? token : string.Join("+", modParts) + "+" + token;
+        if (!TryParseHotkey(candidate, out _, out _, out display)) return false;
+        setting = candidate;
+        return true;
+    }
 
     private static bool TryParseHotkey(string setting, out uint modifiers, out uint virtualKey, out string display)
     {
@@ -109,7 +182,7 @@ internal sealed class HotkeyRegistration : IDisposable
         virtualKey = 0;
         display = setting;
         var parts = setting.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length < 2) return false;
+        if (parts.Length == 0) return false;
         var labels = new List<string>();
         for (var i = 0; i < parts.Length - 1; i++)
         {
@@ -127,12 +200,36 @@ internal sealed class HotkeyRegistration : IDisposable
         (virtualKey, keyLabel) = keyToken switch
         {
             "OEM3" or "`" or "~" => (0xC0U, "`"),
+            "OEMMINUS" or "-" => (0xBDU, "-"),
+            "OEMPLUS" or "=" => (0xBBU, "="),
+            "OEM4" or "[" => (0xDBU, "["),
+            "OEM6" or "]" => (0xDDU, "]"),
+            "OEM5" or "\\" => (0xDCU, "\\"),
+            "OEM1" or ";" => (0xBAU, ";"),
+            "OEM7" or "'" => (0xDEU, "'"),
+            "OEMCOMMA" or "," => (0xBCU, ","),
+            "OEMPERIOD" or "." => (0xBEU, "."),
+            "OEM2" or "/" => (0xBFU, "/"),
             "SPACE" => (0x20U, "空格"),
+            "TAB" => (0x09U, "Tab"),
+            "ENTER" or "RETURN" => (0x0DU, "Enter"),
+            "INSERT" => (0x2DU, "Insert"),
+            "DELETE" => (0x2EU, "Delete"),
+            "HOME" => (0x24U, "Home"),
+            "END" => (0x23U, "End"),
+            "PAGEUP" => (0x21U, "PageUp"),
+            "PAGEDOWN" => (0x22U, "PageDown"),
+            "UP" => (0x26U, "↑"),
+            "DOWN" => (0x28U, "↓"),
+            "LEFT" => (0x25U, "←"),
+            "RIGHT" => (0x27U, "→"),
             _ when keyToken.Length == 1 && keyToken[0] is >= 'A' and <= 'Z' => ((uint)keyToken[0], keyToken),
             _ when keyToken.Length == 1 && keyToken[0] is >= '0' and <= '9' => ((uint)keyToken[0], keyToken),
+            _ when keyToken.Length is 2 or 3 && keyToken[0] == 'F' && int.TryParse(keyToken[1..], out var fn) && fn is >= 1 and <= 12 => ((uint)(0x6F + fn), keyToken),
             _ => (0U, "")
         };
-        if (virtualKey == 0 || modifiers == 0) return false;
+        var isFunctionKey = virtualKey is >= 0x70U and <= 0x7BU;
+        if (virtualKey == 0 || (modifiers == 0 && !isFunctionKey)) return false;
         labels.Add(keyLabel);
         display = string.Join(" + ", labels);
         return true;
