@@ -1,0 +1,316 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using QBox.Core.Clipboard;
+
+namespace QBox.Desktop;
+
+/// <summary>
+/// 工作台剪贴板视图：提供双栏卡片布局、胶囊筛选、富信息行及完整详情编辑管理。
+/// </summary>
+public partial class ClipboardWorkbenchView : UserControl
+{
+    private readonly ClipboardService _service;
+    private readonly Action _openQuickPanel;
+    private readonly Action<string, string, string> _syncState;
+    private string _searchText;
+    private string _filterLabel;
+    private string _selectedId;
+    private bool _updatingList;
+    private string _loadedEditorText = "";
+
+    internal ClipboardWorkbenchView(
+        ClipboardService service,
+        string initialSearch,
+        string initialFilter,
+        string initialSelectedId,
+        string hotkeyDisplay,
+        Action openQuickPanel,
+        Action<string, string, string> syncState)
+    {
+        _service = service;
+        _searchText = initialSearch;
+        _filterLabel = initialFilter;
+        _selectedId = initialSelectedId;
+        _openQuickPanel = openQuickPanel;
+        _syncState = syncState;
+
+        InitializeComponent();
+        SubtitleText.Text = $"最近复制的内容，随时接着用 · 按 {hotkeyDisplay} 唤起快捷面板";
+        QuickPanelBtn.Content = $"快捷面板 ({hotkeyDisplay})";
+
+        SearchBox.Text = _searchText;
+        (initialFilter switch
+        {
+            "文字" => FilterText,
+            "图片" => FilterImage,
+            "文件" => FilterFiles,
+            "置顶" => FilterPinned,
+            _ => FilterAll
+        }).IsChecked = true;
+
+        _service.Changed += OnServiceChanged;
+        RefreshList();
+    }
+
+    public void Detach()
+    {
+        _service.Changed -= OnServiceChanged;
+    }
+
+    private void OnServiceChanged()
+    {
+        Dispatcher.BeginInvoke(RefreshList);
+    }
+
+    private void RefreshList()
+    {
+        var filterKind = _filterLabel switch
+        {
+            "文字" => ClipboardFilterKind.Text,
+            "图片" => ClipboardFilterKind.Image,
+            "文件" => ClipboardFilterKind.Files,
+            _ => ClipboardFilterKind.All
+        };
+
+        var raw = _service.Query(_searchText, filterKind, 300);
+        if (_filterLabel == "置顶")
+            raw = raw.Where(e => e.IsPinned).ToArray();
+
+        var lastPinnedIndex = -1;
+        for (var i = 0; i < raw.Count; i++)
+        {
+            if (raw[i].IsPinned) lastPinnedIndex = i;
+            else break;
+        }
+        var hasUnpinned = lastPinnedIndex >= 0 && lastPinnedIndex < raw.Count - 1;
+
+        var rows = raw.Select((entry, i) =>
+        {
+            var row = new ClipboardItemRow(entry, i, hasUnpinned && i == lastPinnedIndex);
+            if (entry.Kind == ClipboardEntryKind.Image && _service.TryGetCachedThumbnail(entry.Id, out var cached) && cached != null)
+            {
+                row.Thumbnail = cached;
+                row.TryMarkThumbnailRequested();
+            }
+            return row;
+        }).ToArray();
+
+        _updatingList = true;
+        try
+        {
+            HistoryList.ItemsSource = rows;
+            EmptyListHint.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var selected = rows.FirstOrDefault(r => r.Id == _selectedId) ?? rows.FirstOrDefault();
+            HistoryList.SelectedItem = selected;
+            ShowDetail(selected);
+        }
+        finally
+        {
+            _updatingList = false;
+        }
+    }
+
+    private void ShowDetail(ClipboardItemRow? row)
+    {
+        ActionNotice.Text = "";
+        if (row == null)
+        {
+            _selectedId = "";
+            DetailMeta.Text = "暂无选中的剪贴板记录";
+            EditorSurface.Visibility = Visibility.Collapsed;
+            ImageSurface.Visibility = Visibility.Collapsed;
+            EmptyDetailHint.Visibility = Visibility.Visible;
+            DetailImage.Source = null;
+            CopyBtn.IsEnabled = PlainCopyBtn.IsEnabled = SaveEditBtn.IsEnabled = PinToggleBtn.IsEnabled = DeleteBtn.IsEnabled = false;
+            OpenFolderBtn.Visibility = Visibility.Collapsed;
+            SyncHostState();
+            return;
+        }
+
+        _selectedId = row.Id;
+        var entry = row.Entry;
+        DetailMeta.Text = $"{row.TypeBadge} · {row.MetaText} · {entry.ByteSize:N0} 字节";
+        EmptyDetailHint.Visibility = Visibility.Collapsed;
+        CopyBtn.IsEnabled = PinToggleBtn.IsEnabled = DeleteBtn.IsEnabled = true;
+        PinToggleBtn.Content = entry.IsPinned ? "取消置顶" : "置顶";
+
+        if (entry.Kind == ClipboardEntryKind.Image)
+        {
+            EditorSurface.Visibility = Visibility.Collapsed;
+            DetailImage.Source = _service.LoadFullImage(entry);
+            ImageSurface.Visibility = DetailImage.Source != null ? Visibility.Visible : Visibility.Collapsed;
+            PlainCopyBtn.Visibility = Visibility.Collapsed;
+            SaveEditBtn.Visibility = Visibility.Collapsed;
+            OpenFolderBtn.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ImageSurface.Visibility = Visibility.Collapsed;
+            DetailImage.Source = null;
+            _loadedEditorText = _service.Store.ReadText(entry);
+            DetailEditor.Text = _loadedEditorText;
+            DetailEditor.IsReadOnly = entry.Kind == ClipboardEntryKind.Files;
+            EditorSurface.Visibility = Visibility.Visible;
+            PlainCopyBtn.Visibility = Visibility.Visible;
+            PlainCopyBtn.IsEnabled = true;
+            SaveEditBtn.Visibility = entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html ? Visibility.Visible : Visibility.Collapsed;
+            SaveEditBtn.IsEnabled = false;
+            OpenFolderBtn.Visibility = entry.Kind == ClipboardEntryKind.Files && entry.Files is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        }
+        SyncHostState();
+    }
+
+    private void SyncHostState() => _syncState(_searchText, _filterLabel, _selectedId);
+
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingList) return;
+        ShowDetail(HistoryList.SelectedItem as ClipboardItemRow);
+    }
+
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _searchText = SearchBox.Text;
+        SyncHostState();
+        RefreshList();
+    }
+
+    private void OnFilterChecked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || sender is not RadioButton { Tag: string tag }) return;
+        _filterLabel = tag;
+        SyncHostState();
+        RefreshList();
+    }
+
+    private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (SaveEditBtn.Visibility == Visibility.Visible)
+            SaveEditBtn.IsEnabled = !string.Equals(DetailEditor.Text, _loadedEditorText, StringComparison.Ordinal);
+    }
+
+    private void OnRowLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row }) RequestThumbnail(row);
+    }
+
+    private void OnRowDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is ClipboardItemRow row) RequestThumbnail(row);
+    }
+
+    private void RequestThumbnail(ClipboardItemRow row)
+    {
+        if (!row.IsImage || !row.TryMarkThumbnailRequested()) return;
+        _service.LoadThumbnailAsync(row.Entry, image =>
+        {
+            if (image != null) row.Thumbnail = image;
+        });
+    }
+
+    private void OnOpenQuickClick(object sender, RoutedEventArgs e) => _openQuickPanel();
+
+    private void OnClearUnpinnedClick(object sender, RoutedEventArgs e) => _service.ClearUnpinned();
+
+    private void OnCopyClick(object sender, RoutedEventArgs e)
+    {
+        if (_service.Store.FindById(_selectedId) is { } entry && _service.CopyToClipboard(entry, false))
+            ActionNotice.Text = "已复制";
+    }
+
+    private void OnPlainCopyClick(object sender, RoutedEventArgs e)
+    {
+        if (_service.Store.FindById(_selectedId) is { } entry && _service.CopyToClipboard(entry, true))
+            ActionNotice.Text = "已按纯文本复制";
+    }
+
+    private void OnSaveEditClick(object sender, RoutedEventArgs e)
+    {
+        if (_service.UpdateText(_selectedId, DetailEditor.Text) != null)
+        {
+            _loadedEditorText = DetailEditor.Text;
+            SaveEditBtn.IsEnabled = false;
+            ActionNotice.Text = "已保存修改";
+        }
+    }
+
+    private void OnOpenFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (_service.Store.FindById(_selectedId) is not { Kind: ClipboardEntryKind.Files, Files: { Length: > 0 } files }) return;
+        var first = files[0];
+        var folder = Directory.Exists(first) ? first : Path.GetDirectoryName(first);
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return;
+        try { using var p = Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true }); }
+        catch { ActionNotice.Text = "无法打开目录"; }
+    }
+
+    private void OnPinToggleClick(object sender, RoutedEventArgs e) => _service.TogglePin(_selectedId);
+
+    private void OnDeleteClick(object sender, RoutedEventArgs e) => _service.Delete(_selectedId);
+
+    private void OnItemDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (HistoryList.SelectedItem is ClipboardItemRow row && _service.CopyToClipboard(row.Entry, false))
+            ActionNotice.Text = "已复制";
+    }
+
+    private void OnRowPinClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            _selectedId = row.Id;
+            _service.TogglePin(row.Id);
+        }
+    }
+
+    private void OnRowMoveUpClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            _selectedId = row.Id;
+            _service.MoveUp(row.Id);
+        }
+    }
+
+    private void OnRowMoveDownClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            _selectedId = row.Id;
+            _service.MoveDown(row.Id);
+        }
+    }
+
+    private void OnRowDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+            _service.Delete(row.Id);
+    }
+
+    private void OnViewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        var modifiers = Keyboard.Modifiers;
+        if (modifiers == ModifierKeys.Control && e.Key == Key.F)
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+            return;
+        }
+        if (modifiers == ModifierKeys.Control && e.Key == Key.P && !string.IsNullOrEmpty(_selectedId))
+        {
+            _service.TogglePin(_selectedId);
+            e.Handled = true;
+            return;
+        }
+        if (modifiers == ModifierKeys.Control && e.Key == Key.S && SaveEditBtn.IsEnabled)
+        {
+            OnSaveEditClick(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+    }
+}
