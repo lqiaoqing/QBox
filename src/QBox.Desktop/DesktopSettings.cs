@@ -1,4 +1,5 @@
 using System.Text.Json;
+using QBox.Core.Clipboard;
 
 namespace QBox.Desktop;
 
@@ -17,10 +18,20 @@ internal static class DesktopDefaults
     public const bool AutoUpdate = true;
     public const string SearchEngine = "csharp";
 #endif
+    public const string ClipboardHotkey = "Ctrl+Oem3";
 }
 
-public sealed record DesktopSettings(int Version = 1, string? IndexDirectory = null, string Hotkey = DesktopDefaults.Hotkey, bool AutoUpdate = DesktopDefaults.AutoUpdate,
-    bool ResultShortcuts = false);
+public sealed record DesktopSettings(
+    int Version = 1,
+    string? IndexDirectory = null,
+    string Hotkey = DesktopDefaults.Hotkey,
+    bool AutoUpdate = DesktopDefaults.AutoUpdate,
+    bool ResultShortcuts = false,
+    string ClipboardHotkey = DesktopDefaults.ClipboardHotkey,
+    int ClipboardMaxEntries = ClipboardLimits.DefaultMaxEntries,
+    int ClipboardRetentionDays = ClipboardLimits.DefaultRetentionDays,
+    double? ClipboardQuickLeft = null,
+    double? ClipboardQuickTop = null);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine)
@@ -63,7 +74,13 @@ internal sealed class DesktopStore(string stateDirectory)
             if (!File.Exists(SettingsPath)) return new();
             var settings = JsonSerializer.Deserialize<DesktopSettings>(File.ReadAllBytes(SettingsPath), Json);
             if (settings == null || settings.Version != 1) throw new InvalidDataException("设置文件版本无效");
-            return settings;
+            // 兼容旧版 settings.json 缺省字段：null 视为未配置回退默认，"" 视为显式禁用。
+            return settings with
+            {
+                ClipboardHotkey = settings.ClipboardHotkey ?? DesktopDefaults.ClipboardHotkey,
+                ClipboardMaxEntries = settings.ClipboardMaxEntries <= 0 ? ClipboardLimits.DefaultMaxEntries : Math.Clamp(settings.ClipboardMaxEntries, 10, 5000),
+                ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650)
+            };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {

@@ -1,0 +1,143 @@
+<Window x:Class="QBox.Desktop.ClipboardQuickWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="QBox 剪贴板" Width="440" Height="460" MinWidth="360" MinHeight="320"
+        WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        Background="#F9FBFE" Foreground="#253147" FontFamily="Microsoft YaHei UI"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" WindowStartupLocation="Manual"
+        PreviewKeyDown="OnKeyDown" Deactivated="OnDeactivated" Closing="OnClosing">
+  <Window.Resources>
+    <Style x:Key="FilterPill" TargetType="RadioButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Padding" Value="9,4"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#53627A"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Pill" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Pill" Property="Background" Value="#E8EEF6"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Pill" Property="Background" Value="#DDE9FD"/>
+                <Setter Property="Foreground" Value="#2466D1"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border BorderBrush="#CED7E6" BorderThickness="1" CornerRadius="10" Background="#F9FBFE" MouseLeftButtonDown="OnDrag">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <Grid Margin="12,10,10,6" Background="Transparent" MouseLeftButtonDown="OnDrag">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="SearchBox" BorderThickness="0" Background="Transparent" FontSize="15" Foreground="#253147"
+                 Padding="2,4,8,4" VerticalContentAlignment="Center" TextChanged="OnSearchChanged"
+                 AutomationProperties.Name="搜索剪贴板历史" SpellCheck.IsEnabled="False"/>
+        <TextBlock Text="搜索剪贴板（支持拼音）" FontSize="15" Foreground="#A8B2C1" VerticalAlignment="Center" Margin="2,0,8,0" IsHitTestVisible="False">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock">
+              <Setter Property="Visibility" Value="Collapsed"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                  <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+        <Button Grid.Column="1" Content="展开" FontSize="12" Padding="8,4" Background="#EEF3FB" Foreground="#2466D1"
+                BorderThickness="0" Focusable="False" Cursor="Hand" Click="OnExpandClick"
+                ToolTip="展开到工作台剪贴板页" AutomationProperties.Name="展开到工作台"/>
+      </Grid>
+      <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="12,0,12,8">
+        <RadioButton x:Name="FilterAll" Content="全部" Style="{StaticResource FilterPill}" IsChecked="True" Checked="OnFilterChanged" Tag="All"/>
+        <RadioButton x:Name="FilterText" Content="文字" Style="{StaticResource FilterPill}" Checked="OnFilterChanged" Tag="Text"/>
+        <RadioButton x:Name="FilterImage" Content="图片" Style="{StaticResource FilterPill}" Checked="OnFilterChanged" Tag="Image"/>
+        <RadioButton x:Name="FilterFiles" Content="文件" Style="{StaticResource FilterPill}" Checked="OnFilterChanged" Tag="Files"/>
+      </StackPanel>
+      <Grid Grid.Row="2" Margin="8,0,8,6">
+        <ListBox x:Name="HistoryList" BorderThickness="0" Background="Transparent"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                 MouseDoubleClick="OnItemDoubleClick" PreviewMouseLeftButtonUp="OnItemClickUp" SelectionMode="Single">
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+              <Setter Property="Padding" Value="10,7"/>
+              <Setter Property="Margin" Value="0,1"/>
+              <Setter Property="Focusable" Value="False"/>
+              <Setter Property="SnapsToDevicePixels" Value="True"/>
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="Row" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                      <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#EDF2F9"/></Trigger>
+                      <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#DDE9FD"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Grid Loaded="OnRowLoaded" DataContextChanged="OnRowDataContextChanged">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Background="#E8EEF8" CornerRadius="4" Padding="5,2" Margin="0,0,8,0" VerticalAlignment="Top">
+                  <TextBlock Text="{Binding TypeBadge}" FontSize="11" Foreground="#3762A8" FontWeight="SemiBold"/>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding Summary}" FontSize="13.5" Foreground="#253147" TextTrimming="CharacterEllipsis" MaxHeight="20"/>
+                  <TextBlock Text="{Binding MetaText}" FontSize="11" Foreground="#7A869B" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Image Grid.Column="2" Width="44" Height="32" Stretch="UniformToFill" Margin="8,0,0,0" Source="{Binding Thumbnail}">
+                  <Image.Style>
+                    <Style TargetType="Image">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsImage}" Value="True">
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Image.Style>
+                </Image>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock x:Name="EmptyHint" Text="暂无剪贴板记录" Foreground="#8490A3" FontSize="13"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+      </Grid>
+      <Border Grid.Row="3" BorderBrush="#E2E8F1" BorderThickness="0,1,0,0" Background="#F0F4FA" Padding="12,6">
+        <TextBlock Text="Enter 粘贴 · Shift+Enter 纯文本 · Ctrl+P 置顶 · Del 删除" FontSize="11" Foreground="#748198" TextTrimming="CharacterEllipsis"/>
+      </Border>
+    </Grid>
+  </Border>
+</Window>

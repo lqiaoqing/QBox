@@ -1,0 +1,323 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using QBox.Core.Clipboard;
+
+namespace QBox.Windows.Clipboard;
+
+/// <summary>
+/// 封装 Win32 剪贴板监听、隐私格式过滤、内容采集与回放写入。
+/// </summary>
+public static class NativeClipboard
+{
+    public const int WmClipboardUpdate = 0x031D;
+
+    private const uint CfUnicodeText = 13;
+    private const uint CfDib = 8;
+    private const uint CfHDrop = 15;
+    private const uint CfDibV5 = 17;
+    private const uint GmemMoveable = 0x0002;
+
+    private static readonly uint CfHtml = RegisterClipboardFormatW("HTML Format");
+    private static readonly uint CfPng = RegisterClipboardFormatW("PNG");
+    private static readonly uint CfExcludeMonitor = RegisterClipboardFormatW(ClipboardPrivacy.ExcludeFromMonitorFormat);
+    private static readonly uint CfViewerIgnore = RegisterClipboardFormatW(ClipboardPrivacy.ViewerIgnoreFormat);
+    private static readonly uint CfCanIncludeHistory = RegisterClipboardFormatW(ClipboardPrivacy.CanIncludeInHistoryFormat);
+
+    public static bool AddListener(nint hwnd) => AddClipboardFormatListener(hwnd);
+
+    public static bool RemoveListener(nint hwnd) => RemoveClipboardFormatListener(hwnd);
+
+    public static uint GetSequenceNumber() => GetClipboardSequenceNumber();
+
+    public static ClipboardCapture? ReadCapture(Func<byte[], (byte[] Png, int Width, int Height)?>? dibToPng = null)
+    {
+        if (!TryOpenClipboard()) return null;
+        try
+        {
+            if (IsIgnoredSnapshot()) return null;
+
+            var sourceApp = TryGetSourceAppName();
+            if (IsClipboardFormatAvailable(CfHDrop))
+            {
+                var files = ReadDropFiles();
+                if (files is { Length: > 0 })
+                    return new(ClipboardEntryKind.Files, Files: files, SourceApp: sourceApp);
+            }
+
+            if (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
+            {
+                var pngBytes = ReadGlobalBytes(CfPng);
+                if (pngBytes is { Length: > 24 } && TryReadPngDimensions(pngBytes, out var w, out var h))
+                    return new(ClipboardEntryKind.Image, ImageBytes: pngBytes, ImageWidth: w, ImageHeight: h, SourceApp: sourceApp);
+            }
+
+            if ((IsClipboardFormatAvailable(CfDib) || IsClipboardFormatAvailable(CfDibV5)) && dibToPng != null)
+            {
+                var dibBytes = ReadGlobalBytes(IsClipboardFormatAvailable(CfDib) ? CfDib : CfDibV5);
+                if (dibBytes != null && dibToPng(dibBytes) is { Png.Length: > 0 } converted)
+                    return new(ClipboardEntryKind.Image, ImageBytes: converted.Png, ImageWidth: converted.Width, ImageHeight: converted.Height, SourceApp: sourceApp);
+            }
+
+            var plainText = IsClipboardFormatAvailable(CfUnicodeText) ? ReadUnicodeText() : null;
+            if (CfHtml != 0 && IsClipboardFormatAvailable(CfHtml))
+            {
+                var htmlBytes = ReadGlobalBytes(CfHtml);
+                if (htmlBytes is { Length: > 0 })
+                    return new(ClipboardEntryKind.Html, Text: plainText, HtmlBytes: htmlBytes, SourceApp: sourceApp);
+            }
+
+            if (!string.IsNullOrWhiteSpace(plainText))
+                return new(ClipboardEntryKind.Text, Text: plainText, SourceApp: sourceApp);
+
+            return null;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    public static bool WriteEntry(
+        ClipboardEntry entry,
+        ClipboardStore store,
+        bool plainTextOnly,
+        out uint sequenceAfterWrite,
+        Func<byte[], byte[]?>? pngToDib = null)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(store);
+        sequenceAfterWrite = GetClipboardSequenceNumber();
+
+        if (!TryOpenClipboard()) return false;
+        try
+        {
+            if (!EmptyClipboard()) return false;
+
+            if (plainTextOnly || entry.Kind == ClipboardEntryKind.Text)
+            {
+                var text = store.ReadText(entry);
+                SetUnicodeText(text);
+            }
+            else if (entry.Kind == ClipboardEntryKind.Html)
+            {
+                var text = store.ReadText(entry);
+                if (!string.IsNullOrEmpty(text)) SetUnicodeText(text);
+                var htmlBytes = store.ReadHtmlBytes(entry);
+                if (CfHtml != 0 && htmlBytes is { Length: > 0 }) SetBytes(CfHtml, htmlBytes, appendNullByte: true);
+            }
+            else if (entry.Kind == ClipboardEntryKind.Files && entry.Files is { Length: > 0 })
+            {
+                SetDropFiles(entry.Files);
+            }
+            else if (entry.Kind == ClipboardEntryKind.Image)
+            {
+                var path = store.GetImageBlobPath(entry);
+                if (path == null) return false;
+                var pngBytes = File.ReadAllBytes(path);
+                if (CfPng != 0) SetBytes(CfPng, pngBytes, appendNullByte: false);
+                var dib = pngToDib?.Invoke(pngBytes);
+                if (dib is { Length: > 0 }) SetBytes(CfDib, dib, appendNullByte: false);
+            }
+
+            sequenceAfterWrite = GetClipboardSequenceNumber();
+            return true;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    private static bool TryOpenClipboard()
+    {
+        // 其他软件刚完成复制时可能短暂占用剪贴板锁，进行短重试避免漏采。
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            if (OpenClipboard(0)) return true;
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+
+    private static bool IsIgnoredSnapshot()
+    {
+        var names = new List<string>(2);
+        if (CfExcludeMonitor != 0 && IsClipboardFormatAvailable(CfExcludeMonitor))
+            names.Add(ClipboardPrivacy.ExcludeFromMonitorFormat);
+        if (CfViewerIgnore != 0 && IsClipboardFormatAvailable(CfViewerIgnore))
+            names.Add(ClipboardPrivacy.ViewerIgnoreFormat);
+
+        var canIncludeInHistory = true;
+        if (CfCanIncludeHistory != 0 && IsClipboardFormatAvailable(CfCanIncludeHistory))
+        {
+            var data = ReadGlobalBytes(CfCanIncludeHistory);
+            if (data is { Length: >= 4 } && BinaryPrimitives.ReadInt32LittleEndian(data) == 0)
+                canIncludeInHistory = false;
+        }
+
+        return ClipboardPrivacy.ShouldIgnore(names, canIncludeInHistory);
+    }
+
+    private static string? TryGetSourceAppName()
+    {
+        try
+        {
+            var owner = GetClipboardOwner();
+            if (owner == 0) owner = GetForegroundWindow();
+            if (owner == 0) return null;
+            _ = GetWindowThreadProcessId(owner, out var pid);
+            if (pid == 0) return null;
+            using var process = Process.GetProcessById((int)pid);
+            return process.ProcessName;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ReadUnicodeText()
+    {
+        var handle = GetClipboardData(CfUnicodeText);
+        if (handle == 0) return null;
+        var ptr = GlobalLock(handle);
+        if (ptr == 0) return null;
+        try { return Marshal.PtrToStringUni(ptr); }
+        finally { GlobalUnlock(handle); }
+    }
+
+    private static byte[]? ReadGlobalBytes(uint format)
+    {
+        var handle = GetClipboardData(format);
+        if (handle == 0) return null;
+        var size = GlobalSize(handle);
+        if (size == 0 || size > ClipboardLimits.MaxImageBytes) return null;
+        var ptr = GlobalLock(handle);
+        if (ptr == 0) return null;
+        try
+        {
+            var buffer = new byte[(int)size];
+            Marshal.Copy(ptr, buffer, 0, buffer.Length);
+            return buffer;
+        }
+        finally { GlobalUnlock(handle); }
+    }
+
+    private static string[]? ReadDropFiles()
+    {
+        var handle = GetClipboardData(CfHDrop);
+        if (handle == 0) return null;
+        var count = DragQueryFileW(handle, uint.MaxValue, null, 0);
+        if (count == 0 || count > ClipboardLimits.MaxFilesCount) return null;
+        var files = new List<string>((int)count);
+        for (uint i = 0; i < count; i++)
+        {
+            var len = DragQueryFileW(handle, i, null, 0);
+            if (len == 0) continue;
+            var buffer = new char[len + 1];
+            if (DragQueryFileW(handle, i, buffer, (uint)buffer.Length) > 0)
+                files.Add(new string(buffer, 0, (int)len));
+        }
+        return files.ToArray();
+    }
+
+    private static void SetUnicodeText(string text)
+    {
+        var bytes = Encoding.Unicode.GetBytes(text + "\0");
+        SetBytes(CfUnicodeText, bytes, appendNullByte: false);
+    }
+
+    private static void SetDropFiles(string[] files)
+    {
+        // DROPFILES 头 20 字节 + UTF-16LE 双空结尾文件列表。
+        var joined = string.Join('\0', files) + "\0\0";
+        var pathBytes = Encoding.Unicode.GetBytes(joined);
+        var buffer = new byte[20 + pathBytes.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(0, 4), 20); // pFiles offset
+        BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(16, 4), 1); // fWide = TRUE
+        Buffer.BlockCopy(pathBytes, 0, buffer, 20, pathBytes.Length);
+        SetBytes(CfHDrop, buffer, appendNullByte: false);
+    }
+
+    private static void SetBytes(uint format, byte[] data, bool appendNullByte)
+    {
+        var total = data.Length + (appendNullByte ? 1 : 0);
+        var hGlobal = GlobalAlloc(GmemMoveable, (nuint)total);
+        if (hGlobal == 0) return;
+        var ptr = GlobalLock(hGlobal);
+        if (ptr == 0)
+        {
+            GlobalFree(hGlobal);
+            return;
+        }
+        try
+        {
+            Marshal.Copy(data, 0, ptr, data.Length);
+            if (appendNullByte) Marshal.WriteByte(ptr, data.Length, 0);
+        }
+        finally { GlobalUnlock(hGlobal); }
+
+        if (SetClipboardData(format, hGlobal) == 0)
+            GlobalFree(hGlobal);
+    }
+
+    private static bool TryReadPngDimensions(byte[] png, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        if (png.Length < 24) return false;
+        // PNG 魔数 + IHDR 宽高位于偏移 16..24（大端序）。
+        if (png[0] != 0x89 || png[1] != 0x50 || png[2] != 0x4E || png[3] != 0x47) return false;
+        width = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4));
+        height = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4));
+        return width > 0 && height > 0;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AddClipboardFormatListener(nint hwnd);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveClipboardFormatListener(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterClipboardFormatW(string name);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenClipboard(nint hwnd);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseClipboard();
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EmptyClipboard();
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll")]
+    private static extern nint GetClipboardData(uint format);
+    [DllImport("user32.dll")]
+    private static extern nint SetClipboardData(uint format, nint hMem);
+    [DllImport("user32.dll")]
+    private static extern nint GetClipboardOwner();
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint DragQueryFileW(nint hDrop, uint iFile, [Out] char[]? file, uint cch);
+    [DllImport("kernel32.dll")]
+    private static extern nint GlobalAlloc(uint flags, nuint bytes);
+    [DllImport("kernel32.dll")]
+    private static extern nint GlobalFree(nint hMem);
+    [DllImport("kernel32.dll")]
+    private static extern nint GlobalLock(nint hMem);
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalUnlock(nint hMem);
+    [DllImport("kernel32.dll")]
+    private static extern nuint GlobalSize(nint hMem);
+}

@@ -36,6 +36,7 @@ await CoreChecks.Run(checks);
 NtfsParserChecks.Run(checks);
 NtfsIndexChecks.Run(checks);
 ControlGestureChecks.Run(checks);
+ClipboardChecks.Run(checks);
 LauncherOrderingChecks.Run(checks);
 ShortcutChecks.Run(checks);
 await ApplicationChecks.Run(checks);

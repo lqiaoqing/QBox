@@ -10,20 +10,24 @@ internal sealed class HotkeyRegistration : IDisposable
     private readonly nint _handle;
     private readonly HwndSource _source;
     private readonly Action _toggle;
-    private int _id;
+    private readonly Action? _clipboardToggle;
+    private int _id, _clipboardId;
     private int _nextId = 0x5140;
     private nint _keyboardHook;
     private DoubleControlDetector _doubleControl = new();
     private readonly KeyboardHookCallback _keyboardCallback;
     public string Display { get; private set; } = "未注册快捷键";
     public string Setting { get; private set; } = "";
+    public string ClipboardDisplay { get; private set; } = "未启用";
+    public string ClipboardSetting { get; private set; } = "";
     public int LastError { get; private set; }
 
-    public HotkeyRegistration(Window window, Action toggle)
+    public HotkeyRegistration(Window window, Action toggle, Action? clipboardToggle = null)
     {
         _handle = new WindowInteropHelper(window).Handle;
         _source = HwndSource.FromHwnd(_handle)!;
         _toggle = toggle;
+        _clipboardToggle = clipboardToggle;
         _keyboardCallback = OnKeyboard;
         _source.AddHook(Hook);
     }
@@ -55,6 +59,82 @@ internal sealed class HotkeyRegistration : IDisposable
         _id = id;
         Setting = setting;
         Display = setting switch { "Ctrl+Space" => "Ctrl + 空格", "Ctrl+Shift+Space" => "Ctrl + Shift + 空格", _ => "Ctrl + Alt + 空格" };
+        return true;
+    }
+
+    public bool SetClipboard(string setting)
+    {
+        setting ??= "";
+        if (string.IsNullOrWhiteSpace(setting))
+        {
+            if (_clipboardId != 0) { UnregisterHotKey(_handle, _clipboardId); _clipboardId = 0; }
+            ClipboardSetting = "";
+            ClipboardDisplay = "已禁用";
+            LastError = 0;
+            return true;
+        }
+        if (string.Equals(setting, Setting, StringComparison.OrdinalIgnoreCase))
+        {
+            LastError = 1409;
+            return false;
+        }
+        if (!TryParseHotkey(setting, out var modifiers, out var virtualKey, out var display))
+        {
+            LastError = 87;
+            return false;
+        }
+        if (_clipboardId != 0 && string.Equals(ClipboardSetting, setting, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var id = ++_nextId;
+        if (!RegisterHotKey(_handle, id, modifiers | 0x4000, virtualKey))
+        {
+            LastError = Marshal.GetLastPInvokeError();
+            return false;
+        }
+        LastError = 0;
+        if (_clipboardId != 0) UnregisterHotKey(_handle, _clipboardId);
+        _clipboardId = id;
+        ClipboardSetting = setting;
+        ClipboardDisplay = display;
+        return true;
+    }
+
+    public static string FormatClipboardDisplay(string setting) =>
+        string.IsNullOrWhiteSpace(setting) ? "已禁用" :
+        TryParseHotkey(setting, out _, out _, out var display) ? display : setting;
+
+    private static bool TryParseHotkey(string setting, out uint modifiers, out uint virtualKey, out string display)
+    {
+        modifiers = 0;
+        virtualKey = 0;
+        display = setting;
+        var parts = setting.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length < 2) return false;
+        var labels = new List<string>();
+        for (var i = 0; i < parts.Length - 1; i++)
+        {
+            switch (parts[i].ToUpperInvariant())
+            {
+                case "CTRL": case "CONTROL": modifiers |= 2U; labels.Add("Ctrl"); break;
+                case "ALT": modifiers |= 1U; labels.Add("Alt"); break;
+                case "SHIFT": modifiers |= 4U; labels.Add("Shift"); break;
+                case "WIN": modifiers |= 8U; labels.Add("Win"); break;
+                default: return false;
+            }
+        }
+        var keyToken = parts[^1].ToUpperInvariant();
+        string keyLabel;
+        (virtualKey, keyLabel) = keyToken switch
+        {
+            "OEM3" or "`" or "~" => (0xC0U, "`"),
+            "SPACE" => (0x20U, "空格"),
+            _ when keyToken.Length == 1 && keyToken[0] is >= 'A' and <= 'Z' => ((uint)keyToken[0], keyToken),
+            _ when keyToken.Length == 1 && keyToken[0] is >= '0' and <= '9' => ((uint)keyToken[0], keyToken),
+            _ => (0U, "")
+        };
+        if (virtualKey == 0 || modifiers == 0) return false;
+        labels.Add(keyLabel);
+        display = string.Join(" + ", labels);
         return true;
     }
 
@@ -92,13 +172,18 @@ internal sealed class HotkeyRegistration : IDisposable
 
     private nint Hook(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == 0x0312 && wParam == _id) { handled = true; _toggle(); }
+        if (message == 0x0312)
+        {
+            if (wParam == _id) { handled = true; _toggle(); }
+            else if (wParam == _clipboardId) { handled = true; _clipboardToggle?.Invoke(); }
+        }
         return 0;
     }
 
     public void Dispose()
     {
         if (_id != 0) { UnregisterHotKey(_handle, _id); _id = 0; }
+        if (_clipboardId != 0) { UnregisterHotKey(_handle, _clipboardId); _clipboardId = 0; }
         if (_keyboardHook != 0) { UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
         _source.RemoveHook(Hook);
     }

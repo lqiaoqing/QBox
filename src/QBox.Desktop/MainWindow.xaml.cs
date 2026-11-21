@@ -8,6 +8,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using QBox.Core.Clipboard;
 using QBox.Core.History;
 using QBox.Core.Search;
 using QBox.Windows;
@@ -39,6 +40,8 @@ public partial class MainWindow : Window
     private PackagedApplicationCatalog _applications = PackagedApplicationCatalog.Empty;
     private ResultRow[] _rows = [];
     private HotkeyRegistration? _hotkey;
+    private ClipboardService? _clipboard;
+    private ClipboardQuickWindow? _clipboardQuick;
     private System.Windows.Forms.NotifyIcon? _tray;
     private IndexUpdateJob? _update;
     private string? _updateText, _notice, _workerWarning, _indexWarning, _monitorWarning, _catalogWarning, _startupWarning;
@@ -105,12 +108,16 @@ public partial class MainWindow : Window
     {
         if (_loaded) return;
         _loaded = true;
-        _hotkey = new(this, ToggleSearch);
+        _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log);
+        _clipboard.Initialize(new WindowInteropHelper(this).Handle);
+        _hotkey = new(this, ToggleSearch, ToggleClipboard);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
             _store.Log(new Win32Exception(_hotkey.LastError, "全局快捷键注册失败"));
         }
+        if (!_hotkey.SetClipboard(_settings.ClipboardHotkey))
+            _store.Log(new Win32Exception(_hotkey.LastError, "剪贴板快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
         if (_options.StartHidden) Hide(); else ShowSearch();
@@ -140,6 +147,7 @@ public partial class MainWindow : Window
         _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ShowSearch);
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("打开搜索", null, (_, _) => Dispatcher.BeginInvoke(ShowSearch));
+        menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
         menu.Items.Add("更新索引", null, (_, _) => Dispatcher.BeginInvoke(async () => await UpdateAsync()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
@@ -303,10 +311,11 @@ public partial class MainWindow : Window
 
     private void OnIdleReclaim(object? sender, EventArgs e)
     {
-        if (_quitting || IsVisible || _searching || _loading || _opening) return;
+        if (_quitting || IsVisible || (_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
         _searchWarmup.Cancel();
         foreach (var live in _liveIndexes) live.View.ReleaseIdleCaches();
         _icons.ReleaseIdleCache();
+        _clipboard?.ReleaseIdleCache();
         IdleWorkingSetReclaim.TrimCurrentProcess();
         _update?.RequestReclaim();
     }
@@ -1119,6 +1128,8 @@ public partial class MainWindow : Window
         _rustEngine?.Dispose();
         _rustEngine = null;
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
+        _clipboardQuick?.ShutdownClose();
+        _clipboard?.Dispose();
         if (_tray != null) { var icon = _tray.Icon; _tray.Visible = false; _tray.Dispose(); icon?.Dispose(); }
         Close();
         System.Windows.Application.Current.Shutdown();

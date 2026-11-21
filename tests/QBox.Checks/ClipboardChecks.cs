@@ -1,0 +1,193 @@
+using System.Text;
+using QBox.Core.Clipboard;
+using static QBox.Checks.CheckSuite;
+
+namespace QBox.Checks;
+
+internal static class ClipboardChecks
+{
+    public static void Run(CheckSuite checks)
+    {
+        checks.Run("剪贴板采集文本、HTML、图片、文件并按哈希去重顶前", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 21, 12, 0, 0, TimeSpan.Zero));
+                var store = new ClipboardStore(root, timeProvider: clock);
+
+                var text = store.Add(new(ClipboardEntryKind.Text, Text: "项目会议纪要"));
+                True(text != null);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var html = store.Add(new(ClipboardEntryKind.Html, Text: "富文本标题", HtmlBytes: Encoding.UTF8.GetBytes("<b>富文本标题</b>")));
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var image = store.Add(new(ClipboardEntryKind.Image, ImageBytes: [137, 80, 78, 71, 1, 2, 3], ImageWidth: 320, ImageHeight: 180));
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var files = store.Add(new(ClipboardEntryKind.Files, Files: [@"C:\docs\计划.docx", @"C:\docs\草图.png"]));
+                Equal(4, store.Count);
+                True(html != null && image != null && files != null);
+
+                // 重复复制第一条文本，应去重并回到首位
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var dedup = store.Add(new(ClipboardEntryKind.Text, Text: "项目会议纪要"));
+                Equal(4, store.Count);
+                Equal(text!.Id, dedup!.Id);
+                Equal(text.Id, store.Query(null)[0].Id);
+
+                store.Save();
+                var reloaded = new ClipboardStore(root, timeProvider: clock);
+                reloaded.Load();
+                Equal(4, reloaded.Count);
+                Equal("项目会议纪要", reloaded.ReadText(reloaded.FindById(text.Id)!));
+                True(reloaded.GetImageBlobPath(reloaded.FindById(image!.Id)!) != null);
+                True(reloaded.ReadHtmlBytes(reloaded.FindById(html!.Id)!) != null);
+            }
+            finally { DeleteDir(root); }
+        });
+
+        checks.Run("剪贴板置顶条目不参与容量与过期淘汰且清理孤儿 blob", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+                var store = new ClipboardStore(root, maxEntries: 10, retentionDays: 7, timeProvider: clock);
+
+                var longPinned = new string('A', ClipboardLimits.InlineTextThresholdBytes + 256);
+                var pinned = store.Add(new(ClipboardEntryKind.Text, Text: longPinned))!;
+                store.TogglePin(pinned.Id);
+                True(pinned.TextBlobName != null);
+
+                clock.Advance(TimeSpan.FromDays(10));
+                var expiredCandidate = store.Add(new(ClipboardEntryKind.Image, ImageBytes: [1, 2, 3, 4], ImageWidth: 10, ImageHeight: 10))!;
+                True(expiredCandidate.PayloadBlobName != null);
+                var expiredBlobPath = store.GetImageBlobPath(expiredCandidate)!;
+                True(File.Exists(expiredBlobPath));
+
+                // 推进 8 天后加入新条目，过期的未置顶图片应被淘汰且 blob 被删除，置顶长文本保留
+                clock.Advance(TimeSpan.FromDays(8));
+                for (var i = 0; i < 12; i++)
+                {
+                    clock.Advance(TimeSpan.FromMinutes(1));
+                    store.Add(new(ClipboardEntryKind.Text, Text: "entry-" + i));
+                }
+
+                True(store.FindById(pinned.Id) != null);
+                True(store.FindById(expiredCandidate.Id) == null);
+                True(!File.Exists(expiredBlobPath));
+                Equal(11, store.Count); // 1 置顶 + 10 未置顶上限
+            }
+            finally { DeleteDir(root); }
+        });
+
+        checks.Run("剪贴板支持类型筛选与中文拼音模糊搜索", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                store.Add(new(ClipboardEntryKind.Text, Text: "产品设计评审纪要"));
+                store.Add(new(ClipboardEntryKind.Html, Text: "Alpha Release Notes", HtmlBytes: Encoding.UTF8.GetBytes("<p>Alpha</p>")));
+                store.Add(new(ClipboardEntryKind.Image, ImageBytes: [9, 8, 7], ImageWidth: 100, ImageHeight: 100));
+                store.Add(new(ClipboardEntryKind.Files, Files: [@"D:\Work\汇报材料.pptx"]));
+
+                Equal(2, store.Query(null, ClipboardFilterKind.Text).Count);
+                Equal(1, store.Query(null, ClipboardFilterKind.Image).Count);
+                Equal(1, store.Query(null, ClipboardFilterKind.Files).Count);
+
+                var pinyin = store.Query("cpsj", ClipboardFilterKind.Text);
+                Equal(1, pinyin.Count);
+                True(pinyin[0].Summary.Contains("产品设计", StringComparison.Ordinal));
+
+                var fileQuery = store.Query("hbcl", ClipboardFilterKind.Files);
+                Equal(1, fileQuery.Count);
+            }
+            finally { DeleteDir(root); }
+        });
+
+        checks.Run("剪贴板编辑、删除、清空未置顶与体积护栏", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                var first = store.Add(new(ClipboardEntryKind.Text, Text: "原始文本"))!;
+                store.TogglePin(first.Id);
+                var second = store.Add(new(ClipboardEntryKind.Text, Text: "待删除文本"))!;
+                var tooBig = store.Add(new(ClipboardEntryKind.Text, Text: new string('x', ClipboardLimits.MaxTextBytes + 1)));
+                True(tooBig == null);
+
+                var edited = store.UpdateText(first.Id, "已编辑文本")!;
+                Equal("已编辑文本", store.ReadText(edited));
+                True(edited.IsPinned);
+
+                Equal(1, store.ClearUnpinned());
+                True(store.FindById(second.Id) == null);
+                True(store.FindById(first.Id) != null);
+                True(store.Delete(first.Id));
+                Equal(0, store.Count);
+            }
+            finally { DeleteDir(root); }
+        });
+
+        checks.Run("剪贴板隐私标记过滤", () =>
+        {
+            True(ClipboardPrivacy.ShouldIgnore([ClipboardPrivacy.ExcludeFromMonitorFormat]));
+            True(ClipboardPrivacy.ShouldIgnore([ClipboardPrivacy.ViewerIgnoreFormat]));
+            True(ClipboardPrivacy.ShouldIgnore(["CF_UNICODETEXT"], canIncludeInHistory: false));
+            True(!ClipboardPrivacy.ShouldIgnore(["CF_UNICODETEXT", "HTML Format"], canIncludeInHistory: true));
+        });
+
+        checks.Run("500 条混合剪贴板历史采集与检索性能在预期阈值内", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root, maxEntries: 500, retentionDays: 30);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (var i = 0; i < 450; i++)
+                    store.Add(new(ClipboardEntryKind.Text, Text: $"剪贴板历史条目 {i} 项目文档 Alpha-{i}"));
+                var textElapsedMs = sw.Elapsed.TotalMilliseconds;
+
+                var fakePng = new byte[4096];
+                fakePng[0] = 0x89; fakePng[1] = 0x50; fakePng[2] = 0x4E; fakePng[3] = 0x47;
+                for (var i = 0; i < 50; i++)
+                {
+                    fakePng[16] = (byte)(i + 1);
+                    store.Add(new(ClipboardEntryKind.Image, ImageBytes: (byte[])fakePng.Clone(), ImageWidth: 800, ImageHeight: 600));
+                }
+                Equal(500, store.Count);
+
+                // 预热一次拼音表后测量 500 条检索耗时
+                _ = store.Query("wda");
+                sw.Restart();
+                var hits = store.Query("xmwda", ClipboardFilterKind.Text);
+                var queryElapsedMs = sw.Elapsed.TotalMilliseconds;
+
+                True(hits.Count > 0);
+                True(textElapsedMs < 1500);
+                True(queryElapsedMs < 50);
+            }
+            finally { DeleteDir(root); }
+        });
+    }
+
+    private static string CreateTempDir()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "qbox-clip-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void DeleteDir(string path)
+    {
+        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+    }
+
+    private sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+}
