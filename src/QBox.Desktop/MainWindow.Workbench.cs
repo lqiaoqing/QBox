@@ -356,7 +356,63 @@ public partial class MainWindow
         retentionPanel.Children.Add(maxCombo);
         retentionPanel.Children.Add(new TextBlock { Text = "保留天数：", VerticalAlignment = VerticalAlignment.Center, Foreground = Muted, Margin = new Thickness(8, 0, 0, 0) });
         retentionPanel.Children.Add(daysCombo);
+        retentionPanel.Margin = new Thickness(0, 4, 0, 10);
         p.Children.Add(retentionPanel);
+
+        var backupMessage = Text("单文件 .qboxclip 包含文本、图片与置顶状态；导入将按哈希无损合并，不覆盖已有记录。", 12, Muted);
+        var backupActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+        async Task ExportAsync(bool pinnedOnly)
+        {
+            if (_clipboard == null) return;
+            var picker = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = pinnedOnly ? "仅导出已置顶剪贴板数据" : "导出剪贴板数据",
+                Filter = "QBox 剪贴板备份 (*.qboxclip)|*.qboxclip|ZIP 归档 (*.zip)|*.zip",
+                DefaultExt = ".qboxclip",
+                FileName = $"{(pinnedOnly ? "QBox-Clipboard-Pinned" : "QBox-Clipboard")}-{DateTime.Now:yyyyMMdd-HHmm}.qboxclip"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            try
+            {
+                var result = await _clipboard.ExportArchiveAsync(picker.FileName, pinnedOnly);
+                backupMessage.Foreground = Accent;
+                backupMessage.Text = $"已导出 {result.TotalCount} 条记录（含 {result.PinnedCount} 条置顶）到 {System.IO.Path.GetFileName(picker.FileName)}";
+            }
+            catch (Exception error)
+            {
+                _store.Log(error);
+                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                backupMessage.Text = "导出失败：" + error.Message;
+            }
+        }
+        async Task ImportAsync()
+        {
+            if (_clipboard == null) return;
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "导入剪贴板数据（合并到当前历史）",
+                Filter = "QBox 剪贴板备份 (*.qboxclip;*.zip)|*.qboxclip;*.zip"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            try
+            {
+                var result = await _clipboard.ImportArchiveAsync(picker.FileName);
+                backupMessage.Foreground = Accent;
+                backupMessage.Text = $"导入完成：新增 {result.AddedCount} 条，合并 {result.MergedCount} 条（当前共 {result.TotalCount} 条）";
+            }
+            catch (Exception error)
+            {
+                _store.Log(error);
+                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                backupMessage.Text = "导入失败：" + error.Message;
+            }
+        }
+        backupActions.Children.Add(Button("导出剪贴板数据…", async (_, _) => await ExportAsync(pinnedOnly: false)));
+        backupActions.Children.Add(Button("仅导出已置顶…", async (_, _) => await ExportAsync(pinnedOnly: true)));
+        backupActions.Children.Add(Button("导入剪贴板数据…", async (_, _) => await ImportAsync()));
+        p.Children.Add(backupActions);
+        backupMessage.Margin = new Thickness(0, 0, 0, 18);
+        p.Children.Add(backupMessage);
 
         // 三、通用与数据
         p.Children.Add(Text("通用与数据", 17));

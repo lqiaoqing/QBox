@@ -126,6 +126,21 @@ internal sealed class ClipboardService : IDisposable
         return removed;
     }
 
+    public async Task<ClipboardExportResult> ExportArchiveAsync(string archivePath, bool pinnedOnly = false)
+    {
+        FlushSave();
+        return await Task.Run(() => _store.ExportArchive(archivePath, pinnedOnly));
+    }
+
+    public async Task<ClipboardImportResult> ImportArchiveAsync(string archivePath)
+    {
+        FlushSave();
+        var result = await Task.Run(() => _store.ImportArchive(archivePath));
+        ReleaseIdleCache();
+        Changed?.Invoke();
+        return result;
+    }
+
     public bool CopyToClipboard(ClipboardEntry entry, bool plainTextOnly)
     {
         var written = NativeClipboard.WriteEntry(entry, _store, plainTextOnly, out var seq, PngToDib);

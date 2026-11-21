@@ -71,3 +71,13 @@ public sealed record ClipboardEntry
     public bool IsPinned { get; init; }
     public string? SourceApp { get; init; }
 }
+
+/// <summary>
+/// 剪贴板备份导出结果统计。
+/// </summary>
+public readonly record struct ClipboardExportResult(int TotalCount, int PinnedCount);
+
+/// <summary>
+/// 剪贴板备份合并导入结果统计。
+/// </summary>
+public readonly record struct ClipboardImportResult(int AddedCount, int MergedCount, int TotalCount);

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -363,6 +364,170 @@ public sealed class ClipboardStore
         var path = Path.Combine(_blobsDirectory, entry.PayloadBlobName);
         return File.Exists(path) ? path : null;
     }
+
+    public ClipboardExportResult ExportArchive(string archivePath, bool pinnedOnly = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        ClipboardEntry[] exported;
+        lock (_gate)
+        {
+            exported = (pinnedOnly ? _entries.Where(e => e.IsPinned) : _entries).ToArray();
+        }
+
+        var fullTarget = Path.GetFullPath(archivePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullTarget)!);
+        var temporary = fullTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                var indexEntry = zip.CreateEntry("index.json", CompressionLevel.Optimal);
+                using (var entryStream = indexEntry.Open())
+                    JsonSerializer.Serialize(entryStream, new ClipboardIndexSnapshot(1, exported), JsonOptions);
+
+                var writtenBlobs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in exported)
+                {
+                    AddBlobToZip(zip, item.TextBlobName, writtenBlobs);
+                    AddBlobToZip(zip, item.PayloadBlobName, writtenBlobs);
+                }
+            }
+            File.Move(temporary, fullTarget, overwrite: true);
+            return new(exported.Length, exported.Count(e => e.IsPinned));
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    public ClipboardImportResult ImportArchive(string archivePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+        var fullSource = Path.GetFullPath(archivePath);
+        if (!File.Exists(fullSource)) throw new FileNotFoundException("找不到剪贴板备份文件", fullSource);
+
+        ClipboardIndexSnapshot? snapshot;
+        var stagedBlobs = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
+        using (var stream = new FileStream(fullSource, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+        {
+            var indexEntry = zip.GetEntry("index.json") ?? throw new InvalidDataException("备份包缺少 index.json");
+            using (var indexStream = indexEntry.Open())
+                snapshot = JsonSerializer.Deserialize<ClipboardIndexSnapshot>(indexStream, JsonOptions);
+
+            if (snapshot is not { Version: 1, Entries: not null })
+                throw new InvalidDataException("备份包版本无效或格式损坏");
+
+            foreach (var item in snapshot.Entries)
+            {
+                if (!IsValidEntry(item)) continue;
+                ReadBlobFromZip(zip, item.TextBlobName, ClipboardLimits.MaxTextBytes, stagedBlobs);
+                ReadBlobFromZip(zip, item.PayloadBlobName, ClipboardLimits.MaxImageBytes, stagedBlobs);
+            }
+        }
+
+        var added = 0;
+        var merged = 0;
+        var total = 0;
+        lock (_gate)
+        {
+            if (stagedBlobs.Count > 0) Directory.CreateDirectory(_blobsDirectory);
+
+            foreach (var raw in snapshot.Entries!)
+            {
+                if (!IsValidEntry(raw)) continue;
+                // 过滤非法或含路径穿越字符的 blob 名，避免写入外部目录。
+                var textBlob = IsSafeBlobName(raw.TextBlobName) && stagedBlobs.ContainsKey(raw.TextBlobName!) ? raw.TextBlobName : null;
+                var payloadBlob = IsSafeBlobName(raw.PayloadBlobName) && stagedBlobs.ContainsKey(raw.PayloadBlobName!) ? raw.PayloadBlobName : null;
+
+                var existingIndex = _entries.FindIndex(item => item.Hash == raw.Hash);
+                if (existingIndex >= 0)
+                {
+                    var existing = _entries[existingIndex];
+                    var updatedTextBlob = existing.TextBlobName ?? textBlob;
+                    var updatedPayloadBlob = existing.PayloadBlobName ?? payloadBlob;
+                    if (updatedTextBlob != null && stagedBlobs.TryGetValue(updatedTextBlob, out var tb))
+                        WriteBlobIfMissing(updatedTextBlob, tb);
+                    if (updatedPayloadBlob != null && stagedBlobs.TryGetValue(updatedPayloadBlob, out var pb))
+                        WriteBlobIfMissing(updatedPayloadBlob, pb);
+
+                    _entries[existingIndex] = existing with
+                    {
+                        IsPinned = existing.IsPinned || raw.IsPinned,
+                        UpdatedAt = raw.UpdatedAt > existing.UpdatedAt ? raw.UpdatedAt : existing.UpdatedAt,
+                        TextBlobName = updatedTextBlob,
+                        PayloadBlobName = updatedPayloadBlob
+                    };
+                    merged++;
+                }
+                else
+                {
+                    if (textBlob != null) WriteBlobIfMissing(textBlob, stagedBlobs[textBlob]);
+                    if (payloadBlob != null) WriteBlobIfMissing(payloadBlob, stagedBlobs[payloadBlob]);
+
+                    _entries.Add(raw with
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        TextBlobName = textBlob,
+                        PayloadBlobName = payloadBlob
+                    });
+                    added++;
+                }
+            }
+
+            // 合并后按置顶在前 + 时间降序规范排列，并按当前保留策略裁剪未置顶溢出项。
+            var normalized = _entries
+                .OrderByDescending(e => e.IsPinned)
+                .ThenByDescending(e => e.UpdatedAt)
+                .ToList();
+            _entries.Clear();
+            _entries.AddRange(normalized);
+            PruneExpiredAndExcess(_time.GetUtcNow());
+            CleanupOrphanBlobs();
+            total = _entries.Count;
+        }
+
+        Save();
+        return new(added, merged, total);
+    }
+
+    private void AddBlobToZip(ZipArchive zip, string? blobName, HashSet<string> writtenBlobs)
+    {
+        if (!IsSafeBlobName(blobName) || !writtenBlobs.Add(blobName!)) return;
+        var path = Path.Combine(_blobsDirectory, blobName!);
+        if (!File.Exists(path)) return;
+        var entry = zip.CreateEntry("blobs/" + blobName, CompressionLevel.Optimal);
+        using var source = File.OpenRead(path);
+        using var dest = entry.Open();
+        source.CopyTo(dest);
+    }
+
+    private static void ReadBlobFromZip(ZipArchive zip, string? blobName, int maxBytes, Dictionary<string, byte[]> staged)
+    {
+        if (!IsSafeBlobName(blobName) || staged.ContainsKey(blobName!)) return;
+        var entry = zip.GetEntry("blobs/" + blobName);
+        if (entry == null || entry.Length < 0 || entry.Length > maxBytes) return;
+        using var stream = entry.Open();
+        using var ms = new MemoryStream((int)Math.Min(entry.Length, maxBytes));
+        var buffer = new byte[8192];
+        int read;
+        long total = 0;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes) throw new InvalidDataException("备份包内单个资源超出体积限制");
+            ms.Write(buffer, 0, read);
+        }
+        staged[blobName!] = ms.ToArray();
+    }
+
+    private static bool IsSafeBlobName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        Path.GetFileName(name) == name &&
+        !name.Contains("..", StringComparison.Ordinal);
 
     private int ScoreEntry(ClipboardEntry entry, PreparedQuery query)
     {

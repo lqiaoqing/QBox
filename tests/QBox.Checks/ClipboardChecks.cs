@@ -183,6 +183,56 @@ internal static class ClipboardChecks
             }
             finally { DeleteDir(root); }
         });
+
+        checks.Run("剪贴板归档包支持全部与仅置顶导出，以及跨库无损合并导入", () =>
+        {
+            var srcDir = CreateTempDir();
+            var dstDir = CreateTempDir();
+            var archiveAll = Path.Combine(srcDir, "all.qboxclip");
+            var archivePinned = Path.Combine(srcDir, "pinned.qboxclip");
+            try
+            {
+                var src = new ClipboardStore(srcDir);
+                var longText = new string('B', ClipboardLimits.InlineTextThresholdBytes + 128);
+                var pinned = src.Add(new(ClipboardEntryKind.Text, Text: longText))!;
+                src.TogglePin(pinned.Id);
+                var img = src.Add(new(ClipboardEntryKind.Image, ImageBytes: [137, 80, 78, 71, 5, 6, 7, 8], ImageWidth: 64, ImageHeight: 64))!;
+                var shared = src.Add(new(ClipboardEntryKind.Text, Text: "共同片段"))!;
+
+                var expAll = src.ExportArchive(archiveAll, pinnedOnly: false);
+                Equal(3, expAll.TotalCount);
+                Equal(1, expAll.PinnedCount);
+
+                var expPinned = src.ExportArchive(archivePinned, pinnedOnly: true);
+                Equal(1, expPinned.TotalCount);
+                Equal(1, expPinned.PinnedCount);
+
+                var dst = new ClipboardStore(dstDir);
+                var dstShared = dst.Add(new(ClipboardEntryKind.Text, Text: "共同片段"))!;
+                dst.TogglePin(dstShared.Id);
+                dst.Add(new(ClipboardEntryKind.Text, Text: "目标库原有条目"));
+
+                var imp = dst.ImportArchive(archiveAll);
+                Equal(2, imp.AddedCount);
+                Equal(1, imp.MergedCount);
+                Equal(4, imp.TotalCount);
+
+                var importedPinned = dst.Query(null).First(e => e.Summary.StartsWith("BBB", StringComparison.Ordinal));
+                True(importedPinned.IsPinned);
+                Equal(longText, dst.ReadText(importedPinned));
+
+                var importedImg = dst.Query(null, ClipboardFilterKind.Image)[0];
+                True(dst.GetImageBlobPath(importedImg) != null);
+
+                // 本地原本置顶的共同条目在合并后仍保持置顶
+                True(dst.FindById(dstShared.Id)!.IsPinned);
+            }
+            finally
+            {
+                DeleteDir(srcDir);
+                DeleteDir(dstDir);
+            }
+        });
     }
 
     private static string CreateTempDir()
