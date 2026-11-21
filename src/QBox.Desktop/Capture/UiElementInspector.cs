@@ -4,11 +4,11 @@ using QBox.Windows.Capture;
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 缓存窗口内 UIA3 控件矩形树并提供微秒级光标命中与层级排序。
+/// 基于原生 COM UIA3 按点逐层钻取窗口与内部 UI 控件，输出按面积从小到大排序的层级选区链。
 /// </summary>
-internal sealed class UiElementInspector
+internal sealed class UiElementInspector : IDisposable
 {
-    private readonly Dictionary<nint, CaptureRect[]> _windowCache = [];
+    private readonly NativeUiaSession _uia = new();
 
     public IReadOnlyList<CaptureRect> HitTestHierarchy(
         CapturedScreen screen,
@@ -39,21 +39,17 @@ internal sealed class UiElementInspector
         if (hitWindow.Value.Bounds != fullScreen)
             candidates.Add(fullScreen);
 
-        if (!includeUiElements)
-            return SortDistinctByArea(candidates);
-
-        var hwnd = hitWindow.Value.Hwnd;
-        if (!_windowCache.TryGetValue(hwnd, out var elements))
+        if (includeUiElements)
         {
-            elements = NativeUia.CollectWindowElements(
-                hwnd, screen.VirtualLeft, screen.VirtualTop, screen.Width, screen.Height);
-            _windowCache[hwnd] = elements;
-        }
-
-        foreach (var rect in elements)
-        {
-            if (rect.Contains(localX, localY))
-                candidates.Add(rect);
+            _uia.DrillElementsAtPoint(
+                hitWindow.Value.Hwnd,
+                localX + screen.VirtualLeft,
+                localY + screen.VirtualTop,
+                screen.VirtualLeft,
+                screen.VirtualTop,
+                screen.Width,
+                screen.Height,
+                candidates);
         }
 
         return SortDistinctByArea(candidates);
@@ -71,4 +67,6 @@ internal sealed class UiElementInspector
         unique.Sort((a, b) => ((long)a.Width * a.Height).CompareTo((long)b.Width * b.Height));
         return unique;
     }
+
+    public void Dispose() => _uia.Dispose();
 }

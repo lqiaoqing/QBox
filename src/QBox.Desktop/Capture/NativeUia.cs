@@ -4,25 +4,55 @@ using QBox.Core.Capture;
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 基于 Windows 原生 COM UIA3（IUIAutomation）的控件边界批量采集器，兼容 Chromium/Electron/WPF/Win32 应用。
+/// 基于 Windows 原生 COM UIA3（IUIAutomation）的按点逐层剪枝控件探测器。
+/// 每次只拉取命中光标分支的直接子节点（TreeScope.Children + CacheRequest(TreeScope.Element)），避免大窗口全树遍历卡顿或超时。
 /// </summary>
-internal static class NativeUia
+internal sealed class NativeUiaSession : IDisposable
 {
     private const int UiaBoundingRectanglePropertyId = 30001;
     private const int UiaIsOffscreenPropertyId = 30022;
-    private const int MaxCachedElementsPerWindow = 4000;
+    private const int MaxDepth = 18;
+    private const int MaxChildrenPerLevel = 200;
 
     private static readonly Guid ClsidCUIAutomation = new("FF48DBA4-60EF-4201-AA87-54103EEF594E");
+
+    private IUIAutomation? _uia;
+    private IUIAutomationCondition? _rawCondition;
+    private IUIAutomationCacheRequest? _childCacheRequest;
+    private bool _disposed;
+
+    public NativeUiaSession()
+    {
+        try
+        {
+            var type = Type.GetTypeFromCLSID(ClsidCUIAutomation);
+            _uia = type == null ? null : Activator.CreateInstance(type) as IUIAutomation;
+            if (_uia == null) return;
+            _uia.get_RawViewCondition(out _rawCondition);
+            if (_uia.CreateCacheRequest(out _childCacheRequest) == 0 && _childCacheRequest != null)
+            {
+                _childCacheRequest.AddProperty(UiaBoundingRectanglePropertyId);
+                _childCacheRequest.AddProperty(UiaIsOffscreenPropertyId);
+                // 关键：仅缓存匹配元素自身属性（TreeScope.Element），防止后代递归缓存导致 O(N^2) 爆炸。
+                _childCacheRequest.put_TreeScope(TreeScope.Element);
+                _childCacheRequest.put_AutomationElementMode(AutomationElementMode.Full);
+            }
+        }
+        catch
+        {
+            Dispose();
+        }
+    }
 
     public static void WarmupAtPoint(int screenX, int screenY)
     {
         try
         {
-            var uia = CreateAutomation();
-            if (uia == null) return;
+            var type = Type.GetTypeFromCLSID(ClsidCUIAutomation);
+            if (type == null || Activator.CreateInstance(type) is not IUIAutomation uia) return;
             try
             {
-                // 对 Electron/Chromium 应用在遮罩盖住前先触发一次点探，唤醒懒加载无障碍树。
+                // 在全屏遮罩盖住前先触发一次点探，唤醒 Chromium/Electron 等应用的懒加载无障碍树。
                 if (uia.ElementFromPoint(new NativePoint { X = screenX, Y = screenY }, out var elem) == 0 && elem != null)
                     Marshal.ReleaseComObject(elem);
             }
@@ -33,87 +63,110 @@ internal static class NativeUia
         }
         catch
         {
-            // 个别高权限或受保护窗口忽略唤醒失败。
+            // 忽略高权限或受保护窗口唤醒失败。
         }
     }
 
-    public static CaptureRect[] CollectWindowElements(nint hwnd, int virtualLeft, int virtualTop, int screenWidth, int screenHeight)
+    public void DrillElementsAtPoint(
+        nint hwnd,
+        int screenX,
+        int screenY,
+        int virtualLeft,
+        int virtualTop,
+        int screenWidth,
+        int screenHeight,
+        List<CaptureRect> output)
     {
-        if (hwnd == 0) return [];
-        IUIAutomation? uia = null;
-        IUIAutomationElement? root = null;
-        IUIAutomationCondition? condition = null;
-        IUIAutomationCacheRequest? cacheRequest = null;
-        IUIAutomationElementArray? array = null;
+        if (_disposed || hwnd == 0 || _uia == null || _rawCondition == null || _childCacheRequest == null)
+            return;
 
+        IUIAutomationElement? current = null;
         try
         {
-            uia = CreateAutomation();
-            if (uia == null) return [];
+            if (_uia.ElementFromHandle(hwnd, out current) != 0 || current == null)
+                return;
 
-            if (uia.ElementFromHandle(hwnd, out root) != 0 || root == null) return [];
-            if (uia.get_ControlViewCondition(out condition) != 0 || condition == null) return [];
-            if (uia.CreateCacheRequest(out cacheRequest) != 0 || cacheRequest == null) return [];
-
-            cacheRequest.AddProperty(UiaBoundingRectanglePropertyId);
-            cacheRequest.AddProperty(UiaIsOffscreenPropertyId);
-            cacheRequest.put_TreeScope(TreeScope.Descendants);
-            cacheRequest.put_AutomationElementMode(AutomationElementMode.None);
-
-            if (root.FindAllBuildCache(TreeScope.Descendants, condition, cacheRequest, out array) != 0 || array == null)
-                return [];
-
-            if (array.get_Length(out var count) != 0 || count <= 0)
-                return [];
-
-            var limit = Math.Min(count, MaxCachedElementsPerWindow);
-            var list = new List<CaptureRect>(Math.Min(limit, 512));
-            for (var i = 0; i < limit; i++)
+            for (var depth = 0; depth < MaxDepth && current != null; depth++)
             {
-                if (array.GetElement(i, out var item) != 0 || item == null) continue;
+                if (current.FindAllBuildCache(TreeScope.Children, _rawCondition, _childCacheRequest, out var arr) != 0 || arr == null)
+                    break;
+
+                IUIAutomationElement? bestNext = null;
+                long bestArea = long.MaxValue;
                 try
                 {
-                    if (item.GetCachedPropertyValue(UiaIsOffscreenPropertyId, out var offObj) == 0 && offObj is true)
-                        continue;
+                    if (arr.get_Length(out var count) != 0 || count <= 0)
+                        break;
 
-                    if (item.GetCachedPropertyValue(UiaBoundingRectanglePropertyId, out var rectObj) == 0 &&
-                        rectObj is double[] { Length: >= 4 } r &&
-                        !double.IsNaN(r[0]) && !double.IsNaN(r[1]) && r[2] >= 6 && r[3] >= 6)
+                    var limit = Math.Min(count, MaxChildrenPerLevel);
+                    for (var i = 0; i < limit; i++)
                     {
-                        var local = new CaptureRect(
-                            (int)Math.Round(r[0]) - virtualLeft,
-                            (int)Math.Round(r[1]) - virtualTop,
-                            (int)Math.Round(r[2]),
-                            (int)Math.Round(r[3])).ClampTo(0, 0, screenWidth, screenHeight);
-                        if (local.Width >= 6 && local.Height >= 6)
-                            list.Add(local);
+                        if (arr.GetElement(i, out var item) != 0 || item == null) continue;
+                        var keep = false;
+                        try
+                        {
+                            if (item.GetCachedPropertyValue(UiaIsOffscreenPropertyId, out var offObj) == 0 && offObj is true)
+                                continue;
+
+                            if (item.GetCachedPropertyValue(UiaBoundingRectanglePropertyId, out var rectObj) == 0 &&
+                                rectObj is double[] { Length: >= 4 } r &&
+                                !double.IsNaN(r[0]) && !double.IsNaN(r[1]) && r[2] >= 6 && r[3] >= 6)
+                            {
+                                if (screenX >= r[0] && screenX < r[0] + r[2] && screenY >= r[1] && screenY < r[1] + r[3])
+                                {
+                                    var local = new CaptureRect(
+                                        (int)Math.Round(r[0]) - virtualLeft,
+                                        (int)Math.Round(r[1]) - virtualTop,
+                                        (int)Math.Round(r[2]),
+                                        (int)Math.Round(r[3])).ClampTo(0, 0, screenWidth, screenHeight);
+
+                                    if (local.Width >= 6 && local.Height >= 6)
+                                    {
+                                        output.Add(local);
+                                        var area = (long)local.Width * local.Height;
+                                        if (area < bestArea)
+                                        {
+                                            if (bestNext != null) Marshal.ReleaseComObject(bestNext);
+                                            bestArea = area;
+                                            bestNext = item;
+                                            keep = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (!keep) Marshal.ReleaseComObject(item);
+                        }
                     }
                 }
                 finally
                 {
-                    Marshal.ReleaseComObject(item);
+                    Marshal.ReleaseComObject(arr);
                 }
+
+                Marshal.ReleaseComObject(current);
+                current = bestNext;
             }
-            return list.ToArray();
         }
         catch
         {
-            return [];
+            // 部分窗口访问中断时保留已收集的层级。
         }
         finally
         {
-            if (array != null) Marshal.ReleaseComObject(array);
-            if (cacheRequest != null) Marshal.ReleaseComObject(cacheRequest);
-            if (condition != null) Marshal.ReleaseComObject(condition);
-            if (root != null) Marshal.ReleaseComObject(root);
-            if (uia != null) Marshal.ReleaseComObject(uia);
+            if (current != null) Marshal.ReleaseComObject(current);
         }
     }
 
-    private static IUIAutomation? CreateAutomation()
+    public void Dispose()
     {
-        var type = Type.GetTypeFromCLSID(ClsidCUIAutomation);
-        return type == null ? null : Activator.CreateInstance(type) as IUIAutomation;
+        if (_disposed) return;
+        _disposed = true;
+        if (_childCacheRequest != null) { Marshal.ReleaseComObject(_childCacheRequest); _childCacheRequest = null; }
+        if (_rawCondition != null) { Marshal.ReleaseComObject(_rawCondition); _rawCondition = null; }
+        if (_uia != null) { Marshal.ReleaseComObject(_uia); _uia = null; }
     }
 
     [StructLayout(LayoutKind.Sequential)]

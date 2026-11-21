@@ -42,7 +42,7 @@ internal sealed class CaptureService : IDisposable
         try
         {
             var (cx, cy) = ScreenCapture.GetCursorPosition();
-            NativeUia.WarmupAtPoint(cx, cy);
+            NativeUiaSession.WarmupAtPoint(cx, cy);
             var screen = ScreenCapture.CaptureAllScreens();
             var overlay = new CaptureOverlayWindow(
                 screen,

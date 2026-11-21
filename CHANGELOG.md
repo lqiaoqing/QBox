@@ -1,5 +1,9 @@
 # 版本说明
 
+## 0.2.22 - 2026-11-22
+
+修复 0.2.21 中 UIA3 `CacheRequest` 误设 `TreeScope.Descendants` 导致大窗口全树缓存爆炸失效的问题：改为复用单一 COM UIA3 会话，按光标坐标逐层剪枝拉取命中分支直接子节点（`TreeScope.Children` + `CacheRequest(TreeScope.Element)`），兼顾毫秒级响应与 Chromium/Electron/WPF 完整控件树穿透。
+
 ## 0.2.21 - 2026-11-22
 
 将截图智能选区探测底座升级为 Windows 原生 COM UIA3（`IUIAutomation` + `CacheRequest` 批量缓存）并移除易截断文字的十字射线算法：支持唤醒 Chromium/Electron 等应用完整控件树，鼠标移动纯内存毫秒级精确框选按钮、输入框、列表项等完整元素并支持滚轮平滑切换父子层级。

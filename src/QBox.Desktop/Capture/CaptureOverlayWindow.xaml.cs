@@ -36,6 +36,7 @@ public partial class CaptureOverlayWindow : Window
     private CaptureRect _dragOriginSelection;
     private int _dragStartPhysX, _dragStartPhysY;
     private int _lastHoverPhysX = int.MinValue, _lastHoverPhysY = int.MinValue;
+    private long _lastHoverTick;
     private int _historyReuseCursor;
 
     private IReadOnlyList<CaptureRect> _hoverChain = [];
@@ -339,6 +340,7 @@ public partial class CaptureOverlayWindow : Window
         {
             _detectElements = !_detectElements;
             _lastHoverPhysX = int.MinValue;
+            _lastHoverTick = 0;
             var (cx, cy) = ScreenCapture.GetCursorPosition();
             UpdateHoverTarget(cx - _screen.VirtualLeft, cy - _screen.VirtualTop);
             e.Handled = true;
@@ -421,13 +423,23 @@ public partial class CaptureOverlayWindow : Window
 
     private void UpdateHoverTarget(int px, int py)
     {
-        if (Math.Abs(px - _lastHoverPhysX) <= 2 && Math.Abs(py - _lastHoverPhysY) <= 2 && _hoverChain.Count > 0)
+        var now = Environment.TickCount64;
+        if (_hoverChain.Count > 0 && Math.Abs(px - _lastHoverPhysX) <= 3 && Math.Abs(py - _lastHoverPhysY) <= 3)
+            return;
+        if (_hoverChain.Count > 0 && now - _lastHoverTick < 25)
             return;
         _lastHoverPhysX = px;
         _lastHoverPhysY = py;
+        _lastHoverTick = now;
         _hoverChain = _inspector.HitTestHierarchy(_screen, px, py, _detectElements);
         _hoverChainIndex = 0;
         UpdateOverlayVisuals();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _inspector.Dispose();
+        base.OnClosed(e);
     }
 
     private void UpdateCursorLayer()
