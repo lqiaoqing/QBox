@@ -95,6 +95,12 @@ public partial class CaptureOverlayWindow : Window
             Activate();
             Focus();
             UpdateUndoRedoButtons();
+            // 唤起瞬间立刻探测当前光标位置，无需先移动鼠标即可自动吸附。
+            var (cx, cy) = ScreenCapture.GetCursorPosition();
+            var localX = Math.Clamp(cx - _screen.VirtualLeft, 0, _screen.Width - 1);
+            var localY = Math.Clamp(cy - _screen.VirtualTop, 0, _screen.Height - 1);
+            UpdateHoverTarget(localX, localY);
+            UpdateMagnifier(localX, localY, new Point(localX * _scaleX, localY * _scaleY));
         };
     }
 
@@ -483,12 +489,15 @@ public partial class CaptureOverlayWindow : Window
 
     private void UpdateSizeBadge(CaptureRect? rectOpt = null, Rect? dipOpt = null)
     {
-        var rect = rectOpt ?? (!_selection.IsEmpty ? _selection : default);
+        var rect = rectOpt ?? (!_selection.IsEmpty ? _selection : (_hoverChain.Count > 0 ? _hoverChain[Math.Clamp(_hoverChainIndex, 0, _hoverChain.Count - 1)] : default));
         if (rect.IsEmpty) { SizeBadge.Visibility = Visibility.Collapsed; return; }
         var dip = dipOpt ?? PhysicalToDipRect(rect);
         var x = _showRelativeCoords ? rect.X : rect.X + _screen.VirtualLeft;
         var y = _showRelativeCoords ? rect.Y : rect.Y + _screen.VirtualTop;
-        SizeText.Text = $"{x},{y}  {rect.Width} × {rect.Height} px";
+        var modeTag = _selection.IsEmpty && _hoverChain.Count > 0
+            ? (_detectElements ? $"智能 {_hoverChainIndex + 1}/{_hoverChain.Count} · " : $"窗口 {_hoverChainIndex + 1}/{_hoverChain.Count} · ")
+            : "";
+        SizeText.Text = $"{modeTag}{x},{y}  {rect.Width} × {rect.Height} px";
         SizeBadge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var top = dip.Top - SizeBadge.DesiredSize.Height - 6;
         if (top < 4) top = dip.Top + 6;

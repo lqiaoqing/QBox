@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="QBox 截图" WindowStyle="None" ResizeMode="NoResize"
         ShowInTaskbar="False" Topmost="True" Background="#000000"
+        KeyboardNavigation.TabNavigation="None"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         PreviewKeyDown="OnKeyDown" MouseMove="OnMouseMove"
         MouseLeftButtonDown="OnMouseLeftButtonDown" MouseLeftButtonUp="OnMouseLeftButtonUp"
@@ -11,9 +12,9 @@
     <Style x:Key="ToolBtn" TargetType="Button">
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Width" Value="30"/>
-      <Setter Property="Height" Value="30"/>
-      <Setter Property="Margin" Value="1,0"/>
+      <Setter Property="Width" Value="36"/>
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="Margin" Value="2,0"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Foreground" Value="#253147"/>
       <Setter Property="BorderThickness" Value="0"/>
@@ -21,7 +22,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="6">
+            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="7">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -38,6 +39,18 @@
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+    <Style x:Key="ToolIcon" TargetType="Path">
+      <Setter Property="Width" Value="18"/>
+      <Setter Property="Height" Value="18"/>
+      <Setter Property="Stretch" Value="Uniform"/>
+      <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+      <Setter Property="StrokeThickness" Value="1.6"/>
+      <Setter Property="StrokeStartLineCap" Value="Round"/>
+      <Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/>
+      <Setter Property="Fill" Value="Transparent"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
     </Style>
     <Style x:Key="HintKey" TargetType="Border">
       <Setter Property="Background" Value="#FFFFFF"/>
@@ -166,26 +179,60 @@
         </StackPanel>
       </Border>
 
-      <!-- 主工具栏 -->
-      <Border x:Name="ActionBar" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="9"
-              Padding="6,4" Visibility="Collapsed">
+      <!-- 主工具栏（矢量图标 + 柔和阴影） -->
+      <Border x:Name="ActionBar" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="10"
+              Padding="7,5" Visibility="Collapsed">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
+        </Border.Effect>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Button x:Name="BtnRect" Content="□" Style="{StaticResource ToolBtn}" ToolTip="矩形标注" Click="OnToolClick" Tag="Rectangle"/>
-          <Button x:Name="BtnEllipse" Content="○" Style="{StaticResource ToolBtn}" ToolTip="椭圆标注" Click="OnToolClick" Tag="Ellipse"/>
-          <Button x:Name="BtnArrow" Content="↗" Style="{StaticResource ToolBtn}" ToolTip="箭头标注" Click="OnToolClick" Tag="Arrow"/>
-          <Button x:Name="BtnPen" Content="✎" Style="{StaticResource ToolBtn}" ToolTip="画笔" Click="OnToolClick" Tag="Pen"/>
-          <Button x:Name="BtnText" Content="T" Style="{StaticResource ToolBtn}" ToolTip="文字标注" Click="OnToolClick" Tag="Text"/>
-          <Button x:Name="BtnStep" Content="①" Style="{StaticResource ToolBtn}" ToolTip="序号标注" Click="OnToolClick" Tag="NumberStep"/>
-          <Button x:Name="BtnMosaic" Content="▦" Style="{StaticResource ToolBtn}" ToolTip="马赛克" Click="OnToolClick" Tag="Mosaic"/>
-          <Button x:Name="BtnEraser" Content="⌫" Style="{StaticResource ToolBtn}" ToolTip="橡皮擦（点击删除标注）" Click="OnToolClick" Tag="Eraser"/>
-          <Border Width="1" Height="18" Background="#E2E8F1" Margin="5,0"/>
-          <Button x:Name="BtnUndo" Content="↶" Style="{StaticResource ToolBtn}" ToolTip="撤销 (Ctrl+Z)" Click="OnUndoClick"/>
-          <Button x:Name="BtnRedo" Content="↷" Style="{StaticResource ToolBtn}" ToolTip="重做 (Ctrl+Y)" Click="OnRedoClick"/>
-          <Border Width="1" Height="18" Background="#E2E8F1" Margin="5,0"/>
-          <Button Content="📌" Style="{StaticResource ToolBtn}" ToolTip="贴图到桌面 (Ctrl+T)" Click="OnPinClick"/>
-          <Button Content="↓" Style="{StaticResource ToolBtn}" ToolTip="保存图片 (Ctrl+S)" Click="OnSaveClick"/>
-          <Button Content="×" Style="{StaticResource ToolBtn}" ToolTip="取消 (Esc)" Click="OnCancelClick"/>
-          <Button Content="✓" Style="{StaticResource ToolBtn}" Foreground="#2466D1" FontWeight="Bold" ToolTip="复制到剪贴板 (Enter)" Click="OnCopyClick"/>
+          <Button x:Name="BtnRect" Style="{StaticResource ToolBtn}" ToolTip="矩形标注" Click="OnToolClick" Tag="Rectangle">
+            <Path Style="{StaticResource ToolIcon}" Data="M3,4 H15 A1,1 0 0 1 16,5 V13 A1,1 0 0 1 15,14 H3 A1,1 0 0 1 2,13 V5 A1,1 0 0 1 3,4 Z"/>
+          </Button>
+          <Button x:Name="BtnEllipse" Style="{StaticResource ToolBtn}" ToolTip="椭圆标注" Click="OnToolClick" Tag="Ellipse">
+            <Path Style="{StaticResource ToolIcon}" Data="M9,3 A6,6 0 1 1 8.99,3 Z"/>
+          </Button>
+          <Button x:Name="BtnArrow" Style="{StaticResource ToolBtn}" ToolTip="箭头标注" Click="OnToolClick" Tag="Arrow">
+            <Path Style="{StaticResource ToolIcon}" Data="M3,15 L15,3 M8,3 H15 V10"/>
+          </Button>
+          <Button x:Name="BtnPen" Style="{StaticResource ToolBtn}" ToolTip="画笔" Click="OnToolClick" Tag="Pen">
+            <Path Style="{StaticResource ToolIcon}" Data="M3,15 L4,11 L13,2 L16,5 L7,14 Z M11,4 L14,7"/>
+          </Button>
+          <Button x:Name="BtnText" Style="{StaticResource ToolBtn}" ToolTip="文字标注" Click="OnToolClick" Tag="Text">
+            <Path Style="{StaticResource ToolIcon}" Data="M4,4 H14 M9,4 V15 M6.5,15 H11.5"/>
+          </Button>
+          <Button x:Name="BtnStep" Style="{StaticResource ToolBtn}" ToolTip="序号标注" Click="OnToolClick" Tag="NumberStep">
+            <Grid Width="18" Height="18">
+              <Ellipse Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6"/>
+              <TextBlock Text="1" FontSize="11" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-0.5,0,0"/>
+            </Grid>
+          </Button>
+          <Button x:Name="BtnMosaic" Style="{StaticResource ToolBtn}" ToolTip="马赛克" Click="OnToolClick" Tag="Mosaic">
+            <Path Style="{StaticResource ToolIcon}" Data="M3,3 H15 V15 H3 Z M7,3 V15 M11,3 V15 M3,7 H15 M3,11 H15"/>
+          </Button>
+          <Button x:Name="BtnEraser" Style="{StaticResource ToolBtn}" ToolTip="橡皮擦（点击删除标注）" Click="OnToolClick" Tag="Eraser">
+            <Path Style="{StaticResource ToolIcon}" Data="M7,14 L15,6 L11,2 L3,10 L6,14 H15 M6,7 L10,11"/>
+          </Button>
+          <Border Width="1" Height="20" Background="#E2E8F1" Margin="6,0"/>
+          <Button x:Name="BtnUndo" Style="{StaticResource ToolBtn}" ToolTip="撤销 (Ctrl+Z)" Click="OnUndoClick">
+            <Path Style="{StaticResource ToolIcon}" Data="M6,6 H12 A4,4 0 0 1 12,14 H8 M6,6 L8.5,3.5 M6,6 L8.5,8.5"/>
+          </Button>
+          <Button x:Name="BtnRedo" Style="{StaticResource ToolBtn}" ToolTip="重做 (Ctrl+Y)" Click="OnRedoClick">
+            <Path Style="{StaticResource ToolIcon}" Data="M12,6 H6 A4,4 0 0 0 6,14 H10 M12,6 L9.5,3.5 M12,6 L9.5,8.5"/>
+          </Button>
+          <Border Width="1" Height="20" Background="#E2E8F1" Margin="6,0"/>
+          <Button Style="{StaticResource ToolBtn}" ToolTip="贴图到桌面 (Ctrl+T)" Click="OnPinClick">
+            <Path Style="{StaticResource ToolIcon}" Data="M6,3 H12 L11,8 L14,10 V11 H9.5 V16 L8.5,16 V11 H4 V10 L7,8 Z"/>
+          </Button>
+          <Button Style="{StaticResource ToolBtn}" ToolTip="保存图片 (Ctrl+S)" Click="OnSaveClick">
+            <Path Style="{StaticResource ToolIcon}" Data="M9,3 V12 M5.5,8.5 L9,12 L12.5,8.5 M3.5,14.5 H14.5"/>
+          </Button>
+          <Button Style="{StaticResource ToolBtn}" ToolTip="取消 (Esc)" Click="OnCancelClick">
+            <Path Style="{StaticResource ToolIcon}" Data="M4.5,4.5 L13.5,13.5 M13.5,4.5 L4.5,13.5"/>
+          </Button>
+          <Button Style="{StaticResource ToolBtn}" Foreground="#2466D1" ToolTip="复制到剪贴板 (Enter)" Click="OnCopyClick">
+            <Path Style="{StaticResource ToolIcon}" StrokeThickness="2" Data="M3.5,9.5 L7.2,13.2 L14.5,5"/>
+          </Button>
         </StackPanel>
       </Border>
     </Canvas>

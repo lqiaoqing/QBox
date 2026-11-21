@@ -67,6 +67,8 @@ public static class ScreenCapture
     private const uint Captureblt = 0x40000000;
     private const int DwmwaExtendedFrameBounds = 9;
     private const int DwmwaCloaked = 14;
+    private const int GwlExStyle = -20;
+    private const long WsExTransparent = 0x00000020L;
     private const uint CursorShowing = 0x00000001;
     private const uint DiNormal = 0x0003;
 
@@ -196,6 +198,10 @@ public static class ScreenCapture
             _ = GetWindowThreadProcessId(hwnd, out var pid);
             if (pid == currentPid) return true;
 
+            // 跳过透明鼠标穿透层（如桌面特效/悬浮提示壳），避免挡住下方真实窗口。
+            if ((GetWindowLongPtrW(hwnd, GwlExStyle) & WsExTransparent) != 0)
+                return true;
+
             if (DwmGetWindowAttribute(hwnd, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
                 return true;
 
@@ -323,6 +329,8 @@ public static class ScreenCapture
     private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    [DllImport("user32.dll")]
+    private static extern nint GetWindowLongPtrW(nint hwnd, int nIndex);
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(nint hwnd, int dwAttribute, out NativeRect pvAttribute, int cbAttribute);
     [DllImport("dwmapi.dll")]
