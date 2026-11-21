@@ -34,6 +34,19 @@ internal static class ClipboardChecks
                 Equal(text!.Id, dedup!.Id);
                 Equal(text.Id, store.Query(null)[0].Id);
 
+                // 同文本不同格式（如 Electron/浏览器反复生成的不同 HTML 包装）应按纯文本统一去重
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var htmlDup1 = store.Add(new(ClipboardEntryKind.Html, Text: "富文本标题", HtmlBytes: Encoding.UTF8.GetBytes("<div>富文本标题-v1</div>")));
+                var htmlDup2 = store.Add(new(ClipboardEntryKind.Html, Text: "富文本标题", HtmlBytes: Encoding.UTF8.GetBytes("<span>富文本标题-v2</span>")));
+                Equal(4, store.Count);
+                Equal(html!.Id, htmlDup1!.Id);
+                Equal(html.Id, htmlDup2!.Id);
+
+                // 测试同分组内上移/下移并持久化
+                var beforeMove = store.Query(null);
+                True(store.Move(beforeMove[1].Id, -1));
+                Equal(beforeMove[1].Id, store.Query(null)[0].Id);
+
                 store.Save();
                 var reloaded = new ClipboardStore(root, timeProvider: clock);
                 reloaded.Load();

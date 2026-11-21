@@ -82,6 +82,18 @@ internal sealed class ClipboardService : IDisposable
         return updated;
     }
 
+    public bool MoveUp(string id) => Move(id, -1);
+
+    public bool MoveDown(string id) => Move(id, 1);
+
+    private bool Move(string id, int delta)
+    {
+        if (!_store.Move(id, delta)) return false;
+        ScheduleSave();
+        Changed?.Invoke();
+        return true;
+    }
+
     public ClipboardEntry? UpdateText(string id, string text)
     {
         var updated = _store.UpdateText(id, text);

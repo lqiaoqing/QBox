@@ -13,17 +13,19 @@ using QBox.Windows.Clipboard;
 namespace QBox.Desktop;
 
 /// <summary>
-/// 独立剪贴板快捷浮窗：靠近光标/输入点弹出，支持模糊筛选、键盘直贴与无缝展开到工作台。
+/// 独立剪贴板快捷浮窗：靠近光标/输入点弹出，支持模糊筛选、行内管理、快速预览/编辑与一键粘贴回原窗口。
 /// </summary>
 public partial class ClipboardQuickWindow : Window
 {
+    private const int WmActivate = 0x0006;
     private readonly ClipboardService _service;
     private readonly Action<string, ClipboardFilterKind, string?> _expandToWorkbench;
     private readonly Action<double, double> _savePosition;
     private ClipboardFilterKind _filter = ClipboardFilterKind.All;
     private ClipboardTargetPaster.TargetAnchor _target;
-    private bool _dragging, _closing, _suppressHideOnDeactivate;
-    private string? _selectedId;
+    private HwndSource? _hwndSource;
+    private bool _dragging, _closing, _suppressHideOnDeactivate, _stayOpen, _contextMenuOpen;
+    private string? _selectedId, _editingId;
 
     internal ClipboardQuickWindow(
         ClipboardService service,
@@ -40,6 +42,7 @@ public partial class ClipboardQuickWindow : Window
     public void ShowAtTarget(double? savedLeft, double? savedTop)
     {
         _target = ClipboardTargetPaster.CaptureTarget();
+        CloseOverlay();
         SearchBox.Text = "";
         _filter = ClipboardFilterKind.All;
         FilterAll.IsChecked = true;
@@ -48,6 +51,7 @@ public partial class ClipboardQuickWindow : Window
         PositionWindow(savedLeft, savedTop);
         Show();
         WindowState = WindowState.Normal;
+        EnsureHwndHook();
         ActivateWindow();
         FocusSearchBox();
     }
@@ -56,7 +60,28 @@ public partial class ClipboardQuickWindow : Window
     {
         _closing = true;
         _service.Changed -= OnServiceChanged;
+        _hwndSource?.RemoveHook(WndProc);
+        _hwndSource = null;
         Close();
+    }
+
+    private void EnsureHwndHook()
+    {
+        if (_hwndSource != null) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0)
+        {
+            _hwndSource = HwndSource.FromHwnd(hwnd);
+            _hwndSource?.AddHook(WndProc);
+        }
+    }
+
+    private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        // 监听 Win32 WM_ACTIVATE(WA_INACTIVE)，确保 Topmost 浮窗在点击外部任何窗口时稳定收起。
+        if (msg == WmActivate && (wParam.ToInt64() & 0xFFFF) == 0)
+            HideIfAllowed();
+        return 0;
     }
 
     private void OnServiceChanged()
@@ -68,9 +93,16 @@ public partial class ClipboardQuickWindow : Window
     private void RefreshList()
     {
         var entries = _service.Query(SearchBox.Text, _filter, 120);
-        var rows = entries.Select(entry =>
+        var lastPinnedIndex = -1;
+        for (var i = 0; i < entries.Count; i++)
         {
-            var row = new ClipboardItemRow(entry);
+            if (entries[i].IsPinned) lastPinnedIndex = i;
+            else break;
+        }
+        var hasUnpinned = lastPinnedIndex >= 0 && lastPinnedIndex < entries.Count - 1;
+        var rows = entries.Select((entry, i) =>
+        {
+            var row = new ClipboardItemRow(entry, i, hasUnpinned && i == lastPinnedIndex);
             if (entry.Kind == ClipboardEntryKind.Image && _service.TryGetCachedThumbnail(entry.Id, out var cached) && cached != null)
             {
                 row.Thumbnail = cached;
@@ -124,10 +156,79 @@ public partial class ClipboardQuickWindow : Window
         });
     }
 
+    private void OnListPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source) return;
+        // 点中行内按钮时不覆盖按钮自身点击，仅更新选中行并保留搜索框输入焦点。
+        if (FindAncestor<ButtonBase>(source) != null) return;
+        if (ItemsControl.ContainerFromElement(HistoryList, source) is ListBoxItem { DataContext: ClipboardItemRow row })
+        {
+            HistoryList.SelectedItem = row;
+            _selectedId = row.Id;
+            FocusSearchBox();
+        }
+    }
+
+    private void OnListPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source) return;
+        if (ItemsControl.ContainerFromElement(HistoryList, source) is not ListBoxItem { DataContext: ClipboardItemRow row }) return;
+        HistoryList.SelectedItem = row;
+        _selectedId = row.Id;
+        ShowRowContextMenu(row);
+        e.Handled = true;
+    }
+
+    private void ShowRowContextMenu(ClipboardItemRow row)
+    {
+        var menu = new ContextMenu();
+        void Add(string header, Action action, bool enabled = true)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = enabled };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        Add("粘贴到原窗口 (Enter)", () => PasteEntry(row.Entry, plainTextOnly: false));
+        if (row.CanEdit) Add("纯文本粘贴 (Shift+Enter)", () => PasteEntry(row.Entry, plainTextOnly: true));
+        menu.Items.Add(new Separator());
+        Add(row.IsPinned ? "取消置顶 (Ctrl+P)" : "置顶 (Ctrl+P)", () => { _selectedId = row.Id; _service.TogglePin(row.Id); });
+        Add("上移 (Ctrl+↑)", () => MoveRow(row.Id, -1));
+        Add("下移 (Ctrl+↓)", () => MoveRow(row.Id, 1));
+        menu.Items.Add(new Separator());
+        Add("快速预览 (F3)", () => OpenOverlay(row, edit: false));
+        if (row.CanEdit) Add("编辑文本 (Ctrl+E)", () => OpenOverlay(row, edit: true));
+        Add("删除", () => _service.Delete(row.Id));
+
+        _contextMenuOpen = true;
+        menu.Closed += (_, _) =>
+        {
+            _contextMenuOpen = false;
+            if (IsVisible && OverlayPanel.Visibility != Visibility.Visible) FocusSearchBox();
+        };
+        menu.IsOpen = true;
+    }
+
     private void OnKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var modifiers = Keyboard.Modifiers;
+
+        if (OverlayPanel.Visibility == Visibility.Visible)
+        {
+            if (key == Key.Escape || (key == Key.F3 && _editingId == null))
+            {
+                e.Handled = true;
+                CloseOverlay();
+                FocusSearchBox();
+            }
+            else if (modifiers == ModifierKeys.Control && key == Key.Enter && _editingId != null)
+            {
+                e.Handled = true;
+                SaveOverlayEdit();
+            }
+            return;
+        }
+
         if (key == Key.Escape)
         {
             e.Handled = true;
@@ -138,6 +239,22 @@ public partial class ClipboardQuickWindow : Window
         {
             e.Handled = true;
             PasteSelected(plainTextOnly: (modifiers & ModifierKeys.Shift) != 0);
+            return;
+        }
+        if (modifiers == ModifierKeys.Alt && key >= Key.D1 && key <= Key.D9)
+        {
+            var idx = (int)key - (int)Key.D1;
+            if (idx < HistoryList.Items.Count && HistoryList.Items[idx] is ClipboardItemRow targetRow)
+            {
+                e.Handled = true;
+                PasteEntry(targetRow.Entry, plainTextOnly: false);
+            }
+            return;
+        }
+        if (modifiers == ModifierKeys.Control && (key == Key.Up || key == Key.Down) && HistoryList.SelectedItem is ClipboardItemRow moveRow)
+        {
+            e.Handled = true;
+            MoveRow(moveRow.Id, key == Key.Up ? -1 : 1);
             return;
         }
         if ((key == Key.Up || key == Key.Down) && HistoryList.Items.Count > 0)
@@ -153,37 +270,162 @@ public partial class ClipboardQuickWindow : Window
             }
             return;
         }
-        if (modifiers == ModifierKeys.Control && key == Key.P && HistoryList.SelectedItem is ClipboardItemRow pinRow)
+        if (HistoryList.SelectedItem is ClipboardItemRow currentRow)
         {
-            e.Handled = true;
-            _selectedId = pinRow.Id;
-            _service.TogglePin(pinRow.Id);
-            return;
+            if (modifiers == ModifierKeys.Control && key == Key.P)
+            {
+                e.Handled = true;
+                _selectedId = currentRow.Id;
+                _service.TogglePin(currentRow.Id);
+                return;
+            }
+            if (modifiers == ModifierKeys.Control && key == Key.E && currentRow.CanEdit)
+            {
+                e.Handled = true;
+                OpenOverlay(currentRow, edit: true);
+                return;
+            }
+            if (key == Key.F3 || (key == Key.Space && SearchBox.Text.Length == 0))
+            {
+                e.Handled = true;
+                OpenOverlay(currentRow, edit: false);
+                return;
+            }
+            if ((key == Key.Delete && SearchBox.Text.Length == 0) || (key == Key.Delete && modifiers == ModifierKeys.Control))
+            {
+                e.Handled = true;
+                _service.Delete(currentRow.Id);
+            }
         }
-        if (key == Key.Delete && modifiers == ModifierKeys.None && HistoryList.SelectedItem is ClipboardItemRow delRow)
-        {
-            e.Handled = true;
-            _service.Delete(delRow.Id);
-        }
-    }
-
-    private void OnItemClickUp(object sender, MouseButtonEventArgs e)
-    {
-        if (HistoryList.SelectedItem is ClipboardItemRow row)
-            _selectedId = row.Id;
     }
 
     private void OnItemDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(HistoryList, source) is ListBoxItem)
+        if (e.OriginalSource is DependencyObject source && FindAncestor<ButtonBase>(source) == null &&
+            ItemsControl.ContainerFromElement(HistoryList, source) is ListBoxItem)
             PasteSelected(plainTextOnly: (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
+    }
+
+    private void OnRowPinClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            _selectedId = row.Id;
+            _service.TogglePin(row.Id);
+            FocusSearchBox();
+        }
+    }
+
+    private void OnRowMoveUpClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            MoveRow(row.Id, -1);
+            FocusSearchBox();
+        }
+    }
+
+    private void OnRowMoveDownClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            MoveRow(row.Id, 1);
+            FocusSearchBox();
+        }
+    }
+
+    private void OnRowEditClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row } && row.CanEdit)
+            OpenOverlay(row, edit: true);
+    }
+
+    private void OnRowDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
+        {
+            _service.Delete(row.Id);
+            FocusSearchBox();
+        }
+    }
+
+    private void MoveRow(string id, int delta)
+    {
+        _selectedId = id;
+        if (delta < 0) _service.MoveUp(id);
+        else _service.MoveDown(id);
+    }
+
+    private void OpenOverlay(ClipboardItemRow row, bool edit)
+    {
+        _selectedId = row.Id;
+        if (row.IsImage)
+        {
+            _editingId = null;
+            OverlayTitle.Text = "图片预览 · " + row.Summary;
+            OverlayEditor.Visibility = Visibility.Collapsed;
+            OverlaySaveBtn.Visibility = Visibility.Collapsed;
+            OverlayImage.Source = _service.LoadFullImage(row.Entry);
+            OverlayImage.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _editingId = edit && row.CanEdit ? row.Id : null;
+            OverlayTitle.Text = _editingId != null ? "编辑文本 (Ctrl+Enter 保存)" : "内容预览";
+            OverlayImage.Visibility = Visibility.Collapsed;
+            OverlayImage.Source = null;
+            OverlayEditor.Text = _service.Store.ReadText(row.Entry);
+            OverlayEditor.IsReadOnly = _editingId == null;
+            OverlayEditor.Visibility = Visibility.Visible;
+            OverlaySaveBtn.Visibility = _editingId != null ? Visibility.Visible : Visibility.Collapsed;
+        }
+        OverlayPanel.Visibility = Visibility.Visible;
+        if (_editingId != null)
+        {
+            OverlayEditor.Focus();
+            OverlayEditor.CaretIndex = OverlayEditor.Text.Length;
+        }
+    }
+
+    private void SaveOverlayEdit()
+    {
+        if (_editingId == null) return;
+        _selectedId = _editingId;
+        _service.UpdateText(_editingId, OverlayEditor.Text);
+        CloseOverlay();
+        FocusSearchBox();
+    }
+
+    private void CloseOverlay()
+    {
+        _editingId = null;
+        OverlayImage.Source = null;
+        OverlayPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnOverlaySaveClick(object sender, RoutedEventArgs e) => SaveOverlayEdit();
+
+    private void OnOverlayCloseClick(object sender, RoutedEventArgs e)
+    {
+        CloseOverlay();
+        FocusSearchBox();
     }
 
     private void PasteSelected(bool plainTextOnly)
     {
         if (HistoryList.SelectedItem is not ClipboardItemRow row) return;
-        if (!_service.CopyToClipboard(row.Entry, plainTextOnly)) return;
+        PasteEntry(row.Entry, plainTextOnly);
+    }
+
+    private void PasteEntry(ClipboardEntry entry, bool plainTextOnly)
+    {
+        if (!_service.CopyToClipboard(entry, plainTextOnly)) return;
         var target = _target.WindowHandle;
+        if (_stayOpen)
+        {
+            if (target != 0) _ = Task.Run(() => ClipboardTargetPaster.PasteToWindow(target));
+            return;
+        }
         Hide();
         if (target != 0)
             _ = Task.Run(() => ClipboardTargetPaster.PasteToWindow(target));
@@ -197,6 +439,17 @@ public partial class ClipboardQuickWindow : Window
             ClipboardTargetPaster.RestoreFocus(target);
     }
 
+    private void OnToggleStayOpen(object sender, RoutedEventArgs e)
+    {
+        _stayOpen = !_stayOpen;
+        StayOpenButton.Background = _stayOpen ? new SolidColorBrush(Color.FromRgb(221, 233, 253)) : Brushes.Transparent;
+        StayOpenButton.Foreground = _stayOpen ? new SolidColorBrush(Color.FromRgb(36, 102, 209)) : new SolidColorBrush(Color.FromRgb(94, 110, 135));
+        StayOpenButton.ToolTip = _stayOpen ? "已固定窗口（点击取消）" : "固定窗口（不自动收起）";
+        FocusSearchBox();
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => CloseAndRestoreFocus();
+
     private void OnExpandClick(object sender, RoutedEventArgs e)
     {
         var query = SearchBox.Text;
@@ -209,11 +462,11 @@ public partial class ClipboardQuickWindow : Window
     private void OnDrag(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
-        for (var item = e.OriginalSource as DependencyObject; item != null;
-            item = item is Visual ? VisualTreeHelper.GetParent(item) : LogicalTreeHelper.GetParent(item))
-        {
-            if (item is ButtonBase or TextBoxBase or ListBox or ListBoxItem or ScrollBar or Thumb) return;
-        }
+        if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) != null ||
+            FindAncestor<TextBoxBase>(e.OriginalSource as DependencyObject) != null ||
+            FindAncestor<ListBox>(e.OriginalSource as DependencyObject) != null ||
+            FindAncestor<ScrollBar>(e.OriginalSource as DependencyObject) != null)
+            return;
         _dragging = true;
         try
         {
@@ -224,9 +477,11 @@ public partial class ClipboardQuickWindow : Window
         finally { _dragging = false; }
     }
 
-    private void OnDeactivated(object? sender, EventArgs e)
+    private void OnDeactivated(object? sender, EventArgs e) => HideIfAllowed();
+
+    private void HideIfAllowed()
     {
-        if (_closing || _dragging || _suppressHideOnDeactivate || !IsVisible) return;
+        if (_closing || _dragging || _suppressHideOnDeactivate || _stayOpen || _contextMenuOpen || !IsVisible) return;
         Hide();
     }
 
@@ -290,17 +545,26 @@ public partial class ClipboardQuickWindow : Window
 
     private void FocusSearchBox()
     {
+        if (OverlayPanel.Visibility == Visibility.Visible) return;
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsVisible) return;
+            if (!IsVisible || OverlayPanel.Visibility == Visibility.Visible) return;
+            if (!IsActive) ActivateWindow();
             if (!SearchBox.IsKeyboardFocused)
             {
                 SearchBox.Focus();
                 Keyboard.Focus(SearchBox);
             }
         });
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? item) where T : DependencyObject
+    {
+        for (; item != null; item = item is Visual ? VisualTreeHelper.GetParent(item) : LogicalTreeHelper.GetParent(item))
+            if (item is T match) return match;
+        return null;
     }
 
     [DllImport("user32.dll")]

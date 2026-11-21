@@ -66,7 +66,7 @@ public sealed class ClipboardStore
             {
                 _entries.AddRange(snapshot.Entries.Where(IsValidEntry));
                 PruneExpiredAndExcess(_time.GetUtcNow());
-                SortEntriesInPlace();
+                PartitionPinnedInPlace();
                 CleanupOrphanBlobs();
             }
         }
@@ -116,13 +116,36 @@ public sealed class ClipboardStore
             if (existingIndex >= 0)
             {
                 var existing = _entries[existingIndex];
+                string? updatedPayloadBlob = existing.PayloadBlobName;
+                var updatedKind = existing.Kind;
+                var updatedByteSize = existing.ByteSize;
+                if (normalized.PayloadBytes is { } newPayload && normalized.PayloadExtension is { } newExt &&
+                    capture.Kind == ClipboardEntryKind.Html)
+                {
+                    Directory.CreateDirectory(_blobsDirectory);
+                    updatedPayloadBlob = normalized.Hash + newExt;
+                    WriteBlobIfMissing(updatedPayloadBlob, newPayload, overwrite: true);
+                    updatedKind = ClipboardEntryKind.Html;
+                    updatedByteSize = normalized.TotalBytes;
+                }
                 var updated = existing with
                 {
+                    Kind = updatedKind,
+                    PayloadBlobName = updatedPayloadBlob,
+                    ByteSize = updatedByteSize,
                     UpdatedAt = now,
                     SourceApp = string.IsNullOrWhiteSpace(capture.SourceApp) ? existing.SourceApp : capture.SourceApp
                 };
-                _entries[existingIndex] = updated;
-                SortEntriesInPlace();
+                _entries.RemoveAt(existingIndex);
+                if (updated.IsPinned)
+                {
+                    // 已置顶条目保持在置顶区原位置，不破坏用户手动排好的置顶顺序。
+                    _entries.Insert(Math.Min(existingIndex, CountPinned()), updated);
+                }
+                else
+                {
+                    _entries.Insert(CountPinned(), updated);
+                }
                 return updated;
             }
 
@@ -167,9 +190,9 @@ public sealed class ClipboardStore
                 SourceApp = string.IsNullOrWhiteSpace(capture.SourceApp) ? null : capture.SourceApp.Trim()
             };
 
-            _entries.Insert(0, entry);
+            _entries.Insert(CountPinned(), entry);
             PruneExpiredAndExcess(now);
-            SortEntriesInPlace();
+            PartitionPinnedInPlace();
             CleanupOrphanBlobs();
             return entry;
         }
@@ -214,9 +237,26 @@ public sealed class ClipboardStore
             var index = _entries.FindIndex(entry => entry.Id == id);
             if (index < 0) return null;
             var updated = _entries[index] with { IsPinned = !_entries[index].IsPinned };
-            _entries[index] = updated;
-            SortEntriesInPlace();
+            _entries.RemoveAt(index);
+            var insertAt = updated.IsPinned ? 0 : CountPinned();
+            _entries.Insert(insertAt, updated);
             return updated;
+        }
+    }
+
+    public bool Move(string id, int delta)
+    {
+        if (delta == 0) return false;
+        lock (_gate)
+        {
+            var index = _entries.FindIndex(entry => entry.Id == id);
+            if (index < 0) return false;
+            var target = index + (delta < 0 ? -1 : 1);
+            if (target < 0 || target >= _entries.Count) return false;
+            // 仅允许在同分组（同为置顶或同为最近）内调整顺序，避免破坏置顶区在前的不变量。
+            if (_entries[index].IsPinned != _entries[target].IsPinned) return false;
+            (_entries[index], _entries[target]) = (_entries[target], _entries[index]);
+            return true;
         }
     }
 
@@ -259,9 +299,9 @@ public sealed class ClipboardStore
                 ByteSize = textBytes.Length,
                 UpdatedAt = _time.GetUtcNow()
             };
-            _entries[index] = updated;
+            _entries.RemoveAt(index);
+            _entries.Insert(updated.IsPinned ? Math.Min(index, CountPinned()) : CountPinned(), updated);
             _preparedSummaries.Remove(current.Id);
-            SortEntriesInPlace();
             CleanupOrphanBlobs();
             return updated;
         }
@@ -362,12 +402,20 @@ public sealed class ClipboardStore
         _ => true
     };
 
-    private void SortEntriesInPlace() =>
-        _entries.Sort((a, b) =>
-        {
-            var pinOrder = b.IsPinned.CompareTo(a.IsPinned);
-            return pinOrder != 0 ? pinOrder : b.UpdatedAt.CompareTo(a.UpdatedAt);
-        });
+    private int CountPinned()
+    {
+        var count = 0;
+        for (var i = 0; i < _entries.Count && _entries[i].IsPinned; i++) count++;
+        return count;
+    }
+
+    private void PartitionPinnedInPlace()
+    {
+        // 稳定分组：置顶条目保持原有相对顺序在前，未置顶条目保持原有相对顺序在后。
+        var ordered = _entries.OrderByDescending(entry => entry.IsPinned).ToList();
+        _entries.Clear();
+        _entries.AddRange(ordered);
+    }
 
     private bool PruneExpiredAndExcess(DateTimeOffset now)
     {
@@ -413,17 +461,17 @@ public sealed class ClipboardStore
         }
     }
 
-    private void WriteBlobIfMissing(string fileName, byte[] data)
+    private void WriteBlobIfMissing(string fileName, byte[] data, bool overwrite = false)
     {
         var target = Path.Combine(_blobsDirectory, fileName);
-        if (File.Exists(target)) return;
+        if (!overwrite && File.Exists(target)) return;
         var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllBytes(temporary, data);
-            File.Move(temporary, target, overwrite: false);
+            File.Move(temporary, target, overwrite: overwrite);
         }
-        catch (IOException) when (File.Exists(target))
+        catch (IOException) when (!overwrite && File.Exists(target))
         {
             // 同哈希内容可能已被并发写入，保留已存在的不可变内容文件。
         }
@@ -455,7 +503,10 @@ public sealed class ClipboardStore
                 var plain = string.IsNullOrWhiteSpace(capture.Text) ? "网页富文本片段" : capture.Text;
                 var textBytes = Encoding.UTF8.GetBytes(plain);
                 if (textBytes.Length > ClipboardLimits.MaxTextBytes) return null;
-                var hash = ComputeMultiPartHash(ClipboardEntryKind.Html, textBytes, htmlBytes);
+                // 富文本与纯文本按纯文本内容统一去重，避免网页/Electron 每次生成不同 HTML 元数据时重复入库。
+                var hash = string.IsNullOrWhiteSpace(capture.Text)
+                    ? ComputeTextHash(ClipboardEntryKind.Html, htmlBytes)
+                    : ComputeTextHash(ClipboardEntryKind.Text, textBytes);
                 return new(hash, BuildTextSummary(plain), plain, textBytes, htmlBytes, ".html", null, textBytes.Length + htmlBytes.Length);
             }
             case ClipboardEntryKind.Image:

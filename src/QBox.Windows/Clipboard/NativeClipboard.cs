@@ -63,7 +63,7 @@ public static class NativeClipboard
             var plainText = IsClipboardFormatAvailable(CfUnicodeText) ? ReadUnicodeText() : null;
             if (CfHtml != 0 && IsClipboardFormatAvailable(CfHtml))
             {
-                var htmlBytes = ReadGlobalBytes(CfHtml);
+                var htmlBytes = ReadGlobalBytes(CfHtml, trimNullTerminator: true);
                 if (htmlBytes is { Length: > 0 })
                     return new(ClipboardEntryKind.Html, Text: plainText, HtmlBytes: htmlBytes, SourceApp: sourceApp);
             }
@@ -188,7 +188,7 @@ public static class NativeClipboard
         finally { GlobalUnlock(handle); }
     }
 
-    private static byte[]? ReadGlobalBytes(uint format)
+    private static byte[]? ReadGlobalBytes(uint format, bool trimNullTerminator = false)
     {
         var handle = GetClipboardData(format);
         if (handle == 0) return null;
@@ -200,6 +200,12 @@ public static class NativeClipboard
         {
             var buffer = new byte[(int)size];
             Marshal.Copy(ptr, buffer, 0, buffer.Length);
+            if (trimNullTerminator)
+            {
+                // GlobalSize 返回内存块对齐大小，CF_HTML 末尾 \0 之后可能残留随机字节，需截断以保证稳定。
+                var nullAt = Array.IndexOf(buffer, (byte)0);
+                if (nullAt >= 0) return buffer[..nullAt];
+            }
             return buffer;
         }
         finally { GlobalUnlock(handle); }
