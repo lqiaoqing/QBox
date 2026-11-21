@@ -16,6 +16,7 @@ public partial class MainWindow
 {
     private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(36, 102, 209));
     private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(116, 129, 152));
+    private Action? _cancelActiveHotkeyCapture;
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
     private readonly string[] _clipboardItems = ["项目会议纪要 · 明天上午 10 点", "图片 · 产品草图.png", "文件 · 工作计划.docx", "已置顶 · 常用地址"];
@@ -27,6 +28,7 @@ public partial class MainWindow
 
     private void SetPage(string page)
     {
+        _hotkeyCaptureHandler = null;
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
             previousClipboardView.Detach();
         _previewOpen = false;
@@ -416,13 +418,48 @@ public partial class MainWindow
         };
 
         var capturing = false;
+        void OnWindowCapturedKey(System.Windows.Input.KeyEventArgs e)
+        {
+            if (!capturing) return;
+            e.Handled = true;
+            var actualKey = e.Key switch
+            {
+                Key.System => e.SystemKey,
+                Key.ImeProcessed => e.ImeProcessedKey,
+                _ => e.Key
+            };
+            if (actualKey == Key.Escape) { StopCapture(cancelled: true); return; }
+            if (!HotkeyRegistration.TryFormatCapturedHotkey(Keyboard.Modifiers, actualKey, out var setting, out string _, out var partial))
+            {
+                message.Foreground = Accent;
+                message.Text = partial != null
+                    ? "正在录入：" + partial
+                    : "需包含 Ctrl / Alt / Shift / Win 修饰键（或直接按 F1~F12）";
+                return;
+            }
+            StopCapture(cancelled: false);
+            if (apply(setting))
+            {
+                RebuildItems(setting);
+                message.Foreground = Muted;
+                message.Text = "已生效：" + getCurrentDisplay();
+            }
+            else
+            {
+                message.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                message.Text = _notice ?? "该快捷键已被占用或冲突";
+                RebuildItems(getCurrentSetting());
+            }
+        }
+
         void StopCapture(bool cancelled = false)
         {
             if (!capturing) return;
             capturing = false;
-            _capturingHotkey = false;
+            if (ReferenceEquals(_hotkeyCaptureHandler, (Action<System.Windows.Input.KeyEventArgs>)OnWindowCapturedKey))
+                _hotkeyCaptureHandler = null;
+            InputMethod.SetIsInputMethodEnabled(captureBtn, true);
             captureBtn.Content = "录入自定义…";
-            captureBtn.Background = new SolidColorBrush(Color.FromRgb(221, 221, 221));
             captureBtn.ClearValue(Control.BackgroundProperty);
             captureBtn.ClearValue(Control.ForegroundProperty);
             if (cancelled)
@@ -435,39 +472,21 @@ public partial class MainWindow
         captureBtn.Click += (_, _) =>
         {
             if (capturing) { StopCapture(cancelled: true); return; }
+            _cancelActiveHotkeyCapture?.Invoke();
+            _cancelActiveHotkeyCapture = () => StopCapture(cancelled: true);
+            _hotkeyCaptureHandler = OnWindowCapturedKey;
             capturing = true;
-            _capturingHotkey = true;
+            InputMethod.SetIsInputMethodEnabled(captureBtn, false);
             captureBtn.Content = "请按组合键 (Esc 取消)…";
             captureBtn.Background = new SolidColorBrush(Color.FromRgb(221, 233, 253));
             captureBtn.Foreground = Accent;
             message.Foreground = Accent;
             message.Text = "请按下带修饰键的组合（如 Ctrl+Alt+Q 或 F9）";
             captureBtn.Focus();
+            Keyboard.Focus(captureBtn);
         };
 
-        captureBtn.LostKeyboardFocus += (_, _) => StopCapture(cancelled: false);
-        captureBtn.PreviewKeyDown += (_, e) =>
-        {
-            if (!capturing) return;
-            e.Handled = true;
-            var actualKey = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (actualKey == Key.Escape) { StopCapture(cancelled: true); return; }
-            if (!HotkeyRegistration.TryFormatCapturedHotkey(Keyboard.Modifiers, actualKey, out var setting, out string _))
-                return;
-            StopCapture(cancelled: false);
-            if (apply(setting))
-            {
-                RebuildItems(setting);
-                message.Foreground = Muted;
-                message.Text = "当前：" + getCurrentDisplay();
-            }
-            else
-            {
-                message.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
-                message.Text = _notice ?? "该快捷键已被占用或冲突";
-                RebuildItems(getCurrentSetting());
-            }
-        };
+        combo.DropDownOpened += (_, _) => StopCapture(cancelled: true);
 
         row.Children.Add(combo);
         row.Children.Add(captureBtn);

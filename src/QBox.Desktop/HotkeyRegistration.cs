@@ -119,20 +119,25 @@ internal sealed class HotkeyRegistration : IDisposable
     /// <summary>
     /// 将 WPF 键盘录入的修饰键与主键格式化为标准配置串与友好展示名。
     /// </summary>
-    public static bool TryFormatCapturedHotkey(ModifierKeys modifiers, Key key, out string setting, out string display)
+    public static bool TryFormatCapturedHotkey(ModifierKeys modifiers, Key key, out string setting, out string display, out string? partialModifiers)
     {
         setting = "";
         display = "";
+        partialModifiers = null;
         var actual = key == Key.System ? Key.None : key;
-        if (actual == Key.None || actual is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.DeadCharProcessed or Key.ImeProcessed)
-            return false;
 
         var modParts = new List<string>(4);
-        if ((modifiers & ModifierKeys.Control) != 0) modParts.Add("Ctrl");
-        if ((modifiers & ModifierKeys.Alt) != 0) modParts.Add("Alt");
-        if ((modifiers & ModifierKeys.Shift) != 0) modParts.Add("Shift");
-        if ((modifiers & ModifierKeys.Windows) != 0) modParts.Add("Win");
+        if ((modifiers & ModifierKeys.Control) != 0 || actual is Key.LeftCtrl or Key.RightCtrl) modParts.Add("Ctrl");
+        if ((modifiers & ModifierKeys.Alt) != 0 || actual is Key.LeftAlt or Key.RightAlt) modParts.Add("Alt");
+        if ((modifiers & ModifierKeys.Shift) != 0 || actual is Key.LeftShift or Key.RightShift) modParts.Add("Shift");
+        if ((modifiers & ModifierKeys.Windows) != 0 || actual is Key.LWin or Key.RWin) modParts.Add("Win");
+
+        if (actual == Key.None || actual is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.DeadCharProcessed)
+        {
+            if (modParts.Count > 0) partialModifiers = string.Join(" + ", modParts) + " + …";
+            return false;
+        }
 
         var isFunctionKey = actual is >= Key.F1 and <= Key.F12;
         if (modParts.Count == 0 && !isFunctionKey) return false;

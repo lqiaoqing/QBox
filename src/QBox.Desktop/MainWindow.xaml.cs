@@ -50,7 +50,8 @@ public partial class MainWindow : Window
     private int _limit = SearchChromeLayout.QuickResultCap, _total;
     private TimeSpan _searchElapsed;
     private bool _loading, _searching, _silentRefresh, _loaded, _quitting, _opening;
-    private bool _dragging, _activating, _capturingHotkey;
+    private Action<System.Windows.Input.KeyEventArgs>? _hotkeyCaptureHandler;
+    private bool _dragging, _activating;
     private Point _resultPressPosition;
     private ListBoxItem? _resultPressItem;
     private bool _monitorRunning;
@@ -689,7 +690,12 @@ public partial class MainWindow : Window
 
     private async void OnKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (_capturingHotkey || e.Key == Key.ImeProcessed) return;
+        if (_hotkeyCaptureHandler != null)
+        {
+            _hotkeyCaptureHandler(e);
+            return;
+        }
+        if (e.Key == Key.ImeProcessed) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var modifiers = Keyboard.Modifiers;
         if (key == Key.Escape && _previewOpen) { ClosePreview(); e.Handled = true; }
