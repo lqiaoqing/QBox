@@ -94,6 +94,44 @@ public static class ScreenCapture
     public static (int X, int Y) GetCursorPosition() =>
         GetCursorPos(out var pt) ? (pt.X, pt.Y) : (0, 0);
 
+    /// <summary>
+    /// 在指定顶层窗口内收集包含屏幕坐标的可见子窗口（含渲染宿主子窗口）及其最小命中的子句柄。
+    /// </summary>
+    public static nint FindChildTargetsAt(
+        nint parentHwnd,
+        int screenX,
+        int screenY,
+        int virtualLeft,
+        int virtualTop,
+        int screenWidth,
+        int screenHeight,
+        List<CaptureRect> childBounds)
+    {
+        if (parentHwnd == 0) return 0;
+        nint bestHwnd = 0;
+        var bestArea = long.MaxValue;
+        EnumChildWindows(parentHwnd, (child, _) =>
+        {
+            if (!IsWindowVisible(child)) return true;
+            if (!GetWindowRect(child, out var r)) return true;
+            if (screenX < r.Left || screenX >= r.Right || screenY < r.Top || screenY >= r.Bottom) return true;
+            var local = new CaptureRect(r.Left - virtualLeft, r.Top - virtualTop, r.Right - r.Left, r.Bottom - r.Top)
+                .ClampTo(0, 0, screenWidth, screenHeight);
+            if (local.Width >= 8 && local.Height >= 8)
+            {
+                childBounds.Add(local);
+                var area = (long)local.Width * local.Height;
+                if (area < bestArea)
+                {
+                    bestArea = area;
+                    bestHwnd = child;
+                }
+            }
+            return true;
+        }, 0);
+        return bestHwnd;
+    }
+
     private static byte[] CaptureDesktopPixels(int vx, int vy, int vw, int vh)
     {
         var screenDc = GetDC(0);
@@ -204,6 +242,18 @@ public static class ScreenCapture
 
             if (DwmGetWindowAttribute(hwnd, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
                 return true;
+
+            var className = new char[64];
+            var classLen = GetClassNameW(hwnd, className, className.Length);
+            if (classLen > 0)
+            {
+                var cls = new string(className, 0, classLen);
+                if (cls is "Progman" or "WorkerW" or "Windows.UI.Core.CoreWindow")
+                {
+                    // 跳过桌面底图壳窗（全屏兜底已存在），避免遮盖或误判。
+                    if (cls is "Progman" or "WorkerW") return true;
+                }
+            }
 
             NativeRect rect;
             if (DwmGetWindowAttribute(hwnd, DwmwaExtendedFrameBounds, out rect, Marshal.SizeOf<NativeRect>()) != 0)
@@ -318,6 +368,11 @@ public static class ScreenCapture
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumChildWindows(nint hwndParent, EnumWindowsProc lpEnumFunc, nint lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(nint hwnd, [Out] char[] lpClassName, int nMaxCount);
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindowVisible(nint hwnd);

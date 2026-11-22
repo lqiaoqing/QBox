@@ -4,7 +4,7 @@ using QBox.Windows.Capture;
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 基于原生 COM UIA3 按点逐层钻取窗口与内部 UI 控件，输出按面积从小到大排序的层级选区链。
+/// 联合窗口枚举、MSAA accHitTest（Chromium/Electron/WPF 首选）与 UIA3 兜底生成按面积递增的层级选区链。
 /// </summary>
 internal sealed class UiElementInspector : IDisposable
 {
@@ -16,7 +16,7 @@ internal sealed class UiElementInspector : IDisposable
         int localY,
         bool includeUiElements)
     {
-        var candidates = new List<CaptureRect>(16);
+        var candidates = new List<CaptureRect>(24);
         var fullScreen = new CaptureRect(0, 0, screen.Width, screen.Height);
 
         CaptureWindowTarget? hitWindow = null;
@@ -39,17 +39,44 @@ internal sealed class UiElementInspector : IDisposable
         if (hitWindow.Value.Bounds != fullScreen)
             candidates.Add(fullScreen);
 
-        if (includeUiElements)
+        if (!includeUiElements)
+            return SortDistinctByArea(candidates);
+
+        var screenX = localX + screen.VirtualLeft;
+        var screenY = localY + screen.VirtualTop;
+
+        var childHwnd = ScreenCapture.FindChildTargetsAt(
+            hitWindow.Value.Hwnd,
+            screenX,
+            screenY,
+            screen.VirtualLeft,
+            screen.VirtualTop,
+            screen.Width,
+            screen.Height,
+            candidates);
+
+        var baseCount = candidates.Count;
+        if (childHwnd != 0)
+        {
+            NativeMsaa.CollectHitTestHierarchy(
+                childHwnd, screenX, screenY,
+                screen.VirtualLeft, screen.VirtualTop, screen.Width, screen.Height, candidates);
+        }
+
+        if (candidates.Count == baseCount)
+        {
+            NativeMsaa.CollectHitTestHierarchy(
+                hitWindow.Value.Hwnd, screenX, screenY,
+                screen.VirtualLeft, screen.VirtualTop, screen.Width, screen.Height, candidates);
+        }
+
+        // 若目标窗口未完整实现 IAccessible.accHitTest，再用 UIA3 逐层钻取兜底。
+        if (candidates.Count == baseCount)
         {
             _uia.DrillElementsAtPoint(
-                hitWindow.Value.Hwnd,
-                localX + screen.VirtualLeft,
-                localY + screen.VirtualTop,
-                screen.VirtualLeft,
-                screen.VirtualTop,
-                screen.Width,
-                screen.Height,
-                candidates);
+                childHwnd != 0 ? childHwnd : hitWindow.Value.Hwnd,
+                screenX, screenY,
+                screen.VirtualLeft, screen.VirtualTop, screen.Width, screen.Height, candidates);
         }
 
         return SortDistinctByArea(candidates);

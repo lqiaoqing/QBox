@@ -1,5 +1,9 @@
 # 版本说明
 
+## 0.2.23 - 2026-11-22
+
+改用 Windows 原生 MSAA `AccessibleObjectFromWindow + IAccessible.accHitTest`（结合可见子窗口与 UIA3 兜底）进行截图选区探测：彻底绕过上层全屏遮罩，直接由目标应用自身排版引擎精确命中按钮、输入框、列表项及父子容器层级。
+
 ## 0.2.22 - 2026-11-22
 
 修复 0.2.21 中 UIA3 `CacheRequest` 误设 `TreeScope.Descendants` 导致大窗口全树缓存爆炸失效的问题：改为复用单一 COM UIA3 会话，按光标坐标逐层剪枝拉取命中分支直接子节点（`TreeScope.Children` + `CacheRequest(TreeScope.Element)`），兼顾毫秒级响应与 Chromium/Electron/WPF 完整控件树穿透。
