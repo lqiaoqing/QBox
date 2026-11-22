@@ -502,19 +502,58 @@ public partial class MainWindow
         var capture = _capture!;
         var p = new StackPanel { Margin = new Thickness(28, 20, 28, 24) };
         p.Children.Add(Text("截图与贴图", 24));
-        p.Children.Add(Text($"按 {HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)} 开始截图，支持窗口/UI 元素吸附、WASD 1px 微调、取色、基础标注及桌面贴图。", 13, Muted));
+        p.Children.Add(Text($"按 {HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)} 开始截图，按 {HotkeyRegistration.FormatClipboardDisplay(_settings.PinClipboardHotkey)} 贴图剪贴板图片。", 13, Muted));
 
-        var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
+        var feedbackText = Text("", 12, Accent);
+        feedbackText.Visibility = Visibility.Collapsed;
+
+        var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 8) };
         actions.Children.Add(Button("开始截图（隐藏本窗口）", (_, _) => StartCaptureFromWorkbench()));
-        actions.Children.Add(Button("贴图剪贴板图片", (_, _) => PinFromClipboard()));
+        actions.Children.Add(Button("贴图剪贴板图片", (_, _) =>
+        {
+            if (_capture?.PinFromClipboard() == true)
+            {
+                feedbackText.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                feedbackText.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                feedbackText.Text = "剪贴板或历史记录中暂无可贴图的图片。";
+                feedbackText.Visibility = Visibility.Visible;
+            }
+        }));
         actions.Children.Add(Button("关闭全部贴图", (_, _) => capture.CloseAllPins()));
+        actions.Children.Add(Button("打开保存目录", (_, _) =>
+        {
+            try
+            {
+                var dir = string.IsNullOrWhiteSpace(_settings.CaptureSaveDirectory)
+                    ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "QBox")
+                    : _settings.CaptureSaveDirectory;
+                Directory.CreateDirectory(dir);
+                using var proc = Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            }
+            catch (Exception error) { _store.Log(error); }
+        }));
         p.Children.Add(actions);
+        p.Children.Add(feedbackText);
 
         p.Children.Add(Text("当前桌面贴图", 16));
-        var pinsHost = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var emptyPins = Text("当前桌面上没有活动的贴图浮窗。截图后按 Ctrl+T 或点击工具栏「📌」即可将图片贴在桌面上。", 13, Muted);
+        var pinsHost = new WrapPanel { Margin = new Thickness(0, 4, 0, 12) };
+        var emptyPins = Text("当前桌面上没有活动的贴图浮窗。截图时按 Ctrl+T（悬停或选定后均可）或点击工具栏「📌」即可将图片原位贴在桌面上。", 13, Muted);
         p.Children.Add(emptyPins);
         p.Children.Add(pinsHost);
+
+        p.Children.Add(Text("快捷键速览", 16));
+        p.Children.Add(Text(
+            "• 鼠标移动 / 滚轮：自动吸附窗口或子元素并丝滑切换父子层级\n" +
+            "• Tab：切换「智能 UI 元素识别」与「仅窗口识别」\n" +
+            "• Enter / 双击 / Ctrl+C：立刻复制当前选区（悬停或锁定态均支持）\n" +
+            "• Ctrl+T：将当前选区原位贴图到桌面（贴图窗支持滚轮缩放、Ctrl+滚轮调透明度、1 重置、双击关闭）\n" +
+            "• Ctrl+S：保存截图文件    • Ctrl+A：全屏选区    • 右键：重选区域或退出\n" +
+            "• W/A/S/D 或 方向键：悬停时 1px 微调光标，锁定后 1px 平移选区（+Shift 10px，+Ctrl 缩放尺寸）\n" +
+            "• C / Shift / P：复制光标处色值并退出 / 切换 HEX·RGB / 切换全局·相对坐标\n" +
+            "• `：显示或隐藏截图时刻的光标    • R / Shift+R：复用历史截图区域", 12.5, Muted));
 
         void RefreshPins()
         {

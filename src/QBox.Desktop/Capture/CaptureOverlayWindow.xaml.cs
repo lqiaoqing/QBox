@@ -1,33 +1,38 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using QBox.Core.Capture;
 using QBox.Windows.Capture;
 
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 全屏截图选区与标注窗口：支持多屏高 DPI 冻结、窗口/UI 元素探测、放大镜取色、矢量标注与贴图输出。
+/// 全屏截图选区与标注窗口：支持多屏高 DPI 冻结、窗口/UI 元素探测、丝滑过渡动画、放大镜取色、矢量标注与贴图输出。
 /// </summary>
 public partial class CaptureOverlayWindow : Window
 {
-    private enum InteractionMode { Hovering, DraggingNew, MovingSelection, ResizingSelection, DrawingAnnotation }
+    private enum InteractionMode { Hovering, DraggingNew, Selected, MovingSelection, ResizingSelection, DrawingAnnotation }
     private enum ResizeEdge { None, NW, N, NE, E, SE, S, SW, W }
 
     private readonly CapturedScreen _screen;
     private readonly CaptureRegionHistory _regionHistory;
     private readonly UiElementInspector _inspector = new();
     private readonly Action<BitmapSource> _onCopy;
-    private readonly Action<BitmapSource, double, double> _onPin;
+    private readonly Action<string> _onCopyColor;
+    private readonly Action<BitmapSource, double, double, double, double> _onPin;
     private readonly Action<BitmapSource> _onSave;
 
     private double _scaleX = 1.0, _scaleY = 1.0;
     private bool _detectElements = true;
     private bool _showRelativeCoords;
     private bool _showCursor;
+    private bool? _hintCardManualOverride;
     private CaptureColorFormat _colorFormat = CaptureColorFormat.Hex;
 
     private InteractionMode _mode = InteractionMode.Hovering;
@@ -35,6 +40,7 @@ public partial class CaptureOverlayWindow : Window
     private CaptureRect _selection;
     private CaptureRect _dragOriginSelection;
     private int _dragStartPhysX, _dragStartPhysY;
+    private bool _dragThresholdExceeded;
     private int _lastHoverPhysX = int.MinValue, _lastHoverPhysY = int.MinValue;
     private long _lastHoverTick;
     private int _historyReuseCursor;
@@ -42,9 +48,16 @@ public partial class CaptureOverlayWindow : Window
     private IReadOnlyList<CaptureRect> _hoverChain = [];
     private int _hoverChainIndex;
 
+    // 选区切换 VSync 丝滑插值动画状态
+    private Rect _currentDipRect;
+    private Rect _targetDipRect;
+    private bool _hasAnimatedRect;
+    private bool _animating;
+    private long _lastAnimTick;
+
     private CaptureAnnotationTool _activeTool = CaptureAnnotationTool.None;
     private Color _activeColor = Color.FromRgb(0xE0, 0x31, 0x31);
-    private double _activeThickness = 3.0;
+    private double _activeThickness = 4.0;
     private int _stepCounter = 1;
 
     private readonly Stack<UIElement> _undoStack = new();
@@ -61,16 +74,19 @@ public partial class CaptureOverlayWindow : Window
         CapturedScreen screen,
         CaptureRegionHistory regionHistory,
         Action<BitmapSource> onCopy,
-        Action<BitmapSource, double, double> onPin,
+        Action<string> onCopyColor,
+        Action<BitmapSource, double, double, double, double> onPin,
         Action<BitmapSource> onSave)
     {
         _screen = screen;
         _regionHistory = regionHistory;
         _onCopy = onCopy;
+        _onCopyColor = onCopyColor;
         _onPin = onPin;
         _onSave = onSave;
 
         InitializeComponent();
+        Cursor = Cursors.Cross;
         DesktopImage.Source = BitmapSource.Create(
             screen.Width, screen.Height, 96, 96, PixelFormats.Bgra32, null, screen.BgraPixels, screen.Stride);
         MagnifierImage.Source = _magnifierBitmap;
@@ -90,21 +106,65 @@ public partial class CaptureOverlayWindow : Window
             Top = _screen.VirtualTop * _scaleY;
             Width = _screen.Width * _scaleX;
             Height = _screen.Height * _scaleY;
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: true);
         };
         Loaded += (_, _) =>
         {
-            Activate();
-            Focus();
+            ForceForegroundFocus();
             UpdateUndoRedoButtons();
             // 唤起瞬间立刻探测当前光标位置，无需先移动鼠标即可自动吸附。
             var (cx, cy) = ScreenCapture.GetCursorPosition();
             var localX = Math.Clamp(cx - _screen.VirtualLeft, 0, _screen.Width - 1);
             var localY = Math.Clamp(cy - _screen.VirtualTop, 0, _screen.Height - 1);
-            UpdateHoverTarget(localX, localY);
+            UpdateHoverTarget(localX, localY, immediate: true);
             UpdateMagnifier(localX, localY, new Point(localX * _scaleX, localY * _scaleY));
         };
     }
+
+    /// <summary>
+    /// 通过 Win32 AttachThreadInput 强制将截图遮罩提升为前台键盘焦点窗口，确保全局热键唤起后立刻响应 Enter/Ctrl+T/Esc。
+    /// </summary>
+    internal void ForceForegroundFocus()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0)
+        {
+            var fg = GetForegroundWindow();
+            var curThread = GetCurrentThreadId();
+            var fgThread = fg != 0 && fg != hwnd ? GetWindowThreadProcessId(fg, out _) : 0;
+            if (fgThread != 0 && fgThread != curThread && AttachThreadInput(curThread, fgThread, true))
+            {
+                try
+                {
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                    SetFocus(hwnd);
+                }
+                finally { AttachThreadInput(curThread, fgThread, false); }
+            }
+            else
+            {
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+                SetFocus(hwnd);
+            }
+        }
+        Activate();
+        Focus();
+        Keyboard.Focus(this);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            if (!IsVisible || _activeTextBox != null) return;
+            Activate();
+            Focus();
+            Keyboard.Focus(this);
+        });
+    }
+
+    private CaptureRect GetEffectiveSelection() =>
+        !_selection.IsEmpty
+            ? _selection
+            : (_hoverChain.Count > 0 ? _hoverChain[Math.Clamp(_hoverChainIndex, 0, _hoverChain.Count - 1)] : default);
 
     private (int X, int Y) DipToPhysical(Point dip) =>
         (Math.Clamp((int)Math.Round(dip.X / _scaleX), 0, _screen.Width),
@@ -120,6 +180,7 @@ public partial class CaptureOverlayWindow : Window
 
         if (_mode == InteractionMode.Hovering)
         {
+            Cursor = Cursors.Cross;
             UpdateHoverTarget(px, py);
             UpdateMagnifier(px, py, dip);
             return;
@@ -127,26 +188,38 @@ public partial class CaptureOverlayWindow : Window
 
         if (_mode == InteractionMode.DraggingNew)
         {
+            Cursor = Cursors.Cross;
+            if (!_dragThresholdExceeded)
+            {
+                if (Math.Abs(px - _dragStartPhysX) >= 5 || Math.Abs(py - _dragStartPhysY) >= 5)
+                    _dragThresholdExceeded = true;
+                else
+                {
+                    UpdateMagnifier(px, py, dip);
+                    return;
+                }
+            }
             _selection = CaptureRect.FromPoints(_dragStartPhysX, _dragStartPhysY, px, py)
                 .ClampTo(0, 0, _screen.Width, _screen.Height);
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: true);
             UpdateMagnifier(px, py, dip);
             return;
         }
 
         if (_mode == InteractionMode.MovingSelection)
         {
+            Cursor = Cursors.SizeAll;
             var dx = px - _dragStartPhysX;
             var dy = py - _dragStartPhysY;
             _selection = _dragOriginSelection.MoveBy(dx, dy, 0, 0, _screen.Width, _screen.Height);
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: true);
             return;
         }
 
         if (_mode == InteractionMode.ResizingSelection)
         {
             _selection = ComputeResizedRect(_dragOriginSelection, _resizeEdge, px - _dragStartPhysX, py - _dragStartPhysY);
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: true);
             UpdateMagnifier(px, py, dip);
             return;
         }
@@ -155,7 +228,47 @@ public partial class CaptureOverlayWindow : Window
         {
             var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
             UpdateActiveAnnotation(localDip);
+            return;
         }
+
+        UpdateCursorShape(dip, px, py);
+    }
+
+    private void UpdateCursorShape(Point dip, int px, int py)
+    {
+        if (IsOverToolbar(Mouse.DirectlyOver as DependencyObject))
+        {
+            Cursor = Cursors.Arrow;
+            return;
+        }
+        if (_selection.IsEmpty)
+        {
+            Cursor = Cursors.Cross;
+            return;
+        }
+        var edge = HitTestHandle(dip);
+        if (edge != ResizeEdge.None)
+        {
+            Cursor = edge switch
+            {
+                ResizeEdge.NW or ResizeEdge.SE => Cursors.SizeNWSE,
+                ResizeEdge.NE or ResizeEdge.SW => Cursors.SizeNESW,
+                ResizeEdge.N or ResizeEdge.S => Cursors.SizeNS,
+                _ => Cursors.SizeWE
+            };
+            return;
+        }
+        if (_selection.Contains(px, py))
+        {
+            Cursor = _activeTool switch
+            {
+                CaptureAnnotationTool.None => Cursors.SizeAll,
+                CaptureAnnotationTool.Text => Cursors.IBeam,
+                _ => Cursors.Cross
+            };
+            return;
+        }
+        Cursor = Cursors.Arrow;
     }
 
     private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -166,10 +279,19 @@ public partial class CaptureOverlayWindow : Window
         var dip = e.GetPosition(RootGrid);
         var (px, py) = DipToPhysical(dip);
 
+        // 双击左键：无论在自动悬停态还是已锁定选区态，直接复制当前有效选区到剪贴板并完成截图。
+        if (e.ClickCount == 2 && !GetEffectiveSelection().IsEmpty)
+        {
+            e.Handled = true;
+            ExecuteCopy();
+            return;
+        }
+
         if (_mode == InteractionMode.Hovering)
         {
             _dragStartPhysX = px;
             _dragStartPhysY = py;
+            _dragThresholdExceeded = false;
             _mode = InteractionMode.DraggingNew;
             CaptureMouse();
             return;
@@ -177,7 +299,7 @@ public partial class CaptureOverlayWindow : Window
 
         if (_selection.IsEmpty) return;
 
-        // 优先检测 8 个缩放手柄（仅在未激活绘图工具或点中手柄时）
+        // 优先检测 8 个缩放手柄
         var edge = HitTestHandle(dip);
         if (edge != ResizeEdge.None)
         {
@@ -199,11 +321,6 @@ public partial class CaptureOverlayWindow : Window
 
         if (_selection.Contains(px, py))
         {
-            if (e.ClickCount == 2)
-            {
-                ExecuteCopy();
-                return;
-            }
             _dragOriginSelection = _selection;
             _dragStartPhysX = px;
             _dragStartPhysY = py;
@@ -217,9 +334,9 @@ public partial class CaptureOverlayWindow : Window
         if (_mode == InteractionMode.DraggingNew)
         {
             ReleaseMouseCapture();
-            if (_selection.Width < 4 || _selection.Height < 4)
+            if (!_dragThresholdExceeded || _selection.Width < 4 || _selection.Height < 4)
             {
-                // 单击未拖出选区：直接选中当前悬停探测到的窗口/元素
+                // 单击（含 <=4px 微抖）：直接锁定当前悬停探测到的窗口/UI 元素选区
                 if (_hoverChain.Count > 0)
                     _selection = _hoverChain[Math.Clamp(_hoverChainIndex, 0, _hoverChain.Count - 1)];
             }
@@ -230,7 +347,6 @@ public partial class CaptureOverlayWindow : Window
         if (_mode is InteractionMode.MovingSelection or InteractionMode.ResizingSelection)
         {
             ReleaseMouseCapture();
-            _mode = InteractionMode.Hovering; // 暂借状态流转
             FinalizeSelectionOrReset();
             return;
         }
@@ -240,7 +356,6 @@ public partial class CaptureOverlayWindow : Window
             ReleaseMouseCapture();
             _activeShape = null;
             _activePolyline = null;
-            _mode = InteractionMode.Hovering;
             FinalizeSelectionOrReset();
         }
     }
@@ -254,17 +369,33 @@ public partial class CaptureOverlayWindow : Window
         }
         if (!_selection.IsEmpty)
         {
-            // 右键先重置回自由悬停探测（类似 PixPin 右键重选），再次右键退出截图。
-            _selection = default;
-            _activeTool = CaptureAnnotationTool.None;
-            AnnotationCanvas.Children.Clear();
-            _undoStack.Clear();
-            _redoStack.Clear();
-            _mode = InteractionMode.Hovering;
-            UpdateOverlayVisuals();
+            ResetToHoverMode();
             return;
         }
         Close();
+    }
+
+    private void ResetToHoverMode()
+    {
+        CommitActiveTextBox();
+        _selection = default;
+        _activeTool = CaptureAnnotationTool.None;
+        ResetToolButtonsHighlight();
+        AnnotationCanvas.Children.Clear();
+        AnnotationCanvas.IsHitTestVisible = false;
+        _undoStack.Clear();
+        _redoStack.Clear();
+        _stepCounter = 1;
+        UpdateUndoRedoButtons();
+        _mode = InteractionMode.Hovering;
+        Cursor = Cursors.Cross;
+        var (cx, cy) = ScreenCapture.GetCursorPosition();
+        var localX = Math.Clamp(cx - _screen.VirtualLeft, 0, _screen.Width - 1);
+        var localY = Math.Clamp(cy - _screen.VirtualTop, 0, _screen.Height - 1);
+        _lastHoverPhysX = int.MinValue;
+        _lastHoverTick = 0;
+        UpdateHoverTarget(localX, localY);
+        UpdateMagnifier(localX, localY, new Point(localX * _scaleX, localY * _scaleY));
     }
 
     private void OnMouseWheel(object sender, MouseWheelEventArgs e)
@@ -272,7 +403,7 @@ public partial class CaptureOverlayWindow : Window
         if (_mode == InteractionMode.Hovering && _selection.IsEmpty && _hoverChain.Count > 1)
         {
             _hoverChainIndex = Math.Clamp(_hoverChainIndex + (e.Delta > 0 ? 1 : -1), 0, _hoverChain.Count - 1);
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: false);
             e.Handled = true;
         }
     }
@@ -285,18 +416,27 @@ public partial class CaptureOverlayWindow : Window
             {
                 AnnotationCanvas.Children.Remove(_activeTextBox);
                 _activeTextBox = null;
+                ForceForegroundFocus();
                 e.Handled = true;
             }
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Enter)
             {
                 CommitActiveTextBox();
+                ForceForegroundFocus();
                 e.Handled = true;
             }
             return;
         }
 
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // 兼容中文输入法激活态：解包 Key.ImeProcessed 与 Key.System，避免字母快捷键被 IME 吞掉。
+        var key = e.Key switch
+        {
+            Key.System => e.SystemKey,
+            Key.ImeProcessed => e.ImeProcessedKey,
+            _ => e.Key
+        };
         var mods = Keyboard.Modifiers;
+        var effective = GetEffectiveSelection();
 
         if (key == Key.Escape)
         {
@@ -304,22 +444,28 @@ public partial class CaptureOverlayWindow : Window
             Close();
             return;
         }
-        if (key == Key.Enter && !_selection.IsEmpty)
+        if ((key == Key.Enter || (mods == ModifierKeys.Control && key == Key.C)) && !effective.IsEmpty)
         {
             e.Handled = true;
             ExecuteCopy();
             return;
         }
-        if (mods == ModifierKeys.Control && key == Key.T && !_selection.IsEmpty)
+        if (mods == ModifierKeys.Control && key == Key.T && !effective.IsEmpty)
         {
             e.Handled = true;
             ExecutePin();
             return;
         }
-        if (mods == ModifierKeys.Control && key == Key.S && !_selection.IsEmpty)
+        if (mods == ModifierKeys.Control && key == Key.S && !effective.IsEmpty)
         {
             e.Handled = true;
             ExecuteSave();
+            return;
+        }
+        if (mods == ModifierKeys.Control && key == Key.A)
+        {
+            e.Handled = true;
+            SelectFullScreen();
             return;
         }
         if (mods == ModifierKeys.Control && key == Key.Z)
@@ -348,14 +494,15 @@ public partial class CaptureOverlayWindow : Window
         }
         if (key == Key.Oem3) // ` 键开关光标图层
         {
-            _showCursor = !_showCursor;
-            UpdateCursorLayer();
+            ToggleCapturedCursor();
             e.Handled = true;
             return;
         }
         if (key == Key.H)
         {
-            ShortcutHintCard.Visibility = ShortcutHintCard.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            var nextVis = ShortcutHintCard.Visibility != Visibility.Visible;
+            _hintCardManualOverride = nextVis;
+            ShortcutHintCard.Visibility = nextVis ? Visibility.Visible : Visibility.Collapsed;
             e.Handled = true;
             return;
         }
@@ -363,20 +510,18 @@ public partial class CaptureOverlayWindow : Window
         {
             _showRelativeCoords = !_showRelativeCoords;
             UpdateSizeBadge();
+            if (_selection.IsEmpty)
+            {
+                var dip = Mouse.GetPosition(RootGrid);
+                var (px, py) = DipToPhysical(dip);
+                UpdateMagnifier(px, py, dip);
+            }
             e.Handled = true;
             return;
         }
         if (key == Key.R && _regionHistory.Count > 0)
         {
-            var idx = (mods & ModifierKeys.Shift) != 0
-                ? (_historyReuseCursor + 1) % _regionHistory.Count
-                : 0;
-            _historyReuseCursor = idx;
-            if (_regionHistory.GetAt(idx) is { } hist)
-            {
-                _selection = hist.ClampTo(0, 0, _screen.Width, _screen.Height);
-                FinalizeSelectionOrReset();
-            }
+            ReuseHistoryRegion((mods & ModifierKeys.Shift) != 0);
             e.Handled = true;
             return;
         }
@@ -388,56 +533,114 @@ public partial class CaptureOverlayWindow : Window
             UpdateMagnifier(px, py, dip);
             return;
         }
-        if (key == Key.C && _selection.IsEmpty)
+        if (mods == ModifierKeys.None && key == Key.C && _selection.IsEmpty)
         {
             var (px, py) = DipToPhysical(Mouse.GetPosition(RootGrid));
             var (r, g, b) = _screen.GetPixel(px, py);
-            Clipboard.SetText(CaptureFormatting.FormatColor(r, g, b, _colorFormat));
+            var colorText = CaptureFormatting.FormatColor(r, g, b, _colorFormat);
+            Close();
+            _onCopyColor(colorText);
             e.Handled = true;
             return;
         }
-        if (mods == ModifierKeys.None && key is Key.W or Key.A or Key.S or Key.D)
+        if (key is Key.W or Key.A or Key.S or Key.D or Key.Up or Key.Down or Key.Left or Key.Right)
         {
-            var (dx, dy) = key switch { Key.W => (0, -1), Key.S => (0, 1), Key.A => (-1, 0), _ => (1, 0) };
-            ScreenCapture.MoveCursorBy(dx, dy);
+            var step = (mods & ModifierKeys.Shift) != 0 ? 10 : 1;
+            var (dx, dy) = key switch
+            {
+                Key.W or Key.Up => (0, -step),
+                Key.S or Key.Down => (0, step),
+                Key.A or Key.Left => (-step, 0),
+                _ => (step, 0)
+            };
+            if (_selection.IsEmpty)
+            {
+                ScreenCapture.MoveCursorBy(dx, dy);
+                var (cx, cy) = ScreenCapture.GetCursorPosition();
+                var localX = Math.Clamp(cx - _screen.VirtualLeft, 0, _screen.Width - 1);
+                var localY = Math.Clamp(cy - _screen.VirtualTop, 0, _screen.Height - 1);
+                _lastHoverPhysX = int.MinValue;
+                _lastHoverTick = 0;
+                UpdateHoverTarget(localX, localY);
+                UpdateMagnifier(localX, localY, new Point(localX * _scaleX, localY * _scaleY));
+            }
+            else if ((mods & ModifierKeys.Control) != 0)
+            {
+                var nextW = Math.Max(4, _selection.Width + dx);
+                var nextH = Math.Max(4, _selection.Height + dy);
+                _selection = new CaptureRect(_selection.X, _selection.Y, nextW, nextH).ClampTo(0, 0, _screen.Width, _screen.Height);
+                UpdateOverlayVisuals(immediate: true);
+            }
+            else
+            {
+                _selection = _selection.MoveBy(dx, dy, 0, 0, _screen.Width, _screen.Height);
+                UpdateOverlayVisuals(immediate: true);
+            }
             e.Handled = true;
         }
+    }
+
+    private void SelectFullScreen()
+    {
+        _selection = new CaptureRect(0, 0, _screen.Width, _screen.Height);
+        FinalizeSelectionOrReset();
+    }
+
+    private void ReuseHistoryRegion(bool cycleNext)
+    {
+        if (_regionHistory.Count == 0) return;
+        var idx = cycleNext ? (_historyReuseCursor + 1) % _regionHistory.Count : 0;
+        _historyReuseCursor = idx;
+        if (_regionHistory.GetAt(idx) is { } hist)
+        {
+            _selection = hist.ClampTo(0, 0, _screen.Width, _screen.Height);
+            FinalizeSelectionOrReset();
+        }
+    }
+
+    private void ToggleCapturedCursor()
+    {
+        _showCursor = !_showCursor;
+        BtnToggleCursorSide.Background = _showCursor
+            ? new SolidColorBrush(Color.FromArgb(0xE6, 0x24, 0x66, 0xD1))
+            : new SolidColorBrush(Color.FromArgb(0xCC, 0x1E, 0x29, 0x3B));
+        UpdateCursorLayer();
     }
 
     private void FinalizeSelectionOrReset()
     {
         if (_selection.Width >= 4 && _selection.Height >= 4)
         {
-            _mode = InteractionMode.MovingSelection; // 标记为已选区状态，允许调工具和拖拽
-            _mode = (InteractionMode)99; // 已选定空闲态（不处于拖拽中）
+            _mode = InteractionMode.Selected;
             MagnifierPanel.Visibility = Visibility.Collapsed;
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: true);
         }
         else
         {
             _selection = default;
             _mode = InteractionMode.Hovering;
-            UpdateOverlayVisuals();
+            UpdateOverlayVisuals(immediate: false);
         }
     }
 
-    private void UpdateHoverTarget(int px, int py)
+    private void UpdateHoverTarget(int px, int py, bool immediate = false)
     {
         var now = Environment.TickCount64;
-        if (_hoverChain.Count > 0 && Math.Abs(px - _lastHoverPhysX) <= 3 && Math.Abs(py - _lastHoverPhysY) <= 3)
+        if (!immediate && _hoverChain.Count > 0 && Math.Abs(px - _lastHoverPhysX) <= 3 && Math.Abs(py - _lastHoverPhysY) <= 3)
             return;
-        if (_hoverChain.Count > 0 && now - _lastHoverTick < 25)
+        if (!immediate && _hoverChain.Count > 0 && now - _lastHoverTick < 25)
             return;
         _lastHoverPhysX = px;
         _lastHoverPhysY = py;
         _lastHoverTick = now;
         _hoverChain = _inspector.HitTestHierarchy(_screen, px, py, _detectElements);
         _hoverChainIndex = 0;
-        UpdateOverlayVisuals();
+        UpdateOverlayVisuals(immediate: immediate);
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        StopRectAnimation();
         _inspector.Dispose();
         base.OnClosed(e);
     }
@@ -457,25 +660,104 @@ public partial class CaptureOverlayWindow : Window
         CursorLayer.Visibility = Visibility.Visible;
     }
 
-    private void UpdateOverlayVisuals()
+    private void UpdateOverlayVisuals(bool immediate = false)
     {
-        var activeRect = !_selection.IsEmpty
-            ? _selection
-            : (_hoverChain.Count > 0 ? _hoverChain[Math.Clamp(_hoverChainIndex, 0, _hoverChain.Count - 1)] : default);
-
+        var activeRect = GetEffectiveSelection();
         var fullDip = new Rect(0, 0, _screen.Width * _scaleX, _screen.Height * _scaleY);
+
+        if (_hintCardManualOverride == null)
+        {
+            ShortcutHintCard.Visibility = _selection.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         if (activeRect.IsEmpty)
         {
+            StopRectAnimation();
+            _hasAnimatedRect = false;
             MaskPath.Data = new RectangleGeometry(fullDip);
             SelectionBorder.Visibility = Visibility.Collapsed;
             SizeBadge.Visibility = Visibility.Collapsed;
             ActionBar.Visibility = Visibility.Collapsed;
             StyleBar.Visibility = Visibility.Collapsed;
+            LeftSideBar.Visibility = Visibility.Collapsed;
             SetHandlesVisibility(Visibility.Collapsed);
             return;
         }
 
-        var dipRect = PhysicalToDipRect(activeRect);
+        var targetDip = PhysicalToDipRect(activeRect);
+        var shouldAnimate = !immediate && _hasAnimatedRect && _mode == InteractionMode.Hovering && _selection.IsEmpty;
+
+        if (!shouldAnimate)
+        {
+            StopRectAnimation();
+            _currentDipRect = targetDip;
+            _targetDipRect = targetDip;
+            _hasAnimatedRect = true;
+            ApplyVisualRect(activeRect, _currentDipRect);
+            return;
+        }
+
+        _targetDipRect = targetDip;
+        if (IsRectClose(_currentDipRect, _targetDipRect))
+        {
+            StopRectAnimation();
+            _currentDipRect = _targetDipRect;
+            ApplyVisualRect(activeRect, _currentDipRect);
+            return;
+        }
+
+        ApplyVisualRect(activeRect, _currentDipRect);
+        StartRectAnimation();
+    }
+
+    private void StartRectAnimation()
+    {
+        if (_animating) return;
+        _animating = true;
+        _lastAnimTick = Environment.TickCount64;
+        CompositionTarget.Rendering += OnRectAnimationRendering;
+    }
+
+    private void StopRectAnimation()
+    {
+        if (!_animating) return;
+        _animating = false;
+        CompositionTarget.Rendering -= OnRectAnimationRendering;
+    }
+
+    private void OnRectAnimationRendering(object? sender, EventArgs e)
+    {
+        if (!_animating) return;
+        var now = Environment.TickCount64;
+        var dt = Math.Clamp((now - _lastAnimTick) / 1000.0, 0.002, 0.050);
+        _lastAnimTick = now;
+
+        // 帧率无关指数缓出插值（约 100ms 丝滑过渡到目标矩形）
+        var factor = 1.0 - Math.Exp(-dt * 30.0);
+        var l = _currentDipRect.Left + (_targetDipRect.Left - _currentDipRect.Left) * factor;
+        var t = _currentDipRect.Top + (_targetDipRect.Top - _currentDipRect.Top) * factor;
+        var r = _currentDipRect.Right + (_targetDipRect.Right - _currentDipRect.Right) * factor;
+        var b = _currentDipRect.Bottom + (_targetDipRect.Bottom - _currentDipRect.Bottom) * factor;
+        _currentDipRect = new Rect(new Point(l, t), new Point(Math.Max(l + 1, r), Math.Max(t + 1, b)));
+
+        if (IsRectClose(_currentDipRect, _targetDipRect))
+        {
+            _currentDipRect = _targetDipRect;
+            StopRectAnimation();
+        }
+
+        ApplyVisualRect(GetEffectiveSelection(), _currentDipRect);
+    }
+
+    private static bool IsRectClose(Rect a, Rect b) =>
+        Math.Abs(a.Left - b.Left) < 0.6 &&
+        Math.Abs(a.Top - b.Top) < 0.6 &&
+        Math.Abs(a.Right - b.Right) < 0.6 &&
+        Math.Abs(a.Bottom - b.Bottom) < 0.6;
+
+    private void ApplyVisualRect(CaptureRect activeRect, Rect dipRect)
+    {
+        var fullDip = new Rect(0, 0, _screen.Width * _scaleX, _screen.Height * _scaleY);
         MaskPath.Data = new CombinedGeometry(
             GeometryCombineMode.Exclude,
             new RectangleGeometry(fullDip),
@@ -502,9 +784,9 @@ public partial class CaptureOverlayWindow : Window
 
     private void UpdateSizeBadge(CaptureRect? rectOpt = null, Rect? dipOpt = null)
     {
-        var rect = rectOpt ?? (!_selection.IsEmpty ? _selection : (_hoverChain.Count > 0 ? _hoverChain[Math.Clamp(_hoverChainIndex, 0, _hoverChain.Count - 1)] : default));
+        var rect = rectOpt ?? GetEffectiveSelection();
         if (rect.IsEmpty) { SizeBadge.Visibility = Visibility.Collapsed; return; }
-        var dip = dipOpt ?? PhysicalToDipRect(rect);
+        var dip = dipOpt ?? (_hasAnimatedRect ? _currentDipRect : PhysicalToDipRect(rect));
         var x = _showRelativeCoords ? rect.X : rect.X + _screen.VirtualLeft;
         var y = _showRelativeCoords ? rect.Y : rect.Y + _screen.VirtualTop;
         var modeTag = _selection.IsEmpty && _hoverChain.Count > 0
@@ -552,6 +834,7 @@ public partial class CaptureOverlayWindow : Window
         {
             ActionBar.Visibility = Visibility.Collapsed;
             StyleBar.Visibility = Visibility.Collapsed;
+            LeftSideBar.Visibility = Visibility.Collapsed;
             return;
         }
         ActionBar.Visibility = Visibility.Visible;
@@ -565,6 +848,15 @@ public partial class CaptureOverlayWindow : Window
         var top = below + barH <= Height - 8 ? below : (above >= 8 ? above : Math.Max(8, dipRect.Bottom - barH - 8));
         Canvas.SetLeft(ActionBar, left);
         Canvas.SetTop(ActionBar, top);
+
+        LeftSideBar.Visibility = Visibility.Visible;
+        LeftSideBar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var sideW = LeftSideBar.DesiredSize.Width;
+        var sideH = LeftSideBar.DesiredSize.Height;
+        var sideLeft = dipRect.Left - sideW - 10 >= 6 ? dipRect.Left - sideW - 10 : Math.Min(Width - sideW - 6, dipRect.Left + 10);
+        var sideTop = Math.Clamp(dipRect.Top + 4, 8, Math.Max(8, Height - sideH - 8));
+        Canvas.SetLeft(LeftSideBar, sideLeft);
+        Canvas.SetTop(LeftSideBar, sideTop);
 
         if (_activeTool is not (CaptureAnnotationTool.None or CaptureAnnotationTool.Eraser))
         {
@@ -582,6 +874,11 @@ public partial class CaptureOverlayWindow : Window
 
     private void UpdateMagnifier(int px, int py, Point dip)
     {
+        if (_hintCardManualOverride == null && _selection.IsEmpty)
+        {
+            ShortcutHintCard.Visibility = dip.X < 310 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         const int half = 7;
         for (var dy = -half; dy <= half; dy++)
         {
@@ -598,15 +895,37 @@ public partial class CaptureOverlayWindow : Window
         _magnifierBitmap.WritePixels(new Int32Rect(0, 0, 15, 15), _magnifierBuffer, 15 * 4, 0);
 
         var (cr, cg, cb) = _screen.GetPixel(px, py);
-        MagCoordText.Text = $"({px + _screen.VirtualLeft}, {py + _screen.VirtualTop})";
+        var active = GetEffectiveSelection();
+        MagCoordText.Text = _showRelativeCoords && !active.IsEmpty
+            ? $"Δ({px - active.X}, {py - active.Y})"
+            : $"({px + _screen.VirtualLeft}, {py + _screen.VirtualTop})";
         MagColorSwatch.Background = new SolidColorBrush(Color.FromRgb(cr, cg, cb));
         MagColorText.Text = CaptureFormatting.FormatColor(cr, cg, cb, _colorFormat);
 
         MagnifierPanel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var mw = MagnifierPanel.DesiredSize.Width;
         var mh = MagnifierPanel.DesiredSize.Height;
-        var left = dip.X + 18 + mw <= Width ? dip.X + 18 : dip.X - mw - 18;
-        var top = dip.Y + 18 + mh <= Height ? dip.Y + 18 : dip.Y - mh - 18;
+        var left = dip.X + 20 + mw <= Width ? dip.X + 20 : dip.X - mw - 20;
+        var top = dip.Y + 22 + mh <= Height ? dip.Y + 22 : dip.Y - mh - 20;
+
+        // 避让顶部尺寸胶囊 SizeBadge，防止两者重叠遮挡文字
+        if (SizeBadge.Visibility == Visibility.Visible)
+        {
+            var badgeRect = new Rect(
+                Canvas.GetLeft(SizeBadge) - 4,
+                Canvas.GetTop(SizeBadge) - 4,
+                SizeBadge.DesiredSize.Width + 8,
+                SizeBadge.DesiredSize.Height + 8);
+            var magRect = new Rect(left, top, mw, mh);
+            if (badgeRect.IntersectsWith(magRect))
+            {
+                if (badgeRect.Bottom + 6 + mh <= Height)
+                    top = badgeRect.Bottom + 6;
+                else if (badgeRect.Right + 8 + mw <= Width)
+                    left = badgeRect.Right + 8;
+            }
+        }
+
         Canvas.SetLeft(MagnifierPanel, Math.Max(4, left));
         Canvas.SetTop(MagnifierPanel, Math.Max(4, top));
         MagnifierPanel.Visibility = Visibility.Visible;
@@ -661,7 +980,7 @@ public partial class CaptureOverlayWindow : Window
 
         if (_activeTool == CaptureAnnotationTool.NumberStep)
         {
-            var badge = new Grid { Width = 24, Height = 24 };
+            var badge = new Grid { Width = 24, Height = 24, Tag = "StepBadge" };
             badge.Children.Add(new Ellipse { Fill = new SolidColorBrush(_activeColor), Stroke = Brushes.White, StrokeThickness = 1.5 });
             badge.Children.Add(new TextBlock { Text = (_stepCounter++).ToString(), Foreground = Brushes.White, FontSize = 12, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             Canvas.SetLeft(badge, localDip.X - 12);
@@ -674,21 +993,24 @@ public partial class CaptureOverlayWindow : Window
         {
             var box = new TextBox
             {
-                Background = new SolidColorBrush(Color.FromArgb(200, 255, 255, 255)),
+                Background = new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)),
                 Foreground = new SolidColorBrush(_activeColor),
                 BorderBrush = new SolidColorBrush(_activeColor),
                 BorderThickness = new Thickness(1),
                 FontSize = 14 + _activeThickness * 1.5,
                 FontWeight = FontWeights.SemiBold,
-                MinWidth = 80,
+                MinWidth = 84,
+                Padding = new Thickness(4, 2, 4, 2),
                 AcceptsReturn = true
             };
+            InputMethod.SetIsInputMethodEnabled(box, true);
             Canvas.SetLeft(box, localDip.X);
             Canvas.SetTop(box, localDip.Y);
             AnnotationCanvas.Children.Add(box);
             _activeTextBox = box;
             box.LostKeyboardFocus += (_, _) => CommitActiveTextBox();
             box.Focus();
+            Keyboard.Focus(box);
             return;
         }
 
@@ -856,6 +1178,8 @@ public partial class CaptureOverlayWindow : Window
     {
         if (_undoStack.Count == 0) return;
         var elem = _undoStack.Pop();
+        if (elem is Grid { Tag: "StepBadge" })
+            _stepCounter = Math.Max(1, _stepCounter - 1);
         AnnotationCanvas.Children.Remove(elem);
         _redoStack.Push(elem);
         UpdateUndoRedoButtons();
@@ -865,6 +1189,8 @@ public partial class CaptureOverlayWindow : Window
     {
         if (_redoStack.Count == 0) return;
         var elem = _redoStack.Pop();
+        if (elem is Grid { Tag: "StepBadge" })
+            _stepCounter++;
         AnnotationCanvas.Children.Add(elem);
         _undoStack.Push(elem);
         UpdateUndoRedoButtons();
@@ -909,7 +1235,9 @@ public partial class CaptureOverlayWindow : Window
 
     private void ExecuteCopy()
     {
-        if (_selection.IsEmpty) return;
+        var target = GetEffectiveSelection();
+        if (target.IsEmpty) return;
+        _selection = target;
         var bmp = RenderFinalSelection();
         Close();
         _onCopy(bmp);
@@ -917,25 +1245,44 @@ public partial class CaptureOverlayWindow : Window
 
     private void ExecutePin()
     {
-        if (_selection.IsEmpty) return;
+        var target = GetEffectiveSelection();
+        if (target.IsEmpty) return;
+        _selection = target;
         var bmp = RenderFinalSelection();
         var leftDip = (_screen.VirtualLeft + _selection.X) * _scaleX;
         var topDip = (_screen.VirtualTop + _selection.Y) * _scaleY;
+        var widthDip = _selection.Width * _scaleX;
+        var heightDip = _selection.Height * _scaleY;
         Close();
-        _onPin(bmp, leftDip, topDip);
+        _onPin(bmp, leftDip, topDip, widthDip, heightDip);
     }
 
     private void ExecuteSave()
     {
-        if (_selection.IsEmpty) return;
+        var target = GetEffectiveSelection();
+        if (target.IsEmpty) return;
+        _selection = target;
         var bmp = RenderFinalSelection();
         Close();
         _onSave(bmp);
     }
 
+    private void ResetToolButtonsHighlight()
+    {
+        foreach (var b in new[] { BtnRect, BtnEllipse, BtnArrow, BtnPen, BtnText, BtnStep, BtnMosaic, BtnEraser })
+            b.Background = Brushes.Transparent;
+    }
+
     private void OnToolClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string tag } || !Enum.TryParse<CaptureAnnotationTool>(tag, out var tool)) return;
+        if (_selection.IsEmpty)
+        {
+            var effective = GetEffectiveSelection();
+            if (effective.IsEmpty) return;
+            _selection = effective;
+            _mode = InteractionMode.Selected;
+        }
         _activeTool = _activeTool == tool ? CaptureAnnotationTool.None : tool;
         var map = new (Button Btn, CaptureAnnotationTool Tool)[]
         {
@@ -953,15 +1300,34 @@ public partial class CaptureOverlayWindow : Window
 
     private void OnColorPick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string hex })
-            _activeColor = (Color)ColorConverter.ConvertFromString(hex);
+        if (sender is not Button { Tag: string hex } clicked) return;
+        _activeColor = (Color)ColorConverter.ConvertFromString(hex);
+        foreach (var b in new[] { ColorBtnRed, ColorBtnOrange, ColorBtnBlue, ColorBtnGreen, ColorBtnDark, ColorBtnWhite })
+        {
+            var active = ReferenceEquals(b, clicked);
+            b.BorderThickness = new Thickness(active ? 2.2 : 1.0);
+            b.BorderBrush = active
+                ? new SolidColorBrush(Color.FromRgb(0x0F, 0x17, 0x2A))
+                : new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
+        }
     }
 
     private void OnThicknessPick(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string s } && double.TryParse(s, out var v))
-            _activeThickness = v;
+        if (sender is not Button { Tag: string s } clicked || !double.TryParse(s, out var v)) return;
+        _activeThickness = v;
+        foreach (var b in new[] { ThickBtnThin, ThickBtnMid, ThickBtnBold })
+        {
+            b.Background = ReferenceEquals(b, clicked)
+                ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD))
+                : Brushes.Transparent;
+        }
     }
+
+    private void OnReselectClick(object sender, RoutedEventArgs e) => ResetToHoverMode();
+    private void OnFullScreenSelectClick(object sender, RoutedEventArgs e) => SelectFullScreen();
+    private void OnToggleCursorClick(object sender, RoutedEventArgs e) => ToggleCapturedCursor();
+    private void OnReuseHistoryClick(object sender, RoutedEventArgs e) => ReuseHistoryRegion(cycleNext: true);
 
     private void OnUndoClick(object sender, RoutedEventArgs e) => UndoAnnotation();
     private void OnRedoClick(object sender, RoutedEventArgs e) => RedoAnnotation();
@@ -973,7 +1339,34 @@ public partial class CaptureOverlayWindow : Window
     private bool IsOverToolbar(DependencyObject? source)
     {
         for (; source != null; source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source))
-            if (ReferenceEquals(source, ActionBar) || ReferenceEquals(source, StyleBar)) return true;
+        {
+            if (ReferenceEquals(source, ActionBar) || ReferenceEquals(source, StyleBar) || ReferenceEquals(source, LeftSideBar))
+                return true;
+        }
         return false;
     }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool attach);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetFocus(nint hwnd);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 }

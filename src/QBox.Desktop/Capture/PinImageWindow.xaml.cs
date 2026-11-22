@@ -22,6 +22,7 @@ public partial class PinImageWindow : Window
     private double _zoom = 1.0;
     private double _baseWidthDip;
     private double _baseHeightDip;
+    private bool _showBorder = true;
 
     public string PinId { get; } = Guid.NewGuid().ToString("N");
     public int PixelWidth => _source.PixelWidth;
@@ -34,6 +35,8 @@ public partial class PinImageWindow : Window
         BitmapSource source,
         double leftDip,
         double topDip,
+        double? initialWidthDip,
+        double? initialHeightDip,
         Action<BitmapSource> copyToClipboard,
         Action<PinImageWindow> onClosedCallback,
         Action closeAllPins)
@@ -48,27 +51,34 @@ public partial class PinImageWindow : Window
 
         _hudTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(900)
+            Interval = TimeSpan.FromMilliseconds(950)
         };
         _hudTimer.Tick += (_, _) => { _hudTimer.Stop(); HudBadge.Visibility = Visibility.Collapsed; };
 
+        _baseWidthDip = Math.Max(24, initialWidthDip ?? source.PixelWidth);
+        _baseHeightDip = Math.Max(24, initialHeightDip ?? source.PixelHeight);
+        var borderPad = _showBorder ? 4.0 : 0.0;
+        Width = _baseWidthDip + borderPad;
+        Height = _baseHeightDip + borderPad;
+        // 原位贴图：直接贴在截图选区对应的虚拟桌面 DIP 坐标（扣除 2px 外框偏移），兼容多显示器。
+        Left = leftDip - (_showBorder ? 2.0 : 0.0);
+        Top = topDip - (_showBorder ? 2.0 : 0.0);
+
         Loaded += (_, _) =>
         {
-            var ps = PresentationSource.FromVisual(this);
-            var scaleX = ps?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
-            var scaleY = ps?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
-            _baseWidthDip = Math.Max(24, source.PixelWidth * scaleX);
-            _baseHeightDip = Math.Max(24, source.PixelHeight * scaleY);
-            ApplyZoom();
+            if (initialWidthDip == null || initialHeightDip == null)
+            {
+                var ps = PresentationSource.FromVisual(this);
+                var scaleX = ps?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
+                var scaleY = ps?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
+                _baseWidthDip = Math.Max(24, source.PixelWidth * scaleX);
+                _baseHeightDip = Math.Max(24, source.PixelHeight * scaleY);
+                ApplyZoom(anchorCenter: false);
+            }
+            Activate();
+            Focus();
+            ShowHud("已贴图 · 滚轮缩放 / 双击关闭");
         };
-
-        var work = SystemParameters.WorkArea;
-        _baseWidthDip = Math.Max(24, source.PixelWidth);
-        _baseHeightDip = Math.Max(24, source.PixelHeight);
-        Width = _baseWidthDip + 3;
-        Height = _baseHeightDip + 3;
-        Left = Math.Clamp(leftDip, work.Left, Math.Max(work.Left, work.Right - 40));
-        Top = Math.Clamp(topDip, work.Top, Math.Max(work.Top, work.Bottom - 40));
 
         SetupContextMenu();
     }
@@ -90,13 +100,14 @@ public partial class PinImageWindow : Window
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
-        Add("复制图片 (Ctrl+C)", () => _copyToClipboard(_source));
+        Add("复制图片 (Ctrl+C)", () => { _copyToClipboard(_source); ShowHud("已复制"); });
         Add("另存为… (Ctrl+S)", SaveImageAs);
         menu.Items.Add(new Separator());
-        Add("重置 100% 大小", () => { _zoom = 1.0; ApplyZoom(); ShowHud("100%"); });
+        Add("重置 100% 大小 (1)", () => { _zoom = 1.0; Opacity = 1.0; ApplyZoom(anchorCenter: true); ShowHud("100%"); });
+        Add("显示/隐藏外框 (H)", ToggleBorder);
         Add("切换置顶", () => { Topmost = !Topmost; ShowHud(Topmost ? "已置顶" : "取消置顶"); });
         menu.Items.Add(new Separator());
-        Add("关闭当前贴图 (Esc)", Close);
+        Add("关闭当前贴图 (Esc / 双击)", Close);
         Add("关闭全部贴图", _closeAllPins);
         ContextMenu = menu;
     }
@@ -106,10 +117,27 @@ public partial class PinImageWindow : Window
         // 右键菜单弹出前无需额外动作，保留挂接点。
     }
 
-    private void ApplyZoom()
+    private void ToggleBorder()
     {
-        Width = Math.Max(28, _baseWidthDip * _zoom + 3);
-        Height = Math.Max(28, _baseHeightDip * _zoom + 3);
+        _showBorder = !_showBorder;
+        FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
+        ApplyZoom(anchorCenter: true);
+    }
+
+    private void ApplyZoom(bool anchorCenter = true)
+    {
+        var borderPad = _showBorder ? 4.0 : 0.0;
+        var nextW = Math.Max(28, _baseWidthDip * _zoom + borderPad);
+        var nextH = Math.Max(28, _baseHeightDip * _zoom + borderPad);
+        if (anchorCenter && IsLoaded)
+        {
+            var cx = Left + Width / 2.0;
+            var cy = Top + Height / 2.0;
+            Left = cx - nextW / 2.0;
+            Top = cy - nextH / 2.0;
+        }
+        Width = nextW;
+        Height = nextH;
     }
 
     private void ShowHud(string text)
@@ -159,35 +187,55 @@ public partial class PinImageWindow : Window
     {
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
-            Opacity = Math.Clamp(Opacity + (e.Delta > 0 ? 0.1 : -0.1), 0.2, 1.0);
+            Opacity = Math.Clamp(Opacity + (e.Delta > 0 ? 0.1 : -0.1), 0.15, 1.0);
             ShowHud($"透明度 {(int)Math.Round(Opacity * 100)}%");
             e.Handled = true;
             return;
         }
         var factor = e.Delta > 0 ? 1.1 : 1.0 / 1.1;
         _zoom = Math.Clamp(_zoom * factor, 0.2, 5.0);
-        ApplyZoom();
+        ApplyZoom(anchorCenter: true);
         ShowHud($"{(int)Math.Round(_zoom * 100)}%");
         e.Handled = true;
     }
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape)
+        var key = e.Key switch
+        {
+            Key.System => e.SystemKey,
+            Key.ImeProcessed => e.ImeProcessedKey,
+            _ => e.Key
+        };
+        var mods = Keyboard.Modifiers;
+        if (key is Key.Escape or Key.Delete)
         {
             e.Handled = true;
             Close();
         }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.C)
+        else if (mods == ModifierKeys.Control && key == Key.C)
         {
             e.Handled = true;
             _copyToClipboard(_source);
             ShowHud("已复制");
         }
-        else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S)
+        else if (mods == ModifierKeys.Control && key == Key.S)
         {
             e.Handled = true;
             SaveImageAs();
+        }
+        else if (mods == ModifierKeys.None && key is Key.D1 or Key.NumPad1 or Key.D0)
+        {
+            e.Handled = true;
+            _zoom = 1.0;
+            Opacity = 1.0;
+            ApplyZoom(anchorCenter: true);
+            ShowHud("100%");
+        }
+        else if (mods == ModifierKeys.None && key == Key.H)
+        {
+            e.Handled = true;
+            ToggleBorder();
         }
     }
 

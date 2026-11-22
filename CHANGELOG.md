@@ -1,5 +1,16 @@
 # 版本说明
 
+## 0.2.24 - 2026-11-22
+
+1. **选区切换 VSync 丝滑过渡动画**：在自动悬停探测与滚轮切换父子元素层级时，对选区遮罩挖空、高亮框与尺寸胶囊应用基于 `CompositionTarget.Rendering` 的帧率无关指数缓出插值动画，手感丝滑对齐 PixPin；手绘拖拽、平移与缩放保持零延迟跟手。
+2. **修复 `Enter` 复制与 `Ctrl+T` 贴图不生效问题**：
+   - 支持在悬停自动探测态（无需先单击锁定）与已锁定选区态直接按 `Enter` / `Ctrl+C` / 双击复制、按 `Ctrl+T` 原位贴图、按 `Ctrl+S` 保存；
+   - 截图遮罩默认关闭输入法（仅在文字标注输入框开启）并解包 `Key.ImeProcessed` 与 `Key.System`，同时在热键唤起时通过 `AttachThreadInput + SetForegroundWindow` 强制获取前台键盘焦点；
+   - 截图与取色复制直连 `ClipboardService.PublishCapturedImage/Text`，将 `RenderTargetBitmap` 转为标准 `Bgra32` 同时写入系统剪贴板（`PNG` + `CF_DIB`）并持久化入库，`Ctrl+T` 贴图去掉主屏 `WorkArea` 钳制实现多屏原位贴图。
+3. **补齐第一期截图与贴图细节对齐**：
+   - 新增选区左侧 PixPin 风格圆形快捷操作栏（重新选择、全屏选区 `Ctrl+A`、显示/隐藏光标 `` ` ``、复用上次区域 `R`）；
+   - 新增 5px 单击防抖阈值、8 方向缩放/移动/绘图动态鼠标指针反馈、标注颜色与粗细选中态高亮、序号撤销计数回退，以及放大镜自动避让顶部尺寸胶囊与左侧快捷键提示卡。
+
 ## 0.2.23 - 2026-11-22
 
 改用 Windows 原生 MSAA `AccessibleObjectFromWindow + IAccessible.accHitTest`（结合可见子窗口与 UIA3 兜底）进行截图选区探测：彻底绕过上层全屏遮罩，直接由目标应用自身排版引擎精确命中按钮、输入框、列表项及父子容器层级。

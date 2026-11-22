@@ -3,14 +3,15 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="QBox 贴图" WindowStyle="None" ResizeMode="NoResize"
         ShowInTaskbar="False" Topmost="True" Background="#FFFFFF"
+        InputMethod.IsInputMethodEnabled="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         MouseLeftButtonDown="OnDrag" MouseDoubleClick="OnDoubleClick"
         MouseDown="OnMouseDown" MouseWheel="OnMouseWheel" PreviewKeyDown="OnKeyDown"
         ContextMenuOpening="OnContextMenuOpening">
-  <Border x:Name="FrameBorder" BorderBrush="#2466D1" BorderThickness="1.5">
+  <Border x:Name="FrameBorder" BorderBrush="#2466D1" BorderThickness="2">
     <Grid>
       <Image x:Name="PinImage" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
-      <Border x:Name="HudBadge" Background="#CC1E293B" CornerRadius="5" Padding="8,4"
+      <Border x:Name="HudBadge" Background="#D91E293B" CornerRadius="6" Padding="10,4"
               HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed">
         <TextBlock x:Name="HudText" Foreground="#FFFFFF" FontSize="12" FontWeight="SemiBold"/>
       </Border>

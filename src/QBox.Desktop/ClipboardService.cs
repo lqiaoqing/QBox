@@ -152,6 +152,40 @@ internal sealed class ClipboardService : IDisposable
         return written;
     }
 
+    /// <summary>
+    /// 将截图模块产出的 PNG 图像直接入库并写入系统剪贴板（同时提供 PNG 与 CF_DIB 格式）。
+    /// </summary>
+    public bool PublishCapturedImage(byte[] pngBytes, int width, int height, string sourceApp = "QBox 截图")
+    {
+        var entry = _store.Add(new ClipboardCapture(
+            ClipboardEntryKind.Image,
+            ImageBytes: pngBytes,
+            ImageWidth: width,
+            ImageHeight: height,
+            SourceApp: sourceApp));
+        if (entry == null) return false;
+        ScheduleSave();
+        var written = CopyToClipboard(entry, plainTextOnly: false);
+        Changed?.Invoke();
+        return written;
+    }
+
+    /// <summary>
+    /// 将取色器等内部模块产出的文本直接入库并写入系统剪贴板。
+    /// </summary>
+    public bool PublishCapturedText(string text, string sourceApp = "QBox 取色")
+    {
+        var entry = _store.Add(new ClipboardCapture(
+            ClipboardEntryKind.Text,
+            Text: text,
+            SourceApp: sourceApp));
+        if (entry == null) return false;
+        ScheduleSave();
+        var written = CopyToClipboard(entry, plainTextOnly: true);
+        Changed?.Invoke();
+        return written;
+    }
+
     public bool TryGetCachedThumbnail(string entryId, out ImageSource? image)
     {
         lock (_cacheGate)

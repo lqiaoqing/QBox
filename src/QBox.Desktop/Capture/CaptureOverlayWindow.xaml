@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="QBox 截图" WindowStyle="None" ResizeMode="NoResize"
         ShowInTaskbar="False" Topmost="True" Background="#000000"
+        Focusable="True" InputMethod.IsInputMethodEnabled="False"
         KeyboardNavigation.TabNavigation="None"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         PreviewKeyDown="OnKeyDown" MouseMove="OnMouseMove"
@@ -40,12 +41,52 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- PixPin 风格选区左侧深色圆形快捷按钮 -->
+    <Style x:Key="SideCircleBtn" TargetType="Button">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Width" Value="32"/>
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="Margin" Value="0,0,0,7"/>
+      <Setter Property="Background" Value="#CC1E293B"/>
+      <Setter Property="Foreground" Value="#FFFFFF"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="16">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="B" Property="Background" Value="#E62466D1"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="B" Property="Background" Value="#FF1D4ED8"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="ToolIcon" TargetType="Path">
       <Setter Property="Width" Value="18"/>
       <Setter Property="Height" Value="18"/>
       <Setter Property="Stretch" Value="Uniform"/>
       <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
       <Setter Property="StrokeThickness" Value="1.6"/>
+      <Setter Property="StrokeStartLineCap" Value="Round"/>
+      <Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/>
+      <Setter Property="Fill" Value="Transparent"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style x:Key="SideIcon" TargetType="Path">
+      <Setter Property="Width" Value="15"/>
+      <Setter Property="Height" Value="15"/>
+      <Setter Property="Stretch" Value="Uniform"/>
+      <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+      <Setter Property="StrokeThickness" Value="1.5"/>
       <Setter Property="StrokeStartLineCap" Value="Round"/>
       <Setter Property="StrokeEndLineCap" Value="Round"/>
       <Setter Property="StrokeLineJoin" Value="Round"/>
@@ -132,7 +173,7 @@
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Border Grid.Row="0" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="W / A / S / D" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
         <TextBlock Grid.Row="0" Grid.Column="1" Text="移动鼠标光标 1px" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
@@ -149,33 +190,52 @@
         <Border Grid.Row="4" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="`" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
         <TextBlock Grid.Row="4" Grid.Column="1" Text="显示或隐藏光标" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="5" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+T" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="5" Grid.Column="1" Text="贴图到桌面" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="5" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+A" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="5" Grid.Column="1" Text="全屏选区" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="6" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Enter / 双击" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="6" Grid.Column="1" Text="复制到剪贴板" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="6" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+T" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="6" Grid.Column="1" Text="贴图到桌面" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="7" Style="{StaticResource HintKey}" Margin="0,0,10,0"><TextBlock Text="H" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="7" Grid.Column="1" Text="显示/隐藏此提示" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center"/>
+        <Border Grid.Row="7" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Enter / 双击" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="7" Grid.Column="1" Text="复制到剪贴板" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+
+        <Border Grid.Row="8" Style="{StaticResource HintKey}" Margin="0,0,10,0"><TextBlock Text="H" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="8" Grid.Column="1" Text="显示/隐藏此提示" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center"/>
       </Grid>
     </Border>
 
     <!-- 悬浮工具栏（选区确认后展示，紧贴选区） -->
     <Canvas x:Name="ToolbarHost">
+      <!-- PixPin 风格选区左侧快捷操作圆钮列 -->
+      <StackPanel x:Name="LeftSideBar" Orientation="Vertical" Visibility="Collapsed">
+        <Button Style="{StaticResource SideCircleBtn}" ToolTip="重新选择区域 (右键)" Click="OnReselectClick">
+          <Path Style="{StaticResource SideIcon}" Data="M3,6 V3 H6 M12,3 H15 V6 M15,12 V15 H12 M6,15 H3 V12"/>
+        </Button>
+        <Button Style="{StaticResource SideCircleBtn}" ToolTip="全屏选区 (Ctrl+A)" Click="OnFullScreenSelectClick">
+          <Path Style="{StaticResource SideIcon}" Data="M2,7 V2 H7 M11,2 H16 V7 M16,11 V16 H11 M7,16 H2 V11 M2,2 L6.5,6.5 M16,2 L11.5,6.5 M2,16 L6.5,11.5 M16,16 L11.5,11.5"/>
+        </Button>
+        <Button x:Name="BtnToggleCursorSide" Style="{StaticResource SideCircleBtn}" ToolTip="显示/隐藏捕获光标 (`)" Click="OnToggleCursorClick">
+          <Path Style="{StaticResource SideIcon}" Data="M4,2 L4,13 L7.2,10.2 L9.5,15 L11.3,14.1 L9,9.3 L13,9.3 Z"/>
+        </Button>
+        <Button Style="{StaticResource SideCircleBtn}" ToolTip="复用上次截图区域 (R)" Click="OnReuseHistoryClick">
+          <Path Style="{StaticResource SideIcon}" Data="M3,8 A6,6 0 1 1 5,12.5 M3,4.5 V8.5 H7"/>
+        </Button>
+      </StackPanel>
+
       <!-- 标注工具属性子栏 -->
       <Border x:Name="StyleBar" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="8"
               Padding="8,5" Visibility="Collapsed">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Button Width="18" Height="18" Margin="2,0" Background="#E03131" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#E03131" Focusable="False"/>
-          <Button Width="18" Height="18" Margin="2,0" Background="#F08C00" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#F08C00" Focusable="False"/>
-          <Button Width="18" Height="18" Margin="2,0" Background="#2466D1" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#2466D1" Focusable="False"/>
-          <Button Width="18" Height="18" Margin="2,0" Background="#2F9E44" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#2F9E44" Focusable="False"/>
-          <Button Width="18" Height="18" Margin="2,0" Background="#1E293B" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#1E293B" Focusable="False"/>
-          <Button Width="18" Height="18" Margin="2,0" Background="#FFFFFF" BorderThickness="1" BorderBrush="#94A3B8" Click="OnColorPick" Tag="#FFFFFF" Focusable="False"/>
+          <Button x:Name="ColorBtnRed" Width="18" Height="18" Margin="2,0" Background="#E03131" BorderThickness="2" BorderBrush="#0F172A" Click="OnColorPick" Tag="#E03131" Focusable="False"/>
+          <Button x:Name="ColorBtnOrange" Width="18" Height="18" Margin="2,0" Background="#F08C00" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#F08C00" Focusable="False"/>
+          <Button x:Name="ColorBtnBlue" Width="18" Height="18" Margin="2,0" Background="#2466D1" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#2466D1" Focusable="False"/>
+          <Button x:Name="ColorBtnGreen" Width="18" Height="18" Margin="2,0" Background="#2F9E44" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#2F9E44" Focusable="False"/>
+          <Button x:Name="ColorBtnDark" Width="18" Height="18" Margin="2,0" Background="#1E293B" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#1E293B" Focusable="False"/>
+          <Button x:Name="ColorBtnWhite" Width="18" Height="18" Margin="2,0" Background="#FFFFFF" BorderThickness="1" BorderBrush="#94A3B8" Click="OnColorPick" Tag="#FFFFFF" Focusable="False"/>
           <Border Width="1" Height="16" Background="#E2E8F1" Margin="8,0"/>
-          <Button Content="细" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="2"/>
-          <Button Content="中" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="4"/>
-          <Button Content="粗" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="7"/>
+          <Button x:Name="ThickBtnThin" Content="细" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="2"/>
+          <Button x:Name="ThickBtnMid" Content="中" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Background="#DDE9FD" Click="OnThicknessPick" Tag="4"/>
+          <Button x:Name="ThickBtnBold" Content="粗" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="7"/>
         </StackPanel>
       </Border>
 

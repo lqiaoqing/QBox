@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using QBox.Core.Capture;
@@ -36,7 +37,7 @@ internal sealed class CaptureService : IDisposable
     {
         if (_activeOverlay != null)
         {
-            _activeOverlay.Activate();
+            _activeOverlay.ForceForegroundFocus();
             return;
         }
         try
@@ -48,7 +49,8 @@ internal sealed class CaptureService : IDisposable
                 screen,
                 _regionHistory,
                 CopyBitmap,
-                (bmp, x, y) => CreatePin(bmp, x, y),
+                CopyColorText,
+                (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),
                 SaveBitmap);
             _activeOverlay = overlay;
             overlay.Closed += (_, _) =>
@@ -65,7 +67,7 @@ internal sealed class CaptureService : IDisposable
         }
     }
 
-    public void PinFromClipboard()
+    public bool PinFromClipboard()
     {
         BitmapSource? img = null;
         try
@@ -81,16 +83,19 @@ internal sealed class CaptureService : IDisposable
             if (latestImage != null) img = _clipboard.LoadFullImage(latestImage) as BitmapSource;
         }
 
-        if (img == null) return;
+        if (img == null) return false;
         img.Freeze();
         var (cx, cy) = ScreenCapture.GetCursorPosition();
         var work = SystemParameters.WorkArea;
-        CreatePin(img, Math.Clamp(cx * 0.8, work.Left + 20, work.Right - 200), Math.Clamp(cy * 0.8, work.Top + 20, work.Bottom - 200));
+        var left = Math.Clamp(cx * 0.8, work.Left + 24, Math.Max(work.Left + 24, work.Right - 240));
+        var top = Math.Clamp(cy * 0.8, work.Top + 24, Math.Max(work.Top + 24, work.Bottom - 240));
+        CreatePin(img, left, top, null, null);
+        return true;
     }
 
-    public PinImageWindow CreatePin(BitmapSource source, double leftDip, double topDip)
+    public PinImageWindow CreatePin(BitmapSource source, double leftDip, double topDip, double? widthDip = null, double? heightDip = null)
     {
-        var pin = new PinImageWindow(source, leftDip, topDip, CopyBitmap, OnPinClosed, CloseAllPins);
+        var pin = new PinImageWindow(source, leftDip, topDip, widthDip, heightDip, CopyBitmap, OnPinClosed, CloseAllPins);
         _pins.Add(pin);
         pin.Show();
         PinsChanged?.Invoke();
@@ -113,20 +118,35 @@ internal sealed class CaptureService : IDisposable
     {
         try
         {
-            Clipboard.SetImage(source);
-            if (_clipboard != null)
-            {
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(source));
-                using var ms = new MemoryStream();
-                encoder.Save(ms);
-                _clipboard.Store.Add(new ClipboardCapture(
-                    ClipboardEntryKind.Image,
-                    ImageBytes: ms.ToArray(),
-                    ImageWidth: source.PixelWidth,
-                    ImageHeight: source.PixelHeight,
-                    SourceApp: "QBox 截图"));
-            }
+            // RenderTargetBitmap 默认 Pbgra32，转为标准 Bgra32 确保所有第三方软件粘贴无透明通道伪影。
+            BitmapSource normalized = source.Format == PixelFormats.Bgra32
+                ? source
+                : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+            if (!normalized.IsFrozen) normalized.Freeze();
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(normalized));
+            using var ms = new MemoryStream();
+            encoder.Save(ms);
+            var pngBytes = ms.ToArray();
+
+            var published = _clipboard?.PublishCapturedImage(pngBytes, normalized.PixelWidth, normalized.PixelHeight) ?? false;
+            if (!published)
+                Clipboard.SetImage(normalized);
+        }
+        catch (Exception error)
+        {
+            _log(error);
+        }
+    }
+
+    private void CopyColorText(string colorText)
+    {
+        try
+        {
+            var published = _clipboard?.PublishCapturedText(colorText, "QBox 取色") ?? false;
+            if (!published)
+                Clipboard.SetText(colorText);
         }
         catch (Exception error)
         {
