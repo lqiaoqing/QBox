@@ -30,17 +30,23 @@
           </ControlTemplate>
         </Button.Template>
       </Button>
-      <Grid x:Name="CollapsedBadge" Visibility="Collapsed" Cursor="Hand" ToolTip="点击展开还原贴图（可拖拽移动）">
-        <Border CornerRadius="10" ClipToBounds="True" Background="#F8FAFC">
-          <Image x:Name="CollapsedThumb" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" Opacity="0.92"/>
-        </Border>
-        <Border Width="18" Height="18" CornerRadius="5" Background="#E62563EB"
-                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,2">
-          <Path Data="M 4,10 L 10,4 M 6,4 H 10 V 8" Stroke="#FFFFFF" StrokeThickness="1.4"
-                StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Border>
-      </Grid>
+      <Border x:Name="CollapsedBadge" Visibility="Collapsed" Cursor="Hand" Margin="4" ToolTip="点击在桌面居中展开贴图（可拖拽移动）"
+              Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="14" Padding="4">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.22" Color="#0F172A"/>
+        </Border.Effect>
+        <Grid>
+          <Border CornerRadius="10" ClipToBounds="True" Background="#F1F5F9">
+            <Image x:Name="CollapsedThumb" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+          </Border>
+          <Border Width="16" Height="16" CornerRadius="8" Background="#2563EB" BorderBrush="#FFFFFF" BorderThickness="1.5"
+                  HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-2,-2">
+            <Path Data="M 4.5,7.5 L 7.5,4.5 M 5.5,4.5 H 7.5 V 6.5" Stroke="#FFFFFF" StrokeThickness="1.25"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+        </Grid>
+      </Border>
       <Border x:Name="HudBadge" Background="#D91E293B" CornerRadius="6" Padding="10,4"
               HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed">
         <TextBlock x:Name="HudText" Foreground="#FFFFFF" FontSize="12" FontWeight="SemiBold"/>

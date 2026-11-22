@@ -358,11 +358,14 @@ public partial class MainWindow : Window
     {
         if (e.ChangedButton != MouseButton.Left) return;
         if (ShouldIgnoreDrag(e.OriginalSource as DependencyObject)) return;
+        // 阻止事件从 TitleBar / SearchBar 冒泡到 ShellBorder 导致双击触发两次 ToggleFullMaximize
+        e.Handled = true;
         if (e.ClickCount == 2 && _chrome.Kind == SearchChromeKind.Full)
         {
             ToggleFullMaximize();
             return;
         }
+        if (WindowState == WindowState.Maximized) return;
         _dragging = true;
         try { DragMove(); }
         catch (InvalidOperationException) { }

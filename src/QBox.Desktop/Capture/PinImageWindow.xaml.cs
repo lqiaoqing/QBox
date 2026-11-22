@@ -20,6 +20,7 @@ public partial class PinImageWindow : Window
     private readonly Action<BitmapSource> _openOcrPanel;
     private readonly Action<PinImageWindow> _onClosedCallback;
     private readonly Action _closeAllPins;
+    private readonly Action<PinImageWindow>? _onCollapseChanged;
     private readonly DispatcherTimer _hudTimer;
     private double _zoom = 1.0;
     private double _baseWidthDip;
@@ -35,7 +36,8 @@ public partial class PinImageWindow : Window
     public int PixelHeight => _source.PixelHeight;
     public DateTimeOffset CreatedAt { get; } = DateTimeOffset.Now;
     public BitmapSource SourceBitmap => _source;
-    public string SummaryText => $"贴图 · {PixelWidth} × {PixelHeight} · {(int)Math.Round(_zoom * 100)}%";
+    public bool IsCollapsed => _isCollapsed;
+    public string SummaryText => $"{(_isCollapsed ? "已收纳 · " : "")}{PixelWidth} × {PixelHeight} · {(int)Math.Round(_zoom * 100)}%";
 
     internal PinImageWindow(
         BitmapSource source,
@@ -47,7 +49,8 @@ public partial class PinImageWindow : Window
         Action<string> copyOcrToClipboard,
         Action<BitmapSource> openOcrPanel,
         Action<PinImageWindow> onClosedCallback,
-        Action closeAllPins)
+        Action closeAllPins,
+        Action<PinImageWindow>? onCollapseChanged = null)
     {
         _source = source;
         _copyToClipboard = copyToClipboard;
@@ -55,6 +58,7 @@ public partial class PinImageWindow : Window
         _openOcrPanel = openOcrPanel;
         _onClosedCallback = onClosedCallback;
         _closeAllPins = closeAllPins;
+        _onCollapseChanged = onCollapseChanged;
 
         InitializeComponent();
         PinImage.Source = source;
@@ -97,9 +101,19 @@ public partial class PinImageWindow : Window
     public void FocusAndReveal()
     {
         if (!IsVisible) Show();
+        if (_isCollapsed)
+        {
+            ToggleCollapseToIcon();
+            return;
+        }
         WindowState = WindowState.Normal;
         Activate();
         ShowHud($"{(int)Math.Round(_zoom * 100)}%");
+    }
+
+    public void CollapseToIcon()
+    {
+        if (!_isCollapsed) ToggleCollapseToIcon();
     }
 
     private void SetupContextMenu()
@@ -150,9 +164,9 @@ public partial class PinImageWindow : Window
     }
 
     /// <summary>
-    /// 在完整贴图与 48×48 桌面小图标之间切换。
+    /// 在完整贴图与 60×60 桌面右侧收纳小图标之间切换；展开时统一在桌面工作区居中显示。
     /// </summary>
-    private void ToggleCollapseToIcon()
+    public void ToggleCollapseToIcon()
     {
         if (!_isCollapsed)
         {
@@ -162,12 +176,13 @@ public partial class PinImageWindow : Window
             CollapseBtn.Visibility = Visibility.Collapsed;
             PinImage.Visibility = Visibility.Collapsed;
             CollapsedBadge.Visibility = Visibility.Visible;
-            FrameBorder.BorderThickness = new Thickness(2);
-            FrameBorder.CornerRadius = new CornerRadius(12);
-            FrameBorder.Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
-            Width = 48;
-            Height = 48;
+            FrameBorder.BorderThickness = new Thickness(0);
+            FrameBorder.CornerRadius = new CornerRadius(0);
+            FrameBorder.Background = Brushes.Transparent;
+            Width = 60;
+            Height = 60;
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "展开还原贴图 (M)";
+            _onCollapseChanged?.Invoke(this);
         }
         else
         {
@@ -186,8 +201,14 @@ public partial class PinImageWindow : Window
             {
                 ApplyZoom(anchorCenter: false);
             }
+            // 点击展开时统一在桌面工作区居中显示
+            var work = SystemParameters.WorkArea;
+            Left = work.Left + Math.Max(0, (work.Width - Width) / 2.0);
+            Top = work.Top + Math.Max(0, (work.Height - Height) / 2.0);
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "收纳为小图标 (M)";
-            ShowHud("已展开");
+            _onCollapseChanged?.Invoke(this);
+            Activate();
+            ShowHud("已居中展开");
         }
     }
 
