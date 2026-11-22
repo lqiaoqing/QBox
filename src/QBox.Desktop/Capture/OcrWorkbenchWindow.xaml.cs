@@ -22,6 +22,8 @@ public partial class OcrWorkbenchWindow : Window
     private readonly bool _autoCopyWhenReady;
 
     private double _zoom = 1.0;
+    private double _dpiToDipX = 1.0;
+    private double _dpiToDipY = 1.0;
     private bool _initialized;
     private CaptureOcrParagraphMode _paragraphMode = CaptureOcrParagraphMode.SmartParagraphs;
     private CaptureOcrPunctuationMode _punctuationMode = CaptureOcrPunctuationMode.KeepOriginal;
@@ -45,6 +47,7 @@ public partial class OcrWorkbenchWindow : Window
         _autoCopyWhenReady = autoCopyWhenReady;
 
         InitializeComponent();
+        WindowMaximizeHelper.Attach(this);
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
             CaptionHeight = 0,
@@ -53,6 +56,14 @@ public partial class OcrWorkbenchWindow : Window
             ResizeBorderThickness = new Thickness(6),
             UseAeroCaptionButtons = false
         });
+        StateChanged += (_, _) =>
+        {
+            var max = WindowState == WindowState.Maximized;
+            RootFrameBorder.BorderThickness = max ? new Thickness(0) : new Thickness(1);
+            MaxIconPath.Data = Geometry.Parse(max
+                ? "M 3,3.5 H 9.5 V 10 H 3 Z M 4.5,3.5 V 1.5 H 11 V 8 H 9.5"
+                : "M 1.5,1.5 H 10.5 V 10.5 H 1.5 Z");
+        };
 
         PreviewImage.Source = source;
         ImageSizeText.Text = $"{source.PixelWidth} × {source.PixelHeight} px";
@@ -86,20 +97,27 @@ public partial class OcrWorkbenchWindow : Window
 
     private void FitInitialZoom()
     {
-        var maxW = Math.Max(260, ImageScrollViewer.ActualWidth - 40);
-        var maxH = Math.Max(180, ImageScrollViewer.ActualHeight - 40);
-        if (_source.PixelWidth > 0 && _source.PixelHeight > 0)
+        // 按当前显示器 DPI 将物理像素换算为 WPF DIP，确保 1:1 / 100% 严格等于屏幕实际视觉大小
+        var ps = PresentationSource.FromVisual(this);
+        _dpiToDipX = ps?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
+        _dpiToDipY = ps?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
+
+        var baseDipW = _source.PixelWidth * _dpiToDipX;
+        var baseDipH = _source.PixelHeight * _dpiToDipY;
+        var maxW = Math.Max(220, ImageScrollViewer.ActualWidth - 40);
+        var maxH = Math.Max(160, ImageScrollViewer.ActualHeight - 40);
+        if (baseDipW > 0 && baseDipH > 0)
         {
-            var ratio = Math.Min(1.0, Math.Min(maxW / _source.PixelWidth, maxH / _source.PixelHeight));
-            _zoom = Math.Clamp(ratio, 0.25, 1.0);
+            var ratio = Math.Min(1.0, Math.Min(maxW / baseDipW, maxH / baseDipH));
+            _zoom = Math.Clamp(ratio, 0.2, 1.0);
         }
         ApplyImageZoom();
     }
 
     private void ApplyImageZoom()
     {
-        var w = Math.Max(16, _source.PixelWidth * _zoom);
-        var h = Math.Max(16, _source.PixelHeight * _zoom);
+        var w = Math.Max(16, _source.PixelWidth * _dpiToDipX * _zoom);
+        var h = Math.Max(16, _source.PixelHeight * _dpiToDipY * _zoom);
         PreviewImage.Width = w;
         PreviewImage.Height = h;
         OcrBoxesCanvas.Width = w;
@@ -139,10 +157,12 @@ public partial class OcrWorkbenchWindow : Window
         foreach (var line in _ocrResult.Lines)
         {
             var lineText = line.Text;
+            var sx = _dpiToDipX * _zoom;
+            var sy = _dpiToDipY * _zoom;
             var box = new Border
             {
-                Width = Math.Max(6, line.Bounds.Width * _zoom),
-                Height = Math.Max(6, line.Bounds.Height * _zoom),
+                Width = Math.Max(6, line.Bounds.Width * sx),
+                Height = Math.Max(6, line.Bounds.Height * sy),
                 Background = new SolidColorBrush(Color.FromArgb(36, 36, 102, 209)),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(190, 36, 102, 209)),
                 BorderThickness = new Thickness(1),
@@ -150,8 +170,8 @@ public partial class OcrWorkbenchWindow : Window
                 Cursor = Cursors.Hand,
                 ToolTip = "点击定位并复制该行：" + lineText
             };
-            Canvas.SetLeft(box, line.Bounds.X * _zoom);
-            Canvas.SetTop(box, line.Bounds.Y * _zoom);
+            Canvas.SetLeft(box, line.Bounds.X * sx);
+            Canvas.SetTop(box, line.Bounds.Y * sy);
             box.MouseEnter += (_, _) => box.Background = new SolidColorBrush(Color.FromArgb(85, 36, 102, 209));
             box.MouseLeave += (_, _) => box.Background = new SolidColorBrush(Color.FromArgb(36, 36, 102, 209));
             box.MouseLeftButtonDown += (_, e) =>

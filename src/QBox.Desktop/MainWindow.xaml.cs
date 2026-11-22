@@ -94,6 +94,8 @@ public partial class MainWindow : Window
             _history = new(new UnavailableHistory(_historyWarning));
         }
         InitializeComponent();
+        WindowMaximizeHelper.Attach(this);
+        StateChanged += (_, _) => UpdateMaximizedChrome();
 #if QBOX_GLOBAL_NAME_SHARING
         Title = "QBox 搜索 · 全局共享试用";
         BrandText.Text = "QBOX · 全局共享试用";
@@ -213,8 +215,24 @@ public partial class MainWindow : Window
     }
     private void OnCollapseToQuick(object sender, RoutedEventArgs e)
     {
+        if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
         if (!_chrome.TryCollapseFromFull(QueryBox.Text)) return;
         ApplyChromeAfterKindChange();
+    }
+    private void OnToggleMaximize(object sender, RoutedEventArgs e) => ToggleFullMaximize();
+    private void ToggleFullMaximize()
+    {
+        if (_chrome.Kind != SearchChromeKind.Full) return;
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
+    private void UpdateMaximizedChrome()
+    {
+        var max = WindowState == WindowState.Maximized;
+        ShellBorder.CornerRadius = max ? new CornerRadius(0) : new CornerRadius(10);
+        ShellBorder.BorderThickness = max ? new Thickness(0) : new Thickness(1);
+        MaxGlyph.Data = Geometry.Parse(max
+            ? "M 3,3.5 H 9.5 V 10 H 3 Z M 4.5,3.5 V 1.5 H 11 V 8 H 9.5"
+            : "M 1.5,1.5 H 10.5 V 10.5 H 1.5 Z");
     }
     private void ApplyChromeAfterKindChange()
     {
@@ -340,6 +358,11 @@ public partial class MainWindow : Window
     {
         if (e.ChangedButton != MouseButton.Left) return;
         if (ShouldIgnoreDrag(e.OriginalSource as DependencyObject)) return;
+        if (e.ClickCount == 2 && _chrome.Kind == SearchChromeKind.Full)
+        {
+            ToggleFullMaximize();
+            return;
+        }
         _dragging = true;
         try { DragMove(); }
         catch (InvalidOperationException) { }
@@ -708,6 +731,7 @@ public partial class MainWindow : Window
         var modifiers = Keyboard.Modifiers;
         if (key == Key.Escape && _previewOpen) { ClosePreview(); e.Handled = true; }
         else if (key == Key.Escape) { Hide(); e.Handled = true; }
+        else if (key == Key.F11 && _chrome.Kind == SearchChromeKind.Full) { ToggleFullMaximize(); e.Handled = true; }
         else if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
         else if (modifiers == ModifierKeys.Control && key == Key.R) { e.Handled = true; await ReloadAsync(); }
         // 本机数字组合键已与截图工具冲突；只有用户启用后才提供 Alt 数字入口。
@@ -771,6 +795,145 @@ public partial class MainWindow : Window
         if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Results, source) is ListBoxItem)
             await OpenAsync(Results.SelectedIndex);
     }
+
+    private void OnResultPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Results, source) is ListBoxItem item)
+        {
+            item.IsSelected = true;
+        }
+    }
+
+    private void OnResultContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (!CurrentResults || Results.SelectedItem is not ResultRow row || Results.ContextMenu is not { } menu)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        menu.Items.Clear();
+        var candidate = row.Hit.Candidate;
+        var target = candidate.Target;
+        var isApp = candidate.AppUserModelId != null;
+        var isExistingFile = !isApp && File.Exists(target);
+        var isExistingDir = !isApp && Directory.Exists(target);
+        var selectedIndex = Results.SelectedIndex;
+
+        void AddItem(string header, Action action, bool enabled = true)
+        {
+            var mi = new MenuItem { Header = header, IsEnabled = enabled };
+            mi.Click += (_, _) => action();
+            menu.Items.Add(mi);
+        }
+
+        AddItem("打开 (Enter)", () => _ = OpenAsync(selectedIndex));
+        AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
+
+        var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
+        if (ext is ".exe" or ".lnk" or ".bat" or ".cmd" or ".ps1")
+            AddItem("以管理员身份运行", () => RunResultAsAdmin(target), enabled: isExistingFile);
+
+        menu.Items.Add(new Separator());
+        if (isExistingFile || isExistingDir)
+        {
+            AddItem("复制文件", () => CopyFileToClipboard(target));
+        }
+        AddItem(isApp ? "复制应用入口" : "复制完整路径 (Ctrl+Shift+C)", () => CopyTextNotice(target, isApp ? "已复制应用入口" : "已复制路径"));
+        AddItem("复制名称", () => CopyTextNotice(candidate.Name, "已复制名称"));
+
+        if (isExistingFile)
+        {
+            menu.Items.Add(new Separator());
+            AddItem("使用记事本编辑", () => LaunchWithEditor("notepad.exe", target));
+            var codeExe = FindVsCodeExecutable();
+            if (codeExe != null)
+                AddItem("使用 VS Code 编辑", () => LaunchWithEditor(codeExe, target));
+            AddItem("属性", () => ShowShellProperties(target));
+        }
+    }
+
+    private void CopyTextNotice(string text, string notice)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            _notice = notice;
+        }
+        catch (System.Runtime.InteropServices.COMException error)
+        {
+            _store.Log(error);
+            _notice = "剪贴板暂时不可用";
+        }
+        RefreshStatus();
+    }
+
+    private void CopyFileToClipboard(string path)
+    {
+        try
+        {
+            var list = new System.Collections.Specialized.StringCollection { path };
+            System.Windows.Clipboard.SetFileDropList(list);
+            _notice = "已复制文件到剪贴板";
+        }
+        catch (System.Runtime.InteropServices.COMException error)
+        {
+            _store.Log(error);
+            _notice = "剪贴板暂时不可用";
+        }
+        RefreshStatus();
+    }
+
+    private void RevealResultInExplorer(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                using var p = Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            }
+            else if (Directory.Exists(path))
+            {
+                using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+        }
+        catch (Exception error) { _store.Log(error); _notice = "打开文件夹失败：" + error.Message; RefreshStatus(); }
+    }
+
+    private void RunResultAsAdmin(string path)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "runas" });
+        }
+        catch (Exception error) { _store.Log(error); _notice = "管理员启动失败：" + error.Message; RefreshStatus(); }
+    }
+
+    private void LaunchWithEditor(string editorExe, string filePath)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(editorExe, $"\"{filePath}\"") { UseShellExecute = true });
+        }
+        catch (Exception error) { _store.Log(error); _notice = "打开编辑器失败：" + error.Message; RefreshStatus(); }
+    }
+
+    private void ShowShellProperties(string path)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "properties" });
+        }
+        catch (Exception error) { _store.Log(error); _notice = "打开属性失败：" + error.Message; RefreshStatus(); }
+    }
+
+    private static string? FindVsCodeExecutable()
+    {
+        var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Microsoft VS Code", "Code.exe");
+        if (File.Exists(local)) return local;
+        var prog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft VS Code", "Code.exe");
+        return File.Exists(prog) ? prog : null;
+    }
     private void ApplyChrome()
     {
         if (!IsInitialized || _applyingChrome) return;
@@ -800,28 +963,32 @@ public partial class MainWindow : Window
                 UseAeroCaptionButtons = false
             });
             var work = SystemParameters.WorkArea;
-            MinHeight = 56; MinWidth = Math.Min(480, work.Width); MaxWidth = Math.Max(MinWidth, work.Width - 24);
-            MaxHeight = Math.Max(56, work.Height - 24);
+            MinHeight = 56; MinWidth = Math.Min(480, work.Width);
             if (full)
             {
-                MinHeight = Math.Min(360, MaxHeight);
-                if (_appliedKind != SearchChromeKind.Full)
+                MaxWidth = double.PositiveInfinity;
+                MaxHeight = double.PositiveInfinity;
+                MinHeight = Math.Min(360, work.Height);
+                if (_appliedKind != SearchChromeKind.Full && WindowState != WindowState.Maximized)
                 {
-                    Width = Math.Clamp(_fullWidth, MinWidth, MaxWidth);
-                    Height = Math.Clamp(_fullHeight, MinHeight, MaxHeight);
+                    Width = Math.Clamp(_fullWidth, MinWidth, Math.Max(MinWidth, work.Width - 24));
+                    Height = Math.Clamp(_fullHeight, MinHeight, Math.Max(MinHeight, work.Height - 24));
                     NavColumn.Width = new GridLength(Width < 700 ? 64 : 170);
                     UpdateNavigation();
                 }
             }
             else
             {
+                if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+                MaxWidth = Math.Max(MinWidth, work.Width - 24);
+                MaxHeight = Math.Max(56, work.Height - 24);
                 Width = Math.Clamp(_quickWidth, MinWidth, MaxWidth);
                 UpdateLayout();
                 Height = Math.Min(Math.Max(PreferredHeight(kind), 56), MaxHeight);
                 MinHeight = MaxHeight = Height;
             }
             _appliedKind = kind;
-            PlaceWindow(false);
+            if (WindowState != WindowState.Maximized) PlaceWindow(false);
         }
         finally { _applyingChrome = false; }
     }

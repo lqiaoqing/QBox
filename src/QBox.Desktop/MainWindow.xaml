@@ -69,13 +69,17 @@
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
             <TextBlock x:Name="BrandText" Text="QBOX" FontFamily="Bahnschrift" FontWeight="SemiBold" FontSize="15" Foreground="#2466D1" VerticalAlignment="Center"/>
             <TextBlock Text="文件 · 应用" FontSize="12" Foreground="#8490A3" Margin="12,0,0,0" VerticalAlignment="Center"/>
           </StackPanel>
           <Button x:Name="MenuButton" Grid.Column="1" Content="☰" FontSize="16" Width="32" Height="32" Padding="0" Click="OnMenu" ToolTip="全局菜单" AutomationProperties.Name="全局菜单"/>
-          <Button Grid.Column="2" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
+          <Button x:Name="MaximizeButton" Grid.Column="2" Width="32" Height="32" Padding="0" Margin="2,0" Click="OnToggleMaximize" ToolTip="最大化 / 还原 (F11)" AutomationProperties.Name="最大化或还原">
+            <Path x:Name="MaxGlyph" Data="M 1.5,1.5 H 10.5 V 10.5 H 1.5 Z" Stroke="#475569" StrokeThickness="1.3" StrokeLineJoin="Round" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Button>
+          <Button Grid.Column="3" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
         </Grid>
         <Border x:Name="Navigation" Grid.Row="1" Grid.RowSpan="3" Background="#F2F5FA" BorderBrush="#E2E8F1" BorderThickness="0,0,1,0" Visibility="Collapsed">
           <DockPanel Margin="8,8,8,12">
@@ -124,7 +128,11 @@
           <ListBox x:Name="Results" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                    MouseDoubleClick="OnResultDoubleClick" PreviewMouseLeftButtonDown="OnResultPreviewMouseLeftButtonDown"
-                   PreviewMouseLeftButtonUp="OnResultPreviewMouseLeftButtonUp" SelectionMode="Single" AutomationProperties.Name="搜索结果">
+                   PreviewMouseLeftButtonUp="OnResultPreviewMouseLeftButtonUp" PreviewMouseRightButtonDown="OnResultPreviewMouseRightButtonDown"
+                   ContextMenuOpening="OnResultContextMenuOpening" SelectionMode="Single" AutomationProperties.Name="搜索结果">
+            <ListBox.ContextMenu>
+              <ContextMenu/>
+            </ListBox.ContextMenu>
             <ListBox.ItemContainerStyle>
               <Style TargetType="ListBoxItem">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>

@@ -25,6 +25,10 @@ public partial class PinImageWindow : Window
     private double _baseWidthDip;
     private double _baseHeightDip;
     private bool _showBorder = true;
+    private bool _isCollapsed;
+    private double _expandedWidth;
+    private double _expandedHeight;
+    private MenuItem? _collapseMenuItem;
 
     public string PinId { get; } = Guid.NewGuid().ToString("N");
     public int PixelWidth => _source.PixelWidth;
@@ -54,6 +58,7 @@ public partial class PinImageWindow : Window
 
         InitializeComponent();
         PinImage.Source = source;
+        CollapsedThumb.Source = source;
 
         _hudTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
@@ -111,7 +116,10 @@ public partial class PinImageWindow : Window
         Add("打开 OCR 排版面板… (Ctrl+O)", () => _openOcrPanel(_source));
         Add("另存为… (Ctrl+S)", SaveImageAs);
         menu.Items.Add(new Separator());
-        Add("重置 100% 大小 (1)", () => { _zoom = 1.0; Opacity = 1.0; ApplyZoom(anchorCenter: true); ShowHud("100%"); });
+        Add("重置 100% 大小 (1)", () => { if (_isCollapsed) ToggleCollapseToIcon(); _zoom = 1.0; Opacity = 1.0; ApplyZoom(anchorCenter: true); ShowHud("100%"); });
+        _collapseMenuItem = new MenuItem { Header = "收纳为小图标 (M)" };
+        _collapseMenuItem.Click += (_, _) => ToggleCollapseToIcon();
+        menu.Items.Add(_collapseMenuItem);
         Add("显示/隐藏外框 (H)", ToggleBorder);
         Add("切换置顶", () => { Topmost = !Topmost; ShowHud(Topmost ? "已置顶" : "取消置顶"); });
         menu.Items.Add(new Separator());
@@ -125,8 +133,67 @@ public partial class PinImageWindow : Window
         // 右键菜单弹出前无需额外动作，保留挂接点。
     }
 
+    private void OnCollapseButtonClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        ToggleCollapseToIcon();
+    }
+
+    private void OnWindowMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (!_isCollapsed) CollapseBtn.Visibility = Visibility.Visible;
+    }
+
+    private void OnWindowMouseLeave(object sender, MouseEventArgs e)
+    {
+        CollapseBtn.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 在完整贴图与 48×48 桌面小图标之间切换。
+    /// </summary>
+    private void ToggleCollapseToIcon()
+    {
+        if (!_isCollapsed)
+        {
+            _expandedWidth = Width;
+            _expandedHeight = Height;
+            _isCollapsed = true;
+            CollapseBtn.Visibility = Visibility.Collapsed;
+            PinImage.Visibility = Visibility.Collapsed;
+            CollapsedBadge.Visibility = Visibility.Visible;
+            FrameBorder.BorderThickness = new Thickness(2);
+            FrameBorder.CornerRadius = new CornerRadius(12);
+            FrameBorder.Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
+            Width = 48;
+            Height = 48;
+            if (_collapseMenuItem != null) _collapseMenuItem.Header = "展开还原贴图 (M)";
+        }
+        else
+        {
+            _isCollapsed = false;
+            CollapsedBadge.Visibility = Visibility.Collapsed;
+            PinImage.Visibility = Visibility.Visible;
+            FrameBorder.CornerRadius = new CornerRadius(0);
+            FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
+            FrameBorder.Background = Brushes.White;
+            if (_expandedWidth >= 24 && _expandedHeight >= 24)
+            {
+                Width = _expandedWidth;
+                Height = _expandedHeight;
+            }
+            else
+            {
+                ApplyZoom(anchorCenter: false);
+            }
+            if (_collapseMenuItem != null) _collapseMenuItem.Header = "收纳为小图标 (M)";
+            ShowHud("已展开");
+        }
+    }
+
     private void ToggleBorder()
     {
+        if (_isCollapsed) return;
         _showBorder = !_showBorder;
         FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
         ApplyZoom(anchorCenter: true);
@@ -177,12 +244,18 @@ public partial class PinImageWindow : Window
     private void OnDrag(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
+        var startLeft = Left;
+        var startTop = Top;
         try { DragMove(); }
         catch (InvalidOperationException) { }
+        // 收纳为小图标状态下，单击（未明显拖拽）即展开还原贴图
+        if (_isCollapsed && Math.Abs(Left - startLeft) < 3 && Math.Abs(Top - startTop) < 3)
+            ToggleCollapseToIcon();
     }
 
     private void OnDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        if (_isCollapsed) return;
         if (e.ChangedButton == MouseButton.Left) Close();
     }
 
@@ -193,6 +266,7 @@ public partial class PinImageWindow : Window
 
     private void OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
+        if (_isCollapsed) return;
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             Opacity = Math.Clamp(Opacity + (e.Delta > 0 ? 0.1 : -0.1), 0.15, 1.0);
@@ -254,6 +328,11 @@ public partial class PinImageWindow : Window
         {
             e.Handled = true;
             ToggleBorder();
+        }
+        else if (mods == ModifierKeys.None && key == Key.M)
+        {
+            e.Handled = true;
+            ToggleCollapseToIcon();
         }
     }
 
