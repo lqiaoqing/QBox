@@ -113,7 +113,7 @@ public partial class MainWindow : Window
         _loaded = true;
         _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log);
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
-        _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log);
+        _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log, _options.StateDirectory, OpenTranslateWithText);
         _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {

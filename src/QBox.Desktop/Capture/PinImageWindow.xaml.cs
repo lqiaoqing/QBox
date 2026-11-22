@@ -16,6 +16,7 @@ public partial class PinImageWindow : Window
 {
     private readonly BitmapSource _source;
     private readonly Action<BitmapSource> _copyToClipboard;
+    private readonly Action<string> _copyOcrToClipboard;
     private readonly Action<PinImageWindow> _onClosedCallback;
     private readonly Action _closeAllPins;
     private readonly DispatcherTimer _hudTimer;
@@ -38,11 +39,13 @@ public partial class PinImageWindow : Window
         double? initialWidthDip,
         double? initialHeightDip,
         Action<BitmapSource> copyToClipboard,
+        Action<string> copyOcrToClipboard,
         Action<PinImageWindow> onClosedCallback,
         Action closeAllPins)
     {
         _source = source;
         _copyToClipboard = copyToClipboard;
+        _copyOcrToClipboard = copyOcrToClipboard;
         _onClosedCallback = onClosedCallback;
         _closeAllPins = closeAllPins;
 
@@ -101,6 +104,7 @@ public partial class PinImageWindow : Window
             menu.Items.Add(item);
         }
         Add("复制图片 (Ctrl+C)", () => { _copyToClipboard(_source); ShowHud("已复制"); });
+        Add("提取图中文字 (OCR) (Shift+C)", () => _ = ExtractOcrTextAsync());
         Add("另存为… (Ctrl+S)", SaveImageAs);
         menu.Items.Add(new Separator());
         Add("重置 100% 大小 (1)", () => { _zoom = 1.0; Opacity = 1.0; ApplyZoom(anchorCenter: true); ShowHud("100%"); });
@@ -219,6 +223,11 @@ public partial class PinImageWindow : Window
             _copyToClipboard(_source);
             ShowHud("已复制");
         }
+        else if (mods == ModifierKeys.Shift && key == Key.C)
+        {
+            e.Handled = true;
+            _ = ExtractOcrTextAsync();
+        }
         else if (mods == ModifierKeys.Control && key == Key.S)
         {
             e.Handled = true;
@@ -237,6 +246,19 @@ public partial class PinImageWindow : Window
             e.Handled = true;
             ToggleBorder();
         }
+    }
+
+    private async Task ExtractOcrTextAsync()
+    {
+        ShowHud("正在识别文字…");
+        var res = await NativeWinRtOcr.RecognizeAsync(_source);
+        if (res.IsEmpty)
+        {
+            ShowHud("未识别到文字");
+            return;
+        }
+        _copyOcrToClipboard(res.FullText);
+        ShowHud($"OCR 已复制 ({res.Lines.Count} 行)");
     }
 
     protected override void OnClosed(EventArgs e)

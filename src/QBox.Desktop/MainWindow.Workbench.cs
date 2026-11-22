@@ -33,6 +33,7 @@ public partial class MainWindow
         if (_capture != null && _capturePageRefresh != null)
         {
             _capture.PinsChanged -= _capturePageRefresh;
+            _capture.HistoryChanged -= _capturePageRefresh;
             _capturePageRefresh = null;
         }
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
@@ -103,12 +104,26 @@ public partial class MainWindow
         _capture.StartCapture();
     }
 
-    private async void StartCaptureFromWorkbench()
+    private async void StartCaptureFromWorkbench(int historyIndex = -1)
     {
         if (_quitting || _capture == null) return;
         Hide();
         await Task.Delay(180);
-        if (!_quitting) _capture.StartCapture();
+        if (!_quitting) _capture.StartCapture(historyIndex);
+    }
+
+    private void OpenTranslateWithText(string text)
+    {
+        if (_quitting) return;
+        _translationText = text;
+        var wasVisible = IsVisible;
+        if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
+        _chrome.TryExpandToFull();
+        SetPage("Translate");
+        ApplyChromeAfterKindChange();
+        if (!wasVisible) PlaceWindow(true);
+        WindowState = WindowState.Normal;
+        ActivateWindow();
     }
 
     private void PinFromClipboard()
@@ -544,18 +559,32 @@ public partial class MainWindow
         p.Children.Add(emptyPins);
         p.Children.Add(pinsHost);
 
+        var historyHeader = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        historyHeader.Children.Add(new TextBlock { Text = "最近截图历史（截图中按 , / . 回溯）", FontSize = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) });
+        var clearHistBtn = Button("清空历史", (_, _) => capture.ClearHistory());
+        historyHeader.Children.Add(clearHistBtn);
+        p.Children.Add(historyHeader);
+
+        var historyHost = new WrapPanel { Margin = new Thickness(0, 4, 0, 12) };
+        var emptyHistory = Text("暂无历史截图记录。每次完成复制、贴图、保存或 Shift+C 识字后会自动保存在此。", 13, Muted);
+        p.Children.Add(emptyHistory);
+        p.Children.Add(historyHost);
+
         p.Children.Add(Text("快捷键速览", 16));
         p.Children.Add(Text(
             "• 鼠标移动 / 滚轮：自动吸附窗口或子元素并丝滑切换父子层级\n" +
             "• Tab：切换「智能 UI 元素识别」与「仅窗口识别」\n" +
+            "• Shift+C / Ctrl+O（或点击工具栏「文」）：一键离线 OCR 识字并复制 / 原位高亮逐行复制或转翻译\n" +
+            "• , / .（逗号/句号）：在截图中回溯上一张/下一张历史截图完整快照并重新框选或标注\n" +
             "• Enter / 双击 / Ctrl+C：立刻复制当前选区（悬停或锁定态均支持）\n" +
-            "• Ctrl+T：将当前选区原位贴图到桌面（贴图窗支持滚轮缩放、Ctrl+滚轮调透明度、1 重置、双击关闭）\n" +
+            "• Ctrl+T：将当前选区原位贴图到桌面（贴图窗支持 Shift+C 提取文字、滚轮缩放、Ctrl+滚轮调透明度、1 重置、双击关闭）\n" +
+            "• 标注二次编辑：点中已画好的矩形/椭圆/箭头/画笔/文字/序号可直接拖拽移动、改色改粗细、双击文字重编辑、按 Delete 删除\n" +
             "• Ctrl+S：保存截图文件    • Ctrl+A：全屏选区    • 右键：重选区域或退出\n" +
-            "• W/A/S/D 或 方向键：悬停时 1px 微调光标，锁定后 1px 平移选区（+Shift 10px，+Ctrl 缩放尺寸）\n" +
+            "• W/A/S/D 或 方向键：悬停时 1px 微调光标，锁定后 1px 平移选区或选中标注（+Shift 10px，+Ctrl 缩放尺寸）\n" +
             "• C / Shift / P：复制光标处色值并退出 / 切换 HEX·RGB / 切换全局·相对坐标\n" +
             "• `：显示或隐藏截图时刻的光标    • R / Shift+R：复用历史截图区域", 12.5, Muted));
 
-        void RefreshPins()
+        void RefreshCapturePage()
         {
             pinsHost.Children.Clear();
             var active = capture.ActivePins;
@@ -582,11 +611,84 @@ public partial class MainWindow
                 card.Child = box;
                 pinsHost.Children.Add(card);
             }
+
+            historyHost.Children.Clear();
+            var histories = capture.HistoryStore.Entries;
+            emptyHistory.Visibility = histories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            clearHistBtn.IsEnabled = histories.Count > 0;
+            for (var i = 0; i < histories.Count; i++)
+            {
+                var idx = i;
+                var entry = histories[i];
+                var cropBmp = capture.LoadHistoryCropBitmap(entry);
+                var card = new Border
+                {
+                    Background = Brushes.White,
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 241)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10),
+                    Margin = new Thickness(0, 0, 10, 10),
+                    Width = 260
+                };
+                var box = new StackPanel();
+                if (cropBmp != null)
+                {
+                    box.Children.Add(new Image { Source = cropBmp, Height = 110, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 0, 8) });
+                }
+                box.Children.Add(new TextBlock
+                {
+                    Text = $"{entry.Selection.Width} × {entry.Selection.Height} · {entry.CapturedAt:MM-dd HH:mm:ss}",
+                    FontSize = 12,
+                    Foreground = Muted,
+                    Margin = new Thickness(0, 0, 0, 6)
+                });
+                var actionsWrap = new WrapPanel();
+                actionsWrap.Children.Add(Button("复制", (_, _) =>
+                {
+                    if (cropBmp == null) return;
+                    capture.CopyBitmap(cropBmp);
+                    feedbackText.Foreground = Accent;
+                    feedbackText.Text = "已复制该历史截图到剪贴板。";
+                    feedbackText.Visibility = Visibility.Visible;
+                }));
+                actionsWrap.Children.Add(Button("贴图", (_, _) =>
+                {
+                    if (cropBmp == null) return;
+                    var work = SystemParameters.WorkArea;
+                    capture.CreatePin(cropBmp, work.Left + 80, work.Top + 80);
+                }));
+                actionsWrap.Children.Add(Button("OCR 识字", async (_, _) =>
+                {
+                    if (cropBmp == null) return;
+                    feedbackText.Foreground = Accent;
+                    feedbackText.Text = "正在离线识别图中文字…";
+                    feedbackText.Visibility = Visibility.Visible;
+                    var res = await QBox.Desktop.Capture.NativeWinRtOcr.RecognizeAsync(cropBmp);
+                    if (res.IsEmpty)
+                    {
+                        feedbackText.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                        feedbackText.Text = "未在该历史截图中检测到可识别文字。";
+                    }
+                    else
+                    {
+                        capture.CopyOcrText(res.FullText);
+                        feedbackText.Foreground = Accent;
+                        feedbackText.Text = $"OCR 已复制（{res.Lines.Count} 行）：{res.FullText.Replace(Environment.NewLine, " ")}";
+                    }
+                }));
+                actionsWrap.Children.Add(Button("回溯重截", (_, _) => StartCaptureFromWorkbench(idx)));
+                actionsWrap.Children.Add(Button("删除", (_, _) => capture.DeleteHistoryEntry(entry.Id)));
+                box.Children.Add(actionsWrap);
+                card.Child = box;
+                historyHost.Children.Add(card);
+            }
         }
 
-        _capturePageRefresh = () => Dispatcher.BeginInvoke(RefreshPins);
+        _capturePageRefresh = () => Dispatcher.BeginInvoke(RefreshCapturePage);
         capture.PinsChanged += _capturePageRefresh;
-        RefreshPins();
+        capture.HistoryChanged += _capturePageRefresh;
+        RefreshCapturePage();
         return Scroll(p);
     }
 

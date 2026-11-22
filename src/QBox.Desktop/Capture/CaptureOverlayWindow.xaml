@@ -122,9 +122,15 @@
     <!-- 选区标注画布（裁剪至选区矩形内） -->
     <Canvas x:Name="AnnotationCanvas" ClipToBounds="True" IsHitTestVisible="False"/>
 
+    <!-- 选区 OCR 行高亮交互画布（裁剪至选区矩形内） -->
+    <Canvas x:Name="OcrOverlayCanvas" ClipToBounds="True" Visibility="Collapsed"/>
+
     <!-- 选区边框与 8 方向缩放手柄 -->
     <Canvas x:Name="ChromeCanvas" IsHitTestVisible="False">
       <Border x:Name="SelectionBorder" BorderBrush="#2466D1" BorderThickness="1.5" Visibility="Collapsed"/>
+      <!-- 已选中标注对象的虚线高亮外框 -->
+      <Rectangle x:Name="AnnotationSelectionBox" Stroke="#2466D1" StrokeThickness="1.5" StrokeDashArray="3,2"
+                 Fill="Transparent" IsHitTestVisible="False" Visibility="Collapsed"/>
       <Border x:Name="HandleNW" Style="{StaticResource HandleThumb}"/>
       <Border x:Name="HandleN" Style="{StaticResource HandleThumb}"/>
       <Border x:Name="HandleNE" Style="{StaticResource HandleThumb}"/>
@@ -174,6 +180,7 @@
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Border Grid.Row="0" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="W / A / S / D" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
         <TextBlock Grid.Row="0" Grid.Column="1" Text="移动鼠标光标 1px" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
@@ -181,26 +188,32 @@
         <Border Grid.Row="1" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="鼠标滚轮" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
         <TextBlock Grid.Row="1" Grid.Column="1" Text="切换上层/下层 UI 元素" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="2" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Tab" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="2" Grid.Column="1" Text="切换检测窗口或元素" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="2" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Shift+C" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="2" Grid.Column="1" Text="检测文本并复制 (OCR)" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="3" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="R / Shift+R" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="3" Grid.Column="1" Text="复用上次截图区域" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="3" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text=", / ." FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="3" Grid.Column="1" Text="查看截图历史记录" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="4" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="`" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="4" Grid.Column="1" Text="显示或隐藏光标" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="4" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="R / Shift+R" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="4" Grid.Column="1" Text="复用上次截图区域" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="5" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+A" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="5" Grid.Column="1" Text="全屏选区" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="5" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Tab" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="5" Grid.Column="1" Text="切换检测窗口或元素" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="6" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+T" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="6" Grid.Column="1" Text="贴图到桌面" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="6" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="`" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="6" Grid.Column="1" Text="显示或隐藏光标" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="7" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Enter / 双击" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="7" Grid.Column="1" Text="复制到剪贴板" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+        <Border Grid.Row="7" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+A" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="7" Grid.Column="1" Text="全屏选区" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
 
-        <Border Grid.Row="8" Style="{StaticResource HintKey}" Margin="0,0,10,0"><TextBlock Text="H" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
-        <TextBlock Grid.Row="8" Grid.Column="1" Text="显示/隐藏此提示" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center"/>
+        <Border Grid.Row="8" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Ctrl+T" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="8" Grid.Column="1" Text="贴图到桌面" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+
+        <Border Grid.Row="9" Style="{StaticResource HintKey}" Margin="0,0,10,6"><TextBlock Text="Enter / 双击" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="9" Grid.Column="1" Text="复制到剪贴板" Foreground="#E2E8F0" FontSize="12" VerticalAlignment="Center" Margin="0,0,0,6"/>
+
+        <Border Grid.Row="10" Style="{StaticResource HintKey}" Margin="0,0,10,0"><TextBlock Text="H" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A"/></Border>
+        <TextBlock Grid.Row="10" Grid.Column="1" Text="显示/隐藏此提示" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center"/>
       </Grid>
     </Border>
 
@@ -220,7 +233,37 @@
         <Button Style="{StaticResource SideCircleBtn}" ToolTip="复用上次截图区域 (R)" Click="OnReuseHistoryClick">
           <Path Style="{StaticResource SideIcon}" Data="M3,8 A6,6 0 1 1 5,12.5 M3,4.5 V8.5 H7"/>
         </Button>
+        <Button Style="{StaticResource SideCircleBtn}" ToolTip="回溯上一张历史截图 (, / .)" Click="OnPrevHistorySnapshotClick">
+          <Path Style="{StaticResource SideIcon}" Data="M9,4 V9 L12.5,11 M3,9 A6,6 0 1 1 9,15 A6,6 0 0 1 3,9 Z"/>
+        </Button>
       </StackPanel>
+
+      <!-- 交互式 OCR 识别结果浮层 -->
+      <Border x:Name="OcrResultPanel" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="10"
+              Padding="10,8" Width="326" Visibility="Collapsed">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
+        </Border.Effect>
+        <StackPanel>
+          <Grid Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="OcrStatusText" Text="OCR 文字识别" FontSize="12" FontWeight="SemiBold" Foreground="#253147" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" Content="复制全部" Style="{StaticResource ToolBtn}" Width="62" Height="26" FontSize="11.5" Foreground="#2466D1" Click="OnOcrCopyAllClick"/>
+            <Button Grid.Column="2" Content="转翻译" Style="{StaticResource ToolBtn}" Width="50" Height="26" FontSize="11.5" Click="OnOcrTranslateClick"/>
+            <Button Grid.Column="3" Content="×" Style="{StaticResource ToolBtn}" Width="24" Height="26" FontSize="13" Click="OnOcrCloseClick"/>
+          </Grid>
+          <TextBox x:Name="OcrResultTextBox" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="165" MinHeight="56"
+                   VerticalScrollBarVisibility="Auto" FontSize="12.5" Foreground="#1E293B" Background="#F8FAFC"
+                   BorderBrush="#E2E8F0" BorderThickness="1" Padding="6,5"
+                   InputMethod.IsInputMethodEnabled="True"/>
+          <TextBlock Text="提示：点击选区内蓝色高亮行可直接复制单行文本" FontSize="10.5" Foreground="#64748B" Margin="0,5,0,0"/>
+        </StackPanel>
+      </Border>
 
       <!-- 标注工具属性子栏 -->
       <Border x:Name="StyleBar" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="8"
@@ -281,6 +324,12 @@
             <Path Style="{StaticResource ToolIcon}" Data="M12,6 H6 A4,4 0 0 0 6,14 H10 M12,6 L9.5,3.5 M12,6 L9.5,8.5"/>
           </Button>
           <Border Width="1" Height="20" Background="#E2E8F1" Margin="6,0"/>
+          <Button x:Name="BtnOcr" Style="{StaticResource ToolBtn}" ToolTip="识别图中文字 (Ctrl+O · Shift+C直接复制)" Click="OnOcrClick">
+            <Grid Width="18" Height="18">
+              <Path Style="{StaticResource ToolIcon}" Data="M2,5 V2 H5 M13,2 H16 V5 M16,13 V16 H13 M5,16 H2 V13"/>
+              <TextBlock Text="文" FontSize="10" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-0.5,0,0"/>
+            </Grid>
+          </Button>
           <Button Style="{StaticResource ToolBtn}" ToolTip="贴图到桌面 (Ctrl+T)" Click="OnPinClick">
             <Path Style="{StaticResource ToolIcon}" Data="M6,3 H12 L11,8 L14,10 V11 H9.5 V16 L8.5,16 V11 H4 V10 L7,8 Z"/>
           </Button>

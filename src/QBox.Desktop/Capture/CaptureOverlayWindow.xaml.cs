@@ -13,18 +13,34 @@ using QBox.Windows.Capture;
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 全屏截图选区与标注窗口：支持多屏高 DPI 冻结、窗口/UI 元素探测、丝滑过渡动画、放大镜取色、矢量标注与贴图输出。
+/// 全屏截图选区与标注窗口：支持多屏高 DPI 冻结、窗口/UI 元素探测、丝滑过渡动画、放大镜取色、离线 OCR、历史回溯、标注二次编辑与贴图输出。
 /// </summary>
 public partial class CaptureOverlayWindow : Window
 {
-    private enum InteractionMode { Hovering, DraggingNew, Selected, MovingSelection, ResizingSelection, DrawingAnnotation }
+    private enum InteractionMode
+    {
+        Hovering,
+        DraggingNew,
+        Selected,
+        MovingSelection,
+        ResizingSelection,
+        DrawingAnnotation,
+        MovingAnnotation
+    }
     private enum ResizeEdge { None, NW, N, NE, E, SE, S, SW, W }
+    private sealed record ArrowMetadata(Point Start, Point End);
 
-    private readonly CapturedScreen _screen;
+    private readonly CapturedScreen _liveScreen;
+    private CapturedScreen _screen;
     private readonly CaptureRegionHistory _regionHistory;
+    private readonly CaptureHistoryStore _historyStore;
+    private readonly Func<CaptureHistoryEntry, CapturedScreen?> _loadHistoryScreen;
+    private readonly Action<CapturedScreen, CaptureRect, BitmapSource> _recordHistory;
     private readonly UiElementInspector _inspector = new();
     private readonly Action<BitmapSource> _onCopy;
     private readonly Action<string> _onCopyColor;
+    private readonly Action<string> _onCopyOcr;
+    private readonly Action<string>? _onTranslateOcr;
     private readonly Action<BitmapSource, double, double, double, double> _onPin;
     private readonly Action<BitmapSource> _onSave;
 
@@ -44,6 +60,7 @@ public partial class CaptureOverlayWindow : Window
     private int _lastHoverPhysX = int.MinValue, _lastHoverPhysY = int.MinValue;
     private long _lastHoverTick;
     private int _historyReuseCursor;
+    private int _historySnapshotIndex = -1;
 
     private IReadOnlyList<CaptureRect> _hoverChain = [];
     private int _hoverChainIndex;
@@ -63,6 +80,9 @@ public partial class CaptureOverlayWindow : Window
     private readonly Stack<UIElement> _undoStack = new();
     private readonly Stack<UIElement> _redoStack = new();
     private UIElement? _activeShape;
+    private UIElement? _selectedAnnotation;
+    private Point _annotDragStartLocalDip;
+    private double _annotOriginLeft, _annotOriginTop;
     private Point _shapeStartDip;
     private Polyline? _activePolyline;
     private TextBox? _activeTextBox;
@@ -73,15 +93,27 @@ public partial class CaptureOverlayWindow : Window
     internal CaptureOverlayWindow(
         CapturedScreen screen,
         CaptureRegionHistory regionHistory,
+        CaptureHistoryStore historyStore,
+        Func<CaptureHistoryEntry, CapturedScreen?> loadHistoryScreen,
+        Action<CapturedScreen, CaptureRect, BitmapSource> recordHistory,
         Action<BitmapSource> onCopy,
         Action<string> onCopyColor,
+        Action<string> onCopyOcr,
+        Action<string>? onTranslateOcr,
         Action<BitmapSource, double, double, double, double> onPin,
-        Action<BitmapSource> onSave)
+        Action<BitmapSource> onSave,
+        int initialHistoryIndex = -1)
     {
+        _liveScreen = screen;
         _screen = screen;
         _regionHistory = regionHistory;
+        _historyStore = historyStore;
+        _loadHistoryScreen = loadHistoryScreen;
+        _recordHistory = recordHistory;
         _onCopy = onCopy;
         _onCopyColor = onCopyColor;
+        _onCopyOcr = onCopyOcr;
+        _onTranslateOcr = onTranslateOcr;
         _onPin = onPin;
         _onSave = onSave;
 
@@ -112,6 +144,11 @@ public partial class CaptureOverlayWindow : Window
         {
             ForceForegroundFocus();
             UpdateUndoRedoButtons();
+            if (initialHistoryIndex >= 0 && initialHistoryIndex < _historyStore.Count)
+            {
+                SwitchHistorySnapshot(initialHistoryIndex);
+                return;
+            }
             // 唤起瞬间立刻探测当前光标位置，无需先移动鼠标即可自动吸附。
             var (cx, cy) = ScreenCapture.GetCursorPosition();
             var localX = Math.Clamp(cx - _screen.VirtualLeft, 0, _screen.Width - 1);
@@ -154,7 +191,7 @@ public partial class CaptureOverlayWindow : Window
         Keyboard.Focus(this);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
-            if (!IsVisible || _activeTextBox != null) return;
+            if (!IsVisible || _activeTextBox != null || OcrResultTextBox.IsKeyboardFocused) return;
             Activate();
             Focus();
             Keyboard.Focus(this);
@@ -224,6 +261,18 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
+        if (_mode == InteractionMode.MovingAnnotation && _selectedAnnotation != null)
+        {
+            Cursor = Cursors.SizeAll;
+            var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
+            var dx = localDip.X - _annotDragStartLocalDip.X;
+            var dy = localDip.Y - _annotDragStartLocalDip.Y;
+            Canvas.SetLeft(_selectedAnnotation, _annotOriginLeft + dx);
+            Canvas.SetTop(_selectedAnnotation, _annotOriginTop + dy);
+            UpdateAnnotationSelectionBox();
+            return;
+        }
+
         if (_mode == InteractionMode.DrawingAnnotation && _activeShape != null)
         {
             var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
@@ -260,6 +309,12 @@ public partial class CaptureOverlayWindow : Window
         }
         if (_selection.Contains(px, py))
         {
+            var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
+            if (_activeTool != CaptureAnnotationTool.Eraser && HitTestAnnotation(localDip) != null)
+            {
+                Cursor = Cursors.SizeAll;
+                return;
+            }
             Cursor = _activeTool switch
             {
                 CaptureAnnotationTool.None => Cursors.SizeAll,
@@ -278,6 +333,19 @@ public partial class CaptureOverlayWindow : Window
 
         var dip = e.GetPosition(RootGrid);
         var (px, py) = DipToPhysical(dip);
+
+        // 若在已选定区域内点中已有文字标注并双击，进入文字二次编辑而非结束截图
+        if (!_selection.IsEmpty && _selection.Contains(px, py))
+        {
+            var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
+            var hitAnnot = HitTestAnnotation(localDip);
+            if (e.ClickCount == 2 && hitAnnot is TextBlock existingLabel)
+            {
+                e.Handled = true;
+                BeginEditExistingTextAnnotation(existingLabel);
+                return;
+            }
+        }
 
         // 双击左键：无论在自动悬停态还是已锁定选区态，直接复制当前有效选区到剪贴板并完成截图。
         if (e.ClickCount == 2 && !GetEffectiveSelection().IsEmpty)
@@ -303,6 +371,8 @@ public partial class CaptureOverlayWindow : Window
         var edge = HitTestHandle(dip);
         if (edge != ResizeEdge.None)
         {
+            CloseOcrOverlay();
+            SelectAnnotation(null);
             _resizeEdge = edge;
             _dragOriginSelection = _selection;
             _dragStartPhysX = px;
@@ -312,15 +382,43 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
-        if (_activeTool != CaptureAnnotationTool.None && _selection.Contains(px, py))
-        {
-            var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
-            StartAnnotation(localDip);
-            return;
-        }
-
         if (_selection.Contains(px, py))
         {
+            var localDip = new Point(dip.X - _selection.X * _scaleX, dip.Y - _selection.Y * _scaleY);
+
+            if (_activeTool == CaptureAnnotationTool.Eraser)
+            {
+                var hitErase = HitTestAnnotation(localDip);
+                if (hitErase != null)
+                {
+                    RemoveAnnotationElement(hitErase);
+                }
+                return;
+            }
+
+            // 检测是否点中已绘制的标注对象（支持直接选中拖拽移动、改色、改粗细或 Delete 删除）
+            var hit = HitTestAnnotation(localDip);
+            if (hit != null && (_activeTool == CaptureAnnotationTool.None || ReferenceEquals(hit, _selectedAnnotation) || hit is TextBlock or Grid))
+            {
+                SelectAnnotation(hit);
+                _annotDragStartLocalDip = localDip;
+                _annotOriginLeft = GetSafeCanvasLeft(hit);
+                _annotOriginTop = GetSafeCanvasTop(hit);
+                _mode = InteractionMode.MovingAnnotation;
+                CaptureMouse();
+                return;
+            }
+
+            SelectAnnotation(null);
+
+            if (_activeTool != CaptureAnnotationTool.None)
+            {
+                CloseOcrOverlay();
+                StartAnnotation(localDip);
+                return;
+            }
+
+            CloseOcrOverlay();
             _dragOriginSelection = _selection;
             _dragStartPhysX = px;
             _dragStartPhysY = py;
@@ -344,7 +442,7 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
-        if (_mode is InteractionMode.MovingSelection or InteractionMode.ResizingSelection)
+        if (_mode is InteractionMode.MovingSelection or InteractionMode.ResizingSelection or InteractionMode.MovingAnnotation)
         {
             ReleaseMouseCapture();
             FinalizeSelectionOrReset();
@@ -354,6 +452,8 @@ public partial class CaptureOverlayWindow : Window
         if (_mode == InteractionMode.DrawingAnnotation)
         {
             ReleaseMouseCapture();
+            if (_activeShape != null)
+                SelectAnnotation(_activeShape);
             _activeShape = null;
             _activePolyline = null;
             FinalizeSelectionOrReset();
@@ -367,6 +467,16 @@ public partial class CaptureOverlayWindow : Window
             CommitActiveTextBox();
             return;
         }
+        if (OcrResultPanel.Visibility == Visibility.Visible)
+        {
+            CloseOcrOverlay();
+            return;
+        }
+        if (_selectedAnnotation != null)
+        {
+            SelectAnnotation(null);
+            return;
+        }
         if (!_selection.IsEmpty)
         {
             ResetToHoverMode();
@@ -378,6 +488,8 @@ public partial class CaptureOverlayWindow : Window
     private void ResetToHoverMode()
     {
         CommitActiveTextBox();
+        CloseOcrOverlay();
+        SelectAnnotation(null);
         _selection = default;
         _activeTool = CaptureAnnotationTool.None;
         ResetToolButtonsHighlight();
@@ -428,6 +540,17 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
+        if (OcrResultTextBox.IsKeyboardFocused)
+        {
+            if (e.Key == Key.Escape)
+            {
+                CloseOcrOverlay();
+                ForceForegroundFocus();
+                e.Handled = true;
+            }
+            return;
+        }
+
         // 兼容中文输入法激活态：解包 Key.ImeProcessed 与 Key.System，避免字母快捷键被 IME 吞掉。
         var key = e.Key switch
         {
@@ -441,13 +564,36 @@ public partial class CaptureOverlayWindow : Window
         if (key == Key.Escape)
         {
             e.Handled = true;
+            if (OcrResultPanel.Visibility == Visibility.Visible)
+            {
+                CloseOcrOverlay();
+                return;
+            }
             Close();
+            return;
+        }
+        if (key is Key.Delete or Key.Back && _selectedAnnotation != null)
+        {
+            e.Handled = true;
+            RemoveAnnotationElement(_selectedAnnotation);
             return;
         }
         if ((key == Key.Enter || (mods == ModifierKeys.Control && key == Key.C)) && !effective.IsEmpty)
         {
             e.Handled = true;
             ExecuteCopy();
+            return;
+        }
+        if (mods == ModifierKeys.Shift && key == Key.C && !effective.IsEmpty)
+        {
+            e.Handled = true;
+            ExecuteSilentOcrCopy();
+            return;
+        }
+        if (mods == ModifierKeys.Control && key == Key.O && !effective.IsEmpty)
+        {
+            e.Handled = true;
+            _ = ToggleInteractiveOcrAsync();
             return;
         }
         if (mods == ModifierKeys.Control && key == Key.T && !effective.IsEmpty)
@@ -478,6 +624,18 @@ public partial class CaptureOverlayWindow : Window
         {
             e.Handled = true;
             RedoAnnotation();
+            return;
+        }
+        if (mods == ModifierKeys.None && key == Key.OemComma && _historyStore.Count > 0)
+        {
+            e.Handled = true;
+            NavigateHistorySnapshot(+1);
+            return;
+        }
+        if (mods == ModifierKeys.None && key == Key.OemPeriod && _historySnapshotIndex >= 0)
+        {
+            e.Handled = true;
+            NavigateHistorySnapshot(-1);
             return;
         }
 
@@ -553,7 +711,13 @@ public partial class CaptureOverlayWindow : Window
                 Key.A or Key.Left => (-step, 0),
                 _ => (step, 0)
             };
-            if (_selection.IsEmpty)
+            if (_selectedAnnotation != null)
+            {
+                Canvas.SetLeft(_selectedAnnotation, GetSafeCanvasLeft(_selectedAnnotation) + dx);
+                Canvas.SetTop(_selectedAnnotation, GetSafeCanvasTop(_selectedAnnotation) + dy);
+                UpdateAnnotationSelectionBox();
+            }
+            else if (_selection.IsEmpty)
             {
                 ScreenCapture.MoveCursorBy(dx, dy);
                 var (cx, cy) = ScreenCapture.GetCursorPosition();
@@ -578,6 +742,47 @@ public partial class CaptureOverlayWindow : Window
             }
             e.Handled = true;
         }
+    }
+
+    private void NavigateHistorySnapshot(int delta)
+    {
+        if (_historyStore.Count == 0) return;
+        var next = Math.Clamp(_historySnapshotIndex + delta, -1, _historyStore.Count - 1);
+        if (next != _historySnapshotIndex)
+            SwitchHistorySnapshot(next);
+    }
+
+    private void SwitchHistorySnapshot(int index)
+    {
+        CloseOcrOverlay();
+        SelectAnnotation(null);
+        AnnotationCanvas.Children.Clear();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        _stepCounter = 1;
+        UpdateUndoRedoButtons();
+
+        if (index < 0)
+        {
+            _historySnapshotIndex = -1;
+            _screen = _liveScreen;
+            DesktopImage.Source = BitmapSource.Create(
+                _screen.Width, _screen.Height, 96, 96, PixelFormats.Bgra32, null, _screen.BgraPixels, _screen.Stride);
+            ResetToHoverMode();
+            return;
+        }
+
+        var entry = _historyStore.GetAt(index);
+        if (entry == null) return;
+        var loaded = _loadHistoryScreen(entry);
+        if (loaded == null) return;
+
+        _historySnapshotIndex = index;
+        _screen = loaded;
+        DesktopImage.Source = BitmapSource.Create(
+            _screen.Width, _screen.Height, 96, 96, PixelFormats.Bgra32, null, _screen.BgraPixels, _screen.Stride);
+        _selection = entry.Selection.ClampTo(0, 0, _screen.Width, _screen.Height);
+        FinalizeSelectionOrReset();
     }
 
     private void SelectFullScreen()
@@ -676,10 +881,13 @@ public partial class CaptureOverlayWindow : Window
             _hasAnimatedRect = false;
             MaskPath.Data = new RectangleGeometry(fullDip);
             SelectionBorder.Visibility = Visibility.Collapsed;
+            AnnotationSelectionBox.Visibility = Visibility.Collapsed;
             SizeBadge.Visibility = Visibility.Collapsed;
             ActionBar.Visibility = Visibility.Collapsed;
             StyleBar.Visibility = Visibility.Collapsed;
             LeftSideBar.Visibility = Visibility.Collapsed;
+            OcrResultPanel.Visibility = Visibility.Collapsed;
+            OcrOverlayCanvas.Visibility = Visibility.Collapsed;
             SetHandlesVisibility(Visibility.Collapsed);
             return;
         }
@@ -775,7 +983,14 @@ public partial class CaptureOverlayWindow : Window
         AnnotationCanvas.Width = dipRect.Width;
         AnnotationCanvas.Height = dipRect.Height;
 
+        OcrOverlayCanvas.HorizontalAlignment = HorizontalAlignment.Left;
+        OcrOverlayCanvas.VerticalAlignment = VerticalAlignment.Top;
+        OcrOverlayCanvas.Margin = new Thickness(dipRect.Left, dipRect.Top, 0, 0);
+        OcrOverlayCanvas.Width = dipRect.Width;
+        OcrOverlayCanvas.Height = dipRect.Height;
+
         UpdateSizeBadge(activeRect, dipRect);
+        UpdateAnnotationSelectionBox();
 
         var selectedIdle = !_selection.IsEmpty && _mode != InteractionMode.DraggingNew;
         SetHandlesVisibility(selectedIdle ? Visibility.Visible : Visibility.Collapsed, dipRect);
@@ -789,10 +1004,13 @@ public partial class CaptureOverlayWindow : Window
         var dip = dipOpt ?? (_hasAnimatedRect ? _currentDipRect : PhysicalToDipRect(rect));
         var x = _showRelativeCoords ? rect.X : rect.X + _screen.VirtualLeft;
         var y = _showRelativeCoords ? rect.Y : rect.Y + _screen.VirtualTop;
+        var histTag = _historySnapshotIndex >= 0 && _historyStore.GetAt(_historySnapshotIndex) is { } he
+            ? $"历史 {_historySnapshotIndex + 1}/{_historyStore.Count} ({he.CapturedAt:HH:mm:ss}) · "
+            : "";
         var modeTag = _selection.IsEmpty && _hoverChain.Count > 0
             ? (_detectElements ? $"智能 {_hoverChainIndex + 1}/{_hoverChain.Count} · " : $"窗口 {_hoverChainIndex + 1}/{_hoverChain.Count} · ")
             : "";
-        SizeText.Text = $"{modeTag}{x},{y}  {rect.Width} × {rect.Height} px";
+        SizeText.Text = $"{histTag}{modeTag}{x},{y}  {rect.Width} × {rect.Height} px";
         SizeBadge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var top = dip.Top - SizeBadge.DesiredSize.Height - 6;
         if (top < 4) top = dip.Top + 6;
@@ -858,7 +1076,8 @@ public partial class CaptureOverlayWindow : Window
         Canvas.SetLeft(LeftSideBar, sideLeft);
         Canvas.SetTop(LeftSideBar, sideTop);
 
-        if (_activeTool is not (CaptureAnnotationTool.None or CaptureAnnotationTool.Eraser))
+        var showStyle = _activeTool is not (CaptureAnnotationTool.None or CaptureAnnotationTool.Eraser) || _selectedAnnotation != null;
+        if (showStyle)
         {
             StyleBar.Visibility = Visibility.Visible;
             StyleBar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -869,6 +1088,21 @@ public partial class CaptureOverlayWindow : Window
         else
         {
             StyleBar.Visibility = Visibility.Collapsed;
+        }
+
+        if (OcrResultPanel.Visibility == Visibility.Visible)
+        {
+            OcrResultPanel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var ow = OcrResultPanel.DesiredSize.Width;
+            var oh = OcrResultPanel.DesiredSize.Height;
+            var ocrLeft = dipRect.Right + 10 + ow <= Width - 6
+                ? dipRect.Right + 10
+                : Math.Clamp(dipRect.Right - ow, 8, Math.Max(8, Width - ow - 8));
+            var ocrTop = dipRect.Right + 10 + ow <= Width - 6
+                ? Math.Clamp(dipRect.Top, 8, Math.Max(8, Height - oh - 8))
+                : Math.Clamp(top + barH + 8, 8, Math.Max(8, Height - oh - 8));
+            Canvas.SetLeft(OcrResultPanel, ocrLeft);
+            Canvas.SetTop(OcrResultPanel, ocrTop);
         }
     }
 
@@ -965,16 +1199,9 @@ public partial class CaptureOverlayWindow : Window
         _shapeStartDip = localDip;
         if (_activeTool == CaptureAnnotationTool.Eraser)
         {
-            var hit = VisualTreeHelper.HitTest(AnnotationCanvas, localDip)?.VisualHit;
-            for (var cur = hit; cur != null && !ReferenceEquals(cur, AnnotationCanvas); cur = VisualTreeHelper.GetParent(cur))
-            {
-                if (cur is UIElement elem && AnnotationCanvas.Children.Contains(elem))
-                {
-                    AnnotationCanvas.Children.Remove(elem);
-                    UpdateUndoRedoButtons();
-                    break;
-                }
-            }
+            var hit = HitTestAnnotation(localDip);
+            if (hit != null)
+                RemoveAnnotationElement(hit);
             return;
         }
 
@@ -986,31 +1213,13 @@ public partial class CaptureOverlayWindow : Window
             Canvas.SetLeft(badge, localDip.X - 12);
             Canvas.SetTop(badge, localDip.Y - 12);
             AddAnnotationElement(badge);
+            SelectAnnotation(badge);
             return;
         }
 
         if (_activeTool == CaptureAnnotationTool.Text)
         {
-            var box = new TextBox
-            {
-                Background = new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)),
-                Foreground = new SolidColorBrush(_activeColor),
-                BorderBrush = new SolidColorBrush(_activeColor),
-                BorderThickness = new Thickness(1),
-                FontSize = 14 + _activeThickness * 1.5,
-                FontWeight = FontWeights.SemiBold,
-                MinWidth = 84,
-                Padding = new Thickness(4, 2, 4, 2),
-                AcceptsReturn = true
-            };
-            InputMethod.SetIsInputMethodEnabled(box, true);
-            Canvas.SetLeft(box, localDip.X);
-            Canvas.SetTop(box, localDip.Y);
-            AnnotationCanvas.Children.Add(box);
-            _activeTextBox = box;
-            box.LostKeyboardFocus += (_, _) => CommitActiveTextBox();
-            box.Focus();
-            Keyboard.Focus(box);
+            OpenTextAnnotationEditor(localDip.X, localDip.Y, string.Empty);
             return;
         }
 
@@ -1037,6 +1246,8 @@ public partial class CaptureOverlayWindow : Window
         else if (_activeTool == CaptureAnnotationTool.Pen)
         {
             _activePolyline = new Polyline { Stroke = brush, StrokeThickness = _activeThickness, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+            Canvas.SetLeft(_activePolyline, 0);
+            Canvas.SetTop(_activePolyline, 0);
             _activePolyline.Points.Add(localDip);
             _activeShape = _activePolyline;
             AddAnnotationElement(_activePolyline);
@@ -1044,6 +1255,8 @@ public partial class CaptureOverlayWindow : Window
         else if (_activeTool == CaptureAnnotationTool.Arrow)
         {
             var path = new System.Windows.Shapes.Path { Fill = brush, Stroke = brush, StrokeThickness = 1 };
+            Canvas.SetLeft(path, 0);
+            Canvas.SetTop(path, 0);
             _activeShape = path;
             AddAnnotationElement(path);
         }
@@ -1055,6 +1268,45 @@ public partial class CaptureOverlayWindow : Window
             _activeShape = img;
             AddAnnotationElement(img);
         }
+    }
+
+    private void OpenTextAnnotationEditor(double left, double top, string initialText)
+    {
+        var box = new TextBox
+        {
+            Text = initialText,
+            Background = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255)),
+            Foreground = new SolidColorBrush(_activeColor),
+            BorderBrush = new SolidColorBrush(_activeColor),
+            BorderThickness = new Thickness(1),
+            FontSize = 14 + _activeThickness * 1.5,
+            FontWeight = FontWeights.SemiBold,
+            MinWidth = 84,
+            Padding = new Thickness(4, 2, 4, 2),
+            AcceptsReturn = true
+        };
+        InputMethod.SetIsInputMethodEnabled(box, true);
+        Canvas.SetLeft(box, left);
+        Canvas.SetTop(box, top);
+        AnnotationCanvas.Children.Add(box);
+        _activeTextBox = box;
+        box.LostKeyboardFocus += (_, _) => CommitActiveTextBox();
+        box.Focus();
+        Keyboard.Focus(box);
+        if (initialText.Length > 0)
+            box.CaretIndex = initialText.Length;
+    }
+
+    private void BeginEditExistingTextAnnotation(TextBlock existing)
+    {
+        var left = GetSafeCanvasLeft(existing);
+        var top = GetSafeCanvasTop(existing);
+        var text = existing.Text;
+        if (existing.Foreground is SolidColorBrush scb)
+            _activeColor = scb.Color;
+        SelectAnnotation(null);
+        AnnotationCanvas.Children.Remove(existing);
+        OpenTextAnnotationEditor(left, top, text);
     }
 
     private void UpdateActiveAnnotation(Point localDip)
@@ -1078,6 +1330,7 @@ public partial class CaptureOverlayWindow : Window
         }
         else if (_activeShape is System.Windows.Shapes.Path arrow && _activeTool == CaptureAnnotationTool.Arrow)
         {
+            arrow.Tag = new ArrowMetadata(_shapeStartDip, localDip);
             arrow.Data = BuildArrowGeometry(_shapeStartDip, localDip, 8 + _activeThickness * 2);
         }
         else if (_activeShape is Image mosaic && _activeTool == CaptureAnnotationTool.Mosaic)
@@ -1088,6 +1341,150 @@ public partial class CaptureOverlayWindow : Window
             mosaic.Height = h;
             mosaic.Source = BuildMosaicPatch(x, y, w, h, Math.Max(6, (int)(_activeThickness * 3)));
         }
+    }
+
+    private static double GetSafeCanvasLeft(UIElement elem)
+    {
+        var v = Canvas.GetLeft(elem);
+        return double.IsNaN(v) ? 0.0 : v;
+    }
+
+    private static double GetSafeCanvasTop(UIElement elem)
+    {
+        var v = Canvas.GetTop(elem);
+        return double.IsNaN(v) ? 0.0 : v;
+    }
+
+    private Rect GetAnnotationLocalBounds(UIElement elem)
+    {
+        var ox = GetSafeCanvasLeft(elem);
+        var oy = GetSafeCanvasTop(elem);
+        if (elem is Polyline poly && poly.Points.Count > 0)
+        {
+            var minX = poly.Points.Min(p => p.X);
+            var minY = poly.Points.Min(p => p.Y);
+            var maxX = poly.Points.Max(p => p.X);
+            var maxY = poly.Points.Max(p => p.Y);
+            return new Rect(ox + minX, oy + minY, Math.Max(4, maxX - minX), Math.Max(4, maxY - minY));
+        }
+        if (elem is System.Windows.Shapes.Path { Tag: ArrowMetadata meta })
+        {
+            var minX = Math.Min(meta.Start.X, meta.End.X);
+            var minY = Math.Min(meta.Start.Y, meta.End.Y);
+            var maxX = Math.Max(meta.Start.X, meta.End.X);
+            var maxY = Math.Max(meta.Start.Y, meta.End.Y);
+            return new Rect(ox + minX, oy + minY, Math.Max(6, maxX - minX), Math.Max(6, maxY - minY));
+        }
+        if (elem is FrameworkElement fe)
+        {
+            var w = !double.IsNaN(fe.Width) && fe.Width > 0 ? fe.Width : fe.ActualWidth;
+            var h = !double.IsNaN(fe.Height) && fe.Height > 0 ? fe.Height : fe.ActualHeight;
+            if (w <= 0 || h <= 0)
+            {
+                fe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                w = Math.Max(w, fe.DesiredSize.Width);
+                h = Math.Max(h, fe.DesiredSize.Height);
+            }
+            return new Rect(ox, oy, Math.Max(8, w), Math.Max(8, h));
+        }
+        return new Rect(ox, oy, 16, 16);
+    }
+
+    private UIElement? HitTestAnnotation(Point localDip)
+    {
+        for (var i = AnnotationCanvas.Children.Count - 1; i >= 0; i--)
+        {
+            var elem = AnnotationCanvas.Children[i];
+            if (ReferenceEquals(elem, _activeTextBox)) continue;
+            var bounds = GetAnnotationLocalBounds(elem);
+            var inflated = Rect.Inflate(bounds, 7, 7);
+            if (!inflated.Contains(localDip)) continue;
+
+            if (elem is Rectangle && bounds.Width > 24 && bounds.Height > 24)
+            {
+                var inner = Rect.Inflate(bounds, -7, -7);
+                if (inner.Contains(localDip)) continue;
+            }
+            return elem;
+        }
+        return null;
+    }
+
+    private void SelectAnnotation(UIElement? elem)
+    {
+        _selectedAnnotation = elem;
+        UpdateAnnotationSelectionBox();
+        if (!_selection.IsEmpty)
+            PositionToolbars(true, PhysicalToDipRect(_selection));
+    }
+
+    private void UpdateAnnotationSelectionBox()
+    {
+        if (_selectedAnnotation == null || _selection.IsEmpty || !AnnotationCanvas.Children.Contains(_selectedAnnotation))
+        {
+            _selectedAnnotation = null;
+            AnnotationSelectionBox.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var localBounds = GetAnnotationLocalBounds(_selectedAnnotation);
+        var selLeft = _selection.X * _scaleX;
+        var selTop = _selection.Y * _scaleY;
+        Canvas.SetLeft(AnnotationSelectionBox, selLeft + localBounds.Left - 4);
+        Canvas.SetTop(AnnotationSelectionBox, selTop + localBounds.Top - 4);
+        AnnotationSelectionBox.Width = localBounds.Width + 8;
+        AnnotationSelectionBox.Height = localBounds.Height + 8;
+        AnnotationSelectionBox.Visibility = Visibility.Visible;
+    }
+
+    private void ApplyStyleToSelectedAnnotation()
+    {
+        if (_selectedAnnotation == null) return;
+        var brush = new SolidColorBrush(_activeColor);
+        if (_selectedAnnotation is Rectangle or Ellipse)
+        {
+            var shape = (Shape)_selectedAnnotation;
+            shape.Stroke = brush;
+            shape.StrokeThickness = _activeThickness;
+        }
+        else if (_selectedAnnotation is Polyline poly)
+        {
+            poly.Stroke = brush;
+            poly.StrokeThickness = _activeThickness;
+        }
+        else if (_selectedAnnotation is System.Windows.Shapes.Path arrow && arrow.Tag is ArrowMetadata meta)
+        {
+            arrow.Fill = brush;
+            arrow.Stroke = brush;
+            arrow.Data = BuildArrowGeometry(meta.Start, meta.End, 8 + _activeThickness * 2);
+        }
+        else if (_selectedAnnotation is TextBlock tb)
+        {
+            tb.Foreground = brush;
+            tb.FontSize = 14 + _activeThickness * 1.5;
+        }
+        else if (_selectedAnnotation is Grid { Tag: "StepBadge" } grid && grid.Children.OfType<Ellipse>().FirstOrDefault() is { } circle)
+        {
+            circle.Fill = brush;
+        }
+        else if (_selectedAnnotation is Image mosaic)
+        {
+            var left = GetSafeCanvasLeft(mosaic);
+            var top = GetSafeCanvasTop(mosaic);
+            mosaic.Source = BuildMosaicPatch(left, top, mosaic.Width, mosaic.Height, Math.Max(6, (int)(_activeThickness * 3)));
+        }
+        UpdateAnnotationSelectionBox();
+    }
+
+    private void RemoveAnnotationElement(UIElement elem)
+    {
+        if (!AnnotationCanvas.Children.Contains(elem)) return;
+        if (ReferenceEquals(elem, _selectedAnnotation))
+            SelectAnnotation(null);
+        if (elem is Grid { Tag: "StepBadge" })
+            _stepCounter = Math.Max(1, _stepCounter - 1);
+        AnnotationCanvas.Children.Remove(elem);
+        _redoStack.Push(elem);
+        UpdateUndoRedoButtons();
     }
 
     private BitmapSource? BuildMosaicPatch(double localX, double localY, double w, double h, int blockSize)
@@ -1164,6 +1561,7 @@ public partial class CaptureOverlayWindow : Window
         Canvas.SetLeft(label, left);
         Canvas.SetTop(label, top);
         AddAnnotationElement(label);
+        SelectAnnotation(label);
     }
 
     private void AddAnnotationElement(UIElement elem)
@@ -1178,6 +1576,8 @@ public partial class CaptureOverlayWindow : Window
     {
         if (_undoStack.Count == 0) return;
         var elem = _undoStack.Pop();
+        if (ReferenceEquals(elem, _selectedAnnotation))
+            SelectAnnotation(null);
         if (elem is Grid { Tag: "StepBadge" })
             _stepCounter = Math.Max(1, _stepCounter - 1);
         AnnotationCanvas.Children.Remove(elem);
@@ -1202,9 +1602,10 @@ public partial class CaptureOverlayWindow : Window
         BtnRedo.IsEnabled = _redoStack.Count > 0;
     }
 
-    private BitmapSource RenderFinalSelection()
+    private BitmapSource RenderSelectionBitmap(bool recordHistory)
     {
         CommitActiveTextBox();
+        SelectAnnotation(null);
         _regionHistory.Record(_selection);
 
         var rtb = new RenderTargetBitmap(_selection.Width, _selection.Height, 96, 96, PixelFormats.Pbgra32);
@@ -1230,6 +1631,11 @@ public partial class CaptureOverlayWindow : Window
         }
         rtb.Render(visual);
         rtb.Freeze();
+
+        if (recordHistory && _historySnapshotIndex < 0)
+        {
+            _recordHistory(_screen, _selection, rtb);
+        }
         return rtb;
     }
 
@@ -1238,9 +1644,99 @@ public partial class CaptureOverlayWindow : Window
         var target = GetEffectiveSelection();
         if (target.IsEmpty) return;
         _selection = target;
-        var bmp = RenderFinalSelection();
+        var bmp = RenderSelectionBitmap(recordHistory: true);
         Close();
         _onCopy(bmp);
+    }
+
+    private void ExecuteSilentOcrCopy()
+    {
+        var target = GetEffectiveSelection();
+        if (target.IsEmpty) return;
+        _selection = target;
+        var bmp = RenderSelectionBitmap(recordHistory: true);
+        Close();
+        _ = Task.Run(async () =>
+        {
+            var res = await NativeWinRtOcr.RecognizeAsync(bmp);
+            if (!res.IsEmpty)
+                _onCopyOcr(res.FullText);
+        });
+    }
+
+    private async Task ToggleInteractiveOcrAsync()
+    {
+        if (OcrResultPanel.Visibility == Visibility.Visible)
+        {
+            CloseOcrOverlay();
+            return;
+        }
+        var target = GetEffectiveSelection();
+        if (target.IsEmpty) return;
+        if (_selection.IsEmpty)
+        {
+            _selection = target;
+            FinalizeSelectionOrReset();
+        }
+
+        SelectAnnotation(null);
+        BtnOcr.Background = new SolidColorBrush(Color.FromRgb(221, 233, 253));
+        OcrOverlayCanvas.Children.Clear();
+        OcrOverlayCanvas.Visibility = Visibility.Visible;
+        OcrStatusText.Text = "正在识别文字…";
+        OcrResultTextBox.Text = "";
+        OcrResultPanel.Visibility = Visibility.Visible;
+        PositionToolbars(true, PhysicalToDipRect(_selection));
+
+        var bmp = RenderSelectionBitmap(recordHistory: false);
+        var res = await NativeWinRtOcr.RecognizeAsync(bmp);
+        if (!IsVisible || OcrResultPanel.Visibility != Visibility.Visible) return;
+
+        if (res.IsEmpty)
+        {
+            OcrStatusText.Text = "OCR · 未识别到文字";
+            OcrResultTextBox.Text = "（当前选区内未检测到可识别的文字）";
+            return;
+        }
+
+        OcrStatusText.Text = $"OCR · 共 {res.Lines.Count} 行";
+        OcrResultTextBox.Text = res.FullText;
+
+        foreach (var line in res.Lines)
+        {
+            var lineText = line.Text;
+            var box = new Border
+            {
+                Width = Math.Max(8, line.Bounds.Width * _scaleX),
+                Height = Math.Max(8, line.Bounds.Height * _scaleY),
+                Background = new SolidColorBrush(Color.FromArgb(42, 36, 102, 209)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(200, 36, 102, 209)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(2),
+                Cursor = Cursors.Hand,
+                ToolTip = "点击复制该行：" + lineText
+            };
+            Canvas.SetLeft(box, line.Bounds.X * _scaleX);
+            Canvas.SetTop(box, line.Bounds.Y * _scaleY);
+            box.MouseEnter += (_, _) => box.Background = new SolidColorBrush(Color.FromArgb(88, 36, 102, 209));
+            box.MouseLeave += (_, _) => box.Background = new SolidColorBrush(Color.FromArgb(42, 36, 102, 209));
+            box.MouseLeftButtonDown += (_, args) =>
+            {
+                args.Handled = true;
+                _onCopyOcr(lineText);
+                OcrStatusText.Text = "✓ 已复制单行文本";
+            };
+            OcrOverlayCanvas.Children.Add(box);
+        }
+        PositionToolbars(true, PhysicalToDipRect(_selection));
+    }
+
+    private void CloseOcrOverlay()
+    {
+        OcrOverlayCanvas.Children.Clear();
+        OcrOverlayCanvas.Visibility = Visibility.Collapsed;
+        OcrResultPanel.Visibility = Visibility.Collapsed;
+        BtnOcr.Background = Brushes.Transparent;
     }
 
     private void ExecutePin()
@@ -1248,7 +1744,7 @@ public partial class CaptureOverlayWindow : Window
         var target = GetEffectiveSelection();
         if (target.IsEmpty) return;
         _selection = target;
-        var bmp = RenderFinalSelection();
+        var bmp = RenderSelectionBitmap(recordHistory: true);
         var leftDip = (_screen.VirtualLeft + _selection.X) * _scaleX;
         var topDip = (_screen.VirtualTop + _selection.Y) * _scaleY;
         var widthDip = _selection.Width * _scaleX;
@@ -1262,20 +1758,22 @@ public partial class CaptureOverlayWindow : Window
         var target = GetEffectiveSelection();
         if (target.IsEmpty) return;
         _selection = target;
-        var bmp = RenderFinalSelection();
+        var bmp = RenderSelectionBitmap(recordHistory: true);
         Close();
         _onSave(bmp);
     }
 
     private void ResetToolButtonsHighlight()
     {
-        foreach (var b in new[] { BtnRect, BtnEllipse, BtnArrow, BtnPen, BtnText, BtnStep, BtnMosaic, BtnEraser })
+        foreach (var b in new[] { BtnRect, BtnEllipse, BtnArrow, BtnPen, BtnText, BtnStep, BtnMosaic, BtnEraser, BtnOcr })
             b.Background = Brushes.Transparent;
     }
 
     private void OnToolClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string tag } || !Enum.TryParse<CaptureAnnotationTool>(tag, out var tool)) return;
+        CloseOcrOverlay();
+        SelectAnnotation(null);
         if (_selection.IsEmpty)
         {
             var effective = GetEffectiveSelection();
@@ -1310,6 +1808,7 @@ public partial class CaptureOverlayWindow : Window
                 ? new SolidColorBrush(Color.FromRgb(0x0F, 0x17, 0x2A))
                 : new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
         }
+        ApplyStyleToSelectedAnnotation();
     }
 
     private void OnThicknessPick(object sender, RoutedEventArgs e)
@@ -1322,12 +1821,42 @@ public partial class CaptureOverlayWindow : Window
                 ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD))
                 : Brushes.Transparent;
         }
+        ApplyStyleToSelectedAnnotation();
     }
 
     private void OnReselectClick(object sender, RoutedEventArgs e) => ResetToHoverMode();
     private void OnFullScreenSelectClick(object sender, RoutedEventArgs e) => SelectFullScreen();
     private void OnToggleCursorClick(object sender, RoutedEventArgs e) => ToggleCapturedCursor();
     private void OnReuseHistoryClick(object sender, RoutedEventArgs e) => ReuseHistoryRegion(cycleNext: true);
+    private void OnPrevHistorySnapshotClick(object sender, RoutedEventArgs e)
+    {
+        if (_historyStore.Count == 0) return;
+        var next = (_historySnapshotIndex + 1) % _historyStore.Count;
+        SwitchHistorySnapshot(next);
+    }
+
+    private void OnOcrClick(object sender, RoutedEventArgs e) => _ = ToggleInteractiveOcrAsync();
+
+    private void OnOcrCopyAllClick(object sender, RoutedEventArgs e)
+    {
+        var text = OcrResultTextBox.Text.Trim();
+        if (text.Length > 0 && !text.StartsWith("（"))
+        {
+            _onCopyOcr(text);
+            OcrStatusText.Text = "✓ 已复制全部文本";
+        }
+    }
+
+    private void OnOcrTranslateClick(object sender, RoutedEventArgs e)
+    {
+        var text = OcrResultTextBox.Text.Trim();
+        if (text.Length == 0 || text.StartsWith("（")) return;
+        _onCopyOcr(text);
+        Close();
+        _onTranslateOcr?.Invoke(text);
+    }
+
+    private void OnOcrCloseClick(object sender, RoutedEventArgs e) => CloseOcrOverlay();
 
     private void OnUndoClick(object sender, RoutedEventArgs e) => UndoAnnotation();
     private void OnRedoClick(object sender, RoutedEventArgs e) => RedoAnnotation();
@@ -1340,8 +1869,14 @@ public partial class CaptureOverlayWindow : Window
     {
         for (; source != null; source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source))
         {
-            if (ReferenceEquals(source, ActionBar) || ReferenceEquals(source, StyleBar) || ReferenceEquals(source, LeftSideBar))
+            if (ReferenceEquals(source, ActionBar) ||
+                ReferenceEquals(source, StyleBar) ||
+                ReferenceEquals(source, LeftSideBar) ||
+                ReferenceEquals(source, OcrResultPanel) ||
+                ReferenceEquals(source, OcrOverlayCanvas))
+            {
                 return true;
+            }
         }
         return false;
     }

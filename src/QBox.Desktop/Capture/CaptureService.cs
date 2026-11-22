@@ -10,30 +10,44 @@ using QBox.Windows.Capture;
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 统一协调全屏截图会话、置顶贴图生命周期、剪贴板联动及工作台状态同步。
+/// 统一协调全屏截图会话、置顶贴图生命周期、离线 OCR、截图历史快照及工作台状态同步。
 /// </summary>
 internal sealed class CaptureService : IDisposable
 {
     private readonly ClipboardService? _clipboard;
     private readonly Func<string?> _getSaveDirectory;
     private readonly Action<Exception> _log;
+    private readonly Action<string>? _openTranslate;
     private readonly CaptureRegionHistory _regionHistory = new();
+    private readonly CaptureHistoryStore _historyStore;
     private readonly List<PinImageWindow> _pins = [];
     private CaptureOverlayWindow? _activeOverlay;
 
     public event Action? PinsChanged;
+    public event Action? HistoryChanged;
 
-    public CaptureService(ClipboardService? clipboard, Func<string?> getSaveDirectory, Action<Exception> log)
+    public CaptureService(
+        ClipboardService? clipboard,
+        Func<string?> getSaveDirectory,
+        Action<Exception> log,
+        string? stateDirectory = null,
+        Action<string>? openTranslate = null)
     {
         _clipboard = clipboard;
         _getSaveDirectory = getSaveDirectory;
         _log = log;
+        _openTranslate = openTranslate;
+        var baseDir = string.IsNullOrWhiteSpace(stateDirectory)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox")
+            : stateDirectory;
+        _historyStore = new CaptureHistoryStore(Path.Combine(baseDir, "capture-history"), maxEntries: 10);
     }
 
     public IReadOnlyList<PinImageWindow> ActivePins => _pins;
+    public CaptureHistoryStore HistoryStore => _historyStore;
     public bool HasActiveOverlay => _activeOverlay != null;
 
-    public void StartCapture()
+    public void StartCapture(int initialHistoryIndex = -1)
     {
         if (_activeOverlay != null)
         {
@@ -48,10 +62,16 @@ internal sealed class CaptureService : IDisposable
             var overlay = new CaptureOverlayWindow(
                 screen,
                 _regionHistory,
+                _historyStore,
+                TryLoadHistoryScreen,
+                RecordCaptureHistory,
                 CopyBitmap,
                 CopyColorText,
+                CopyOcrText,
+                _openTranslate,
                 (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),
-                SaveBitmap);
+                SaveBitmap,
+                initialHistoryIndex);
             _activeOverlay = overlay;
             overlay.Closed += (_, _) =>
             {
@@ -95,7 +115,7 @@ internal sealed class CaptureService : IDisposable
 
     public PinImageWindow CreatePin(BitmapSource source, double leftDip, double topDip, double? widthDip = null, double? heightDip = null)
     {
-        var pin = new PinImageWindow(source, leftDip, topDip, widthDip, heightDip, CopyBitmap, OnPinClosed, CloseAllPins);
+        var pin = new PinImageWindow(source, leftDip, topDip, widthDip, heightDip, CopyBitmap, CopyOcrText, OnPinClosed, CloseAllPins);
         _pins.Add(pin);
         pin.Show();
         PinsChanged?.Invoke();
@@ -114,7 +134,7 @@ internal sealed class CaptureService : IDisposable
             PinsChanged?.Invoke();
     }
 
-    private void CopyBitmap(BitmapSource source)
+    public void CopyBitmap(BitmapSource source)
     {
         try
         {
@@ -124,12 +144,7 @@ internal sealed class CaptureService : IDisposable
                 : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
             if (!normalized.IsFrozen) normalized.Freeze();
 
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(normalized));
-            using var ms = new MemoryStream();
-            encoder.Save(ms);
-            var pngBytes = ms.ToArray();
-
+            var pngBytes = EncodePng(normalized);
             var published = _clipboard?.PublishCapturedImage(pngBytes, normalized.PixelWidth, normalized.PixelHeight) ?? false;
             if (!published)
                 Clipboard.SetImage(normalized);
@@ -140,7 +155,7 @@ internal sealed class CaptureService : IDisposable
         }
     }
 
-    private void CopyColorText(string colorText)
+    public void CopyColorText(string colorText)
     {
         try
         {
@@ -154,7 +169,125 @@ internal sealed class CaptureService : IDisposable
         }
     }
 
-    private void SaveBitmap(BitmapSource source)
+    public void CopyOcrText(string ocrText)
+    {
+        if (string.IsNullOrWhiteSpace(ocrText)) return;
+        try
+        {
+            var published = _clipboard?.PublishCapturedText(ocrText, "QBox OCR") ?? false;
+            if (!published)
+                Clipboard.SetText(ocrText);
+        }
+        catch (Exception error)
+        {
+            _log(error);
+        }
+    }
+
+    public void DeleteHistoryEntry(string id)
+    {
+        if (_historyStore.Delete(id))
+            HistoryChanged?.Invoke();
+    }
+
+    public void ClearHistory()
+    {
+        _historyStore.Clear();
+        HistoryChanged?.Invoke();
+    }
+
+    public BitmapSource? LoadHistoryCropBitmap(CaptureHistoryEntry entry)
+    {
+        var path = _historyStore.GetCropPath(entry);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(path, UriKind.Absolute);
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch (Exception error)
+        {
+            _log(error);
+            return null;
+        }
+    }
+
+    private CapturedScreen? TryLoadHistoryScreen(CaptureHistoryEntry entry)
+    {
+        var path = _historyStore.GetScreenPath(entry);
+        if (!File.Exists(path)) path = _historyStore.GetCropPath(entry);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(path, UriKind.Absolute);
+            bmp.EndInit();
+
+            BitmapSource bgra = bmp.Format == PixelFormats.Bgra32
+                ? bmp
+                : new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+            var w = bgra.PixelWidth;
+            var h = bgra.PixelHeight;
+            var stride = w * 4;
+            var pixels = new byte[h * stride];
+            bgra.CopyPixels(pixels, stride, 0);
+            return new CapturedScreen(entry.VirtualLeft, entry.VirtualTop, w, h, pixels, null, []);
+        }
+        catch (Exception error)
+        {
+            _log(error);
+            return null;
+        }
+    }
+
+    private void RecordCaptureHistory(CapturedScreen screen, CaptureRect selection, BitmapSource cropBitmap)
+    {
+        try
+        {
+            var cropNorm = cropBitmap.Format == PixelFormats.Bgra32
+                ? cropBitmap
+                : new FormatConvertedBitmap(cropBitmap, PixelFormats.Bgra32, null, 0);
+            if (!cropNorm.IsFrozen) cropNorm.Freeze();
+            var cropBytes = EncodePng(cropNorm);
+
+            var screenSource = BitmapSource.Create(
+                screen.Width, screen.Height, 96, 96, PixelFormats.Bgra32, null, screen.BgraPixels, screen.Stride);
+            screenSource.Freeze();
+            var screenBytes = EncodePng(screenSource);
+
+            _historyStore.Record(
+                screenBytes,
+                cropBytes,
+                screen.VirtualLeft,
+                screen.VirtualTop,
+                screen.Width,
+                screen.Height,
+                selection);
+            HistoryChanged?.Invoke();
+        }
+        catch (Exception error)
+        {
+            _log(error);
+        }
+    }
+
+    private static byte[] EncodePng(BitmapSource source)
+    {
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(source));
+        using var ms = new MemoryStream();
+        encoder.Save(ms);
+        return ms.ToArray();
+    }
+
+    public void SaveBitmap(BitmapSource source)
     {
         try
         {

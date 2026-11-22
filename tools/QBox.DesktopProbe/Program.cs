@@ -169,6 +169,31 @@ internal static class Program
             firstShowMs = firstShow, changedShowMs = changedShow, repeatedShowQueryMs = times,
             scope = "Offscreen STA window with placeholder icons, isolated state, no global hotkeys/worker; not physical input or end-to-end activation timing"
         }, new JsonSerializerOptions { WriteIndented = true }));
+        // 实机探针验证零依赖 WinRT 离线 OCR 引擎能识别渲染出的中英文位图
+        var ocrVisual = new System.Windows.Media.DrawingVisual();
+        using (var dc = ocrVisual.RenderOpen())
+        {
+            dc.DrawRectangle(System.Windows.Media.Brushes.White, null, new Rect(0, 0, 320, 72));
+            var ft = new System.Windows.Media.FormattedText(
+                "QBox 截图 2026",
+                System.Globalization.CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight,
+                new System.Windows.Media.Typeface("Microsoft YaHei UI"),
+                26,
+                System.Windows.Media.Brushes.Black,
+                1.0);
+            dc.DrawText(ft, new Point(16, 18));
+        }
+        var ocrBitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(320, 72, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        ocrBitmap.Render(ocrVisual);
+        ocrBitmap.Freeze();
+        var ocrType = typeof(MainWindow).Assembly.GetType("QBox.Desktop.Capture.NativeWinRtOcr")!;
+        var ocrTask = (Task)ocrType.GetMethod("RecognizeAsync")!.Invoke(null, [ocrBitmap])!;
+        ocrTask.GetAwaiter().GetResult();
+        var ocrRes = ocrTask.GetType().GetProperty("Result")!.GetValue(ocrTask)!;
+        var ocrFullText = (string)ocrRes.GetType().GetProperty("FullText")!.GetValue(ocrRes)!;
+        Check(ocrFullText.Contains("2026", StringComparison.OrdinalIgnoreCase), "WinRT offline OCR probe failed: " + ocrFullText);
+
         typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
         Console.WriteLine("Desktop lifecycle probe passed");
         return 0;

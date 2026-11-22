@@ -27,7 +27,7 @@ public sealed class CapturedScreen
     public CapturedCursor? Cursor { get; }
     public IReadOnlyList<CaptureWindowTarget> Windows { get; }
 
-    internal CapturedScreen(
+    public CapturedScreen(
         int virtualLeft,
         int virtualTop,
         int width,
