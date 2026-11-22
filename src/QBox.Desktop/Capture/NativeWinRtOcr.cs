@@ -95,7 +95,11 @@ internal static class NativeWinRtOcr
         var rawBgra = new byte[origW * origH * 4];
         bgraSource.CopyPixels(rawBgra, origW * 4, 0);
 
-        return await Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions)).ConfigureAwait(false);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions)).ConfigureAwait(false);
+        sw.Stop();
+        RapidOcrBridge.RecordWinRtFallback(sw.ElapsedMilliseconds);
+        return result;
     }
 
     /// <summary>
@@ -206,7 +210,7 @@ internal static class NativeWinRtOcr
         if (x0 < 2 || y0 < 3 || x0 + cw + 2 >= width || y0 + ch + 3 >= height)
             return false;
 
-        // 1. 独立字符四周隔离带校验：上下各 3 行、左右各 2 列必须全部为明亮背景（彻底排除汉字内部局部笔画）
+        // 1. 独立字符四周隔离带校验：上下各 3 行、左右各 1 列必须全部为明亮背景（兼容紧贴括号的 (0,0) 并排除汉字内部局部笔画）
         for (var y = y0 - 3; y <= y0 - 1; y++)
         {
             for (var x = x0 - 1; x <= x0 + cw; x++)
@@ -219,8 +223,8 @@ internal static class NativeWinRtOcr
         }
         for (var y = y0; y < y0 + ch; y++)
         {
-            if (lum[y * width + (x0 - 1)] < 195 || lum[y * width + (x0 - 2)] < 190) return false;
-            if (lum[y * width + (x0 + cw)] < 195 || lum[y * width + (x0 + cw + 1)] < 190) return false;
+            if (lum[y * width + (x0 - 1)] < 190) return false;
+            if (lum[y * width + (x0 + cw)] < 190) return false;
         }
 
         // 2. 椭圆四角圆弧留白（四角亮度 >= 185，排除 B/D/E/H/I/M/N 等直角字母）

@@ -10,7 +10,7 @@ namespace QBox.Desktop.Capture;
 
 /// <summary>
 /// 可选本地高精度离线 OCR 增强引擎桥接（RapidOCR / PaddleOCR v4 ONNX）。
-/// 采用单实例按需常驻管道 + 45 秒空闲自动回收 + 退出强杀策略，避免多进程泄漏与 CPU 占满。
+/// 采用经实机验证的单次 CLI --image_path + 8 线程 + 禁用方向分类快速调用，识别完进程立即退出，零常驻 CPU/内存占用。
 /// </summary>
 internal static class RapidOcrBridge
 {
@@ -18,18 +18,10 @@ internal static class RapidOcrBridge
         "https://github.com/hiroi-sora/RapidOCR-json/releases/latest";
 
     private static readonly SemaphoreSlim EngineLock = new(1, 1);
-    private static Process? _workerProc;
-    private static string? _workerExePath;
-    private static bool _workerInitialized;
-    private static readonly System.Threading.Timer IdleTimer = new(_ => TryShutdownIdleWorker(), null, Timeout.Infinite, Timeout.Infinite);
-    private static long _lastUsedTick;
-
-    static RapidOcrBridge()
-    {
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => ShutdownWorker();
-    }
 
     public static bool IsEnabled { get; set; }
+    public static string LastUsedEngine { get; private set; } = "Windows 离线超分";
+    public static long LastElapsedMs { get; private set; }
 
     public static string ModelsDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox", "ocr-models");
@@ -76,129 +68,32 @@ internal static class RapidOcrBridge
         using var proc = Process.Start(new ProcessStartInfo(FallbackZipUrl) { UseShellExecute = true });
     }
 
-    /// <summary>
-    /// 主动关闭后台常驻 RapidOCR 工作进程，释放内存与 CPU。
-    /// </summary>
     public static void ShutdownWorker()
     {
-        IdleTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        if (!EngineLock.Wait(1500))
-        {
-            ForceKillWorkerUnsafe();
-            return;
-        }
-        try
-        {
-            ForceKillWorkerUnsafe();
-        }
-        finally
-        {
-            EngineLock.Release();
-        }
+        // 单次 CLI 调用在识别结束后即自动退出，无需常驻进程回收。
     }
 
-    private static void TryShutdownIdleWorker()
+    internal static void RecordWinRtFallback(long elapsedMs)
     {
-        if (Environment.TickCount64 - Volatile.Read(ref _lastUsedTick) < 40_000)
-            return;
-        ShutdownWorker();
+        LastUsedEngine = "Windows 离线超分";
+        LastElapsedMs = elapsedMs;
     }
 
-    private static void ForceKillWorkerUnsafe()
-    {
-        var p = _workerProc;
-        _workerProc = null;
-        _workerExePath = null;
-        _workerInitialized = false;
-        if (p == null) return;
-        try
-        {
-            if (!p.HasExited)
-            {
-                try
-                {
-                    p.StandardInput.WriteLine("{\"exit\":true}");
-                    p.StandardInput.Flush();
-                    if (!p.WaitForExit(300))
-                        p.Kill(entireProcessTree: true);
-                }
-                catch
-                {
-                    try { p.Kill(entireProcessTree: true); } catch { }
-                }
-            }
-        }
-        catch { }
-        finally
-        {
-            p.Dispose();
-        }
-    }
-
-    private static string BuildArguments(string workDir)
+    private static string BuildCliArguments(string workDir, string imagePath)
     {
         var modelsDir = Path.Combine(workDir, "models");
         var det = Path.Combine(modelsDir, "ch_PP-OCRv4_det_infer.onnx");
         var cls = Path.Combine(modelsDir, "ch_ppocr_mobile_v2.0_cls_infer.onnx");
         var rec = Path.Combine(modelsDir, "rec_ch_PP-OCRv4_infer.onnx");
         var keys = Path.Combine(modelsDir, "dict_chinese.txt");
-        if (File.Exists(det) && File.Exists(rec) && File.Exists(keys))
-        {
-            var clsArg = File.Exists(cls) ? " --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx" : "";
-            return $"--models=models --det=ch_PP-OCRv4_det_infer.onnx{clsArg} --rec=rec_ch_PP-OCRv4_infer.onnx --keys=dict_chinese.txt --ensureAscii=0";
-        }
-        return "--ensureAscii=0";
-    }
-
-    private static async Task<Process?> EnsureWorkerReadyAsync(string exePath, CancellationToken ct)
-    {
-        if (_workerProc != null && !_workerProc.HasExited &&
-            string.Equals(_workerExePath, exePath, StringComparison.OrdinalIgnoreCase) &&
-            _workerInitialized)
-        {
-            return _workerProc;
-        }
-
-        ForceKillWorkerUnsafe();
-        var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
-        var psi = new ProcessStartInfo(exePath)
-        {
-            WorkingDirectory = workDir,
-            Arguments = BuildArguments(workDir),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardInputEncoding = Encoding.UTF8
-        };
-
-        var proc = Process.Start(psi);
-        if (proc == null) return null;
-
-        _workerProc = proc;
-        _workerExePath = exePath;
-        _workerInitialized = false;
-
-        // 严格等待 RapidOCR 输出 "OCR init completed."，避免未初始化即写入导致阻塞或僵尸进程
-        using var initCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        initCts.CancelAfter(TimeSpan.FromSeconds(10));
-        while (await proc.StandardOutput.ReadLineAsync(initCts.Token).ConfigureAwait(false) is { } line)
-        {
-            if (line.Contains("OCR init completed", StringComparison.OrdinalIgnoreCase))
-            {
-                _workerInitialized = true;
-                return proc;
-            }
-        }
-
-        ForceKillWorkerUnsafe();
-        return null;
+        var modelArgs = (File.Exists(det) && File.Exists(rec) && File.Exists(keys))
+            ? $"--models=models --det=ch_PP-OCRv4_det_infer.onnx{(File.Exists(cls) ? " --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx" : "")} --rec=rec_ch_PP-OCRv4_infer.onnx --keys=dict_chinese.txt"
+            : "";
+        return $"{modelArgs} --numThread=8 --doAngle=0 --ensureAscii=0 --image_path=\"{imagePath}\"".TrimStart();
     }
 
     /// <summary>
-    /// 尝试使用 RapidOCR v4 ONNX 离线引擎识别位图；未启用/未安装或调用失败时返回 null，由调用方平滑回退到 WinRT OCR。
+    /// 使用 RapidOCR v4 ONNX 离线引擎快速识别位图（~1.5s），未启用/未安装或返回错误码时立即回退到 WinRT OCR。
     /// </summary>
     public static async Task<CaptureOcrResult?> TryRecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
     {
@@ -217,34 +112,57 @@ internal static class RapidOcrBridge
             await EngineLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var proc = await EnsureWorkerReadyAsync(exePath, reqCts.Token).ConfigureAwait(false);
+                var sw = Stopwatch.StartNew();
+                var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
+                var psi = new ProcessStartInfo(exePath)
+                {
+                    WorkingDirectory = workDir,
+                    Arguments = BuildCliArguments(workDir, tempPng),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+
+                using var proc = Process.Start(psi);
                 if (proc == null) return null;
 
-                var payload = JsonSerializer.Serialize(new { image_path = tempPng });
-                await proc.StandardInput.WriteLineAsync(payload.AsMemory(), reqCts.Token).ConfigureAwait(false);
-                await proc.StandardInput.FlushAsync(reqCts.Token).ConfigureAwait(false);
-
+                using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 var words = new List<CaptureOcrWord>();
                 while (await proc.StandardOutput.ReadLineAsync(reqCts.Token).ConfigureAwait(false) is { } line)
                 {
                     if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) continue;
-                    if (TryParseRapidOcrJson(line, words)) break;
+                    var parsed = TryParseRapidOcrJson(line, words);
+                    if (parsed.HasValue)
+                    {
+                        if (!parsed.Value) words.Clear();
+                        break;
+                    }
                 }
 
-                Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
-                IdleTimer.Change(45_000, Timeout.Infinite);
+                try
+                {
+                    if (!proc.HasExited)
+                        await proc.WaitForExitAsync(reqCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                }
 
+                sw.Stop();
                 if (words.Count == 0) return null;
+
                 var clustered = CaptureFormatting.ClusterWordsIntoLines(words);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
+                LastUsedEngine = "RapidOCR v4";
+                LastElapsedMs = sw.ElapsedMilliseconds;
                 return new CaptureOcrResult(formatted, clustered);
             }
             catch
             {
-                // 超时或管道异常时立即强杀工作进程，绝不残留高 CPU 僵尸进程
-                ForceKillWorkerUnsafe();
                 return null;
             }
             finally
@@ -262,15 +180,18 @@ internal static class RapidOcrBridge
         }
     }
 
-    internal static bool TryParseRapidOcrJson(string jsonLine, List<CaptureOcrWord> outputWords)
+    /// <summary>
+    /// 返回 true 表示成功识别出结果或明确无文字(101)；false 表示引擎报错(非 100/101)，立即中断不再死等；null 表示非 JSON 日志行。
+    /// </summary>
+    internal static bool? TryParseRapidOcrJson(string jsonLine, List<CaptureOcrWord> outputWords)
     {
         try
         {
             using var doc = JsonDocument.Parse(jsonLine);
             var root = doc.RootElement;
-            if (!root.TryGetProperty("code", out var codeEl)) return false;
+            if (!root.TryGetProperty("code", out var codeEl)) return null;
             var code = codeEl.GetInt32();
-            if (code == 101) return true; // 无文字
+            if (code == 101) return true;
             if (code != 100 || !root.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Array)
                 return false;
 
@@ -303,7 +224,7 @@ internal static class RapidOcrBridge
         }
         catch
         {
-            return false;
+            return null;
         }
     }
 

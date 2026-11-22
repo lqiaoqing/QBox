@@ -1,5 +1,14 @@
 # 版本说明
 
+## 0.2.33 - 2026-11-23
+
+1. **修复 RapidOCR v4 引擎假死超时导致 10+ 秒静默回退的问题**：
+   - 经实机排查，`RapidOCR-json.exe` v1.1.0 的 stdin 管道模式返回 `code:299` 错误且原桥接未中断，导致每次死等 10 秒超时后静默回退到 Windows OCR；现改为经过实机验证的单次 CLI `--image_path` + `--numThread=8` + `--doAngle=0` 显式 v4 模型调用，识别耗时降至约 **1.5–1.6 秒**，且结束即退出、零常驻 CPU/内存占用；
+   - 排版面板底部状态栏同步显示实际生效引擎与耗时（如 `RapidOCR v4 (1620ms)` 或 `Windows 离线超分`）。
+2. **增强内置 Windows 离线 OCR 通用纠偏**：
+   - 将 `DeslashMonospaceZeros` 左右隔离带从 2px 放宽至 1px，覆盖紧贴括号的 `(0,0)`；
+   - 在 `RepairLatinAndSymbolArtifacts` 补齐 `0CR→OCR`、`Fa1se→False`、文件图标误识 `（口[A-Za-z]` 清理及 `commit` 粘连修复。
+
 ## 0.2.32 - 2026-11-22
 
 1. **彻底修复截图标注导出/复制/贴图消失漏洞**：

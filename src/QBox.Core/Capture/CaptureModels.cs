@@ -329,7 +329,11 @@ public static class CaptureFormatting
              .Replace("@Revi ew", "Review", StringComparison.Ordinal)
              .Replace("Revi ew", "Review", StringComparison.Ordinal)
              .Replace("xamI", "xaml", StringComparison.Ordinal)
+             .Replace("xam、", "xaml、", StringComparison.Ordinal)
              .Replace("（巴Ocr", "（Ocr", StringComparison.Ordinal)
+             .Replace("0CR", "OCR", StringComparison.Ordinal)
+             .Replace("oCR", "OCR", StringComparison.Ordinal)
+             .Replace("Fa1se", "False", StringComparison.Ordinal)
              .Replace(" tO ", " to ", StringComparison.Ordinal);
 
         if (s.StartsWith("0 releases/", StringComparison.OrdinalIgnoreCase))
@@ -406,6 +410,10 @@ public static class CaptureFormatting
         // 9. 英文/数字末尾的中文书名号右尖括号「〉」还原为「 >」
         s = Regex.Replace(s, @"([A-Za-z0-9.])\s*〉", "$1 >");
         s = s.Replace("．〉", ". >", StringComparison.Ordinal);
+
+        // 10. 清理文档小图标被误识为「口 / 巴」（如 （口CaptureOverlayWindow -> （CaptureOverlayWindow）及 commit 粘连空格
+        s = Regex.Replace(s, @"([（(])[口巴]([A-Za-z])", "$1$2");
+        s = Regex.Replace(s, @"\bcommit([0-9a-f]{6,8})\b", "commit $1");
 
         return s;
     }

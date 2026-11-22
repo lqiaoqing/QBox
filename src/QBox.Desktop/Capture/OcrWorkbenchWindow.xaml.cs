@@ -150,7 +150,11 @@ public partial class OcrWorkbenchWindow : Window
             ? "识别完成"
             : (actionLabel.StartsWith("识别", StringComparison.Ordinal) ? actionLabel : $"已切换：{actionLabel}");
         var lineCount = formatted.Split('\n').Length;
-        StatusSummaryText.Text = $"{prefix} · {lineCount} 段/行 · {formatted.Length} 字";
+        var engineInfo = RapidOcrBridge.LastElapsedMs > 0
+            ? $"{RapidOcrBridge.LastUsedEngine} ({RapidOcrBridge.LastElapsedMs}ms)"
+            : RapidOcrBridge.LastUsedEngine;
+        StatusSummaryText.Text = $"{prefix} · {lineCount} 段/行 · {formatted.Length} 字 · {engineInfo}";
+        UpdateEngineBadge();
     }
 
     private void RebuildImageHighlightBoxes()
