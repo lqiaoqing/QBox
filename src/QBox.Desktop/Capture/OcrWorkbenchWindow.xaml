@@ -34,14 +34,71 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="SegTabBtn" TargetType="Button">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="Margin" Value="1,0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#475569"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="B" Property="Opacity" Value="0.88"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PillSwitch" TargetType="CheckBox">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <ContentPresenter x:Name="LabelHost" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <Border x:Name="Track" Width="36" Height="20" CornerRadius="10" Background="#CBD5E1" Padding="2">
+                <Border x:Name="Thumb" Width="16" Height="16" CornerRadius="8" Background="#FFFFFF" HorizontalAlignment="Left">
+                  <Border.Effect>
+                    <DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.2" Color="#0F172A"/>
+                  </Border.Effect>
+                </Border>
+              </Border>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Content" Value="{x:Null}">
+                <Setter TargetName="LabelHost" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="#2563EB"/>
+                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Track" Property="Opacity" Value="0.9"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="SizeSegBtn" TargetType="Button">
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Width" Value="32"/>
-      <Setter Property="Height" Value="26"/>
-      <Setter Property="Margin" Value="2,0"/>
-      <Setter Property="Background" Value="#F1F5F9"/>
-      <Setter Property="Foreground" Value="#334155"/>
+      <Setter Property="Width" Value="34"/>
+      <Setter Property="Height" Value="24"/>
+      <Setter Property="Margin" Value="1,0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#475569"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Template">
@@ -52,7 +109,7 @@
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="B" Property="Background" Value="#E2E8F0"/>
+                <Setter TargetName="B" Property="Opacity" Value="0.88"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -92,7 +149,7 @@
           </StackPanel>
 
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-            <CheckBox x:Name="ChkShowImage" Content="显示原始图片" IsChecked="True" VerticalAlignment="Center"
+            <CheckBox x:Name="ChkShowImage" Content="显示原始图片" Style="{StaticResource PillSwitch}" IsChecked="True" VerticalAlignment="Center"
                       FontSize="12.5" Foreground="#334155" Margin="0,0,14,0" Click="OnShowImageChanged"/>
             <Button x:Name="BtnTopmost" Style="{StaticResource TopBarBtn}" Width="32" Height="30" Padding="0"
                     Background="#DDE9FD" Foreground="#2466D1" ToolTip="置顶窗口" Click="OnToggleTopmostClick">
@@ -195,87 +252,93 @@
           </Border>
 
           <TextBox x:Name="ResultTextBox" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap"
-                   VerticalScrollBarVisibility="Auto" BorderThickness="0" Padding="16,14"
+                   VerticalScrollBarVisibility="Auto" BorderThickness="0" Padding="18,16"
                    FontSize="15" Foreground="#1E293B" Background="#FFFFFF"
-                   InputMethod.IsInputMethodEnabled="True"/>
+                   TextBlock.LineHeight="24" InputMethod.IsInputMethodEnabled="True"/>
         </Grid>
 
-        <!-- PixPin 风格「T 排版」下拉浮层卡片 -->
+        <!-- PixPin 风格「T 排版」下拉浮层卡片（全单点分段胶囊 + 开关，零弹出菜单遮挡冲突） -->
         <Border x:Name="LayoutPopupCard" Grid.Column="0" Grid.ColumnSpan="3"
                 HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,6,0,0"
-                Width="310" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1"
-                CornerRadius="10" Padding="16,14" Visibility="Collapsed">
+                Width="346" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1"
+                CornerRadius="12" Padding="16,14" Visibility="Collapsed">
           <Border.Effect>
-            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.18" Color="#0F172A"/>
+            <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.16" Color="#0F172A"/>
           </Border.Effect>
           <StackPanel>
-            <TextBlock Text="文本布局" FontSize="13.5" FontWeight="SemiBold" Foreground="#1E293B" Margin="0,0,0,12"/>
+            <TextBlock Text="文本布局" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
 
             <!-- 段落：智能分段 / 合并换行 / 保留换行 -->
-            <Grid Margin="0,0,0,10">
+            <Grid Margin="0,0,0,11">
               <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="52"/>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="136"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="段落" FontSize="13" Foreground="#334155" VerticalAlignment="Center"/>
-              <ComboBox x:Name="CmbParagraphMode" Grid.Column="1" SelectedIndex="0" SelectionChanged="OnLayoutOptionChanged">
-                <ComboBoxItem Content="智能分段" Tag="SmartParagraphs"/>
-                <ComboBoxItem Content="合并换行" Tag="MergeLineBreaks"/>
-                <ComboBoxItem Content="保留换行" Tag="PreserveLineBreaks"/>
-              </ComboBox>
+              <TextBlock Text="段落" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" Background="#F1F5F9" CornerRadius="7" Padding="2" HorizontalAlignment="Right">
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="BtnParaSmart" Content="智能分段" Style="{StaticResource SegTabBtn}" Background="#FFFFFF" Foreground="#2563EB" FontWeight="SemiBold" Tag="SmartParagraphs" Click="OnParagraphModeClick"/>
+                  <Button x:Name="BtnParaMerge" Content="合并换行" Style="{StaticResource SegTabBtn}" Tag="MergeLineBreaks" Click="OnParagraphModeClick"/>
+                  <Button x:Name="BtnParaPreserve" Content="保留换行" Style="{StaticResource SegTabBtn}" Tag="PreserveLineBreaks" Click="OnParagraphModeClick"/>
+                </StackPanel>
+              </Border>
             </Grid>
 
             <!-- 移除空格 -->
-            <Grid Margin="0,0,0,10">
+            <Grid Margin="0,0,0,11">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="移除空格" FontSize="13" Foreground="#334155" VerticalAlignment="Center"/>
-              <CheckBox x:Name="ChkRemoveSpaces" Grid.Column="1" VerticalAlignment="Center" Click="OnLayoutCheckChanged"/>
+              <TextBlock Text="移除全部空格" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <CheckBox x:Name="ChkRemoveSpaces" Grid.Column="1" Style="{StaticResource PillSwitch}" VerticalAlignment="Center" Click="OnLayoutCheckChanged"/>
             </Grid>
 
-            <!-- 标点：保持原样 / 全部中文标点 / 全部英文标点 -->
+            <!-- 标点：保持原样 / 中文标点 / 英文标点 -->
             <Grid Margin="0,0,0,12">
               <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="52"/>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="136"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="标点" FontSize="13" Foreground="#334155" VerticalAlignment="Center"/>
-              <ComboBox x:Name="CmbPunctuationMode" Grid.Column="1" SelectedIndex="0" SelectionChanged="OnLayoutOptionChanged">
-                <ComboBoxItem Content="保持原样" Tag="KeepOriginal"/>
-                <ComboBoxItem Content="全部中文标点" Tag="FullWidthChinese"/>
-                <ComboBoxItem Content="全部英文标点" Tag="HalfWidthAscii"/>
-              </ComboBox>
+              <TextBlock Text="标点" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" Background="#F1F5F9" CornerRadius="7" Padding="2" HorizontalAlignment="Right">
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="BtnPunctKeep" Content="保持原样" Style="{StaticResource SegTabBtn}" Background="#FFFFFF" Foreground="#2563EB" FontWeight="SemiBold" Tag="KeepOriginal" Click="OnPunctuationModeClick"/>
+                  <Button x:Name="BtnPunctZh" Content="中文标点" Style="{StaticResource SegTabBtn}" Tag="FullWidthChinese" Click="OnPunctuationModeClick"/>
+                  <Button x:Name="BtnPunctEn" Content="英文标点" Style="{StaticResource SegTabBtn}" Tag="HalfWidthAscii" Click="OnPunctuationModeClick"/>
+                </StackPanel>
+              </Border>
             </Grid>
 
             <Border Height="1" Background="#E2E8F0" Margin="0,2,0,12"/>
 
             <!-- 文字大小：小 / 中 / 大 -->
-            <Grid Margin="0,0,0,12">
+            <Grid Margin="0,0,0,11">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="文字大小" FontSize="13" Foreground="#334155" VerticalAlignment="Center"/>
-              <StackPanel Grid.Column="1" Orientation="Horizontal">
-                <Button x:Name="BtnFontSmall" Content="小" Style="{StaticResource SizeSegBtn}" Click="OnFontSizeClick" Tag="13"/>
-                <Button x:Name="BtnFontMedium" Content="中" Style="{StaticResource SizeSegBtn}" Background="#DDE9FD" Foreground="#2466D1" FontWeight="SemiBold" Click="OnFontSizeClick" Tag="15"/>
-                <Button x:Name="BtnFontLarge" Content="大" Style="{StaticResource SizeSegBtn}" Click="OnFontSizeClick" Tag="18"/>
-              </StackPanel>
+              <TextBlock Text="文字大小" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" Background="#F1F5F9" CornerRadius="7" Padding="2">
+                <StackPanel Orientation="Horizontal">
+                  <Button x:Name="BtnFontSmall" Content="小" Style="{StaticResource SizeSegBtn}" Click="OnFontSizeClick" Tag="13"/>
+                  <Button x:Name="BtnFontMedium" Content="中" Style="{StaticResource SizeSegBtn}" Background="#FFFFFF" Foreground="#2563EB" FontWeight="SemiBold" Click="OnFontSizeClick" Tag="15"/>
+                  <Button x:Name="BtnFontLarge" Content="大" Style="{StaticResource SizeSegBtn}" Click="OnFontSizeClick" Tag="18"/>
+                </StackPanel>
+              </Border>
             </Grid>
 
             <!-- 在图像中高亮选中文本 -->
-            <Grid Margin="0,0,0,12">
+            <Grid Margin="0,0,0,10">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="在图像中高亮识别文本" FontSize="13" Foreground="#334155" VerticalAlignment="Center"/>
-              <CheckBox x:Name="ChkHighlightBoxes" Grid.Column="1" IsChecked="True" VerticalAlignment="Center" Click="OnHighlightBoxesChanged"/>
+              <TextBlock Text="在图像中高亮识别文本" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <CheckBox x:Name="ChkHighlightBoxes" Grid.Column="1" Style="{StaticResource PillSwitch}" IsChecked="True" VerticalAlignment="Center" Click="OnHighlightBoxesChanged"/>
             </Grid>
 
-            <TextBlock Text="更改排版会根据原始图像重新生成文本。" FontSize="11.5" Foreground="#64748B"/>
+            <TextBlock Text="点击选项立即生效，基于原始图像行坐标重新排版。" FontSize="11.5" Foreground="#94A3B8"/>
           </StackPanel>
         </Border>
       </Grid>
@@ -292,7 +355,7 @@
             <TextBlock x:Name="StatusSummaryText" Text="识别完成" FontSize="12.5" Foreground="#334155" VerticalAlignment="Center"/>
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-            <CheckBox x:Name="ChkAutoCopyNext" Content="Shift+C 直接打开此排版面板" VerticalAlignment="Center"
+            <CheckBox x:Name="ChkAutoCopyNext" Content="Shift+C 直接打开此排版面板" Style="{StaticResource PillSwitch}" VerticalAlignment="Center"
                       FontSize="12" Foreground="#475569" Margin="0,0,14,0" Click="OnAutoOpenPanelChanged"/>
             <Border Width="1" Height="14" Background="#CBD5E1" Margin="0,0,14,0"/>
             <TextBlock Text="识别引擎：Windows 离线双通道超分 (简体中文 / English)" FontSize="12" Foreground="#64748B" VerticalAlignment="Center"/>

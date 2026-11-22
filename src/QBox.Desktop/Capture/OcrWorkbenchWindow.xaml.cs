@@ -22,6 +22,8 @@ public partial class OcrWorkbenchWindow : Window
 
     private double _zoom = 1.0;
     private bool _initialized;
+    private CaptureOcrParagraphMode _paragraphMode = CaptureOcrParagraphMode.SmartParagraphs;
+    private CaptureOcrPunctuationMode _punctuationMode = CaptureOcrPunctuationMode.KeepOriginal;
 
     internal OcrWorkbenchWindow(
         BitmapSource source,
@@ -88,23 +90,10 @@ public partial class OcrWorkbenchWindow : Window
         RebuildImageHighlightBoxes();
     }
 
-    private CaptureOcrLayoutOptions GetCurrentLayoutOptions()
-    {
-        var pMode = CmbParagraphMode.SelectedItem is ComboBoxItem { Tag: string pTag } &&
-                    Enum.TryParse<CaptureOcrParagraphMode>(pTag, out var pm)
-            ? pm
-            : CaptureOcrParagraphMode.SmartParagraphs;
+    private CaptureOcrLayoutOptions GetCurrentLayoutOptions() =>
+        new(_paragraphMode, ChkRemoveSpaces.IsChecked == true, _punctuationMode);
 
-        var punctMode = CmbPunctuationMode.SelectedItem is ComboBoxItem { Tag: string uTag } &&
-                        Enum.TryParse<CaptureOcrPunctuationMode>(uTag, out var um)
-            ? um
-            : CaptureOcrPunctuationMode.KeepOriginal;
-
-        var removeSpaces = ChkRemoveSpaces.IsChecked == true;
-        return new CaptureOcrLayoutOptions(pMode, removeSpaces, punctMode);
-    }
-
-    private void RegenerateFormattedText()
+    private void RegenerateFormattedText(string? actionLabel = null)
     {
         if (!_initialized) return;
         if (_ocrResult.IsEmpty)
@@ -116,7 +105,9 @@ public partial class OcrWorkbenchWindow : Window
         var options = GetCurrentLayoutOptions();
         var formatted = CaptureFormatting.FormatOcrResult(_ocrResult, options);
         ResultTextBox.Text = formatted;
-        StatusSummaryText.Text = $"识别完成 · {_ocrResult.Lines.Count} 行 · {formatted.Length} 字";
+        var prefix = string.IsNullOrEmpty(actionLabel) ? "识别完成" : $"已切换：{actionLabel}";
+        var lineCount = formatted.Split('\n').Length;
+        StatusSummaryText.Text = $"{prefix} · {lineCount} 段/行 · {formatted.Length} 字";
     }
 
     private void RebuildImageHighlightBoxes()
@@ -202,19 +193,44 @@ public partial class OcrWorkbenchWindow : Window
         LayoutPopupCard.Visibility = Visibility.Collapsed;
     }
 
-    private void OnLayoutOptionChanged(object sender, SelectionChangedEventArgs e) => RegenerateFormattedText();
-    private void OnLayoutCheckChanged(object sender, RoutedEventArgs e) => RegenerateFormattedText();
+    private void OnParagraphModeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } clicked || !Enum.TryParse<CaptureOcrParagraphMode>(tag, out var mode))
+            return;
+        _paragraphMode = mode;
+        UpdateSegmentedGroup(clicked, BtnParaSmart, BtnParaMerge, BtnParaPreserve);
+        RegenerateFormattedText(clicked.Content?.ToString());
+    }
+
+    private void OnPunctuationModeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } clicked || !Enum.TryParse<CaptureOcrPunctuationMode>(tag, out var mode))
+            return;
+        _punctuationMode = mode;
+        UpdateSegmentedGroup(clicked, BtnPunctKeep, BtnPunctZh, BtnPunctEn);
+        RegenerateFormattedText(clicked.Content?.ToString());
+    }
+
+    private void OnLayoutCheckChanged(object sender, RoutedEventArgs e) =>
+        RegenerateFormattedText(ChkRemoveSpaces.IsChecked == true ? "已移除全部空格" : "已保留词间空格");
+
     private void OnHighlightBoxesChanged(object sender, RoutedEventArgs e) => RebuildImageHighlightBoxes();
 
     private void OnFontSizeClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string s } clicked || !double.TryParse(s, out var sz)) return;
         ResultTextBox.FontSize = sz;
-        foreach (var b in new[] { BtnFontSmall, BtnFontMedium, BtnFontLarge })
+        TextBlock.SetLineHeight(ResultTextBox, sz + 9);
+        UpdateSegmentedGroup(clicked, BtnFontSmall, BtnFontMedium, BtnFontLarge);
+    }
+
+    private static void UpdateSegmentedGroup(Button activeButton, params Button[] group)
+    {
+        foreach (var b in group)
         {
-            var active = ReferenceEquals(b, clicked);
-            b.Background = active ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD)) : new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9));
-            b.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x24, 0x66, 0xD1)) : new SolidColorBrush(Color.FromRgb(0x33, 0x41, 0x55));
+            var active = ReferenceEquals(b, activeButton);
+            b.Background = active ? Brushes.White : Brushes.Transparent;
+            b.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)) : new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69));
             b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }

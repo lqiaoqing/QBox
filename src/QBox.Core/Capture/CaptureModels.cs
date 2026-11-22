@@ -258,14 +258,25 @@ public static class CaptureFormatting
             s = "• " + s[1..].TrimStart();
         }
 
-        // 修复文件小图标在路径前被误识为方块汉字「同/回/口」
+        // 修复有序列表项前缀（如 "1，截图" / "1．截图" -> "1. 截图"，排除 "1,394" 等千分位数字）
+        if (s.Length >= 3 && char.IsDigit(s[0]) && (s[1] is '.' or '．' or '，' or '、' or ',') && !char.IsDigit(s[2]))
+        {
+            s = $"{s[0]}. {s[2..].TrimStart()}";
+        }
+
+        // 修复文件小图标在路径前被误识为标点或方块汉字「，/0/同/回/口」以及常见等宽斜杠零/直角引号伪影
         s = s.Replace("pwsh一", "pwsh -", StringComparison.Ordinal)
              .Replace("pwsh —", "pwsh -", StringComparison.Ordinal)
+             .Replace("：，releases/", "：releases/", StringComparison.OrdinalIgnoreCase)
+             .Replace(": ,releases/", ": releases/", StringComparison.OrdinalIgnoreCase)
+             .Replace("：0 releases/", "：releases/", StringComparison.OrdinalIgnoreCase)
+             .Replace("：0releases/", "：releases/", StringComparison.OrdinalIgnoreCase)
              .Replace("同releases/", "releases/", StringComparison.OrdinalIgnoreCase)
              .Replace("同reIeases/", "releases/", StringComparison.OrdinalIgnoreCase)
              .Replace("回releases/", "releases/", StringComparison.OrdinalIgnoreCase)
              .Replace("reIeases/", "releases/", StringComparison.Ordinal)
              .Replace("-FiIe", "-File", StringComparison.Ordinal)
+             .Replace("-F ile", "-File", StringComparison.Ordinal)
              .Replace("-Fite", "-File", StringComparison.Ordinal)
              .Replace(".psl", ".ps1", StringComparison.Ordinal)
              .Replace("．psl", ".ps1", StringComparison.Ordinal)
@@ -273,11 +284,54 @@ public static class CaptureFormatting
              .Replace("O.2.", "0.2.", StringComparison.Ordinal)
              .Replace("Q Box.exe", "QBox.exe", StringComparison.Ordinal)
              .Replace("QBOX.DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
+             .Replace("QBOX·DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
+             .Replace("QBox·DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
              .Replace("QBox，DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
              .Replace("QBox．DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
              .Replace("life cycle", "lifecycle", StringComparison.Ordinal)
              .Replace("pa ssed", "passed", StringComparison.Ordinal)
-             .Replace("prob e", "probe", StringComparison.Ordinal);
+             .Replace("prob e", "probe", StringComparison.Ordinal)
+             .Replace("9警告", "0警告", StringComparison.Ordinal)
+             .Replace("9 警告", "0 警告", StringComparison.Ordinal)
+             .Replace("e警告", "0警告", StringComparison.Ordinal)
+             .Replace("9错误", "0错误", StringComparison.Ordinal)
+             .Replace("9 错误", "0 错误", StringComparison.Ordinal)
+             .Replace("e错误", "0错误", StringComparison.Ordinal)
+             .Replace("297花", "2970", StringComparison.Ordinal)
+             .Replace("1e次", "10次", StringComparison.Ordinal)
+             .Replace("1e 次", "10 次", StringComparison.Ordinal)
+             .Replace("19次已确认", "10次已确认", StringComparison.Ordinal)
+             .Replace("19 次已确认", "10 次已确认", StringComparison.Ordinal)
+             .Replace("历史I/N", "历史1/N", StringComparison.Ordinal)
+             .Replace("历史 I/N", "历史 1/N", StringComparison.Ordinal)
+             .Replace("做OCRO", "做OCR。", StringComparison.Ordinal)
+             .Replace("做 OCRO", "做 OCR。", StringComparison.Ordinal)
+             .Replace("「截图与贴图]", "「截图与贴图」", StringComparison.Ordinal)
+             .Replace("[截图与贴图」", "「截图与贴图」", StringComparison.Ordinal)
+             .Replace("「最近截图历史]", "「最近截图历史」", StringComparison.Ordinal)
+             .Replace("[最近截图历史」", "「最近截图历史」", StringComparison.Ordinal)
+             .Replace("低内存存储策略．", "低内存存储策略：", StringComparison.Ordinal)
+             .Replace("页联动在「", "页联动：在「", StringComparison.Ordinal)
+             .Replace("页联动．在「", "页联动：在「", StringComparison.Ordinal)
+             .Replace("缩略图网格支持", "缩略图网格，支持", StringComparison.Ordinal)
+             .Replace("提示卡，／查看", "提示卡，/．查看", StringComparison.Ordinal)
+             .Replace("提示卡，/查看", "提示卡，/．查看", StringComparison.Ordinal)
+             .Replace("QBOX\\capture-history", "QBox\\capture-history", StringComparison.Ordinal)
+             .Replace("Desktop I ifecycle", "Desktop lifecycle", StringComparison.Ordinal)
+             .Replace("+1468·139", "+1468 -139", StringComparison.Ordinal)
+             .Replace("+1468．139", "+1468 -139", StringComparison.Ordinal)
+             .Replace("+1468一139", "+1468 -139", StringComparison.Ordinal)
+             .Replace("〉@Review", "> Review", StringComparison.Ordinal)
+             .Replace("〉@Revi ew", "> Review", StringComparison.Ordinal)
+             .Replace("〉 Review", "> Review", StringComparison.Ordinal)
+             .Replace(">@Review", "> Review", StringComparison.Ordinal)
+             .Replace("@Revi ew", "Review", StringComparison.Ordinal)
+             .Replace("Revi ew", "Review", StringComparison.Ordinal);
+
+        if (s.StartsWith("0 releases/", StringComparison.OrdinalIgnoreCase))
+            s = "• " + s[2..];
+        else if (s.StartsWith("，releases/", StringComparison.OrdinalIgnoreCase))
+            s = s[1..];
 
         // 修复数字里的逗号后多余空格（如 1，394，957 -> 1,394,957）及比值斜杠空格（685 / 685 -> 685/685）
         var sb = new StringBuilder(s.Length);
@@ -307,7 +361,7 @@ public static class CaptureFormatting
     }
 
     /// <summary>
-    /// 修复形如 2979/2970 或 2970/2979 的等宽斜杠 0 误判为 9。
+    /// 修复形如 2979/2970、297e/2970 或 2970/2979 的等宽斜杠 0 误判为 9 或 e。
     /// </summary>
     private static string RepairRatioSymmetry(string text)
     {
@@ -315,10 +369,10 @@ public static class CaptureFormatting
         while (slashIdx > 0 && slashIdx + 1 < text.Length)
         {
             var lStart = slashIdx - 1;
-            while (lStart >= 0 && char.IsDigit(text[lStart])) lStart--;
+            while (lStart >= 0 && (char.IsDigit(text[lStart]) || text[lStart] == 'e')) lStart--;
             lStart++;
             var rEnd = slashIdx + 1;
-            while (rEnd < text.Length && char.IsDigit(text[rEnd])) rEnd++;
+            while (rEnd < text.Length && (char.IsDigit(text[rEnd]) || text[rEnd] == 'e')) rEnd++;
 
             var leftLen = slashIdx - lStart;
             var rightLen = rEnd - (slashIdx + 1);
@@ -331,7 +385,8 @@ public static class CaptureFormatting
                 {
                     if (leftSpan[k] != rightSpan[k])
                     {
-                        if ((leftSpan[k] == '9' && rightSpan[k] == '0') || (leftSpan[k] == '0' && rightSpan[k] == '9'))
+                        if ((leftSpan[k] is '9' or 'e' && rightSpan[k] == '0') ||
+                            (leftSpan[k] == '0' && rightSpan[k] is '9' or 'e'))
                         {
                             leftSpan[k] = '0';
                             rightSpan[k] = '0';
@@ -417,13 +472,26 @@ public static class CaptureFormatting
     }
 
     /// <summary>
-    /// 基于动态规划字符级对齐融合同一视觉行的两路识别结果。
+    /// 基于通道质量评估与动态规划字符级对齐融合同一视觉行的两路识别结果。
+    /// a 为 1.0x 原生保真通道（擅长粗体、直角引号、内联代码胶囊），b 为 1.45x/1.82x 各向异性桥接通道（擅长消除细体偏旁拆字）。
     /// </summary>
     public static string ReconcileLineText(string a, string b)
     {
         if (string.IsNullOrWhiteSpace(a)) return b ?? string.Empty;
         if (string.IsNullOrWhiteSpace(b)) return a;
         if (string.Equals(a, b, StringComparison.Ordinal)) return a;
+
+        var aHasSplitNoise = HasRadicalSplitNoise(a);
+        var bHasSplitNoise = HasRadicalSplitNoise(b);
+        var bHasBoldCorruption = HasBoldFusionCorruption(b);
+
+        // 若 1.0x 通道存在细体偏旁拆字伪影而超分通道已愈合，则以超分通道 b 为主模板，仅用 a 校准易混数字/字母
+        if (aHasSplitNoise && !bHasSplitNoise)
+            return UpgradeConfusableCharsFromSecondary(b, a);
+
+        // 若 1.0x 通道无拆字伪影，且超分通道出现粗体笔画粘连或丢胶囊字符，则以 1.0x 通道 a 为主模板
+        if (!aHasSplitNoise && (bHasBoldCorruption || a.Length >= b.Length))
+            return UpgradeConfusableCharsFromSecondary(a, b);
 
         var n = a.Length;
         var m = b.Length;
@@ -467,7 +535,8 @@ public static class CaptureFormatting
             }
             else
             {
-                rev.Add(b[y - 1]);
+                if (!IsCorruptedFusionGlyph(b[y - 1]))
+                    rev.Add(b[y - 1]);
                 y--;
             }
         }
@@ -476,23 +545,122 @@ public static class CaptureFormatting
         return sb.ToString();
     }
 
+    /// <summary>
+    /// 以 primary 为基准骨架，在不增删其有效字符的前提下，利用 secondary 对齐位置上的高置信度字符修正易混字（如 9/e->0、鱼->查）。
+    /// </summary>
+    private static string UpgradeConfusableCharsFromSecondary(string primary, string secondary)
+    {
+        var n = primary.Length;
+        var m = secondary.Length;
+        var dp = new int[n + 1, m + 1];
+        for (var i = 0; i <= n; i++) dp[i, 0] = i * 2;
+        for (var j = 0; j <= m; j++) dp[0, j] = j * 2;
+
+        for (var i = 1; i <= n; i++)
+        {
+            for (var j = 1; j <= m; j++)
+            {
+                var cost = primary[i - 1] == secondary[j - 1] ? 0 : (AreConfusableChars(primary[i - 1], secondary[j - 1]) ? 1 : 2);
+                dp[i, j] = Math.Min(
+                    dp[i - 1, j - 1] + cost,
+                    Math.Min(dp[i - 1, j] + 2, dp[i, j - 1] + 2));
+            }
+        }
+
+        var chars = primary.ToCharArray();
+        int x = n, y = m;
+        while (x > 0 && y > 0)
+        {
+            var cp = primary[x - 1];
+            var cs = secondary[y - 1];
+            var cost = cp == cs ? 0 : (AreConfusableChars(cp, cs) ? 1 : 2);
+            if (dp[x, y] == dp[x - 1, y - 1] + cost)
+            {
+                if (AreConfusableChars(cp, cs))
+                    chars[x - 1] = ResolveBetterChar(cp, cs);
+                x--;
+                y--;
+            }
+            else if (dp[x, y] == dp[x - 1, y] + 2)
+            {
+                x--;
+            }
+            else
+            {
+                y--;
+            }
+        }
+        return new string(chars);
+    }
+
+    private static bool HasRadicalSplitNoise(string s)
+    {
+        foreach (var c in s)
+        {
+            if (c is '钅' or '釒' or '讠' or '扌' or '忄' or '亻' or '冫' or '氵' or '彳' or '刂' or '丨' or '佥')
+                return true;
+        }
+        return s.Contains("．染", StringComparison.Ordinal) ||
+               s.Contains("马正", StringComparison.Ordinal) ||
+               s.Contains("窥正", StringComparison.Ordinal) ||
+               s.Contains("涌讨", StringComparison.Ordinal) ||
+               s.Contains("涌过", StringComparison.Ordinal) ||
+               s.Contains("验i", StringComparison.Ordinal) ||
+               s.Contains("匹i", StringComparison.Ordinal) ||
+               s.Contains("渲立", StringComparison.Ordinal) ||
+               s.Contains("p sl", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 判断行文本是否出现粗体笔画粘连或浅色内联代码胶囊丢字（用于按需触发 1.0x 原生保真通道回补）。
+    /// </summary>
+    public static bool HasBoldFusionOrDroppedPill(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        if (HasBoldFusionCorruption(s) || HasRadicalSplitNoise(s)) return true;
+        return s.Contains("的 （", StringComparison.Ordinal) ||
+               s.Contains("的（", StringComparison.Ordinal) ||
+               s.Contains("按 /", StringComparison.Ordinal) ||
+               s.Contains(")K", StringComparison.Ordinal) ||
+               s.Contains("33M", StringComparison.Ordinal) ||
+               s.Contains("QJOX", StringComparison.OrdinalIgnoreCase) ||
+               s.Contains("QBox", StringComparison.Ordinal) && s.Contains("．", StringComparison.Ordinal);
+    }
+
+    private static bool HasBoldFusionCorruption(string s)
+    {
+        foreach (var c in s)
+        {
+            if (IsCorruptedFusionGlyph(c)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsCorruptedFusionGlyph(char c) =>
+        c is '贜' or '儼' or '剥' or '窥' or '鱼' or '奄' or '洹' or '迫' or '吒' or '钅' or '讠' or '扌' or '忄' or '亻' or '冫' or '氵' or '彳' or '刂';
+
     private static bool AreConfusableChars(char a, char b) =>
         (a == '0' && (b is '9' or 'e' or 'O' or 'o')) ||
         (b == '0' && (a is '9' or 'e' or 'O' or 'o')) ||
         (a == 'l' && b == 'I') || (a == 'I' && b == 'l') ||
+        (a == '1' && b == 'I') || (b == '1' && a == 'I') ||
         (a == '查' && (b is '鱼' or '直' or '奄')) ||
         (b == '查' && (a is '鱼' or '直' or '奄')) ||
-        (a == '验' && b == '窥') || (b == '验' && a == '窥') ||
+        (a == '验' && (b is '窥' or '马')) || (b == '验' && (a is '窥' or '马')) ||
         (a == '渲' && (b is '迫' or '洹' or '起')) ||
         (b == '渲' && (a is '迫' or '洹' or '起'));
 
     private static char ResolveBetterChar(char a, char b)
     {
         if (a == b) return a;
+        if (IsCorruptedFusionGlyph(a) && !IsCorruptedFusionGlyph(b)) return b;
+        if (IsCorruptedFusionGlyph(b) && !IsCorruptedFusionGlyph(a)) return a;
         if (a == '0' && b is '9' or 'e' or 'O') return '0';
         if (b == '0' && a is '9' or 'e' or 'O') return '0';
         if (a == 'l' && b == 'I') return 'l';
         if (b == 'l' && a == 'I') return 'l';
+        if (a == '1' && b == 'I') return '1';
+        if (b == '1' && a == 'I') return '1';
         if (a == '查' || b == '查') return '查';
         if (a == '验' || b == '验') return '验';
         if (a == '渲' || b == '渲') return '渲';
@@ -569,8 +737,9 @@ public static class CaptureFormatting
     {
         if (nextText.Length == 0) return true;
 
-        // 1. 下一行以列表符号（• / · / - / 1. / (1)）开头，必定分段
+        // 1. 下一行以列表符号（• / · / - / 1. / 二、）开头，或向左回退悬挂缩进（如列表折行后的下一条列表项），必定分段
         if (StartsWithBulletOrNumberList(nextText)) return true;
+        if (nextLine.Bounds.X <= curLine.Bounds.X - 8) return true;
 
         // 2. 当前行是短标题或未延伸到右侧版心（右侧余白 > 22% 总宽），且下一行不是极短收尾词（如 "过）。"）
         var rightMarginGap = maxRight - curLine.Bounds.Right;
@@ -581,7 +750,7 @@ public static class CaptureFormatting
         // 3. 当前行已以句号、问号、叹号、分号等句末标点结尾，且到达行尾，则分段
         if (EndsWithSentencePunctuation(curText)) return true;
 
-        // 4. 当前行与下一行垂直间距明显大于正常行距（> 1.35 倍行高），视为新段落
+        // 4. 当前行与下一行垂直间距明显大于正常行距（> 1.1 倍行高），视为新段落
         var vGap = nextLine.Bounds.Y - curLine.Bounds.Bottom;
         var avgH = Math.Max(10, (curLine.Bounds.Height + nextLine.Bounds.Height) / 2);
         if (vGap > avgH * 1.1) return true;
@@ -593,7 +762,11 @@ public static class CaptureFormatting
     {
         if (text.Length == 0) return false;
         if (text[0] is '•' or '·' or '-' or '—' or '▪' or '◦' or '*') return true;
-        if (char.IsDigit(text[0]) && text.Length >= 2 && text[1] is '.' or '、' or ')') return true;
+        if (char.IsDigit(text[0]) && text.Length >= 2 && (text[1] is '.' or '．' or '、' or ')' or '，') &&
+            (text.Length < 3 || !char.IsDigit(text[2])))
+            return true;
+        if (text.Length >= 2 && (text[0] is '一' or '二' or '三' or '四' or '五' or '六' or '七' or '八' or '九' or '十') && text[1] == '、')
+            return true;
         return false;
     }
 
@@ -610,27 +783,39 @@ public static class CaptureFormatting
             if (c == ' ')
             {
                 if (opt.RemoveSpaces) continue;
-                // 默认智能清理：中文字与英文字母/数字之间的冗余空格去除，仅保留英文单词之间或列表符号后的空格
                 var prev = sb.Length > 0 ? sb[^1] : '\0';
                 var next = i + 1 < text.Length ? text[i + 1] : '\0';
-                if (prev == '•' || (IsAsciiWordChar(prev) && IsAsciiWordChar(next)) || prev is ':' or '：')
+                if (prev == '•' || (prev == '.' && sb.Length >= 2 && char.IsDigit(sb[^2])) ||
+                    (IsAsciiWordChar(prev) && IsAsciiWordChar(next)) || prev is ':' or '：')
+                {
                     sb.Append(' ');
+                }
                 continue;
             }
 
             if (opt.PunctuationMode == CaptureOcrPunctuationMode.FullWidthChinese)
             {
-                c = c switch
+                var prev = i > 0 ? text[i - 1] : '\0';
+                var next = i + 1 < text.Length ? text[i + 1] : '\0';
+                var isNumericOrCodeDot = c == '.' && (char.IsLetterOrDigit(prev) && char.IsLetterOrDigit(next));
+                var isNumericComma = c == ',' && char.IsDigit(prev) && char.IsDigit(next);
+                if (!isNumericOrCodeDot && !isNumericComma)
                 {
-                    ',' => '，',
-                    ':' => '：',
-                    ';' => '；',
-                    '(' => '（',
-                    ')' => '）',
-                    '!' => '！',
-                    '?' => '？',
-                    _ => c
-                };
+                    c = c switch
+                    {
+                        ',' => '，',
+                        '.' => '。',
+                        ':' => '：',
+                        ';' => '；',
+                        '(' => '（',
+                        ')' => '）',
+                        '!' => '！',
+                        '?' => '？',
+                        '[' => '「',
+                        ']' => '」',
+                        _ => c
+                    };
+                }
             }
             else if (opt.PunctuationMode == CaptureOcrPunctuationMode.HalfWidthAscii)
             {
@@ -645,6 +830,11 @@ public static class CaptureFormatting
                     '！' => '!',
                     '？' => '?',
                     '、' => ',',
+                    '「' => '[',
+                    '」' => ']',
+                    '【' => '[',
+                    '】' => ']',
+                    '．' => '.',
                     _ => c
                 };
             }

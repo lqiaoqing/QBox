@@ -92,7 +92,7 @@ internal static class NativeWinRtOcr
     }
 
     /// <summary>
-    /// 对原始 BGRA32 图像执行双通道各向异性超分（消除中文左右偏旁拆字与内联代码底色错行）并融合结果。
+    /// 对原始 BGRA32 图像执行斜杠零镂空预处理、原尺寸保真通道与各向异性超分通道双路识别，并融合结果。
     /// </summary>
     internal static CaptureOcrResult RecognizeHighAccuracy(
         byte[] origBgra,
@@ -103,25 +103,242 @@ internal static class NativeWinRtOcr
         if (origWidth <= 2 || origHeight <= 2 || origBgra.Length < origWidth * origHeight * 4)
             return new CaptureOcrResult(string.Empty, []);
 
+        // 预处理：检测并镂空等宽字体中的斜杠 0（消除斜杠 0 被误识为 9 或 e）
+        var cleanBgra = DeslashMonospaceZeros(origBgra, origWidth, origHeight);
+
         // 极小文字选区额外倍增缩放系数
         var baseBoost = (origWidth < 140 || origHeight < 42) ? 1.35 : 1.0;
 
-        // 通道 A (1.42x / 1.78x, Weight=5)：擅长标题大字、行尾折行与复杂笔画（如「验证」「渲染」）
+        // 通道 A (1.42x / 1.78x, Weight=5)：擅长细体标题大字、行尾折行与复杂笔画（如「验证」「含实机渲染位图」）
         var (pixelsA, wA, hA, sxA, syA, padA) = BuildAnisotropicBgraPass(
-            origBgra, origWidth, origHeight, 1.42 * baseBoost, 1.78 * baseBoost, bridgeWeight: 5);
+            cleanBgra, origWidth, origHeight, 1.42 * baseBoost, 1.78 * baseBoost, bridgeWeight: 5);
         var wordsA = RecognizeWordsCore(pixelsA, wA, hA, origWidth, origHeight, sxA, syA, padA);
         var linesA = CaptureFormatting.ClusterWordsIntoLines(wordsA);
 
-        // 通道 B (1.45x / 1.82x, Weight=4)：擅长等宽代码胶囊、斜杠数字 0 与标点顿号（如「0警告、0错误」「2970/2970」）
+        // 通道 B (1.45x / 1.82x, Weight=4)：擅长等宽代码胶囊、斜杠数字 0 与标点顿号（如「0警告、0错误」「1,440,013」）
         var (pixelsB, wB, hB, sxB, syB, padB) = BuildAnisotropicBgraPass(
-            origBgra, origWidth, origHeight, 1.45 * baseBoost, 1.82 * baseBoost, bridgeWeight: 4);
+            cleanBgra, origWidth, origHeight, 1.45 * baseBoost, 1.82 * baseBoost, bridgeWeight: 4);
         var wordsB = RecognizeWordsCore(pixelsB, wB, hB, origWidth, origHeight, sxB, syB, padB);
         var linesB = CaptureFormatting.ClusterWordsIntoLines(wordsB);
 
         var reconciledLines = CaptureFormatting.ReconcileMultiPassLines(linesA, linesB);
+
+        // 若超分桥接通道出现了粗体笔画粘连（如粗体直角引号「截->贜、「最->儼、记录->记剥），则启用 1.0x 原生保真通道消解粗体粘连并找回浅色代码胶囊
+        if (reconciledLines.Any(l => CaptureFormatting.HasBoldFusionOrDroppedPill(l.Text)))
+        {
+            var wordsNative = RecognizeWordsCore(cleanBgra, origWidth, origHeight, origWidth, origHeight, 1.0, 1.0, 0);
+            var linesNative = CaptureFormatting.ClusterWordsIntoLines(wordsNative);
+            reconciledLines = CaptureFormatting.ReconcileMultiPassLines(linesNative, reconciledLines);
+        }
+
+        reconciledLines = RestoreLeadingChineseNumerals(cleanBgra, origWidth, origHeight, reconciledLines);
+
         var tempResult = new CaptureOcrResult(string.Join(Environment.NewLine, reconciledLines.Select(l => l.Text)), reconciledLines);
         var formattedText = CaptureFormatting.FormatOcrResult(tempResult, layoutOptions ?? CaptureOcrLayoutOptions.Default);
         return new CaptureOcrResult(formattedText, reconciledLines);
+    }
+
+    /// <summary>
+    /// 检测并镂空等宽字体中的斜杠零（0 内部带斜线，易被 Windows OCR 误判为 9 或 e）。
+    /// 严格校验等宽数字 0 的尺寸、外圈闭合椭圆、左上与右下对角留白孔洞以及从左下到右上的内部斜线，绝不误伤 8/B/o/u。
+    /// </summary>
+    private static byte[] DeslashMonospaceZeros(byte[] srcBgra, int width, int height)
+    {
+        var dst = new byte[srcBgra.Length];
+        Buffer.BlockCopy(srcBgra, 0, dst, 0, srcBgra.Length);
+        if (width < 12 || height < 14) return dst;
+
+        var lum = new int[width * height];
+        for (var i = 0; i < lum.Length; i++)
+        {
+            var idx = i * 4;
+            lum[i] = (srcBgra[idx + 2] * 77 + srcBgra[idx + 1] * 150 + srcBgra[idx] * 29) >> 8;
+        }
+
+        for (var y0 = 1; y0 < height - 14; y0++)
+        {
+            for (var x0 = 1; x0 < width - 10; x0++)
+            {
+                var matched = false;
+                for (var ch = 11; ch <= 13 && !matched; ch++)
+                {
+                    if (y0 + ch >= height) continue;
+                    for (var cw = 7; cw <= 8 && !matched; cw++)
+                    {
+                        if (x0 + cw >= width) continue;
+                        if (!IsSlashedZeroGlyphBox(lum, width, height, x0, y0, cw, ch)) continue;
+
+                        // 仅将椭圆中心斜线区（保留上下 2px、左右 2px 外圈轮廓）恢复为浅色背景
+                        for (var yy = y0 + 2; yy <= y0 + ch - 3; yy++)
+                        {
+                            for (var xx = x0 + 2; xx <= x0 + cw - 3; xx++)
+                            {
+                                var p = (yy * width + xx) * 4;
+                                dst[p] = 245;
+                                dst[p + 1] = 245;
+                                dst[p + 2] = 245;
+                            }
+                        }
+                        matched = true;
+                    }
+                }
+            }
+        }
+
+        return dst;
+    }
+
+    private static bool IsSlashedZeroGlyphBox(int[] lum, int width, int height, int x0, int y0, int cw, int ch)
+    {
+        if (x0 < 2 || y0 < 3 || x0 + cw + 2 >= width || y0 + ch + 3 >= height)
+            return false;
+
+        // 1. 独立字符四周隔离带校验：上下各 3 行、左右各 2 列必须全部为明亮背景（彻底排除汉字内部局部笔画）
+        for (var y = y0 - 3; y <= y0 - 1; y++)
+        {
+            for (var x = x0 - 1; x <= x0 + cw; x++)
+                if (lum[y * width + x] < 195) return false;
+        }
+        for (var y = y0 + ch; y <= y0 + ch + 2; y++)
+        {
+            for (var x = x0 - 1; x <= x0 + cw; x++)
+                if (lum[y * width + x] < 195) return false;
+        }
+        for (var y = y0; y < y0 + ch; y++)
+        {
+            if (lum[y * width + (x0 - 1)] < 195 || lum[y * width + (x0 - 2)] < 190) return false;
+            if (lum[y * width + (x0 + cw)] < 195 || lum[y * width + (x0 + cw + 1)] < 190) return false;
+        }
+
+        // 2. 椭圆四角圆弧留白（四角亮度 >= 185，排除 B/D/E/H/I/M/N 等直角字母）
+        if (lum[y0 * width + x0] < 185 || lum[y0 * width + (x0 + cw - 1)] < 185) return false;
+        if (lum[(y0 + ch - 1) * width + x0] < 185 || lum[(y0 + ch - 1) * width + (x0 + cw - 1)] < 185) return false;
+
+        // 3. 顶部与底部弧线居中闭合
+        int topDark = 0, botDark = 0;
+        for (var x = x0 + 2; x <= x0 + cw - 3; x++)
+        {
+            if (lum[y0 * width + x] < 155) topDark++;
+            if (lum[(y0 + ch - 1) * width + x] < 155) botDark++;
+        }
+        if (topDark < 2 || botDark < 2) return false;
+
+        // 4. 左右外侧竖壁在腰部（cy）必须笔直连续（排除腰部内缩的 8，以及左下开口的 9、右下开口的 e）
+        var cy = y0 + ch / 2;
+        for (var y = y0 + 2; y <= y0 + ch - 3; y++)
+        {
+            var lMin = Math.Min(lum[y * width + x0], lum[y * width + x0 + 1]);
+            var rMin = Math.Min(lum[y * width + x0 + cw - 1], lum[y * width + x0 + cw - 2]);
+            if (lMin >= 165 || rMin >= 165) return false;
+        }
+        if (lum[cy * width + x0] >= 150 || lum[cy * width + (x0 + cw - 1)] >= 150) return false;
+
+        // 5. 字怀内部对角特征：左上与右下孔洞存在明显高光留白 (>= 210)，且中心存在斜线暗像素
+        int ulHoleMax = 0, lrHoleMax = 0;
+        for (var y = y0 + 2; y <= y0 + 4; y++)
+        {
+            for (var x = x0 + 2; x <= x0 + 3; x++)
+                ulHoleMax = Math.Max(ulHoleMax, lum[y * width + x]);
+        }
+        for (var y = y0 + ch - 5; y <= y0 + ch - 3; y++)
+        {
+            for (var x = x0 + cw - 4; x <= x0 + cw - 3; x++)
+                lrHoleMax = Math.Max(lrHoleMax, lum[y * width + x]);
+        }
+        if (ulHoleMax < 210 || lrHoleMax < 210) return false;
+        if (lum[(cy - 1) * width + (x0 + 2)] < 175) return false;
+
+        int centerSlashDark = 0;
+        for (var y = cy - 1; y <= cy + 1; y++)
+        {
+            for (var x = x0 + 2; x <= x0 + cw - 3; x++)
+            {
+                if (lum[y * width + x] < 155) centerSlashDark++;
+            }
+        }
+
+        return centerSlashDark is >= 2 and <= 8;
+    }
+
+    /// <summary>
+    /// 当标题行以顿号「、」开头（Windows OCR 漏检了顿号左侧由纯横线构成的汉字数字「一/二/三」）时，
+    /// 直接扫描顿号左侧字符区的水平暗笔画条数并还原「一、/二、/三、」。
+    /// </summary>
+    private static IReadOnlyList<CaptureOcrLine> RestoreLeadingChineseNumerals(
+        byte[] bgra,
+        int width,
+        int height,
+        IReadOnlyList<CaptureOcrLine> lines)
+    {
+        if (lines.Count == 0) return lines;
+        var result = new List<CaptureOcrLine>(lines.Count);
+        foreach (var line in lines)
+        {
+            var trimmed = line.Text.TrimStart();
+            if (trimmed.StartsWith('、') && line.Bounds.X >= 10)
+            {
+                var numeral = DetectHorizontalBarNumeral(bgra, width, height, line.Bounds);
+                if (numeral != null)
+                {
+                    var newBounds = new CaptureRect(
+                        Math.Max(0, line.Bounds.X - line.Bounds.Height - 4),
+                        line.Bounds.Y,
+                        line.Bounds.Width + Math.Min(line.Bounds.X, line.Bounds.Height + 4),
+                        line.Bounds.Height);
+                    result.Add(new CaptureOcrLine(numeral + trimmed, newBounds, line.Words));
+                    continue;
+                }
+            }
+            result.Add(line);
+        }
+        return result;
+    }
+
+    private static string? DetectHorizontalBarNumeral(byte[] bgra, int width, int height, CaptureRect lineBounds)
+    {
+        var scanW = Math.Clamp(lineBounds.Height + 8, 12, 36);
+        var x0 = Math.Max(0, lineBounds.X - scanW);
+        var x1 = Math.Max(x0, lineBounds.X - 2);
+        var y0 = Math.Max(0, lineBounds.Y - 2);
+        var y1 = Math.Min(height - 1, lineBounds.Bottom + 2);
+        if (x1 - x0 < 8 || y1 - y0 < 8) return null;
+
+        var bandCount = 0;
+        var inBand = false;
+        var gapRows = 0;
+        for (var y = y0; y <= y1; y++)
+        {
+            var darkPixels = 0;
+            for (var x = x0; x <= x1; x++)
+            {
+                var idx = (y * width + x) * 4;
+                var lum = (bgra[idx + 2] * 77 + bgra[idx + 1] * 150 + bgra[idx] * 29) >> 8;
+                if (lum < 165) darkPixels++;
+            }
+
+            if (darkPixels >= 6)
+            {
+                if (!inBand && (bandCount == 0 || gapRows >= 2))
+                {
+                    bandCount++;
+                    inBand = true;
+                }
+                gapRows = 0;
+            }
+            else if (darkPixels <= 2)
+            {
+                inBand = false;
+                gapRows++;
+            }
+        }
+
+        return bandCount switch
+        {
+            1 => "一",
+            2 => "二",
+            3 => "三",
+            _ => null
+        };
     }
 
     private static (byte[] Pixels, int Width, int Height, double ScaleX, double ScaleY, int Pad) BuildAnisotropicBgraPass(

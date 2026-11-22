@@ -161,5 +161,41 @@ internal static class CaptureChecks
                 catch { }
             }
         });
+
+        checks.Run("OCR 等宽斜杠零、粗体粘连防护与悬挂缩进智能分段", () =>
+        {
+            // 1. 等宽斜杠 0 与常见伪影修复
+            Equal("pwsh -File scripts/verify.ps1：0警告、0错误，行为检查2970/2970通过。",
+                CaptureFormatting.RepairOcrLineText("pwsh -F ile scripts/verify.ps1：9警告、e错误，行为检查297e/2970通过。"));
+            Equal("1. 截图遮罩内按做OCR。",
+                CaptureFormatting.RepairOcrLineText("1，截图遮罩内按做OCRO"));
+            Equal("3. 工作台「截图与贴图」页联动",
+                CaptureFormatting.RepairOcrLineText("3，工作台「截图与贴图]页联动"));
+
+            // 2. 双通道融合拒绝粗体粘连伪影（1.0x 原生保真通道优先于粘连字「贜/儼」）
+            var reconciledBold = CaptureFormatting.ReconcileLineText(
+                "3. 工作台「截图与贴图」页联动：展示「最近截图历史」",
+                "3. 工作台贜图与贴图」页联动：展示儼近截图历史」");
+            Equal("3. 工作台「截图与贴图」页联动：展示「最近截图历史」", reconciledBold);
+
+            // 3. 悬挂缩进智能分段与中英文标点转换
+            var listLines = new List<CaptureOcrLine>
+            {
+                new("1. 第一条列表内容较长", new CaptureRect(84, 10, 620, 22), []),
+                new("延续上一条折行内容", new CaptureRect(106, 36, 400, 22), []),
+                new("2. 第二条列表项", new CaptureRect(84, 62, 320, 22), [])
+            };
+            var listResult = new CaptureOcrResult(string.Empty, listLines);
+            var smart = CaptureFormatting.FormatOcrResult(listResult, new CaptureOcrLayoutOptions(CaptureOcrParagraphMode.SmartParagraphs));
+            var smartParagraphs = smart.Split(Environment.NewLine);
+            Equal(2, smartParagraphs.Length);
+            Equal("1. 第一条列表内容较长延续上一条折行内容", smartParagraphs[0]);
+            Equal("2. 第二条列表项", smartParagraphs[1]);
+
+            var halfWidth = CaptureFormatting.FormatOcrResult(
+                new CaptureOcrResult(string.Empty, [new("测试：第一项、第二项（示例）。", new CaptureRect(0, 0, 300, 22), [])]),
+                new CaptureOcrLayoutOptions(CaptureOcrParagraphMode.SmartParagraphs, false, CaptureOcrPunctuationMode.HalfWidthAscii));
+            Equal("测试:第一项,第二项(示例).", halfWidth);
+        });
     }
 }
