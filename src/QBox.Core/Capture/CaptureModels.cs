@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace QBox.Core.Capture;
 
@@ -321,17 +322,22 @@ public static class CaptureFormatting
              .Replace("+1468·139", "+1468 -139", StringComparison.Ordinal)
              .Replace("+1468．139", "+1468 -139", StringComparison.Ordinal)
              .Replace("+1468一139", "+1468 -139", StringComparison.Ordinal)
-             .Replace("〉@Review", "> Review", StringComparison.Ordinal)
-             .Replace("〉@Revi ew", "> Review", StringComparison.Ordinal)
-             .Replace("〉 Review", "> Review", StringComparison.Ordinal)
-             .Replace(">@Review", "> Review", StringComparison.Ordinal)
+             .Replace("〉@Review", " > Review", StringComparison.Ordinal)
+             .Replace("〉@Revi ew", " > Review", StringComparison.Ordinal)
+             .Replace("〉 Review", " > Review", StringComparison.Ordinal)
+             .Replace(">@Review", " > Review", StringComparison.Ordinal)
              .Replace("@Revi ew", "Review", StringComparison.Ordinal)
-             .Replace("Revi ew", "Review", StringComparison.Ordinal);
+             .Replace("Revi ew", "Review", StringComparison.Ordinal)
+             .Replace("xamI", "xaml", StringComparison.Ordinal)
+             .Replace("（巴Ocr", "（Ocr", StringComparison.Ordinal)
+             .Replace(" tO ", " to ", StringComparison.Ordinal);
 
         if (s.StartsWith("0 releases/", StringComparison.OrdinalIgnoreCase))
             s = "• " + s[2..];
         else if (s.StartsWith("，releases/", StringComparison.OrdinalIgnoreCase))
             s = s[1..];
+
+        s = RepairLatinAndSymbolArtifacts(s);
 
         // 修复数字里的逗号后多余空格（如 1，394，957 -> 1,394,957）及比值斜杠空格（685 / 685 -> 685/685）
         var sb = new StringBuilder(s.Length);
@@ -358,6 +364,50 @@ public static class CaptureFormatting
         }
 
         return RepairRatioSymmetry(sb.ToString());
+    }
+
+    /// <summary>
+    /// 通用拉丁字母与符号纠偏：修复 zh-Hans-CN WinRT OCR 常见的英文形近字误判（I/l/1、0/O、U/IJ、UUID 连字符变「一」、时间单位 S->s、diff 统计号）。
+    /// </summary>
+    private static string RepairLatinAndSymbolArtifacts(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var s = text;
+
+        // 1. 独立出现的 IJI -> UI（中文 OCR 经常把无衬线 U 拆为 IJ）
+        s = Regex.Replace(s, @"(?<![A-Za-z])IJI(?![A-Za-z])", "UI");
+
+        // 2. 英文单词内部的 11 -> ll（如 Pi11Switch -> PillSwitch）
+        s = Regex.Replace(s, @"(?<=[A-Za-z])11(?=[A-Za-z])", "ll");
+
+        // 3. 大写字母后紧跟大写 I 再接 2 个以上小写字母 -> l（如 PIease -> Please，CIick -> Click）
+        s = Regex.Replace(s, @"(?<=[A-Z])I(?=[a-z]{2,})", "l");
+
+        // 4. 词首小写 l 紧跟小写辅音 + 3 个以上小写字母 -> 大写 I（如 lndividual -> Individual）
+        s = Regex.Replace(s, @"(^|[\s(（])l([bcdfghjklmnpqrstvwxz][a-z]{3,})", "$1I$2");
+
+        // 5. 驼峰标识符词首 0 紧跟小写字母 + 大写字母 -> O（如 0nWindowPreviewMouseDown -> OnWindowPreviewMouseDown）
+        s = Regex.Replace(s, @"(?<![A-Za-z0-9])0([a-z][A-Z][A-Za-z]+)", "O$1");
+
+        // 6. 时间跨度末尾大写 S -> 小写 s（如 143h13m1S -> 143h13m1s）
+        s = Regex.Replace(s, @"(\d+h\d+m\d+)S\b", "$1s");
+
+        // 7. 十六进制/UUID 分隔连字符被中文 OCR 误识为「一 / ． / ·」（循环替换连续多段）
+        while (true)
+        {
+            var next = Regex.Replace(s, @"([0-9a-f]{4,})[一．·]([0-9a-f]{4,})", "$1-$2");
+            if (string.Equals(next, s, StringComparison.Ordinal)) break;
+            s = next;
+        }
+
+        // 8. Diff 统计行（如 +416·28 / +416一28 -> +416 -28）
+        s = Regex.Replace(s, @"(\+\d+)[·．一](\d+)", "$1 -$2");
+
+        // 9. 英文/数字末尾的中文书名号右尖括号「〉」还原为「 >」
+        s = Regex.Replace(s, @"([A-Za-z0-9.])\s*〉", "$1 >");
+        s = s.Replace("．〉", ". >", StringComparison.Ordinal);
+
+        return s;
     }
 
     /// <summary>

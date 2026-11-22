@@ -22,7 +22,7 @@ internal sealed class CaptureService : IDisposable
     private readonly CaptureHistoryStore _historyStore;
     private readonly List<PinImageWindow> _pins = [];
     private CaptureOverlayWindow? _activeOverlay;
-    private bool _preferOpenOcrPanelOnShiftC;
+    private bool _preferOpenOcrPanelOnShiftC = true;
 
     public event Action? PinsChanged;
     public event Action? HistoryChanged;
@@ -70,7 +70,7 @@ internal sealed class CaptureService : IDisposable
                 CopyColorText,
                 CopyOcrText,
                 _openTranslate,
-                OpenOcrWorkbench,
+                (bmp, res) => OpenOcrWorkbench(bmp, res, autoCopyWhenReady: res == null),
                 () => _preferOpenOcrPanelOnShiftC,
                 (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),
                 SaveBitmap,
@@ -90,21 +90,22 @@ internal sealed class CaptureService : IDisposable
         }
     }
 
-    public void OpenOcrWorkbench(BitmapSource source, CaptureOcrResult? precomputed = null)
+    public void OpenOcrWorkbench(BitmapSource source, CaptureOcrResult? precomputed = null, bool autoCopyWhenReady = false)
     {
-        _ = Application.Current.Dispatcher.InvokeAsync(async () =>
+        _ = Application.Current.Dispatcher.InvokeAsync(() =>
         {
             try
             {
-                var res = precomputed ?? await NativeWinRtOcr.RecognizeAsync(source);
+                // 立即弹出排版面板展示原图并后台异步执行 OCR，消除 Shift+C 弹出延迟
                 var win = new OcrWorkbenchWindow(
                     source,
-                    res,
+                    precomputed,
                     CopyOcrText,
                     CopyBitmap,
                     _openTranslate,
                     _preferOpenOcrPanelOnShiftC,
-                    prefer => _preferOpenOcrPanelOnShiftC = prefer);
+                    prefer => _preferOpenOcrPanelOnShiftC = prefer,
+                    autoCopyWhenReady);
                 win.Show();
                 win.Activate();
             }

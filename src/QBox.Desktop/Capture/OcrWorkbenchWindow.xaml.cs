@@ -14,11 +14,12 @@ namespace QBox.Desktop.Capture;
 public partial class OcrWorkbenchWindow : Window
 {
     private readonly BitmapSource _source;
-    private readonly CaptureOcrResult _ocrResult;
+    private CaptureOcrResult? _ocrResult;
     private readonly Action<string> _copyText;
     private readonly Action<BitmapSource> _copyImage;
     private readonly Action<string>? _openTranslate;
     private readonly Action<bool>? _onPreferPanelChanged;
+    private readonly bool _autoCopyWhenReady;
 
     private double _zoom = 1.0;
     private bool _initialized;
@@ -27,12 +28,13 @@ public partial class OcrWorkbenchWindow : Window
 
     internal OcrWorkbenchWindow(
         BitmapSource source,
-        CaptureOcrResult ocrResult,
+        CaptureOcrResult? ocrResult,
         Action<string> copyText,
         Action<BitmapSource> copyImage,
         Action<string>? openTranslate,
         bool preferOpenPanelOnShiftC,
-        Action<bool>? onPreferPanelChanged = null)
+        Action<bool>? onPreferPanelChanged = null,
+        bool autoCopyWhenReady = false)
     {
         _source = source;
         _ocrResult = ocrResult;
@@ -40,6 +42,7 @@ public partial class OcrWorkbenchWindow : Window
         _copyImage = copyImage;
         _openTranslate = openTranslate;
         _onPreferPanelChanged = onPreferPanelChanged;
+        _autoCopyWhenReady = autoCopyWhenReady;
 
         InitializeComponent();
         WindowChrome.SetWindowChrome(this, new WindowChrome
@@ -56,12 +59,27 @@ public partial class OcrWorkbenchWindow : Window
         ChkAutoCopyNext.IsChecked = preferOpenPanelOnShiftC;
         _initialized = true;
 
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
             FitInitialZoom();
-            RegenerateFormattedText();
-            RebuildImageHighlightBoxes();
             Activate();
+            if (_ocrResult == null)
+            {
+                ResultTextBox.Text = "正在识别图中文字…";
+                StatusSummaryText.Text = "正在识别文字…";
+                var res = await NativeWinRtOcr.RecognizeAsync(_source);
+                if (!IsLoaded) return;
+                _ocrResult = res;
+                RegenerateFormattedText(_autoCopyWhenReady && !res.IsEmpty ? "识别完成并已自动复制" : null);
+                RebuildImageHighlightBoxes();
+                if (_autoCopyWhenReady && !res.IsEmpty && !string.IsNullOrWhiteSpace(ResultTextBox.Text))
+                    _copyText(ResultTextBox.Text);
+            }
+            else
+            {
+                RegenerateFormattedText();
+                RebuildImageHighlightBoxes();
+            }
             ResultTextBox.Focus();
         };
     }
@@ -95,7 +113,7 @@ public partial class OcrWorkbenchWindow : Window
 
     private void RegenerateFormattedText(string? actionLabel = null)
     {
-        if (!_initialized) return;
+        if (!_initialized || _ocrResult == null) return;
         if (_ocrResult.IsEmpty)
         {
             ResultTextBox.Text = "（当前选区内未检测到可识别文字）";
@@ -105,7 +123,9 @@ public partial class OcrWorkbenchWindow : Window
         var options = GetCurrentLayoutOptions();
         var formatted = CaptureFormatting.FormatOcrResult(_ocrResult, options);
         ResultTextBox.Text = formatted;
-        var prefix = string.IsNullOrEmpty(actionLabel) ? "识别完成" : $"已切换：{actionLabel}";
+        var prefix = string.IsNullOrEmpty(actionLabel)
+            ? "识别完成"
+            : (actionLabel.StartsWith("识别", StringComparison.Ordinal) ? actionLabel : $"已切换：{actionLabel}");
         var lineCount = formatted.Split('\n').Length;
         StatusSummaryText.Text = $"{prefix} · {lineCount} 段/行 · {formatted.Length} 字";
     }
@@ -114,7 +134,7 @@ public partial class OcrWorkbenchWindow : Window
     {
         if (!_initialized) return;
         OcrBoxesCanvas.Children.Clear();
-        if (ChkHighlightBoxes.IsChecked != true || _ocrResult.IsEmpty) return;
+        if (ChkHighlightBoxes.IsChecked != true || _ocrResult == null || _ocrResult.IsEmpty) return;
 
         foreach (var line in _ocrResult.Lines)
         {
@@ -247,8 +267,8 @@ public partial class OcrWorkbenchWindow : Window
     private void OnToggleTopmostClick(object sender, RoutedEventArgs e)
     {
         Topmost = !Topmost;
-        BtnTopmost.Background = Topmost ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD)) : Brushes.Transparent;
-        BtnTopmost.Foreground = Topmost ? new SolidColorBrush(Color.FromRgb(0x24, 0x66, 0xD1)) : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+        BtnTopmost.Background = Topmost ? new SolidColorBrush(Color.FromRgb(0xEF, 0xF6, 0xFF)) : Brushes.Transparent;
+        PinIconPath.Stroke = Topmost ? new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)) : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
     }
 
     private void OnZoomInClick(object sender, RoutedEventArgs e)

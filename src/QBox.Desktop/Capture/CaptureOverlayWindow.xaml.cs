@@ -1667,13 +1667,17 @@ public partial class CaptureOverlayWindow : Window
         var bmp = RenderSelectionBitmap(recordHistory: true);
         var openPanel = _getPreferOpenOcrPanel();
         Close();
+        if (openPanel)
+        {
+            // 立即弹出排版面板并在面板内异步识别 + 自动复制，零弹出等待延迟
+            _onOpenOcrPanel(bmp, null);
+            return;
+        }
         _ = Task.Run(async () =>
         {
             var res = await NativeWinRtOcr.RecognizeAsync(bmp);
             if (!res.IsEmpty)
                 _onCopyOcr(res.FullText);
-            if (openPanel)
-                _onOpenOcrPanel(bmp, res);
         });
     }
 

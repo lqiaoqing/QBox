@@ -196,6 +196,16 @@ internal static class CaptureChecks
                 new CaptureOcrResult(string.Empty, [new("测试：第一项、第二项（示例）。", new CaptureRect(0, 0, 300, 22), [])]),
                 new CaptureOcrLayoutOptions(CaptureOcrParagraphMode.SmartParagraphs, false, CaptureOcrPunctuationMode.HalfWidthAscii));
             Equal("测试:第一项,第二项(示例).", halfWidth);
+
+            // 4. 英文/UUID/时间/Diff 通用形近字纠偏
+            Equal("UI对齐PixPin，圆角胶囊拨片（PillSwitch），窗口OnWindowPreviewMouseDown",
+                CaptureFormatting.RepairOcrLineText("IJI对齐PixPin，圆角胶囊拨片（Pi11Switch），窗口0nWindowPreviewMouseDown"));
+            Equal("Error Individual quota reached.Please upgrade your subscription to increase your limits.Resets in 143h13m1s. >",
+                CaptureFormatting.RepairOcrLineText("Error lndividual quota reached.PIease upgrade your subscription tO increase your limits.Resets in 143h13m1S．〉"));
+            Equal("Error ID: de973d76-7bd8-49b2-99f8-4f1601eee59a-1150",
+                CaptureFormatting.RepairOcrLineText("Error ID: de973d76一7bd8一49b2一99f8一4f1601eee59a一1150"));
+            Equal("3 files changed+416 -28 > Review",
+                CaptureFormatting.RepairOcrLineText("3 files changed+416·28〉@Review"));
         });
     }
 }

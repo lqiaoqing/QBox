@@ -109,19 +109,25 @@ internal static class NativeWinRtOcr
         // 极小文字选区额外倍增缩放系数
         var baseBoost = (origWidth < 140 || origHeight < 42) ? 1.35 : 1.0;
 
-        // 通道 A (1.42x / 1.78x, Weight=5)：擅长细体标题大字、行尾折行与复杂笔画（如「验证」「含实机渲染位图」）
-        var (pixelsA, wA, hA, sxA, syA, padA) = BuildAnisotropicBgraPass(
-            cleanBgra, origWidth, origHeight, 1.42 * baseBoost, 1.78 * baseBoost, bridgeWeight: 5);
-        var wordsA = RecognizeWordsCore(pixelsA, wA, hA, origWidth, origHeight, sxA, syA, padA);
-        var linesA = CaptureFormatting.ClusterWordsIntoLines(wordsA);
+        // 并行执行双通道各向异性超分，显著降低 Shift+C 识别延迟
+        var taskA = Task.Run(() =>
+        {
+            var (pixelsA, wA, hA, sxA, syA, padA) = BuildAnisotropicBgraPass(
+                cleanBgra, origWidth, origHeight, 1.42 * baseBoost, 1.78 * baseBoost, bridgeWeight: 5);
+            var wordsA = RecognizeWordsCore(pixelsA, wA, hA, origWidth, origHeight, sxA, syA, padA);
+            return CaptureFormatting.ClusterWordsIntoLines(wordsA);
+        });
 
-        // 通道 B (1.45x / 1.82x, Weight=4)：擅长等宽代码胶囊、斜杠数字 0 与标点顿号（如「0警告、0错误」「1,440,013」）
-        var (pixelsB, wB, hB, sxB, syB, padB) = BuildAnisotropicBgraPass(
-            cleanBgra, origWidth, origHeight, 1.45 * baseBoost, 1.82 * baseBoost, bridgeWeight: 4);
-        var wordsB = RecognizeWordsCore(pixelsB, wB, hB, origWidth, origHeight, sxB, syB, padB);
-        var linesB = CaptureFormatting.ClusterWordsIntoLines(wordsB);
+        var taskB = Task.Run(() =>
+        {
+            var (pixelsB, wB, hB, sxB, syB, padB) = BuildAnisotropicBgraPass(
+                cleanBgra, origWidth, origHeight, 1.45 * baseBoost, 1.82 * baseBoost, bridgeWeight: 4);
+            var wordsB = RecognizeWordsCore(pixelsB, wB, hB, origWidth, origHeight, sxB, syB, padB);
+            return CaptureFormatting.ClusterWordsIntoLines(wordsB);
+        });
 
-        var reconciledLines = CaptureFormatting.ReconcileMultiPassLines(linesA, linesB);
+        Task.WaitAll(taskA, taskB);
+        var reconciledLines = CaptureFormatting.ReconcileMultiPassLines(taskA.Result, taskB.Result);
 
         // 若超分桥接通道出现了粗体笔画粘连（如粗体直角引号「截->贜、「最->儼、记录->记剥），则启用 1.0x 原生保真通道消解粗体粘连并找回浅色代码胶囊
         if (reconciledLines.Any(l => CaptureFormatting.HasBoldFusionOrDroppedPill(l.Text)))
