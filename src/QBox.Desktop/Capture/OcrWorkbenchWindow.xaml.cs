@@ -47,6 +47,7 @@ public partial class OcrWorkbenchWindow : Window
         _autoCopyWhenReady = autoCopyWhenReady;
 
         InitializeComponent();
+        Icon = WindowIconHelper.TaskbarIcon;
         WindowMaximizeHelper.Attach(this);
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
@@ -68,6 +69,7 @@ public partial class OcrWorkbenchWindow : Window
         PreviewImage.Source = source;
         ImageSizeText.Text = $"{source.PixelWidth} × {source.PixelHeight} px";
         ChkAutoCopyNext.IsChecked = preferOpenPanelOnShiftC;
+        UpdateEngineBadge();
         _initialized = true;
 
         Loaded += async (_, _) =>
@@ -342,6 +344,64 @@ public partial class OcrWorkbenchWindow : Window
     private void OnAutoOpenPanelChanged(object sender, RoutedEventArgs e)
     {
         _onPreferPanelChanged?.Invoke(ChkAutoCopyNext.IsChecked == true);
+    }
+
+    private void UpdateEngineBadge()
+    {
+        EngineBadgeText.Text = $"识别引擎：{RapidOcrBridge.ActiveEngineDisplayName}";
+        EngineBadgeText.Foreground = RapidOcrBridge.IsAvailable
+            ? new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A))
+            : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+    }
+
+    private async void OnConfigureEngineClick(object sender, RoutedEventArgs e)
+    {
+        var msg = RapidOcrBridge.IsAvailable
+            ? $"当前已启用「RapidOCR v4 高精度离线引擎」。\n\n模型目录：{RapidOcrBridge.ModelsDirectory}\n\n是否打开模型目录？"
+            : RapidOcrBridge.GetSetupGuideText() + "\n\n点击「是」导入本地 ZIP 模型包，点击「否」打开模型目录，点击「取消」关闭。";
+
+        var choice = MessageBox.Show(this, msg, "离线高精度 OCR 引擎配置",
+            RapidOcrBridge.IsAvailable ? MessageBoxButton.YesNo : MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Information);
+
+        if (RapidOcrBridge.IsAvailable)
+        {
+            if (choice == MessageBoxResult.Yes) RapidOcrBridge.OpenModelsDirectory();
+            return;
+        }
+
+        if (choice == MessageBoxResult.Yes)
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择 RapidOCR-json 离线模型 ZIP 压缩包",
+                Filter = "ZIP 压缩包 (*.zip)|*.zip|所有文件 (*.*)|*.*"
+            };
+            if (picker.ShowDialog(this) == true)
+            {
+                StatusSummaryText.Text = "正在解压导入 RapidOCR 模型包…";
+                var ok = await RapidOcrBridge.ImportZipPackageAsync(picker.FileName);
+                UpdateEngineBadge();
+                if (ok)
+                {
+                    StatusSummaryText.Text = "已启用 RapidOCR v4 高精度引擎，正在重新识别…";
+                    var res = await NativeWinRtOcr.RecognizeAsync(_source);
+                    if (!IsLoaded) return;
+                    _ocrResult = res;
+                    RegenerateFormattedText("已切换 RapidOCR v4 引擎");
+                    RebuildImageHighlightBoxes();
+                }
+                else
+                {
+                    StatusSummaryText.Text = "导入的压缩包内未找到 RapidOCR-json.exe，请检查压缩包结构";
+                }
+            }
+        }
+        else if (choice == MessageBoxResult.No)
+        {
+            RapidOcrBridge.OpenModelsDirectory();
+            RapidOcrBridge.OpenDownloadPage();
+        }
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

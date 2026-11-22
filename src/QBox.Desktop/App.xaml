@@ -25,9 +25,10 @@
       <GeometryDrawing Brush="#8A9BB5" Geometry="M12,16 L22,16 L22,18 L12,18 Z M12,21 L22,21 L22,23 L12,23 Z"/>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
     <DrawingImage x:Key="AppIcon"><DrawingImage.Drawing><DrawingGroup>
-      <GeometryDrawing Brush="#2466D1" Geometry="M4,3 L28,3 Q31,3 31,6 L31,28 Q31,31 28,31 L4,31 Q1,31 1,28 L1,6 Q1,3 4,3 Z"/>
-      <GeometryDrawing Brush="White" Geometry="M9,11 L22,11 L22,23 L9,23 Z"/>
-      <GeometryDrawing Brush="#2466D1" Geometry="M12,14 L19,14 L19,20 L12,20 Z M18,19 L24,25 L22,27 L16,21 Z"/>
+      <GeometryDrawing Brush="#2563EB" Geometry="M6,2 L26,2 Q30,2 30,6 L30,26 Q30,30 26,30 L6,30 Q2,30 2,26 L2,6 Q2,2 6,2 Z"/>
+      <GeometryDrawing Geometry="M15,8 A7,7 0 1 0 15,22 A7,7 0 1 0 15,8 Z M19,19 L24,24">
+        <GeometryDrawing.Pen><Pen Brush="White" Thickness="3" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
+      </GeometryDrawing>
     </DrawingGroup></DrawingImage.Drawing></DrawingImage>
   </Application.Resources>
 </Application>

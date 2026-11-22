@@ -30,6 +30,7 @@ public partial class PinImageWindow : Window
     private double _expandedWidth;
     private double _expandedHeight;
     private MenuItem? _collapseMenuItem;
+    private EventHandler? _boundsAnimHandler;
 
     public string PinId { get; } = Guid.NewGuid().ToString("N");
     public int PixelWidth => _source.PixelWidth;
@@ -156,15 +157,17 @@ public partial class PinImageWindow : Window
     private void OnWindowMouseEnter(object sender, MouseEventArgs e)
     {
         if (!_isCollapsed) CollapseBtn.Visibility = Visibility.Visible;
+        else CollapsedBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB));
     }
 
     private void OnWindowMouseLeave(object sender, MouseEventArgs e)
     {
         CollapseBtn.Visibility = Visibility.Collapsed;
+        if (_isCollapsed) CollapsedBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
     }
 
     /// <summary>
-    /// 在完整贴图与 60×60 桌面右侧收纳小图标之间切换；展开时统一在桌面工作区居中显示。
+    /// 在完整贴图与 64×64 桌面右侧收纳小图标之间平滑过渡切换；展开时统一在桌面工作区居中显示。
     /// </summary>
     public void ToggleCollapseToIcon()
     {
@@ -174,13 +177,6 @@ public partial class PinImageWindow : Window
             _expandedHeight = Height;
             _isCollapsed = true;
             CollapseBtn.Visibility = Visibility.Collapsed;
-            PinImage.Visibility = Visibility.Collapsed;
-            CollapsedBadge.Visibility = Visibility.Visible;
-            FrameBorder.BorderThickness = new Thickness(0);
-            FrameBorder.CornerRadius = new CornerRadius(0);
-            FrameBorder.Background = Brushes.Transparent;
-            Width = 60;
-            Height = 60;
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "展开还原贴图 (M)";
             _onCollapseChanged?.Invoke(this);
         }
@@ -192,23 +188,78 @@ public partial class PinImageWindow : Window
             FrameBorder.CornerRadius = new CornerRadius(0);
             FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
             FrameBorder.Background = Brushes.White;
-            if (_expandedWidth >= 24 && _expandedHeight >= 24)
-            {
-                Width = _expandedWidth;
-                Height = _expandedHeight;
-            }
-            else
-            {
-                ApplyZoom(anchorCenter: false);
-            }
-            // 点击展开时统一在桌面工作区居中显示
+
+            var borderPad = _showBorder ? 4.0 : 0.0;
+            var targetW = _expandedWidth >= 24 ? _expandedWidth : Math.Max(28, _baseWidthDip * _zoom + borderPad);
+            var targetH = _expandedHeight >= 24 ? _expandedHeight : Math.Max(28, _baseHeightDip * _zoom + borderPad);
             var work = SystemParameters.WorkArea;
-            Left = work.Left + Math.Max(0, (work.Width - Width) / 2.0);
-            Top = work.Top + Math.Max(0, (work.Height - Height) / 2.0);
+            var targetLeft = work.Left + Math.Max(0, (work.Width - targetW) / 2.0);
+            var targetTop = work.Top + Math.Max(0, (work.Height - targetH) / 2.0);
+
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "收纳为小图标 (M)";
             _onCollapseChanged?.Invoke(this);
             Activate();
-            ShowHud("已居中展开");
+            AnimateBoundsTo(targetLeft, targetTop, targetW, targetH, () => ShowHud("已居中展开"));
+        }
+    }
+
+    /// <summary>
+    /// 由 CaptureService 调用：平滑滑行到桌面右侧垂直居中列对应槽位并切换为精致小图标。
+    /// </summary>
+    internal void AnimateToCollapsedSlot(double targetLeft, double targetTop, double iconSize = 64.0)
+    {
+        if (!_isCollapsed) return;
+        AnimateBoundsTo(targetLeft, targetTop, iconSize, iconSize, () =>
+        {
+            if (!_isCollapsed) return;
+            PinImage.Visibility = Visibility.Collapsed;
+            CollapsedBadge.Visibility = Visibility.Visible;
+            FrameBorder.BorderThickness = new Thickness(0);
+            FrameBorder.CornerRadius = new CornerRadius(0);
+            FrameBorder.Background = Brushes.Transparent;
+        });
+    }
+
+    private void AnimateBoundsTo(double targetLeft, double targetTop, double targetWidth, double targetHeight, Action? onCompleted = null)
+    {
+        StopBoundsAnimation();
+        var startLeft = Left;
+        var startTop = Top;
+        var startWidth = Width;
+        var startHeight = Height;
+        var startTicks = Environment.TickCount64;
+        const double durationMs = 210.0;
+
+        _boundsAnimHandler = (_, _) =>
+        {
+            var elapsed = Environment.TickCount64 - startTicks;
+            var t = Math.Clamp(elapsed / durationMs, 0.0, 1.0);
+            var ease = 1.0 - Math.Pow(1.0 - t, 3.0);
+
+            Left = startLeft + (targetLeft - startLeft) * ease;
+            Top = startTop + (targetTop - startTop) * ease;
+            Width = Math.Max(24, startWidth + (targetWidth - startWidth) * ease);
+            Height = Math.Max(24, startHeight + (targetHeight - startHeight) * ease);
+
+            if (t >= 1.0)
+            {
+                StopBoundsAnimation();
+                Left = targetLeft;
+                Top = targetTop;
+                Width = targetWidth;
+                Height = targetHeight;
+                onCompleted?.Invoke();
+            }
+        };
+        CompositionTarget.Rendering += _boundsAnimHandler;
+    }
+
+    private void StopBoundsAnimation()
+    {
+        if (_boundsAnimHandler != null)
+        {
+            CompositionTarget.Rendering -= _boundsAnimHandler;
+            _boundsAnimHandler = null;
         }
     }
 
@@ -372,6 +423,7 @@ public partial class PinImageWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopBoundsAnimation();
         _hudTimer.Stop();
         _onClosedCallback(this);
         base.OnClosed(e);

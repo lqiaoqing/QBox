@@ -527,19 +527,16 @@ public partial class MainWindow
             Padding = new Thickness(20, 16, 20, 16),
             Margin = new Thickness(0, 0, 0, 18)
         };
-        var heroGrid = new Grid();
-        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var heroInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        var heroStack = new StackPanel();
+        var heroInfo = new StackPanel();
+        var titleRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
         titleRow.Children.Add(new TextBlock { Text = "截图与贴图", FontSize = 22, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(15, 23, 42)), VerticalAlignment = VerticalAlignment.Center });
         var statsBadge = new Border
         {
             Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(10, 3, 10, 3),
-            Margin = new Thickness(12, 0, 0, 0),
+            Margin = new Thickness(12, 2, 0, 2),
             VerticalAlignment = VerticalAlignment.Center
         };
         var statsText = new TextBlock { FontSize = 12, Foreground = Accent, FontWeight = FontWeights.Medium };
@@ -553,10 +550,9 @@ public partial class MainWindow
             Foreground = Muted,
             TextWrapping = TextWrapping.Wrap
         });
-        Grid.SetColumn(heroInfo, 0);
-        heroGrid.Children.Add(heroInfo);
+        heroStack.Children.Add(heroInfo);
 
-        var heroActions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+        var heroActions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) };
         var startBtn = new Button
         {
             Content = "开始截图",
@@ -603,9 +599,34 @@ public partial class MainWindow
             }
             catch (Exception error) { _store.Log(error); }
         }));
-        Grid.SetColumn(heroActions, 1);
-        heroGrid.Children.Add(heroActions);
-        heroCard.Child = heroGrid;
+        heroActions.Children.Add(Button(
+            QBox.Desktop.Capture.RapidOcrBridge.IsAvailable ? "OCR引擎：RapidOCR v4" : "配置高精度OCR",
+            (_, _) =>
+            {
+                if (QBox.Desktop.Capture.RapidOcrBridge.IsAvailable)
+                {
+                    QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
+                }
+                else
+                {
+                    var res = MessageBox.Show(this,
+                        QBox.Desktop.Capture.RapidOcrBridge.GetSetupGuideText() + "\n\n点击「是」打开发布页并打开模型目录，点击「否」直接打开模型目录。",
+                        "离线高精度 OCR 引擎 (RapidOCR v4 ONNX)",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Information);
+                    if (res == MessageBoxResult.Yes)
+                    {
+                        QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
+                        QBox.Desktop.Capture.RapidOcrBridge.OpenDownloadPage();
+                    }
+                    else if (res == MessageBoxResult.No)
+                    {
+                        QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
+                    }
+                }
+            }));
+        heroStack.Children.Add(heroActions);
+        heroCard.Child = heroStack;
         p.Children.Add(heroCard);
         p.Children.Add(feedbackText);
 

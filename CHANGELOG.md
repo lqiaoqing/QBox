@@ -1,5 +1,20 @@
 # 版本说明
 
+## 0.2.31 - 2026-11-22
+
+1. **新增可选高精度离线 OCR 增强引擎（RapidOCR v4 ONNX 桥接）**：
+   - 保持 `QBox.exe` 单文件轻量体积，新增 [RapidOcrBridge.cs](src/QBox.Desktop/Capture/RapidOcrBridge.cs)：自动检测 `%LOCALAPPDATA%\QBox\ocr-models\` 下的 `RapidOCR-json.exe`（PaddleOCR v4 ONNX），存在时自动切换为高精度离线引擎并兼容原有视觉行聚类与排版，未安装时无缝回退至 Windows 离线双通道超分；
+   - 在排版面板底部状态栏与「截图与贴图」工作台提供一键配置、ZIP 模型包导入与模型目录直达入口。
+2. **修复截图标注导出/复制/贴图错位漏洞**：
+   - 修复 `RenderSelectionBitmap` 中 `VisualBrush(AnnotationCanvas)` 按标注包围盒自动偏移至 `(0,0)` 导致矩形、椭圆、箭头、画笔、文字与马赛克整体错位的问题，改为 `BrushMappingMode.Absolute` 绝对 `Viewbox` 精确 1:1 映射。
+3. **升级主界面与任务栏体验**：
+   - 主界面完整模式标题栏新增最小化窗口按钮（`—`）；
+   - 新增 `WindowIconHelper` 生成 128×128 满版渐变圆角 `Q` 任务栏高分图标，解决 Windows 11 任务栏图标过小问题；
+   - 修复「截图与贴图」工作台顶部统计徽章被右侧操作按钮挤压遮挡的问题（改用纵向堆叠布局）。
+4. **优化贴图收纳小图标与平滑过渡动画**：
+   - 美化收纳按钮（浅蓝白圆角胶囊）及 `64×64` 收纳缩略卡片（含「贴图」标签与展开角标）；
+   - 为贴图收纳至右侧居中列与点击桌面居中展开添加 210ms 三次缓出平滑过渡动画。
+
 ## 0.2.30 - 2026-11-22
 
 1. **主面板双击顶部全屏与还原**：修复 `OnDrag` 从 `TitleBar` / `SearchBar` 冒泡到 `ShellBorder` 导致双击触发两次的缺陷，完整模式下双击顶部标题栏稳定切换最大化/还原。

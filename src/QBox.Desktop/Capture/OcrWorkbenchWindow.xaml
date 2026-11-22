@@ -395,7 +395,9 @@
             <CheckBox x:Name="ChkAutoCopyNext" Content="Shift+C 直接打开此排版面板" Style="{StaticResource PillSwitch}" VerticalAlignment="Center"
                       FontSize="12" Foreground="#475569" Margin="0,0,14,0" Click="OnAutoOpenPanelChanged"/>
             <Border Width="1" Height="14" Background="#CBD5E1" Margin="0,0,14,0"/>
-            <TextBlock Text="识别引擎：Windows 离线双通道超分 (简体中文 / English)" FontSize="12" Foreground="#64748B" VerticalAlignment="Center"/>
+            <Button x:Name="BtnOcrEngine" Style="{StaticResource TopBarBtn}" Height="24" Padding="8,0" Margin="0" Click="OnConfigureEngineClick" ToolTip="查看或启用 RapidOCR v4 高精度离线引擎">
+              <TextBlock x:Name="EngineBadgeText" Text="识别引擎：Windows 离线双通道超分" FontSize="12" Foreground="#64748B"/>
+            </Button>
           </StackPanel>
         </Grid>
       </Border>

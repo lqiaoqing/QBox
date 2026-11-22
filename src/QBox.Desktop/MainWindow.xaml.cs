@@ -104,7 +104,7 @@ public partial class MainWindow : Window
         SizeChanged += OnWindowSizeChanged;
         _idleReclaim.Tick += OnIdleReclaim;
         _autoFillTimer.Tick += OnAutoFillTick;
-        Icon = (ImageSource)FindResource("AppIcon");
+        Icon = WindowIconHelper.TaskbarIcon;
         _startupWarning = store.LoadError;
         _rustRequested = options.SearchEngine == "rust";
     }
@@ -219,6 +219,7 @@ public partial class MainWindow : Window
         if (!_chrome.TryCollapseFromFull(QueryBox.Text)) return;
         ApplyChromeAfterKindChange();
     }
+    private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void OnToggleMaximize(object sender, RoutedEventArgs e) => ToggleFullMaximize();
     private void ToggleFullMaximize()
     {

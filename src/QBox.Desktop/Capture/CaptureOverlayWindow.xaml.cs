@@ -1630,11 +1630,16 @@ public partial class CaptureOverlayWindow : Window
             if (_showCursor && _screen.Cursor is { } cur && CursorLayer.Source is BitmapSource curImg)
                 dc.DrawImage(curImg, new Rect(cur.X - _selection.X, cur.Y - _selection.Y, cur.Width, cur.Height));
 
-            // 3. 将标注画布从 DIP 缩放到物理像素叠加渲染
+            // 3. 将标注画布从 DIP 缩放到物理像素叠加渲染（使用绝对 Viewbox 严格对齐画布 (0,0)，避免 VisualBrush 按内容包围盒偏移导致错位）
             if (AnnotationCanvas.Children.Count > 0)
             {
                 dc.PushTransform(new ScaleTransform(1.0 / _scaleX, 1.0 / _scaleY));
-                var brush = new VisualBrush(AnnotationCanvas) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
+                var brush = new VisualBrush(AnnotationCanvas)
+                {
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    Viewbox = new Rect(0, 0, AnnotationCanvas.Width, AnnotationCanvas.Height),
+                    Stretch = Stretch.Fill
+                };
                 dc.DrawRectangle(brush, null, new Rect(0, 0, AnnotationCanvas.Width, AnnotationCanvas.Height));
                 dc.Pop();
             }

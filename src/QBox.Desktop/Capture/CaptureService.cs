@@ -170,23 +170,22 @@ internal sealed class CaptureService : IDisposable
     }
 
     /// <summary>
-    /// 将所有已收纳的贴图小图标按顺序从上到下垂直居中排列在桌面右侧边缘。
+    /// 将所有已收纳的贴图小图标按顺序从上到下垂直居中平滑排列在桌面右侧边缘。
     /// </summary>
     private void ArrangeCollapsedPins()
     {
         var collapsed = _pins.Where(p => p.IsCollapsed).ToList();
         if (collapsed.Count == 0) return;
         var work = SystemParameters.WorkArea;
-        const double iconSize = 60.0;
-        const double gap = 8.0;
+        const double iconSize = 64.0;
+        const double gap = 10.0;
         var totalHeight = collapsed.Count * iconSize + (collapsed.Count - 1) * gap;
         var startY = work.Top + Math.Max(8.0, (work.Height - totalHeight) / 2.0);
-        var targetLeft = work.Right - iconSize - 10.0;
+        var targetLeft = work.Right - iconSize - 12.0;
 
         for (var i = 0; i < collapsed.Count; i++)
         {
-            collapsed[i].Left = targetLeft;
-            collapsed[i].Top = startY + i * (iconSize + gap);
+            collapsed[i].AnimateToCollapsedSlot(targetLeft, startY + i * (iconSize + gap), iconSize);
         }
     }
 

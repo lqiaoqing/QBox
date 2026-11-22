@@ -72,15 +72,22 @@ internal static class NativeWinRtOcr
     private delegate int GetBoundingRectDelegate(nint thisPtr, out WinRtRect rect);
 
     /// <summary>
-    /// 对给定 WPF 位图执行双通道离线 OCR 识别，返回视觉聚类与智能分段后的高准确度结果。
+    /// 对给定 WPF 位图执行离线 OCR 识别：若本地已配置 RapidOCR v4 ONNX 增强引擎则优先调用，否则使用 Windows 原生双通道超分。
     /// </summary>
-    public static Task<CaptureOcrResult> RecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
+    public static async Task<CaptureOcrResult> RecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var origW = source.PixelWidth;
         var origH = source.PixelHeight;
         if (origW <= 2 || origH <= 2)
-            return Task.FromResult(new CaptureOcrResult(string.Empty, []));
+            return new CaptureOcrResult(string.Empty, []);
+
+        if (RapidOcrBridge.IsAvailable)
+        {
+            var rapidRes = await RapidOcrBridge.TryRecognizeAsync(source, layoutOptions).ConfigureAwait(false);
+            if (rapidRes != null && !rapidRes.IsEmpty)
+                return rapidRes;
+        }
 
         BitmapSource bgraSource = source.Format == MediaPixelFormats.Bgra32
             ? source
@@ -88,7 +95,7 @@ internal static class NativeWinRtOcr
         var rawBgra = new byte[origW * origH * 4];
         bgraSource.CopyPixels(rawBgra, origW * 4, 0);
 
-        return Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions));
+        return await Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions)).ConfigureAwait(false);
     }
 
     /// <summary>
