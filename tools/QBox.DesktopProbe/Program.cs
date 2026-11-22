@@ -194,6 +194,38 @@ internal static class Program
         var ocrFullText = (string)ocrRes.GetType().GetProperty("FullText")!.GetValue(ocrRes)!;
         Check(ocrFullText.Contains("2026", StringComparison.OrdinalIgnoreCase), "WinRT offline OCR probe failed: " + ocrFullText);
 
+        // 实机探针验证：Canvas 零 Margin 标注渲染 1:1 零偏移（(40,30) 处红框不得偏移到 (0,0)）
+        var annHost = new Canvas { Width = 400, Height = 300 };
+        var annFrame = new Border { Width = 200, Height = 120, ClipToBounds = true, Background = System.Windows.Media.Brushes.Transparent };
+        var annCanvas = new Canvas { Width = 200, Height = 120, Background = System.Windows.Media.Brushes.Transparent };
+        var redRect = new System.Windows.Shapes.Rectangle
+        {
+            Width = 60,
+            Height = 40,
+            Stroke = System.Windows.Media.Brushes.Red,
+            StrokeThickness = 4
+        };
+        Canvas.SetLeft(redRect, 40);
+        Canvas.SetTop(redRect, 30);
+        annCanvas.Children.Add(redRect);
+        annFrame.Child = annCanvas;
+        Canvas.SetLeft(annFrame, 80);
+        Canvas.SetTop(annFrame, 60);
+        annHost.Children.Add(annFrame);
+        annHost.Measure(new Size(400, 300));
+        annHost.Arrange(new Rect(0, 0, 400, 300));
+        annHost.UpdateLayout();
+
+        var annRtb = new System.Windows.Media.Imaging.RenderTargetBitmap(200, 120, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        annRtb.Render(annCanvas);
+        var annPixels = new byte[200 * 120 * 4];
+        annRtb.CopyPixels(annPixels, 200 * 4, 0);
+        int PixelOffset(int px, int py) => (py * 200 + px) * 4;
+        var pOrigin = PixelOffset(0, 0);
+        var pRectEdge = PixelOffset(41, 31);
+        Check(annPixels[pOrigin + 3] == 0, "Annotation export leaked pixel at (0,0)");
+        Check(annPixels[pRectEdge + 2] > 200 && annPixels[pRectEdge + 3] > 200, "Annotation export missing red stroke at (41,31)");
+
         typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
         Console.WriteLine("Desktop lifecycle probe passed");
         return 0;

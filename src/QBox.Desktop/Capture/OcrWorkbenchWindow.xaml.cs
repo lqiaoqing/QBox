@@ -19,6 +19,7 @@ public partial class OcrWorkbenchWindow : Window
     private readonly Action<BitmapSource> _copyImage;
     private readonly Action<string>? _openTranslate;
     private readonly Action<bool>? _onPreferPanelChanged;
+    private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly bool _autoCopyWhenReady;
 
     private double _zoom = 1.0;
@@ -36,7 +37,8 @@ public partial class OcrWorkbenchWindow : Window
         Action<string>? openTranslate,
         bool preferOpenPanelOnShiftC,
         Action<bool>? onPreferPanelChanged = null,
-        bool autoCopyWhenReady = false)
+        bool autoCopyWhenReady = false,
+        Action<bool>? onEnhancedEngineChanged = null)
     {
         _source = source;
         _ocrResult = ocrResult;
@@ -45,6 +47,7 @@ public partial class OcrWorkbenchWindow : Window
         _openTranslate = openTranslate;
         _onPreferPanelChanged = onPreferPanelChanged;
         _autoCopyWhenReady = autoCopyWhenReady;
+        _onEnhancedEngineChanged = onEnhancedEngineChanged;
 
         InitializeComponent();
         Icon = WindowIconHelper.TaskbarIcon;
@@ -348,10 +351,35 @@ public partial class OcrWorkbenchWindow : Window
 
     private void UpdateEngineBadge()
     {
-        EngineBadgeText.Text = $"识别引擎：{RapidOcrBridge.ActiveEngineDisplayName}";
-        EngineBadgeText.Foreground = RapidOcrBridge.IsAvailable
+        ChkEnhancedOcr.IsChecked = RapidOcrBridge.IsEnabled;
+        EngineBadgeText.Text = RapidOcrBridge.IsActive
+            ? "RapidOCR v4"
+            : (RapidOcrBridge.IsAvailable ? "Windows 超分 (可启用v4)" : "Windows 超分 (配置)");
+        EngineBadgeText.Foreground = RapidOcrBridge.IsActive
             ? new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A))
             : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+    }
+
+    private async void OnEnhancedEngineToggled(object sender, RoutedEventArgs e)
+    {
+        var enable = ChkEnhancedOcr.IsChecked == true;
+        if (enable && !RapidOcrBridge.IsAvailable)
+        {
+            ChkEnhancedOcr.IsChecked = false;
+            OnConfigureEngineClick(sender, e);
+            return;
+        }
+        RapidOcrBridge.IsEnabled = enable;
+        if (!enable) RapidOcrBridge.ShutdownWorker();
+        _onEnhancedEngineChanged?.Invoke(enable);
+        UpdateEngineBadge();
+
+        StatusSummaryText.Text = enable ? "已切换 RapidOCR v4，正在重新识别…" : "已切换 Windows 离线超分，正在重新识别…";
+        var res = await NativeWinRtOcr.RecognizeAsync(_source);
+        if (!IsLoaded) return;
+        _ocrResult = res;
+        RegenerateFormattedText(enable ? "已切换 RapidOCR v4" : "已切换 Windows 超分");
+        RebuildImageHighlightBoxes();
     }
 
     private async void OnConfigureEngineClick(object sender, RoutedEventArgs e)
@@ -381,9 +409,11 @@ public partial class OcrWorkbenchWindow : Window
             {
                 StatusSummaryText.Text = "正在解压导入 RapidOCR 模型包…";
                 var ok = await RapidOcrBridge.ImportZipPackageAsync(picker.FileName);
-                UpdateEngineBadge();
                 if (ok)
                 {
+                    RapidOcrBridge.IsEnabled = true;
+                    _onEnhancedEngineChanged?.Invoke(true);
+                    UpdateEngineBadge();
                     StatusSummaryText.Text = "已启用 RapidOCR v4 高精度引擎，正在重新识别…";
                     var res = await NativeWinRtOcr.RecognizeAsync(_source);
                     if (!IsLoaded) return;

@@ -82,7 +82,7 @@ internal static class NativeWinRtOcr
         if (origW <= 2 || origH <= 2)
             return new CaptureOcrResult(string.Empty, []);
 
-        if (RapidOcrBridge.IsAvailable)
+        if (RapidOcrBridge.IsActive)
         {
             var rapidRes = await RapidOcrBridge.TryRecognizeAsync(source, layoutOptions).ConfigureAwait(false);
             if (rapidRes != null && !rapidRes.IsEmpty)

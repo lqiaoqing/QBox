@@ -36,7 +36,8 @@ public sealed record DesktopSettings(
     double? ClipboardQuickTop = null,
     string CaptureHotkey = DesktopDefaults.CaptureHotkey,
     string PinClipboardHotkey = DesktopDefaults.PinClipboardHotkey,
-    string? CaptureSaveDirectory = null);
+    string? CaptureSaveDirectory = null,
+    bool UseEnhancedOcrEngine = false);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine)

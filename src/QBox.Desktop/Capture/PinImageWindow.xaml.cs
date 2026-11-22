@@ -1,7 +1,9 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -27,10 +29,11 @@ public partial class PinImageWindow : Window
     private double _baseHeightDip;
     private bool _showBorder = true;
     private bool _isCollapsed;
+    private double _expandedLeft;
+    private double _expandedTop;
     private double _expandedWidth;
     private double _expandedHeight;
     private MenuItem? _collapseMenuItem;
-    private EventHandler? _boundsAnimHandler;
 
     public string PinId { get; } = Guid.NewGuid().ToString("N");
     public int PixelWidth => _source.PixelWidth;
@@ -63,7 +66,7 @@ public partial class PinImageWindow : Window
 
         InitializeComponent();
         PinImage.Source = source;
-        CollapsedThumb.Source = source;
+        CollapsedThumb.Source = CreateCollapsedThumbnail(source, 120);
 
         _hudTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
@@ -167,16 +170,23 @@ public partial class PinImageWindow : Window
     }
 
     /// <summary>
-    /// 在完整贴图与 64×64 桌面右侧收纳小图标之间平滑过渡切换；展开时统一在桌面工作区居中显示。
+    /// 在完整贴图与 56×56 桌面右侧收纳小图标之间零延迟切换；展开时严格还原到收纳前的原位置与原大小。
     /// </summary>
     public void ToggleCollapseToIcon()
     {
         if (!_isCollapsed)
         {
+            _expandedLeft = Left;
+            _expandedTop = Top;
             _expandedWidth = Width;
             _expandedHeight = Height;
             _isCollapsed = true;
             CollapseBtn.Visibility = Visibility.Collapsed;
+            PinImage.Visibility = Visibility.Collapsed;
+            CollapsedBadge.Visibility = Visibility.Visible;
+            FrameBorder.BorderThickness = new Thickness(0);
+            FrameBorder.CornerRadius = new CornerRadius(0);
+            FrameBorder.Background = Brushes.Transparent;
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "展开还原贴图 (M)";
             _onCollapseChanged?.Invoke(this);
         }
@@ -192,76 +202,63 @@ public partial class PinImageWindow : Window
             var borderPad = _showBorder ? 4.0 : 0.0;
             var targetW = _expandedWidth >= 24 ? _expandedWidth : Math.Max(28, _baseWidthDip * _zoom + borderPad);
             var targetH = _expandedHeight >= 24 ? _expandedHeight : Math.Max(28, _baseHeightDip * _zoom + borderPad);
-            var work = SystemParameters.WorkArea;
-            var targetLeft = work.Left + Math.Max(0, (work.Width - targetW) / 2.0);
-            var targetTop = work.Top + Math.Max(0, (work.Height - targetH) / 2.0);
+            var minX = SystemParameters.VirtualScreenLeft;
+            var minY = SystemParameters.VirtualScreenTop;
+            var maxX = minX + SystemParameters.VirtualScreenWidth - targetW;
+            var maxY = minY + SystemParameters.VirtualScreenHeight - targetH;
+            var targetLeft = Math.Clamp(_expandedLeft, minX, Math.Max(minX, maxX));
+            var targetTop = Math.Clamp(_expandedTop, minY, Math.Max(minY, maxY));
 
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "收纳为小图标 (M)";
+            SetBoundsAtomic(targetLeft, targetTop, targetW, targetH);
             _onCollapseChanged?.Invoke(this);
             Activate();
-            AnimateBoundsTo(targetLeft, targetTop, targetW, targetH, () => ShowHud("已居中展开"));
+            ShowHud("已还原");
         }
     }
 
     /// <summary>
-    /// 由 CaptureService 调用：平滑滑行到桌面右侧垂直居中列对应槽位并切换为精致小图标。
+    /// 由 CaptureService 调用：直接定位到桌面右侧对齐槽位，避免多窗口同时动画相互打断。
     /// </summary>
-    internal void AnimateToCollapsedSlot(double targetLeft, double targetTop, double iconSize = 64.0)
+    internal void SetCollapsedSlot(double targetLeft, double targetTop, double iconSize = 56.0)
     {
         if (!_isCollapsed) return;
-        AnimateBoundsTo(targetLeft, targetTop, iconSize, iconSize, () =>
-        {
-            if (!_isCollapsed) return;
-            PinImage.Visibility = Visibility.Collapsed;
-            CollapsedBadge.Visibility = Visibility.Visible;
-            FrameBorder.BorderThickness = new Thickness(0);
-            FrameBorder.CornerRadius = new CornerRadius(0);
-            FrameBorder.Background = Brushes.Transparent;
-        });
+        SetBoundsAtomic(targetLeft, targetTop, iconSize, iconSize);
     }
 
-    private void AnimateBoundsTo(double targetLeft, double targetTop, double targetWidth, double targetHeight, Action? onCompleted = null)
+    private void SetBoundsAtomic(double leftDip, double topDip, double widthDip, double heightDip)
     {
-        StopBoundsAnimation();
-        var startLeft = Left;
-        var startTop = Top;
-        var startWidth = Width;
-        var startHeight = Height;
-        var startTicks = Environment.TickCount64;
-        const double durationMs = 210.0;
-
-        _boundsAnimHandler = (_, _) =>
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var ps = PresentationSource.FromVisual(this);
+        if (hwnd != 0 && ps?.CompositionTarget != null)
         {
-            var elapsed = Environment.TickCount64 - startTicks;
-            var t = Math.Clamp(elapsed / durationMs, 0.0, 1.0);
-            var ease = 1.0 - Math.Pow(1.0 - t, 3.0);
-
-            Left = startLeft + (targetLeft - startLeft) * ease;
-            Top = startTop + (targetTop - startTop) * ease;
-            Width = Math.Max(24, startWidth + (targetWidth - startWidth) * ease);
-            Height = Math.Max(24, startHeight + (targetHeight - startHeight) * ease);
-
-            if (t >= 1.0)
-            {
-                StopBoundsAnimation();
-                Left = targetLeft;
-                Top = targetTop;
-                Width = targetWidth;
-                Height = targetHeight;
-                onCompleted?.Invoke();
-            }
-        };
-        CompositionTarget.Rendering += _boundsAnimHandler;
-    }
-
-    private void StopBoundsAnimation()
-    {
-        if (_boundsAnimHandler != null)
-        {
-            CompositionTarget.Rendering -= _boundsAnimHandler;
-            _boundsAnimHandler = null;
+            var m = ps.CompositionTarget.TransformToDevice;
+            var px = (int)Math.Round(leftDip * m.M11);
+            var py = (int)Math.Round(topDip * m.M22);
+            var pw = Math.Max(24, (int)Math.Round(widthDip * m.M11));
+            var ph = Math.Max(24, (int)Math.Round(heightDip * m.M22));
+            SetWindowPos(hwnd, 0, px, py, pw, ph, 0x0014); // SWP_NOZORDER | SWP_NOACTIVATE
+            return;
         }
+        Left = leftDip;
+        Top = topDip;
+        Width = widthDip;
+        Height = heightDip;
     }
+
+    private static BitmapSource CreateCollapsedThumbnail(BitmapSource source, int maxSide)
+    {
+        if (source.PixelWidth <= maxSide && source.PixelHeight <= maxSide)
+            return source;
+        var scale = Math.Min((double)maxSide / source.PixelWidth, (double)maxSide / source.PixelHeight);
+        var tb = new TransformedBitmap(source, new ScaleTransform(scale, scale));
+        tb.Freeze();
+        return tb;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     private void ToggleBorder()
     {
@@ -276,15 +273,16 @@ public partial class PinImageWindow : Window
         var borderPad = _showBorder ? 4.0 : 0.0;
         var nextW = Math.Max(28, _baseWidthDip * _zoom + borderPad);
         var nextH = Math.Max(28, _baseHeightDip * _zoom + borderPad);
+        var nextL = Left;
+        var nextT = Top;
         if (anchorCenter && IsLoaded)
         {
             var cx = Left + Width / 2.0;
             var cy = Top + Height / 2.0;
-            Left = cx - nextW / 2.0;
-            Top = cy - nextH / 2.0;
+            nextL = cx - nextW / 2.0;
+            nextT = cy - nextH / 2.0;
         }
-        Width = nextW;
-        Height = nextH;
+        SetBoundsAtomic(nextL, nextT, nextW, nextH);
     }
 
     private void ShowHud(string text)
@@ -346,8 +344,14 @@ public partial class PinImageWindow : Window
             e.Handled = true;
             return;
         }
+        var borderPad = _showBorder ? 4.0 : 0.0;
+        var work = SystemParameters.WorkArea;
+        var maxScaleW = Math.Max(1.0, (work.Width * 0.96 - borderPad) / Math.Max(1.0, _baseWidthDip));
+        var maxScaleH = Math.Max(1.0, (work.Height * 0.96 - borderPad) / Math.Max(1.0, _baseHeightDip));
+        var maxZoom = Math.Min(5.0, Math.Min(maxScaleW, maxScaleH));
+
         var factor = e.Delta > 0 ? 1.1 : 1.0 / 1.1;
-        _zoom = Math.Clamp(_zoom * factor, 0.2, 5.0);
+        _zoom = Math.Clamp(_zoom * factor, 0.2, maxZoom);
         ApplyZoom(anchorCenter: true);
         ShowHud($"{(int)Math.Round(_zoom * 100)}%");
         e.Handled = true;
@@ -423,7 +427,6 @@ public partial class PinImageWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        StopBoundsAnimation();
         _hudTimer.Stop();
         _onClosedCallback(this);
         base.OnClosed(e);

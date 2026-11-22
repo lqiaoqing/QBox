@@ -11,7 +11,7 @@
         ContextMenuOpening="OnContextMenuOpening">
   <Border x:Name="FrameBorder" BorderBrush="#2466D1" BorderThickness="2" Background="#FFFFFF">
     <Grid>
-      <Image x:Name="PinImage" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+      <Image x:Name="PinImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
       <Button x:Name="CollapseBtn" Width="26" Height="26" HorizontalAlignment="Right" VerticalAlignment="Top"
               Margin="0,6,6,0" Visibility="Collapsed" Focusable="False" Cursor="Hand"
               ToolTip="收纳至右侧小图标 (M)" Click="OnCollapseButtonClick">

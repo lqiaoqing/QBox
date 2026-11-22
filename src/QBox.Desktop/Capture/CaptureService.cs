@@ -18,6 +18,7 @@ internal sealed class CaptureService : IDisposable
     private readonly Func<string?> _getSaveDirectory;
     private readonly Action<Exception> _log;
     private readonly Action<string>? _openTranslate;
+    private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly CaptureRegionHistory _regionHistory = new();
     private readonly CaptureHistoryStore _historyStore;
     private readonly List<PinImageWindow> _pins = [];
@@ -32,12 +33,14 @@ internal sealed class CaptureService : IDisposable
         Func<string?> getSaveDirectory,
         Action<Exception> log,
         string? stateDirectory = null,
-        Action<string>? openTranslate = null)
+        Action<string>? openTranslate = null,
+        Action<bool>? onEnhancedEngineChanged = null)
     {
         _clipboard = clipboard;
         _getSaveDirectory = getSaveDirectory;
         _log = log;
         _openTranslate = openTranslate;
+        _onEnhancedEngineChanged = onEnhancedEngineChanged;
         var baseDir = string.IsNullOrWhiteSpace(stateDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox")
             : stateDirectory;
@@ -105,7 +108,8 @@ internal sealed class CaptureService : IDisposable
                     _openTranslate,
                     _preferOpenOcrPanelOnShiftC,
                     prefer => _preferOpenOcrPanelOnShiftC = prefer,
-                    autoCopyWhenReady);
+                    autoCopyWhenReady,
+                    _onEnhancedEngineChanged);
                 win.Show();
                 win.Activate();
             }
@@ -170,22 +174,27 @@ internal sealed class CaptureService : IDisposable
     }
 
     /// <summary>
-    /// 将所有已收纳的贴图小图标按顺序从上到下垂直居中平滑排列在桌面右侧边缘。
+    /// 将所有已收纳的贴图小图标按顺序从上到下垂直居中排列在桌面右侧边缘；超出单列高度时自动向左分列，避免溢出屏幕或互相重叠。
     /// </summary>
     private void ArrangeCollapsedPins()
     {
         var collapsed = _pins.Where(p => p.IsCollapsed).ToList();
         if (collapsed.Count == 0) return;
         var work = SystemParameters.WorkArea;
-        const double iconSize = 64.0;
-        const double gap = 10.0;
-        var totalHeight = collapsed.Count * iconSize + (collapsed.Count - 1) * gap;
-        var startY = work.Top + Math.Max(8.0, (work.Height - totalHeight) / 2.0);
-        var targetLeft = work.Right - iconSize - 12.0;
+        const double iconSize = 56.0;
+        const double gap = 8.0;
+        var step = iconSize + gap;
+        var maxPerCol = Math.Max(1, (int)Math.Floor((work.Height - 40.0) / step));
 
         for (var i = 0; i < collapsed.Count; i++)
         {
-            collapsed[i].AnimateToCollapsedSlot(targetLeft, startY + i * (iconSize + gap), iconSize);
+            var col = i / maxPerCol;
+            var row = i % maxPerCol;
+            var itemsInThisCol = Math.Min(maxPerCol, collapsed.Count - col * maxPerCol);
+            var colHeight = itemsInThisCol * iconSize + (itemsInThisCol - 1) * gap;
+            var startY = work.Top + Math.Max(8.0, (work.Height - colHeight) / 2.0);
+            var targetLeft = Math.Max(work.Left + 8.0, work.Right - iconSize - 12.0 - col * step);
+            collapsed[i].SetCollapsedSlot(targetLeft, startY + row * step, iconSize);
         }
     }
 
@@ -260,7 +269,7 @@ internal sealed class CaptureService : IDisposable
         HistoryChanged?.Invoke();
     }
 
-    public BitmapSource? LoadHistoryCropBitmap(CaptureHistoryEntry entry)
+    public BitmapSource? LoadHistoryCropBitmap(CaptureHistoryEntry entry, int decodePixelWidth = 0)
     {
         var path = _historyStore.GetCropPath(entry);
         if (!File.Exists(path)) return null;
@@ -269,6 +278,8 @@ internal sealed class CaptureService : IDisposable
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
+            if (decodePixelWidth > 0 && entry.Selection.Width > decodePixelWidth)
+                bmp.DecodePixelWidth = decodePixelWidth;
             bmp.UriSource = new Uri(path, UriKind.Absolute);
             bmp.EndInit();
             bmp.Freeze();
@@ -387,5 +398,6 @@ internal sealed class CaptureService : IDisposable
         _activeOverlay?.Close();
         _activeOverlay = null;
         CloseAllPins();
+        RapidOcrBridge.ShutdownWorker();
     }
 }

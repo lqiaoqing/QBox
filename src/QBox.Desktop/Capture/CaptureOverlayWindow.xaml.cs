@@ -987,9 +987,10 @@ public partial class CaptureOverlayWindow : Window
         SelectionBorder.Height = dipRect.Height;
         SelectionBorder.Visibility = Visibility.Visible;
 
-        AnnotationCanvas.HorizontalAlignment = HorizontalAlignment.Left;
-        AnnotationCanvas.VerticalAlignment = VerticalAlignment.Top;
-        AnnotationCanvas.Margin = new Thickness(dipRect.Left, dipRect.Top, 0, 0);
+        Canvas.SetLeft(AnnotationFrame, dipRect.Left);
+        Canvas.SetTop(AnnotationFrame, dipRect.Top);
+        AnnotationFrame.Width = dipRect.Width;
+        AnnotationFrame.Height = dipRect.Height;
         AnnotationCanvas.Width = dipRect.Width;
         AnnotationCanvas.Height = dipRect.Height;
 
@@ -1630,18 +1631,12 @@ public partial class CaptureOverlayWindow : Window
             if (_showCursor && _screen.Cursor is { } cur && CursorLayer.Source is BitmapSource curImg)
                 dc.DrawImage(curImg, new Rect(cur.X - _selection.X, cur.Y - _selection.Y, cur.Width, cur.Height));
 
-            // 3. 将标注画布从 DIP 缩放到物理像素叠加渲染（使用绝对 Viewbox 严格对齐画布 (0,0)，避免 VisualBrush 按内容包围盒偏移导致错位）
+            // 3. 将标注画布从 DIP 缩放到物理像素叠加渲染（AnnotationCanvas 本身零 Margin，直接 Render 保证所有标注 1:1 零偏移）
             if (AnnotationCanvas.Children.Count > 0)
             {
-                dc.PushTransform(new ScaleTransform(1.0 / _scaleX, 1.0 / _scaleY));
-                var brush = new VisualBrush(AnnotationCanvas)
-                {
-                    ViewboxUnits = BrushMappingMode.Absolute,
-                    Viewbox = new Rect(0, 0, AnnotationCanvas.Width, AnnotationCanvas.Height),
-                    Stretch = Stretch.Fill
-                };
-                dc.DrawRectangle(brush, null, new Rect(0, 0, AnnotationCanvas.Width, AnnotationCanvas.Height));
-                dc.Pop();
+                var annRtb = new RenderTargetBitmap(_selection.Width, _selection.Height, 96.0 / _scaleX, 96.0 / _scaleY, PixelFormats.Pbgra32);
+                annRtb.Render(AnnotationCanvas);
+                dc.DrawImage(annRtb, new Rect(0, 0, _selection.Width, _selection.Height));
             }
         }
         rtb.Render(visual);

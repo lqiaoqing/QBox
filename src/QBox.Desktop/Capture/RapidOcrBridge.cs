@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
-using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
@@ -11,16 +10,26 @@ namespace QBox.Desktop.Capture;
 
 /// <summary>
 /// 可选本地高精度离线 OCR 增强引擎桥接（RapidOCR / PaddleOCR v4 ONNX）。
-/// 默认保持 QBox.exe 轻量单文件，按需从 %LOCALAPPDATA%\QBox\ocr-models\ 加载高精度模型。
+/// 采用单实例按需常驻管道 + 45 秒空闲自动回收 + 退出强杀策略，避免多进程泄漏与 CPU 占满。
 /// </summary>
 internal static class RapidOcrBridge
 {
-    private const string DefaultReleaseUrl =
-        "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z";
     private const string FallbackZipUrl =
         "https://github.com/hiroi-sora/RapidOCR-json/releases/latest";
 
     private static readonly SemaphoreSlim EngineLock = new(1, 1);
+    private static Process? _workerProc;
+    private static string? _workerExePath;
+    private static bool _workerInitialized;
+    private static readonly System.Threading.Timer IdleTimer = new(_ => TryShutdownIdleWorker(), null, Timeout.Infinite, Timeout.Infinite);
+    private static long _lastUsedTick;
+
+    static RapidOcrBridge()
+    {
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => ShutdownWorker();
+    }
+
+    public static bool IsEnabled { get; set; }
 
     public static string ModelsDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox", "ocr-models");
@@ -51,8 +60,10 @@ internal static class RapidOcrBridge
 
     public static bool IsAvailable => FindExecutablePath() != null;
 
+    public static bool IsActive => IsEnabled && IsAvailable;
+
     public static string ActiveEngineDisplayName =>
-        IsAvailable ? "RapidOCR v4 高精度离线引擎" : "Windows 离线双通道超分";
+        IsActive ? "RapidOCR v4 高精度引擎" : "Windows 离线双通道超分";
 
     public static void OpenModelsDirectory()
     {
@@ -66,10 +77,132 @@ internal static class RapidOcrBridge
     }
 
     /// <summary>
-    /// 尝试使用 RapidOCR v4 ONNX 离线引擎识别位图；未安装或调用失败时返回 null，由调用方平滑回退到 WinRT OCR。
+    /// 主动关闭后台常驻 RapidOCR 工作进程，释放内存与 CPU。
+    /// </summary>
+    public static void ShutdownWorker()
+    {
+        IdleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        if (!EngineLock.Wait(1500))
+        {
+            ForceKillWorkerUnsafe();
+            return;
+        }
+        try
+        {
+            ForceKillWorkerUnsafe();
+        }
+        finally
+        {
+            EngineLock.Release();
+        }
+    }
+
+    private static void TryShutdownIdleWorker()
+    {
+        if (Environment.TickCount64 - Volatile.Read(ref _lastUsedTick) < 40_000)
+            return;
+        ShutdownWorker();
+    }
+
+    private static void ForceKillWorkerUnsafe()
+    {
+        var p = _workerProc;
+        _workerProc = null;
+        _workerExePath = null;
+        _workerInitialized = false;
+        if (p == null) return;
+        try
+        {
+            if (!p.HasExited)
+            {
+                try
+                {
+                    p.StandardInput.WriteLine("{\"exit\":true}");
+                    p.StandardInput.Flush();
+                    if (!p.WaitForExit(300))
+                        p.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            p.Dispose();
+        }
+    }
+
+    private static string BuildArguments(string workDir)
+    {
+        var modelsDir = Path.Combine(workDir, "models");
+        var det = Path.Combine(modelsDir, "ch_PP-OCRv4_det_infer.onnx");
+        var cls = Path.Combine(modelsDir, "ch_ppocr_mobile_v2.0_cls_infer.onnx");
+        var rec = Path.Combine(modelsDir, "rec_ch_PP-OCRv4_infer.onnx");
+        var keys = Path.Combine(modelsDir, "dict_chinese.txt");
+        if (File.Exists(det) && File.Exists(rec) && File.Exists(keys))
+        {
+            var clsArg = File.Exists(cls) ? " --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx" : "";
+            return $"--models=models --det=ch_PP-OCRv4_det_infer.onnx{clsArg} --rec=rec_ch_PP-OCRv4_infer.onnx --keys=dict_chinese.txt --ensureAscii=0";
+        }
+        return "--ensureAscii=0";
+    }
+
+    private static async Task<Process?> EnsureWorkerReadyAsync(string exePath, CancellationToken ct)
+    {
+        if (_workerProc != null && !_workerProc.HasExited &&
+            string.Equals(_workerExePath, exePath, StringComparison.OrdinalIgnoreCase) &&
+            _workerInitialized)
+        {
+            return _workerProc;
+        }
+
+        ForceKillWorkerUnsafe();
+        var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
+        var psi = new ProcessStartInfo(exePath)
+        {
+            WorkingDirectory = workDir,
+            Arguments = BuildArguments(workDir),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardInputEncoding = Encoding.UTF8
+        };
+
+        var proc = Process.Start(psi);
+        if (proc == null) return null;
+
+        _workerProc = proc;
+        _workerExePath = exePath;
+        _workerInitialized = false;
+
+        // 严格等待 RapidOCR 输出 "OCR init completed."，避免未初始化即写入导致阻塞或僵尸进程
+        using var initCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        initCts.CancelAfter(TimeSpan.FromSeconds(10));
+        while (await proc.StandardOutput.ReadLineAsync(initCts.Token).ConfigureAwait(false) is { } line)
+        {
+            if (line.Contains("OCR init completed", StringComparison.OrdinalIgnoreCase))
+            {
+                _workerInitialized = true;
+                return proc;
+            }
+        }
+
+        ForceKillWorkerUnsafe();
+        return null;
+    }
+
+    /// <summary>
+    /// 尝试使用 RapidOCR v4 ONNX 离线引擎识别位图；未启用/未安装或调用失败时返回 null，由调用方平滑回退到 WinRT OCR。
     /// </summary>
     public static async Task<CaptureOcrResult?> TryRecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
     {
+        if (!IsEnabled) return null;
         var exePath = FindExecutablePath();
         if (exePath == null) return null;
 
@@ -81,49 +214,38 @@ internal static class RapidOcrBridge
             using (var fs = File.Create(tempPng))
                 encoder.Save(fs);
 
-            await EngineLock.WaitAsync();
+            await EngineLock.WaitAsync().ConfigureAwait(false);
             try
             {
-                var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
-                var psi = new ProcessStartInfo(exePath)
-                {
-                    WorkingDirectory = workDir,
-                    Arguments = "--ensureAscii=0",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardInputEncoding = Encoding.UTF8
-                };
-
-                using var proc = Process.Start(psi);
+                using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var proc = await EnsureWorkerReadyAsync(exePath, reqCts.Token).ConfigureAwait(false);
                 if (proc == null) return null;
 
                 var payload = JsonSerializer.Serialize(new { image_path = tempPng });
-                await proc.StandardInput.WriteLineAsync(payload);
-                await proc.StandardInput.WriteLineAsync("{\"exit\":true}");
-                proc.StandardInput.Close();
+                await proc.StandardInput.WriteLineAsync(payload.AsMemory(), reqCts.Token).ConfigureAwait(false);
+                await proc.StandardInput.FlushAsync(reqCts.Token).ConfigureAwait(false);
 
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
                 var words = new List<CaptureOcrWord>();
-                while (await proc.StandardOutput.ReadLineAsync(cts.Token) is { } line)
+                while (await proc.StandardOutput.ReadLineAsync(reqCts.Token).ConfigureAwait(false) is { } line)
                 {
                     if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) continue;
                     if (TryParseRapidOcrJson(line, words)) break;
                 }
 
-                if (!proc.HasExited)
-                {
-                    try { proc.Kill(entireProcessTree: true); } catch { }
-                }
+                Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
+                IdleTimer.Change(45_000, Timeout.Infinite);
 
                 if (words.Count == 0) return null;
                 var clustered = CaptureFormatting.ClusterWordsIntoLines(words);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
                 return new CaptureOcrResult(formatted, clustered);
+            }
+            catch
+            {
+                // 超时或管道异常时立即强杀工作进程，绝不残留高 CPU 僵尸进程
+                ForceKillWorkerUnsafe();
+                return null;
             }
             finally
             {
@@ -185,9 +307,6 @@ internal static class RapidOcrBridge
         }
     }
 
-    /// <summary>
-    /// 从本地压缩包导入 RapidOCR-json 模型包至 %LOCALAPPDATA%\QBox\ocr-models\。
-    /// </summary>
     public static async Task<bool> ImportZipPackageAsync(string zipPath, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath)) return false;
@@ -201,5 +320,5 @@ internal static class RapidOcrBridge
         "安装方式（保持 QBox.exe 轻量，按需启用）：\n" +
         "1. 点击「打开发布页」下载 RapidOCR-json（PaddleOCR v4 ONNX 离线包）或使用已有压缩包；\n" +
         "2. 将解压后的 RapidOCR-json.exe 与 models 文件夹放入上述目录（或点击「导入 ZIP 模型包」）；\n" +
-        "3. 放入后无需重启 QBox，下一次 OCR 识字将自动切换为 RapidOCR v4 高精度离线引擎。";
+        "3. 在排版面板底部或工作台打开「启用高精度引擎」开关即可即时生效。";
 }

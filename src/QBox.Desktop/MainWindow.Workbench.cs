@@ -599,32 +599,44 @@ public partial class MainWindow
             }
             catch (Exception error) { _store.Log(error); }
         }));
-        heroActions.Children.Add(Button(
-            QBox.Desktop.Capture.RapidOcrBridge.IsAvailable ? "OCR引擎：RapidOCR v4" : "配置高精度OCR",
-            (_, _) =>
+        var enhancedOcrCheck = new CheckBox
+        {
+            Content = "启用高精度 OCR 引擎 (RapidOCR v4)",
+            IsChecked = _settings.UseEnhancedOcrEngine,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 4, 8, 4),
+            FontSize = 12.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85))
+        };
+        enhancedOcrCheck.Click += (_, _) =>
+        {
+            var enable = enhancedOcrCheck.IsChecked == true;
+            if (enable && !QBox.Desktop.Capture.RapidOcrBridge.IsAvailable)
             {
-                if (QBox.Desktop.Capture.RapidOcrBridge.IsAvailable)
+                enhancedOcrCheck.IsChecked = false;
+                var res = MessageBox.Show(this,
+                    QBox.Desktop.Capture.RapidOcrBridge.GetSetupGuideText() + "\n\n点击「是」打开发布页并打开模型目录，点击「否」直接打开模型目录。",
+                    "离线高精度 OCR 引擎 (RapidOCR v4 ONNX)",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Information);
+                if (res == MessageBoxResult.Yes)
+                {
+                    QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
+                    QBox.Desktop.Capture.RapidOcrBridge.OpenDownloadPage();
+                }
+                else if (res == MessageBoxResult.No)
                 {
                     QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
                 }
-                else
-                {
-                    var res = MessageBox.Show(this,
-                        QBox.Desktop.Capture.RapidOcrBridge.GetSetupGuideText() + "\n\n点击「是」打开发布页并打开模型目录，点击「否」直接打开模型目录。",
-                        "离线高精度 OCR 引擎 (RapidOCR v4 ONNX)",
-                        MessageBoxButton.YesNoCancel,
-                        MessageBoxImage.Information);
-                    if (res == MessageBoxResult.Yes)
-                    {
-                        QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
-                        QBox.Desktop.Capture.RapidOcrBridge.OpenDownloadPage();
-                    }
-                    else if (res == MessageBoxResult.No)
-                    {
-                        QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
-                    }
-                }
-            }));
+                return;
+            }
+            QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = enable;
+            if (!enable) QBox.Desktop.Capture.RapidOcrBridge.ShutdownWorker();
+            _settings = _settings with { UseEnhancedOcrEngine = enable };
+            SaveSettings();
+        };
+        heroActions.Children.Add(enhancedOcrCheck);
+        heroActions.Children.Add(Button("模型目录", (_, _) => QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory()));
         heroStack.Children.Add(heroActions);
         heroCard.Child = heroStack;
         p.Children.Add(heroCard);
@@ -752,12 +764,16 @@ public partial class MainWindow
             return b;
         }
 
-        void RefreshCapturePage()
+        void UpdateStatsBadge()
+        {
+            statsText.Text = $"{capture.ActivePins.Count} 个桌面贴图 · {capture.HistoryStore.Entries.Count} 条历史记录";
+        }
+
+        void RefreshPinsOnly()
         {
             pinsHost.Children.Clear();
             var active = capture.ActivePins;
-            var histories = capture.HistoryStore.Entries;
-            statsText.Text = $"{active.Count} 个桌面贴图 · {histories.Count} 条历史记录";
+            UpdateStatsBadge();
 
             emptyPins.Visibility = active.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var pin in active)
@@ -787,7 +803,7 @@ public partial class MainWindow
                 box.Children.Add(previewBox);
                 box.Children.Add(new TextBlock { Text = pin.SummaryText, FontSize = 12, Foreground = Muted, Margin = new Thickness(0, 0, 0, 8) });
                 var row = new WrapPanel();
-                row.Children.Add(MakeMiniAction(pin.IsCollapsed ? "居中展开" : "置前查看", (_, _) => pin.FocusAndReveal(), primary: true));
+                row.Children.Add(MakeMiniAction(pin.IsCollapsed ? "原位展开" : "置前查看", (_, _) => pin.FocusAndReveal(), primary: true));
                 row.Children.Add(MakeMiniAction(pin.IsCollapsed ? "展开" : "收纳", (_, _) => pin.ToggleCollapseToIcon()));
                 row.Children.Add(MakeMiniAction("OCR", (_, _) => capture.OpenOcrWorkbench(pin.SourceBitmap)));
                 row.Children.Add(MakeMiniAction("关闭", (_, _) => pin.Close()));
@@ -795,15 +811,21 @@ public partial class MainWindow
                 card.Child = box;
                 pinsHost.Children.Add(card);
             }
+        }
 
+        void RefreshHistoryOnly()
+        {
             historyHost.Children.Clear();
+            var histories = capture.HistoryStore.Entries;
+            UpdateStatsBadge();
             emptyHistory.Visibility = histories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             clearHistBtn.IsEnabled = histories.Count > 0;
             for (var i = 0; i < histories.Count; i++)
             {
                 var idx = i;
                 var entry = histories[i];
-                var cropBmp = capture.LoadHistoryCropBitmap(entry);
+                // 列表缩略图仅按 320px 宽度解码，避免把 10 张 4K 原图全部加载进托管堆导致内存飙升
+                var thumbBmp = capture.LoadHistoryCropBitmap(entry, decodePixelWidth: 320);
                 var card = new Border
                 {
                     Background = Brushes.White,
@@ -815,7 +837,7 @@ public partial class MainWindow
                     Width = 266
                 };
                 var box = new StackPanel();
-                if (cropBmp != null)
+                if (thumbBmp != null)
                 {
                     box.Children.Add(new Border
                     {
@@ -826,7 +848,7 @@ public partial class MainWindow
                         Height = 112,
                         Padding = new Thickness(6),
                         Margin = new Thickness(0, 0, 0, 8),
-                        Child = new Image { Source = cropBmp, Stretch = Stretch.Uniform }
+                        Child = new Image { Source = thumbBmp, Stretch = Stretch.Uniform }
                     });
                 }
                 box.Children.Add(new TextBlock
@@ -839,22 +861,25 @@ public partial class MainWindow
                 var actionsWrap = new WrapPanel();
                 actionsWrap.Children.Add(MakeMiniAction("复制", (_, _) =>
                 {
-                    if (cropBmp == null) return;
-                    capture.CopyBitmap(cropBmp);
+                    var fullBmp = capture.LoadHistoryCropBitmap(entry);
+                    if (fullBmp == null) return;
+                    capture.CopyBitmap(fullBmp);
                     feedbackText.Foreground = Accent;
                     feedbackText.Text = "已复制该历史截图到剪贴板。";
                     feedbackText.Visibility = Visibility.Visible;
                 }));
                 actionsWrap.Children.Add(MakeMiniAction("贴图", (_, _) =>
                 {
-                    if (cropBmp == null) return;
+                    var fullBmp = capture.LoadHistoryCropBitmap(entry);
+                    if (fullBmp == null) return;
                     var work = SystemParameters.WorkArea;
-                    capture.CreatePin(cropBmp, work.Left + 80, work.Top + 80);
+                    capture.CreatePin(fullBmp, work.Left + 80, work.Top + 80);
                 }));
                 actionsWrap.Children.Add(MakeMiniAction("OCR 排版", (_, _) =>
                 {
-                    if (cropBmp == null) return;
-                    capture.OpenOcrWorkbench(cropBmp, null, autoCopyWhenReady: true);
+                    var fullBmp = capture.LoadHistoryCropBitmap(entry);
+                    if (fullBmp == null) return;
+                    capture.OpenOcrWorkbench(fullBmp, null, autoCopyWhenReady: true);
                 }, primary: true));
                 actionsWrap.Children.Add(MakeMiniAction("重截", (_, _) => StartCaptureFromWorkbench(idx)));
                 actionsWrap.Children.Add(MakeMiniAction("删除", (_, _) => capture.DeleteHistoryEntry(entry.Id)));
@@ -864,10 +889,12 @@ public partial class MainWindow
             }
         }
 
-        _capturePageRefresh = () => Dispatcher.BeginInvoke(RefreshCapturePage);
+        _capturePageRefresh = () => Dispatcher.BeginInvoke(RefreshPinsOnly);
+        Action historyRefresh = () => Dispatcher.BeginInvoke(RefreshHistoryOnly);
         capture.PinsChanged += _capturePageRefresh;
-        capture.HistoryChanged += _capturePageRefresh;
-        RefreshCapturePage();
+        capture.HistoryChanged += historyRefresh;
+        RefreshPinsOnly();
+        RefreshHistoryOnly();
         return Scroll(p);
     }
 

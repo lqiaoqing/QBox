@@ -119,8 +119,12 @@
     <!-- 选区外暗色半透明遮罩（Path 挖空选区） -->
     <Path x:Name="MaskPath" Fill="#7A000000" IsHitTestVisible="False"/>
 
-    <!-- 选区标注画布（裁剪至选区矩形内） -->
-    <Canvas x:Name="AnnotationCanvas" ClipToBounds="True" IsHitTestVisible="False"/>
+    <!-- 选区标注画布（外框定位，内部画布保持零偏移以便 1:1 无偏导出） -->
+    <Canvas x:Name="AnnotationHostCanvas" IsHitTestVisible="False">
+      <Border x:Name="AnnotationFrame" ClipToBounds="True" Background="Transparent">
+        <Canvas x:Name="AnnotationCanvas" Background="Transparent"/>
+      </Border>
+    </Canvas>
 
     <!-- 选区 OCR 行高亮交互画布（裁剪至选区矩形内） -->
     <Canvas x:Name="OcrOverlayCanvas" ClipToBounds="True" Visibility="Collapsed"/>
