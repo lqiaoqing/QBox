@@ -1,13 +1,18 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using QBox.Core.Capture;
+using DrawingColor = System.Drawing.Color;
+using DrawingPixelFormat = System.Drawing.Imaging.PixelFormat;
+using MediaPixelFormats = System.Windows.Media.PixelFormats;
 
 namespace QBox.Desktop.Capture;
 
 /// <summary>
-/// 零外部 NuGet 依赖的 Windows 10/11 原生离线 OCR 引擎（直连 WinRT COM Windows.Media.Ocr）。
+/// 零外部 NuGet 依赖的 Windows 10/11 原生离线 OCR 引擎（直连 WinRT COM Windows.Media.Ocr，内置双通道各向异性超分与视觉行聚类融合）。
 /// </summary>
 internal static class NativeWinRtOcr
 {
@@ -67,9 +72,9 @@ internal static class NativeWinRtOcr
     private delegate int GetBoundingRectDelegate(nint thisPtr, out WinRtRect rect);
 
     /// <summary>
-    /// 对给定 WPF 位图执行离线 OCR 识别，返回每行、每词的相对像素坐标及规范化后的中英文文本。
+    /// 对给定 WPF 位图执行双通道离线 OCR 识别，返回视觉聚类与智能分段后的高准确度结果。
     /// </summary>
-    public static Task<CaptureOcrResult> RecognizeAsync(BitmapSource source)
+    public static Task<CaptureOcrResult> RecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var origW = source.PixelWidth;
@@ -77,117 +82,151 @@ internal static class NativeWinRtOcr
         if (origW <= 2 || origH <= 2)
             return Task.FromResult(new CaptureOcrResult(string.Empty, []));
 
-        // 对极小选区自动 2x 放大，并在四周补 12px 延展留白，防止紧贴选区边缘的文字漏识。
-        var scale = (origW < 140 || origH < 48) ? 2 : 1;
-        const int pad = 12;
-        var (paddedBytes, paddedW, paddedH) = ExtractPaddedBgraPixels(source, scale, pad);
+        BitmapSource bgraSource = source.Format == MediaPixelFormats.Bgra32
+            ? source
+            : new FormatConvertedBitmap(source, MediaPixelFormats.Bgra32, null, 0);
+        var rawBgra = new byte[origW * origH * 4];
+        bgraSource.CopyPixels(rawBgra, origW * 4, 0);
 
-        return Task.Run(() => RecognizeBgraCore(paddedBytes, paddedW, paddedH, origW, origH, scale, pad));
+        return Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions));
     }
 
     /// <summary>
-    /// 直接对 BGRA32 字节数组执行离线 OCR（供检查套件与后台任务直接调用）。
+    /// 对原始 BGRA32 图像执行双通道各向异性超分（消除中文左右偏旁拆字与内联代码底色错行）并融合结果。
     /// </summary>
-    internal static CaptureOcrResult RecognizeBgra(byte[] bgraPixels, int width, int height)
+    internal static CaptureOcrResult RecognizeHighAccuracy(
+        byte[] origBgra,
+        int origWidth,
+        int origHeight,
+        CaptureOcrLayoutOptions? layoutOptions = null)
     {
-        if (width <= 2 || height <= 2 || bgraPixels.Length < width * height * 4)
+        if (origWidth <= 2 || origHeight <= 2 || origBgra.Length < origWidth * origHeight * 4)
             return new CaptureOcrResult(string.Empty, []);
-        return RecognizeBgraCore(bgraPixels, width, height, width, height, 1, 0);
+
+        // 极小文字选区额外倍增缩放系数
+        var baseBoost = (origWidth < 140 || origHeight < 42) ? 1.35 : 1.0;
+
+        // 通道 A (1.42x / 1.78x, Weight=5)：擅长标题大字、行尾折行与复杂笔画（如「验证」「渲染」）
+        var (pixelsA, wA, hA, sxA, syA, padA) = BuildAnisotropicBgraPass(
+            origBgra, origWidth, origHeight, 1.42 * baseBoost, 1.78 * baseBoost, bridgeWeight: 5);
+        var wordsA = RecognizeWordsCore(pixelsA, wA, hA, origWidth, origHeight, sxA, syA, padA);
+        var linesA = CaptureFormatting.ClusterWordsIntoLines(wordsA);
+
+        // 通道 B (1.45x / 1.82x, Weight=4)：擅长等宽代码胶囊、斜杠数字 0 与标点顿号（如「0警告、0错误」「2970/2970」）
+        var (pixelsB, wB, hB, sxB, syB, padB) = BuildAnisotropicBgraPass(
+            origBgra, origWidth, origHeight, 1.45 * baseBoost, 1.82 * baseBoost, bridgeWeight: 4);
+        var wordsB = RecognizeWordsCore(pixelsB, wB, hB, origWidth, origHeight, sxB, syB, padB);
+        var linesB = CaptureFormatting.ClusterWordsIntoLines(wordsB);
+
+        var reconciledLines = CaptureFormatting.ReconcileMultiPassLines(linesA, linesB);
+        var tempResult = new CaptureOcrResult(string.Join(Environment.NewLine, reconciledLines.Select(l => l.Text)), reconciledLines);
+        var formattedText = CaptureFormatting.FormatOcrResult(tempResult, layoutOptions ?? CaptureOcrLayoutOptions.Default);
+        return new CaptureOcrResult(formattedText, reconciledLines);
     }
 
-    private static (byte[] Pixels, int Width, int Height) ExtractPaddedBgraPixels(BitmapSource source, int scale, int pad)
+    private static (byte[] Pixels, int Width, int Height, double ScaleX, double ScaleY, int Pad) BuildAnisotropicBgraPass(
+        byte[] origBgra,
+        int origWidth,
+        int origHeight,
+        double scaleX,
+        double scaleY,
+        int bridgeWeight)
     {
-        BitmapSource working = source;
-        if (scale > 1)
+        var outW = Math.Max(4, (int)(origWidth * scaleX));
+        var outH = Math.Max(4, (int)(origHeight * scaleY));
+
+        using var srcBmp = new Bitmap(origWidth, origHeight, DrawingPixelFormat.Format32bppArgb);
+        var srcData = srcBmp.LockBits(new Rectangle(0, 0, origWidth, origHeight), ImageLockMode.WriteOnly, DrawingPixelFormat.Format32bppArgb);
+        Marshal.Copy(origBgra, 0, srcData.Scan0, origBgra.Length);
+        srcBmp.UnlockBits(srcData);
+
+        using var dstBmp = new Bitmap(outW, outH, DrawingPixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(dstBmp))
         {
-            working = new TransformedBitmap(source, new ScaleTransform(scale, scale));
-        }
-        if (working.Format != PixelFormats.Bgra32)
-        {
-            working = new FormatConvertedBitmap(working, PixelFormats.Bgra32, null, 0);
-        }
-
-        var w = working.PixelWidth;
-        var h = working.PixelHeight;
-        var raw = new byte[w * h * 4];
-        working.CopyPixels(raw, w * 4, 0);
-
-        if (pad <= 0) return (raw, w, h);
-
-        var outW = w + pad * 2;
-        var outH = h + pad * 2;
-        var padded = new byte[outW * outH * 4];
-
-        // 取首像素底色填充留白边框
-        var bgB = raw[0];
-        var bgG = raw[1];
-        var bgR = raw[2];
-        for (var i = 0; i < padded.Length; i += 4)
-        {
-            padded[i] = bgB;
-            padded[i + 1] = bgG;
-            padded[i + 2] = bgR;
-            padded[i + 3] = 255;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.Clear(DrawingColor.White);
+            g.DrawImage(srcBmp, 0, 0, outW, outH);
         }
 
-        for (var y = 0; y < h; y++)
+        var dstData = dstBmp.LockBits(new Rectangle(0, 0, outW, outH), ImageLockMode.ReadOnly, DrawingPixelFormat.Format32bppArgb);
+        var bytes = new byte[outW * outH * 4];
+        Marshal.Copy(dstData.Scan0, bytes, 0, bytes.Length);
+        dstBmp.UnlockBits(dstData);
+
+        if (bridgeWeight > 1)
         {
-            Buffer.BlockCopy(raw, y * w * 4, padded, ((y + pad) * outW + pad) * 4, w * 4);
+            // 水平微桥接：在保持字怀清晰的前提下弥合中文左右偏旁 1px 缝隙，消除「钅+昔」「亻+立」拆字。
+            var copy = new byte[bytes.Length];
+            Buffer.BlockCopy(bytes, 0, copy, 0, bytes.Length);
+            for (var y = 0; y < outH; y++)
+            {
+                var row = y * outW * 4;
+                for (var x = 1; x < outW - 1; x++)
+                {
+                    var idx = row + x * 4;
+                    for (var c = 0; c < 3; c++)
+                    {
+                        int cur = copy[idx + c];
+                        int left = copy[idx - 4 + c];
+                        int right = copy[idx + 4 + c];
+                        var minNeighbor = Math.Min(left, right);
+                        bytes[idx + c] = (byte)((cur * (bridgeWeight - 1) + Math.Min(cur, minNeighbor)) / bridgeWeight);
+                    }
+                }
+            }
         }
-        return (padded, outW, outH);
+
+        return (bytes, outW, outH, (double)outW / origWidth, (double)outH / origHeight, 0);
     }
 
-    private static CaptureOcrResult RecognizeBgraCore(
+    private static IReadOnlyList<CaptureOcrWord> RecognizeWordsCore(
         byte[] bgraPixels,
         int width,
         int height,
         int origWidth,
         int origHeight,
-        int scale,
+        double scaleX,
+        double scaleY,
         int pad)
     {
-        _ = RoInitialize(1); // RO_INIT_MULTITHREADED（若线程已 STA 初始化则安全忽略返回值）
+        _ = RoInitialize(1);
 
         nint bufferFactory = 0, buffer = 0, bufferIface = 0, byteAccess = 0;
         nint sbStatics = 0, softwareBitmap = 0;
         nint ocrStatics = 0, ocrEngine = 0, asyncOp = 0, asyncInfo = 0, ocrResultObj = 0, ocrResult = 0;
         try
         {
-            // 1. 构建 WinRT Windows.Storage.Streams.Buffer 并拷入 BGRA 像素
             bufferFactory = GetActivationFactory("Windows.Storage.Streams.Buffer", ref IidIBufferFactory);
-            if (bufferFactory == 0) return new(string.Empty, []);
+            if (bufferFactory == 0) return [];
 
             var createBuffer = GetMethod<CreateBufferDelegate>(bufferFactory, 6);
             if (createBuffer(bufferFactory, (uint)bgraPixels.Length, out buffer) < 0 || buffer == 0)
-                return new(string.Empty, []);
+                return [];
 
             if (Marshal.QueryInterface(buffer, in IidIBufferByteAccess, out byteAccess) < 0 || byteAccess == 0)
-                return new(string.Empty, []);
+                return [];
 
-            // IBufferByteAccess 继承自 IUnknown（非 IInspectable），Buffer 方法位于 VTable[3]
             var getBufferPtr = GetMethod<GetBufferPtrDelegate>(byteAccess, 3);
             if (getBufferPtr(byteAccess, out var dataPtr) < 0 || dataPtr == 0)
-                return new(string.Empty, []);
+                return [];
 
             Marshal.Copy(bgraPixels, 0, dataPtr, bgraPixels.Length);
 
             if (Marshal.QueryInterface(buffer, in IidIBuffer, out bufferIface) < 0 || bufferIface == 0)
-                return new(string.Empty, []);
+                return [];
             var putLength = GetMethod<PutBufferLengthDelegate>(bufferIface, 8);
             if (putLength(bufferIface, (uint)bgraPixels.Length) < 0)
-                return new(string.Empty, []);
+                return [];
 
-            // 2. 构建 SoftwareBitmap (Bgra8)
             sbStatics = GetActivationFactory("Windows.Graphics.Imaging.SoftwareBitmap", ref IidISoftwareBitmapStatics);
-            if (sbStatics == 0) return new(string.Empty, []);
+            if (sbStatics == 0) return [];
 
             var createSb = GetMethod<CreateCopyFromBufferDelegate>(sbStatics, 9);
             if (createSb(sbStatics, bufferIface, BitmapPixelFormatBgra8, width, height, out softwareBitmap) < 0 || softwareBitmap == 0)
-                return new(string.Empty, []);
+                return [];
 
-            // 3. 创建系统离线 OcrEngine
             ocrStatics = GetActivationFactory("Windows.Media.Ocr.OcrEngine", ref IidIOcrEngineStatics);
-            if (ocrStatics == 0) return new(string.Empty, []);
+            if (ocrStatics == 0) return [];
 
             var tryCreateDefault = GetMethod<GetPtrOutDelegate>(ocrStatics, 10);
             _ = tryCreateDefault(ocrStatics, out ocrEngine);
@@ -211,7 +250,7 @@ internal static class NativeWinRtOcr
                     finally { Release(ref langsVec); }
                 }
             }
-            if (ocrEngine == 0) return new(string.Empty, []);
+            if (ocrEngine == 0) return [];
 
             if (Marshal.QueryInterface(ocrEngine, in IidIOcrEngine, out var engineIface) >= 0 && engineIface != 0)
             {
@@ -219,13 +258,12 @@ internal static class NativeWinRtOcr
                 ocrEngine = engineIface;
             }
 
-            // 4. 调用 RecognizeAsync 并等待完成
             var recognizeAsync = GetMethod<RecognizeAsyncDelegate>(ocrEngine, 6);
             if (recognizeAsync(ocrEngine, softwareBitmap, out asyncOp) < 0 || asyncOp == 0)
-                return new(string.Empty, []);
+                return [];
 
             if (Marshal.QueryInterface(asyncOp, in IidIAsyncInfo, out asyncInfo) < 0 || asyncInfo == 0)
-                return new(string.Empty, []);
+                return [];
 
             var getStatus = GetMethod<GetInt32OutDelegate>(asyncInfo, 7);
             var deadline = Environment.TickCount64 + 5000;
@@ -235,21 +273,20 @@ internal static class NativeWinRtOcr
                 if (getStatus(asyncInfo, out status) < 0 || status != 0) break;
                 Thread.Sleep(4);
             }
-            if (status != 1) return new(string.Empty, []); // 1 == AsyncStatus.Completed
+            if (status != 1) return [];
 
             var getResults = GetMethod<GetPtrOutDelegate>(asyncOp, 8);
             if (getResults(asyncOp, out ocrResultObj) < 0 || ocrResultObj == 0)
-                return new(string.Empty, []);
+                return [];
 
             if (Marshal.QueryInterface(ocrResultObj, in IidIOcrResult, out ocrResult) < 0 || ocrResult == 0)
-                return new(string.Empty, []);
+                return [];
 
-            // 5. 解析 IOcrResult 的行与词坐标
             var getLines = GetMethod<GetPtrOutDelegate>(ocrResult, 6);
             if (getLines(ocrResult, out var linesVec) < 0 || linesVec == 0)
-                return new(string.Empty, []);
+                return [];
 
-            var lines = new List<CaptureOcrLine>();
+            var allWords = new List<CaptureOcrWord>();
             try
             {
                 var lineCount = GetVectorSize(linesVec);
@@ -267,9 +304,6 @@ internal static class NativeWinRtOcr
                             continue;
 
                         var wordCount = GetVectorSize(wordsVec);
-                        var words = new List<CaptureOcrWord>((int)wordCount);
-                        CaptureRect lineBounds = default;
-
                         for (uint j = 0; j < wordCount; j++)
                         {
                             if (!TryGetVectorAt(wordsVec, j, out var wordObj)) continue;
@@ -286,21 +320,14 @@ internal static class NativeWinRtOcr
                                 var wordText = ReadAndDeleteHString(wordHStr);
                                 if (string.IsNullOrWhiteSpace(wordText)) continue;
 
-                                var mapped = MapRectToOriginal(wr, origWidth, origHeight, scale, pad);
-                                words.Add(new CaptureOcrWord(wordText, mapped));
-                                lineBounds = CaptureRect.Union(lineBounds, mapped);
+                                var mapped = MapRectToOriginal(wr, origWidth, origHeight, scaleX, scaleY, pad);
+                                allWords.Add(new CaptureOcrWord(wordText, mapped));
                             }
                             finally
                             {
                                 Release(ref wordIface);
                                 Release(ref wordObj);
                             }
-                        }
-
-                        if (words.Count > 0)
-                        {
-                            var lineText = CaptureFormatting.ComposeOcrLineText(words);
-                            lines.Add(new CaptureOcrLine(lineText, lineBounds, words));
                         }
                     }
                     finally
@@ -316,12 +343,11 @@ internal static class NativeWinRtOcr
                 Release(ref linesVec);
             }
 
-            var fullText = string.Join(Environment.NewLine, lines.Select(l => l.Text));
-            return new CaptureOcrResult(fullText, lines);
+            return allWords;
         }
         catch
         {
-            return new CaptureOcrResult(string.Empty, []);
+            return [];
         }
         finally
         {
@@ -340,12 +366,12 @@ internal static class NativeWinRtOcr
         }
     }
 
-    private static CaptureRect MapRectToOriginal(WinRtRect r, int origWidth, int origHeight, int scale, int pad)
+    private static CaptureRect MapRectToOriginal(WinRtRect r, int origWidth, int origHeight, double scaleX, double scaleY, int pad)
     {
-        var x = Math.Clamp((int)Math.Round((r.X - pad) / scale), 0, Math.Max(0, origWidth - 1));
-        var y = Math.Clamp((int)Math.Round((r.Y - pad) / scale), 0, Math.Max(0, origHeight - 1));
-        var w = Math.Clamp((int)Math.Round(r.Width / scale), 1, Math.Max(1, origWidth - x));
-        var h = Math.Clamp((int)Math.Round(r.Height / scale), 1, Math.Max(1, origHeight - y));
+        var x = Math.Clamp((int)Math.Round((r.X - pad) / scaleX), 0, Math.Max(0, origWidth - 1));
+        var y = Math.Clamp((int)Math.Round((r.Y - pad) / scaleY), 0, Math.Max(0, origHeight - 1));
+        var w = Math.Clamp((int)Math.Round(r.Width / scaleX), 1, Math.Max(1, origWidth - x));
+        var h = Math.Clamp((int)Math.Round(r.Height / scaleY), 1, Math.Max(1, origHeight - y));
         return new CaptureRect(x, y, w, h);
     }
 

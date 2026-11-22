@@ -188,7 +188,7 @@ internal static class Program
         ocrBitmap.Render(ocrVisual);
         ocrBitmap.Freeze();
         var ocrType = typeof(MainWindow).Assembly.GetType("QBox.Desktop.Capture.NativeWinRtOcr")!;
-        var ocrTask = (Task)ocrType.GetMethod("RecognizeAsync")!.Invoke(null, [ocrBitmap])!;
+        var ocrTask = (Task)ocrType.GetMethod("RecognizeAsync")!.Invoke(null, [ocrBitmap, null])!;
         ocrTask.GetAwaiter().GetResult();
         var ocrRes = ocrTask.GetType().GetProperty("Result")!.GetValue(ocrTask)!;
         var ocrFullText = (string)ocrRes.GetType().GetProperty("FullText")!.GetValue(ocrRes)!;

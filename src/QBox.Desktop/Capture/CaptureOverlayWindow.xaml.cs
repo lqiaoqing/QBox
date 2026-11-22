@@ -41,6 +41,8 @@ public partial class CaptureOverlayWindow : Window
     private readonly Action<string> _onCopyColor;
     private readonly Action<string> _onCopyOcr;
     private readonly Action<string>? _onTranslateOcr;
+    private readonly Action<BitmapSource, CaptureOcrResult?> _onOpenOcrPanel;
+    private readonly Func<bool> _getPreferOpenOcrPanel;
     private readonly Action<BitmapSource, double, double, double, double> _onPin;
     private readonly Action<BitmapSource> _onSave;
 
@@ -87,6 +89,10 @@ public partial class CaptureOverlayWindow : Window
     private Polyline? _activePolyline;
     private TextBox? _activeTextBox;
 
+    private BitmapSource? _latestOcrBitmap;
+    private CaptureOcrResult? _latestOcrResult;
+    private CaptureOcrParagraphMode _quickParagraphMode = CaptureOcrParagraphMode.SmartParagraphs;
+
     private readonly WriteableBitmap _magnifierBitmap = new(15, 15, 96, 96, PixelFormats.Bgra32, null);
     private readonly byte[] _magnifierBuffer = new byte[15 * 15 * 4];
 
@@ -100,6 +106,8 @@ public partial class CaptureOverlayWindow : Window
         Action<string> onCopyColor,
         Action<string> onCopyOcr,
         Action<string>? onTranslateOcr,
+        Action<BitmapSource, CaptureOcrResult?> onOpenOcrPanel,
+        Func<bool> getPreferOpenOcrPanel,
         Action<BitmapSource, double, double, double, double> onPin,
         Action<BitmapSource> onSave,
         int initialHistoryIndex = -1)
@@ -114,6 +122,8 @@ public partial class CaptureOverlayWindow : Window
         _onCopyColor = onCopyColor;
         _onCopyOcr = onCopyOcr;
         _onTranslateOcr = onTranslateOcr;
+        _onOpenOcrPanel = onOpenOcrPanel;
+        _getPreferOpenOcrPanel = getPreferOpenOcrPanel;
         _onPin = onPin;
         _onSave = onSave;
 
@@ -1655,12 +1665,15 @@ public partial class CaptureOverlayWindow : Window
         if (target.IsEmpty) return;
         _selection = target;
         var bmp = RenderSelectionBitmap(recordHistory: true);
+        var openPanel = _getPreferOpenOcrPanel();
         Close();
         _ = Task.Run(async () =>
         {
             var res = await NativeWinRtOcr.RecognizeAsync(bmp);
             if (!res.IsEmpty)
                 _onCopyOcr(res.FullText);
+            if (openPanel)
+                _onOpenOcrPanel(bmp, res);
         });
     }
 
@@ -1692,6 +1705,9 @@ public partial class CaptureOverlayWindow : Window
         var res = await NativeWinRtOcr.RecognizeAsync(bmp);
         if (!IsVisible || OcrResultPanel.Visibility != Visibility.Visible) return;
 
+        _latestOcrBitmap = bmp;
+        _latestOcrResult = res;
+
         if (res.IsEmpty)
         {
             OcrStatusText.Text = "OCR · 未识别到文字";
@@ -1699,8 +1715,7 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
-        OcrStatusText.Text = $"OCR · 共 {res.Lines.Count} 行";
-        OcrResultTextBox.Text = res.FullText;
+        RefreshQuickOcrText();
 
         foreach (var line in res.Lines)
         {
@@ -1729,6 +1744,18 @@ public partial class CaptureOverlayWindow : Window
             OcrOverlayCanvas.Children.Add(box);
         }
         PositionToolbars(true, PhysicalToDipRect(_selection));
+    }
+
+    private void RefreshQuickOcrText()
+    {
+        if (_latestOcrResult == null || _latestOcrResult.IsEmpty) return;
+        var opt = new CaptureOcrLayoutOptions(
+            _quickParagraphMode,
+            ChkOcrQuickRemoveSpace.IsChecked == true,
+            CaptureOcrPunctuationMode.KeepOriginal);
+        var formatted = CaptureFormatting.FormatOcrResult(_latestOcrResult, opt);
+        OcrResultTextBox.Text = formatted;
+        OcrStatusText.Text = $"OCR · 共 {_latestOcrResult.Lines.Count} 行";
     }
 
     private void CloseOcrOverlay()
@@ -1836,6 +1863,31 @@ public partial class CaptureOverlayWindow : Window
     }
 
     private void OnOcrClick(object sender, RoutedEventArgs e) => _ = ToggleInteractiveOcrAsync();
+
+    private void OnOcrOpenWorkbenchClick(object sender, RoutedEventArgs e)
+    {
+        var bmp = _latestOcrBitmap ?? RenderSelectionBitmap(recordHistory: true);
+        var res = _latestOcrResult;
+        if (_historySnapshotIndex < 0 && _latestOcrBitmap != null)
+            _recordHistory(_screen, _selection, bmp);
+        Close();
+        _onOpenOcrPanel(bmp, res);
+    }
+
+    private void OnOcrQuickLayoutClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } clicked || !Enum.TryParse<CaptureOcrParagraphMode>(tag, out var mode)) return;
+        _quickParagraphMode = mode;
+        foreach (var b in new[] { BtnOcrSmart, BtnOcrMerge, BtnOcrPreserve })
+        {
+            var active = ReferenceEquals(b, clicked);
+            b.Background = active ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD)) : Brushes.Transparent;
+            b.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x24, 0x66, 0xD1)) : new SolidColorBrush(Color.FromRgb(0x25, 0x31, 0x47));
+        }
+        RefreshQuickOcrText();
+    }
+
+    private void OnOcrQuickRemoveSpaceClick(object sender, RoutedEventArgs e) => RefreshQuickOcrText();
 
     private void OnOcrCopyAllClick(object sender, RoutedEventArgs e)
     {

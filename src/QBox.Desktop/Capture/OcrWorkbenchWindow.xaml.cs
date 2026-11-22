@@ -1,0 +1,312 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shell;
+using QBox.Core.Capture;
+
+namespace QBox.Desktop.Capture;
+
+/// <summary>
+/// PixPin 风格独立文本识别与排版面板：支持左图右文对照、智能分段/合并换行/保留换行、移除空格、标点转换与图像行框点选。
+/// </summary>
+public partial class OcrWorkbenchWindow : Window
+{
+    private readonly BitmapSource _source;
+    private readonly CaptureOcrResult _ocrResult;
+    private readonly Action<string> _copyText;
+    private readonly Action<BitmapSource> _copyImage;
+    private readonly Action<string>? _openTranslate;
+    private readonly Action<bool>? _onPreferPanelChanged;
+
+    private double _zoom = 1.0;
+    private bool _initialized;
+
+    internal OcrWorkbenchWindow(
+        BitmapSource source,
+        CaptureOcrResult ocrResult,
+        Action<string> copyText,
+        Action<BitmapSource> copyImage,
+        Action<string>? openTranslate,
+        bool preferOpenPanelOnShiftC,
+        Action<bool>? onPreferPanelChanged = null)
+    {
+        _source = source;
+        _ocrResult = ocrResult;
+        _copyText = copyText;
+        _copyImage = copyImage;
+        _openTranslate = openTranslate;
+        _onPreferPanelChanged = onPreferPanelChanged;
+
+        InitializeComponent();
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 0,
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            ResizeBorderThickness = new Thickness(6),
+            UseAeroCaptionButtons = false
+        });
+
+        PreviewImage.Source = source;
+        ImageSizeText.Text = $"{source.PixelWidth} × {source.PixelHeight} px";
+        ChkAutoCopyNext.IsChecked = preferOpenPanelOnShiftC;
+        _initialized = true;
+
+        Loaded += (_, _) =>
+        {
+            FitInitialZoom();
+            RegenerateFormattedText();
+            RebuildImageHighlightBoxes();
+            Activate();
+            ResultTextBox.Focus();
+        };
+    }
+
+    private void FitInitialZoom()
+    {
+        var maxW = Math.Max(260, ImageScrollViewer.ActualWidth - 40);
+        var maxH = Math.Max(180, ImageScrollViewer.ActualHeight - 40);
+        if (_source.PixelWidth > 0 && _source.PixelHeight > 0)
+        {
+            var ratio = Math.Min(1.0, Math.Min(maxW / _source.PixelWidth, maxH / _source.PixelHeight));
+            _zoom = Math.Clamp(ratio, 0.25, 1.0);
+        }
+        ApplyImageZoom();
+    }
+
+    private void ApplyImageZoom()
+    {
+        var w = Math.Max(16, _source.PixelWidth * _zoom);
+        var h = Math.Max(16, _source.PixelHeight * _zoom);
+        PreviewImage.Width = w;
+        PreviewImage.Height = h;
+        OcrBoxesCanvas.Width = w;
+        OcrBoxesCanvas.Height = h;
+        ZoomPercentText.Text = $"{(int)Math.Round(_zoom * 100)}%";
+        RebuildImageHighlightBoxes();
+    }
+
+    private CaptureOcrLayoutOptions GetCurrentLayoutOptions()
+    {
+        var pMode = CmbParagraphMode.SelectedItem is ComboBoxItem { Tag: string pTag } &&
+                    Enum.TryParse<CaptureOcrParagraphMode>(pTag, out var pm)
+            ? pm
+            : CaptureOcrParagraphMode.SmartParagraphs;
+
+        var punctMode = CmbPunctuationMode.SelectedItem is ComboBoxItem { Tag: string uTag } &&
+                        Enum.TryParse<CaptureOcrPunctuationMode>(uTag, out var um)
+            ? um
+            : CaptureOcrPunctuationMode.KeepOriginal;
+
+        var removeSpaces = ChkRemoveSpaces.IsChecked == true;
+        return new CaptureOcrLayoutOptions(pMode, removeSpaces, punctMode);
+    }
+
+    private void RegenerateFormattedText()
+    {
+        if (!_initialized) return;
+        if (_ocrResult.IsEmpty)
+        {
+            ResultTextBox.Text = "（当前选区内未检测到可识别文字）";
+            StatusSummaryText.Text = "未识别到文字";
+            return;
+        }
+        var options = GetCurrentLayoutOptions();
+        var formatted = CaptureFormatting.FormatOcrResult(_ocrResult, options);
+        ResultTextBox.Text = formatted;
+        StatusSummaryText.Text = $"识别完成 · {_ocrResult.Lines.Count} 行 · {formatted.Length} 字";
+    }
+
+    private void RebuildImageHighlightBoxes()
+    {
+        if (!_initialized) return;
+        OcrBoxesCanvas.Children.Clear();
+        if (ChkHighlightBoxes.IsChecked != true || _ocrResult.IsEmpty) return;
+
+        foreach (var line in _ocrResult.Lines)
+        {
+            var lineText = line.Text;
+            var box = new Border
+            {
+                Width = Math.Max(6, line.Bounds.Width * _zoom),
+                Height = Math.Max(6, line.Bounds.Height * _zoom),
+                Background = new SolidColorBrush(Color.FromArgb(36, 36, 102, 209)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(190, 36, 102, 209)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(2),
+                Cursor = Cursors.Hand,
+                ToolTip = "点击定位并复制该行：" + lineText
+            };
+            Canvas.SetLeft(box, line.Bounds.X * _zoom);
+            Canvas.SetTop(box, line.Bounds.Y * _zoom);
+            box.MouseEnter += (_, _) => box.Background = new SolidColorBrush(Color.FromArgb(85, 36, 102, 209));
+            box.MouseLeave += (_, _) => box.Background = new SolidColorBrush(Color.FromArgb(36, 36, 102, 209));
+            box.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                _copyText(lineText);
+                SelectSubstringInEditor(lineText);
+                StatusSummaryText.Text = $"已复制单行文本（{lineText.Length} 字）";
+            };
+            OcrBoxesCanvas.Children.Add(box);
+        }
+    }
+
+    private void SelectSubstringInEditor(string lineText)
+    {
+        if (string.IsNullOrWhiteSpace(lineText)) return;
+        var full = ResultTextBox.Text;
+        var idx = full.IndexOf(lineText.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (idx < 0 && lineText.Length > 4)
+            idx = full.IndexOf(lineText.Trim()[..4], StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            var len = Math.Min(lineText.Trim().Length, full.Length - idx);
+            ResultTextBox.Focus();
+            ResultTextBox.Select(idx, len);
+        }
+    }
+
+    private void OnTitleBarDrag(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        if (e.ClickCount == 2)
+        {
+            OnMaximizeRestoreClick(sender, e);
+            return;
+        }
+        try { DragMove(); }
+        catch (InvalidOperationException) { }
+    }
+
+    private void OnToggleLayoutMenuClick(object sender, RoutedEventArgs e)
+    {
+        LayoutPopupCard.Visibility = LayoutPopupCard.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void OnWindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (LayoutPopupCard.Visibility != Visibility.Visible) return;
+        if (e.OriginalSource is DependencyObject src)
+        {
+            for (var cur = src; cur != null; cur = cur is Visual ? VisualTreeHelper.GetParent(cur) : LogicalTreeHelper.GetParent(cur))
+            {
+                if (ReferenceEquals(cur, LayoutPopupCard) || ReferenceEquals(cur, BtnLayoutMenu))
+                    return;
+            }
+        }
+        LayoutPopupCard.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnLayoutOptionChanged(object sender, SelectionChangedEventArgs e) => RegenerateFormattedText();
+    private void OnLayoutCheckChanged(object sender, RoutedEventArgs e) => RegenerateFormattedText();
+    private void OnHighlightBoxesChanged(object sender, RoutedEventArgs e) => RebuildImageHighlightBoxes();
+
+    private void OnFontSizeClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string s } clicked || !double.TryParse(s, out var sz)) return;
+        ResultTextBox.FontSize = sz;
+        foreach (var b in new[] { BtnFontSmall, BtnFontMedium, BtnFontLarge })
+        {
+            var active = ReferenceEquals(b, clicked);
+            b.Background = active ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD)) : new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9));
+            b.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x24, 0x66, 0xD1)) : new SolidColorBrush(Color.FromRgb(0x33, 0x41, 0x55));
+            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
+
+    private void OnShowImageChanged(object sender, RoutedEventArgs e)
+    {
+        var show = ChkShowImage.IsChecked == true;
+        ImagePaneRoot.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        PaneDivider.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ImagePaneColumn.Width = show ? new GridLength(1.05, GridUnitType.Star) : new GridLength(0);
+        SplitterColumn.Width = show ? new GridLength(1) : new GridLength(0);
+    }
+
+    private void OnToggleTopmostClick(object sender, RoutedEventArgs e)
+    {
+        Topmost = !Topmost;
+        BtnTopmost.Background = Topmost ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD)) : Brushes.Transparent;
+        BtnTopmost.Foreground = Topmost ? new SolidColorBrush(Color.FromRgb(0x24, 0x66, 0xD1)) : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+    }
+
+    private void OnZoomInClick(object sender, RoutedEventArgs e)
+    {
+        _zoom = Math.Clamp(_zoom * 1.15, 0.2, 4.0);
+        ApplyImageZoom();
+    }
+
+    private void OnZoomOutClick(object sender, RoutedEventArgs e)
+    {
+        _zoom = Math.Clamp(_zoom / 1.15, 0.2, 4.0);
+        ApplyImageZoom();
+    }
+
+    private void OnZoomResetClick(object sender, RoutedEventArgs e)
+    {
+        _zoom = 1.0;
+        ApplyImageZoom();
+    }
+
+    private void OnImagePreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+        _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.12 : 1.0 / 1.12), 0.2, 4.0);
+        ApplyImageZoom();
+        e.Handled = true;
+    }
+
+    private void OnCopyImageClick(object sender, RoutedEventArgs e)
+    {
+        _copyImage(_source);
+        StatusSummaryText.Text = "已复制原始图像到剪贴板";
+    }
+
+    private void OnCopyTextClick(object sender, RoutedEventArgs e)
+    {
+        var text = ResultTextBox.SelectedText.Length > 0 ? ResultTextBox.SelectedText : ResultTextBox.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _copyText(text);
+        StatusSummaryText.Text = $"已复制文本到剪贴板（{text.Length} 字）";
+    }
+
+    private void OnTranslateClick(object sender, RoutedEventArgs e)
+    {
+        var text = ResultTextBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _copyText(text);
+        _openTranslate?.Invoke(text);
+    }
+
+    private void OnAutoOpenPanelChanged(object sender, RoutedEventArgs e)
+    {
+        _onPreferPanelChanged?.Invoke(ChkAutoCopyNext.IsChecked == true);
+    }
+
+    private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void OnMaximizeRestoreClick(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnWindowKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            if (LayoutPopupCard.Visibility == Visibility.Visible)
+            {
+                LayoutPopupCard.Visibility = Visibility.Collapsed;
+                e.Handled = true;
+                return;
+            }
+            Close();
+            e.Handled = true;
+        }
+    }
+}

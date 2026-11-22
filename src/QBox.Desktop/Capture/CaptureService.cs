@@ -22,6 +22,7 @@ internal sealed class CaptureService : IDisposable
     private readonly CaptureHistoryStore _historyStore;
     private readonly List<PinImageWindow> _pins = [];
     private CaptureOverlayWindow? _activeOverlay;
+    private bool _preferOpenOcrPanelOnShiftC;
 
     public event Action? PinsChanged;
     public event Action? HistoryChanged;
@@ -69,6 +70,8 @@ internal sealed class CaptureService : IDisposable
                 CopyColorText,
                 CopyOcrText,
                 _openTranslate,
+                OpenOcrWorkbench,
+                () => _preferOpenOcrPanelOnShiftC,
                 (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),
                 SaveBitmap,
                 initialHistoryIndex);
@@ -85,6 +88,31 @@ internal sealed class CaptureService : IDisposable
             _activeOverlay = null;
             _log(error);
         }
+    }
+
+    public void OpenOcrWorkbench(BitmapSource source, CaptureOcrResult? precomputed = null)
+    {
+        _ = Application.Current.Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                var res = precomputed ?? await NativeWinRtOcr.RecognizeAsync(source);
+                var win = new OcrWorkbenchWindow(
+                    source,
+                    res,
+                    CopyOcrText,
+                    CopyBitmap,
+                    _openTranslate,
+                    _preferOpenOcrPanelOnShiftC,
+                    prefer => _preferOpenOcrPanelOnShiftC = prefer);
+                win.Show();
+                win.Activate();
+            }
+            catch (Exception error)
+            {
+                _log(error);
+            }
+        });
     }
 
     public bool PinFromClipboard()
@@ -115,7 +143,7 @@ internal sealed class CaptureService : IDisposable
 
     public PinImageWindow CreatePin(BitmapSource source, double leftDip, double topDip, double? widthDip = null, double? heightDip = null)
     {
-        var pin = new PinImageWindow(source, leftDip, topDip, widthDip, heightDip, CopyBitmap, CopyOcrText, OnPinClosed, CloseAllPins);
+        var pin = new PinImageWindow(source, leftDip, topDip, widthDip, heightDip, CopyBitmap, CopyOcrText, s => OpenOcrWorkbench(s), OnPinClosed, CloseAllPins);
         _pins.Add(pin);
         pin.Show();
         PinsChanged?.Invoke();

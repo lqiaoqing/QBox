@@ -238,9 +238,9 @@
         </Button>
       </StackPanel>
 
-      <!-- 交互式 OCR 识别结果浮层 -->
+      <!-- 交互式 OCR 识别结果浮层（带快速排版切换与跳转到完整排版面板入口） -->
       <Border x:Name="OcrResultPanel" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="10"
-              Padding="10,8" Width="326" Visibility="Collapsed">
+              Padding="10,8" Width="356" Visibility="Collapsed">
         <Border.Effect>
           <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
         </Border.Effect>
@@ -251,17 +251,26 @@
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="OcrStatusText" Text="OCR 文字识别" FontSize="12" FontWeight="SemiBold" Foreground="#253147" VerticalAlignment="Center"/>
-            <Button Grid.Column="1" Content="复制全部" Style="{StaticResource ToolBtn}" Width="62" Height="26" FontSize="11.5" Foreground="#2466D1" Click="OnOcrCopyAllClick"/>
-            <Button Grid.Column="2" Content="转翻译" Style="{StaticResource ToolBtn}" Width="50" Height="26" FontSize="11.5" Click="OnOcrTranslateClick"/>
-            <Button Grid.Column="3" Content="×" Style="{StaticResource ToolBtn}" Width="24" Height="26" FontSize="13" Click="OnOcrCloseClick"/>
+            <Button Grid.Column="1" Content="排版面板 ↗" Style="{StaticResource ToolBtn}" Width="74" Height="26" FontSize="11.5" Foreground="#2466D1" FontWeight="SemiBold" ToolTip="打开 PixPin 风格双栏文本识别与排版面板" Click="OnOcrOpenWorkbenchClick"/>
+            <Button Grid.Column="2" Content="复制全部" Style="{StaticResource ToolBtn}" Width="60" Height="26" FontSize="11.5" Foreground="#2466D1" Click="OnOcrCopyAllClick"/>
+            <Button Grid.Column="3" Content="转翻译" Style="{StaticResource ToolBtn}" Width="46" Height="26" FontSize="11.5" Click="OnOcrTranslateClick"/>
+            <Button Grid.Column="4" Content="×" Style="{StaticResource ToolBtn}" Width="24" Height="26" FontSize="13" Click="OnOcrCloseClick"/>
           </Grid>
+          <!-- 快速排版模式条 -->
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+            <Button x:Name="BtnOcrSmart" Content="智能分段" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Background="#DDE9FD" Foreground="#2466D1" Click="OnOcrQuickLayoutClick" Tag="SmartParagraphs"/>
+            <Button x:Name="BtnOcrMerge" Content="合并换行" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Click="OnOcrQuickLayoutClick" Tag="MergeLineBreaks"/>
+            <Button x:Name="BtnOcrPreserve" Content="保留换行" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Click="OnOcrQuickLayoutClick" Tag="PreserveLineBreaks"/>
+            <CheckBox x:Name="ChkOcrQuickRemoveSpace" Content="移除空格" FontSize="11" Foreground="#475569" VerticalAlignment="Center" Margin="8,0,0,0" Click="OnOcrQuickRemoveSpaceClick"/>
+          </StackPanel>
           <TextBox x:Name="OcrResultTextBox" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="165" MinHeight="56"
                    VerticalScrollBarVisibility="Auto" FontSize="12.5" Foreground="#1E293B" Background="#F8FAFC"
                    BorderBrush="#E2E8F0" BorderThickness="1" Padding="6,5"
                    InputMethod.IsInputMethodEnabled="True"/>
-          <TextBlock Text="提示：点击选区内蓝色高亮行可直接复制单行文本" FontSize="10.5" Foreground="#64748B" Margin="0,5,0,0"/>
+          <TextBlock Text="提示：点击选区内蓝色高亮行可直接复制单行，或点「排版面板 ↗」双栏对照" FontSize="10.5" Foreground="#64748B" Margin="0,5,0,0"/>
         </StackPanel>
       </Border>
 

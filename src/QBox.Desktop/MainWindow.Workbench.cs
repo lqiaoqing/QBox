@@ -658,11 +658,11 @@ public partial class MainWindow
                     var work = SystemParameters.WorkArea;
                     capture.CreatePin(cropBmp, work.Left + 80, work.Top + 80);
                 }));
-                actionsWrap.Children.Add(Button("OCR 识字", async (_, _) =>
+                actionsWrap.Children.Add(Button("OCR 排版", async (_, _) =>
                 {
                     if (cropBmp == null) return;
                     feedbackText.Foreground = Accent;
-                    feedbackText.Text = "正在离线识别图中文字…";
+                    feedbackText.Text = "正在离线识别图中文字并打开排版面板…";
                     feedbackText.Visibility = Visibility.Visible;
                     var res = await QBox.Desktop.Capture.NativeWinRtOcr.RecognizeAsync(cropBmp);
                     if (res.IsEmpty)
@@ -676,6 +676,7 @@ public partial class MainWindow
                         feedbackText.Foreground = Accent;
                         feedbackText.Text = $"OCR 已复制（{res.Lines.Count} 行）：{res.FullText.Replace(Environment.NewLine, " ")}";
                     }
+                    capture.OpenOcrWorkbench(cropBmp, res);
                 }));
                 actionsWrap.Children.Add(Button("回溯重截", (_, _) => StartCaptureFromWorkbench(idx)));
                 actionsWrap.Children.Add(Button("删除", (_, _) => capture.DeleteHistoryEntry(entry.Id)));

@@ -74,6 +74,62 @@ internal static class CaptureChecks
             Equal("名称 大小", CaptureFormatting.ComposeOcrLineText(columnWords));
         });
 
+        checks.Run("OCR 复杂排版视觉行聚类、偏旁拆字修复与双通道融合", () =>
+        {
+            // 模拟内联代码胶囊与右侧中文因 Y 偏移 2px 导致的乱序词块
+            var scrambledWords = new[]
+            {
+                new CaptureOcrWord("0警告、", new CaptureRect(420, 84, 70, 20)),
+                new CaptureOcrWord("钅昔讠吴；", new CaptureRect(500, 84, 60, 20)),
+                new CaptureOcrWord("·", new CaptureRect(52, 86, 10, 18)),
+                new CaptureOcrWord("pwsh", new CaptureRect(75, 86, 52, 18)),
+                new CaptureOcrWord("-FiIe", new CaptureRect(135, 86, 48, 18)),
+                new CaptureOcrWord("scripts/verify.psl：", new CaptureRect(190, 86, 210, 18)),
+                new CaptureOcrWord("2979 / 2970通过。", new CaptureRect(570, 84, 150, 20))
+            };
+            var lines = CaptureFormatting.ClusterWordsIntoLines(scrambledWords);
+            Equal(1, lines.Count);
+            Equal("• pwsh -File scripts/verify.ps1：0警告、错误；2970/2970通过。", lines[0].Text);
+
+            // 双通道融合测试：通道 A 有「验证与打包」「渲染」，通道 B 有「0警告、0错误」
+            var passA = new[]
+            {
+                new CaptureOcrLine("验证与打包", new CaptureRect(50, 28, 120, 22), []),
+                new CaptureOcrLine("• pwsh -File scripts/verify.ps1：9警告9错误；", new CaptureRect(50, 84, 420, 20), []),
+                new CaptureOcrLine("• QBox.DesktopProbe：含实机渲染位图验证通", new CaptureRect(50, 114, 720, 20), []),
+                new CaptureOcrLine("过）。", new CaptureRect(70, 140, 48, 20), [])
+            };
+            var passB = new[]
+            {
+                new CaptureOcrLine("窥正与打包", new CaptureRect(50, 28, 120, 22), []),
+                new CaptureOcrLine("• pwsh -FiIe scripts/verify.psl：0警告、0错误；", new CaptureRect(50, 85, 420, 20), []),
+                new CaptureOcrLine("• QBox.DesktopProbe：含实机染位图验证通", new CaptureRect(50, 115, 720, 20), [])
+            };
+            var reconciled = CaptureFormatting.ReconcileMultiPassLines(passA, passB);
+            Equal(4, reconciled.Count);
+            Equal("验证与打包", reconciled[0].Text);
+            Equal("• pwsh -File scripts/verify.ps1：0警告、0错误；", reconciled[1].Text);
+            Equal("• QBox.DesktopProbe：含实机渲染位图验证通", reconciled[2].Text);
+            Equal("过）。", reconciled[3].Text);
+
+            var ocrRes = new CaptureOcrResult(string.Join(Environment.NewLine, reconciled.Select(l => l.Text)), reconciled);
+
+            // 1. 智能分段：第 3 行与第 4 行「过）。」自动合并为一段，标题与列表项保持独立段落
+            var smartText = CaptureFormatting.FormatOcrResult(ocrRes, new CaptureOcrLayoutOptions(CaptureOcrParagraphMode.SmartParagraphs));
+            var smartLines = smartText.Split(Environment.NewLine);
+            Equal(3, smartLines.Length);
+            Equal("• QBox.DesktopProbe：含实机渲染位图验证通过）。", smartLines[2]);
+
+            // 2. 保留换行：保持 4 行
+            var preservedText = CaptureFormatting.FormatOcrResult(ocrRes, new CaptureOcrLayoutOptions(CaptureOcrParagraphMode.PreserveLineBreaks));
+            Equal(4, preservedText.Split(Environment.NewLine).Length);
+
+            // 3. 合并换行 + 移除空格
+            var mergedNoSpace = CaptureFormatting.FormatOcrResult(ocrRes, new CaptureOcrLayoutOptions(CaptureOcrParagraphMode.MergeLineBreaks, RemoveSpaces: true));
+            True(!mergedNoSpace.Contains(Environment.NewLine, StringComparison.Ordinal));
+            True(!mergedNoSpace.Contains(' '));
+        });
+
         checks.Run("截图历史快照持久化、容量淘汰与清理", () =>
         {
             var tempDir = Path.Combine(Path.GetTempPath(), "QBox-CaptureHist-" + Guid.NewGuid().ToString("N")[..8]);

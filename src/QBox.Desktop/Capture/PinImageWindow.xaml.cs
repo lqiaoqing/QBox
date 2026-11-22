@@ -17,6 +17,7 @@ public partial class PinImageWindow : Window
     private readonly BitmapSource _source;
     private readonly Action<BitmapSource> _copyToClipboard;
     private readonly Action<string> _copyOcrToClipboard;
+    private readonly Action<BitmapSource> _openOcrPanel;
     private readonly Action<PinImageWindow> _onClosedCallback;
     private readonly Action _closeAllPins;
     private readonly DispatcherTimer _hudTimer;
@@ -40,12 +41,14 @@ public partial class PinImageWindow : Window
         double? initialHeightDip,
         Action<BitmapSource> copyToClipboard,
         Action<string> copyOcrToClipboard,
+        Action<BitmapSource> openOcrPanel,
         Action<PinImageWindow> onClosedCallback,
         Action closeAllPins)
     {
         _source = source;
         _copyToClipboard = copyToClipboard;
         _copyOcrToClipboard = copyOcrToClipboard;
+        _openOcrPanel = openOcrPanel;
         _onClosedCallback = onClosedCallback;
         _closeAllPins = closeAllPins;
 
@@ -105,6 +108,7 @@ public partial class PinImageWindow : Window
         }
         Add("复制图片 (Ctrl+C)", () => { _copyToClipboard(_source); ShowHud("已复制"); });
         Add("提取图中文字 (OCR) (Shift+C)", () => _ = ExtractOcrTextAsync());
+        Add("打开 OCR 排版面板… (Ctrl+O)", () => _openOcrPanel(_source));
         Add("另存为… (Ctrl+S)", SaveImageAs);
         menu.Items.Add(new Separator());
         Add("重置 100% 大小 (1)", () => { _zoom = 1.0; Opacity = 1.0; ApplyZoom(anchorCenter: true); ShowHud("100%"); });
@@ -227,6 +231,11 @@ public partial class PinImageWindow : Window
         {
             e.Handled = true;
             _ = ExtractOcrTextAsync();
+        }
+        else if (mods == ModifierKeys.Control && key == Key.O)
+        {
+            e.Handled = true;
+            _openOcrPanel(_source);
         }
         else if (mods == ModifierKeys.Control && key == Key.S)
         {
