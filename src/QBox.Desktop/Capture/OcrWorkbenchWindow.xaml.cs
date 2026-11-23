@@ -443,6 +443,12 @@ public partial class OcrWorkbenchWindow : Window
     {
         if (e.Key == Key.Escape)
         {
+            if (OcrLanguageBox.IsDropDownOpen)
+            {
+                OcrLanguageBox.IsDropDownOpen = false;
+                e.Handled = true;
+                return;
+            }
             if (LayoutPopupCard.Visibility == Visibility.Visible)
             {
                 LayoutPopupCard.Visibility = Visibility.Collapsed;

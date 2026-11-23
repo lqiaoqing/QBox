@@ -91,6 +91,92 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key="OcrLanguageSelector" TargetType="ComboBox">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#253147"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#D9E2EF"/>
+      <Setter Property="MaxDropDownHeight" Value="230"/>
+      <Setter Property="ItemContainerStyle">
+        <Setter.Value>
+          <Style TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="#253147"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="MinHeight" Value="30"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                  <Border x:Name="ItemSurface" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
+                      <ContentPresenter VerticalAlignment="Center"/>
+                      <Path x:Name="SelectedMark" Grid.Column="1" Data="M 1,5 L 4,8 L 9,2" Stroke="#2466D1"
+                            StrokeThickness="1.5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed"/>
+                    </Grid>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter TargetName="ItemSurface" Property="Background" Value="#EDF4FF"/>
+                      <Setter Property="Foreground" Value="#174DA7"/>
+                      <Setter TargetName="SelectedMark" Property="Visibility" Value="Visible"/>
+                    </Trigger>
+                    <Trigger Property="IsHighlighted" Value="True">
+                      <Setter TargetName="ItemSurface" Property="Background" Value="#DCEBFF"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid x:Name="SelectorRoot">
+              <Border x:Name="SelectorSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="1" CornerRadius="6"/>
+              <ToggleButton Focusable="False" Cursor="Hand" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Margin="9,0,24,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+              <Path Data="M 1,2 L 5,6 L 9,2" Stroke="#64748B" StrokeThickness="1.4"
+                    Margin="0,0,9,0" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"/>
+              <Popup x:Name="PART_Popup" AllowsTransparency="True" Placement="Top" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                     VerticalOffset="-4" IsOpen="{TemplateBinding IsDropDownOpen}">
+                <Border Margin="5" Background="White" BorderBrush="#D9E2EF" BorderThickness="1" CornerRadius="8" Padding="4"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                  <Border.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.16" Color="#253147"/></Border.Effect>
+                  <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}" HorizontalScrollBarVisibility="Disabled"
+                                VerticalScrollBarVisibility="Auto" CanContentScroll="True">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="SelectorSurface" Property="Background" Value="#F3F7FE"/>
+                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="#ADC4E7"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="#2466D1"/>
+              </Trigger>
+              <Trigger Property="IsDropDownOpen" Value="True">
+                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="#2466D1"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="SelectorRoot" Property="Opacity" Value="0.55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="SizeSegBtn" TargetType="Button">
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -397,7 +483,7 @@
             <Border Width="1" Height="14" Background="#CBD5E1" Margin="0,0,12,0"/>
             <CheckBox x:Name="ChkEnhancedOcr" Content="高精度引擎" Style="{StaticResource PillSwitch}" VerticalAlignment="Center"
                       FontSize="12" Foreground="#475569" Margin="0,0,6,0" ToolTip="启用或关闭 RapidOCR v4 本地高精度离线引擎" Click="OnEnhancedEngineToggled"/>
-            <ComboBox x:Name="OcrLanguageBox" Width="102" Height="25" VerticalAlignment="Center"
+            <ComboBox x:Name="OcrLanguageBox" Style="{StaticResource OcrLanguageSelector}" Width="108" Height="27" VerticalAlignment="Center"
                       DisplayMemberPath="Label" SelectionChanged="OnOcrLanguageChanged"
                       ToolTip="切换识别语言并重新识别当前图片" AutomationProperties.Name="OCR 识别语言"/>
             <Button x:Name="InstallOcrButton" Style="{StaticResource TopBarBtn}" Height="24" Padding="6,0"

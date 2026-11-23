@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图与 OCR。当前产品构建版 **0.2.35**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图与 OCR。当前产品构建版 **0.2.36**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -37,12 +37,13 @@ pwsh -File scripts/dev.ps1
 - 尚未完全达到 Listary 的冷启动相关性标准，排名规则研究暂停。非 NTFS 和网络卷暂未列为支持范围。
 - 剪贴板支持搜索历史、置顶、备份导入导出和快捷粘贴。截图支持标注、马赛克、截图历史、贴图和离线 OCR，另可选用 RapidOCR v4。
 - 在「截图与贴图」点击「安装高精度 OCR」，可在应用内下载约 73.5 MB 的官方安装包，优先使用 Gitee 镜像，失败后切换到 GitHub。安装后可离线使用简体中文、繁体中文、英文、日文、韩文和俄文。OCR 排版面板默认使用简中 v4，切换语言会自动重新识别当前图片。安装窗口也支持导入本地 ZIP。
+- 官方安装包缓存于 `%LOCALAPPDATA%\QBox\ocr-cache\RapidOCR-json_v0.2.0.7z`。清理 `ocr-models` 后重装时，会先校验并使用这份缓存。
 
 产品运行不加载 Listary，不调用其搜索接口或读取其配置/历史。完整边界见 [ROADMAP](ROADMAP.md)。
 
 ## 使用发布版
 
-运行 [`releases/0.2.35/QBox.exe`](releases/0.2.35/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
+运行 [`releases/0.2.36/QBox.exe`](releases/0.2.36/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
 
 另有可选的 [0.2.3-global.1 全局名称共享试用版](releases/0.2.3-global.1/README.md)，使用独立程序和数据目录，用于比较内存与查询体验。
 
@@ -64,7 +65,7 @@ pwsh -File scripts/publish.ps1 -OutputRoot work/package
 
 普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。`QBox.Checks` 是控制台检查程序，不是 `dotnet test` 项目；务必使用 `verify.ps1`。当前源码验证为 685 组匹配检查、2,977 项行为检查，真实 UI/卷操作另有验收记录。
 
-正式桌面包使用 `pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/0.2.35 -SkipRust` 生成。
+正式桌面包使用 `pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/0.2.36 -SkipRust` 生成。
 
 发布脚本可以从没有 `obj` 的干净仓库直接执行，自动 restore；输出含 CLI、桌面程序及项目/第三方许可。运行窗口中的 EXE 可能被占用，开发时建议输出到 `work/package`，不要覆盖正在运行的正式目录。
 

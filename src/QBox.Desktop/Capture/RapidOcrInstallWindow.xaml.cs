@@ -14,7 +14,12 @@ public partial class RapidOcrInstallWindow : Window
         InitializeComponent();
         Owner = owner;
         _requireAllLanguages = requireAllLanguages;
-        PackageText.Text = $"优先从 Gitee 下载约 {RapidOcrInstaller.PackageSize / 1_000_000.0:F1} MB，安装六种语言的离线识别模型。";
+        var downloadSize = RapidOcrInstaller.PackageSize / 1_000_000.0;
+        var hasCache = File.Exists(RapidOcrInstaller.GetCachedPackagePath(RapidOcrBridge.ModelsDirectory));
+        PackageText.Text = hasCache
+            ? $"优先校验并使用本地安装包。必要时从 Gitee 下载约 {downloadSize:F1} MB。"
+            : $"优先从 Gitee 下载约 {downloadSize:F1} MB，安装六种离线识别语言并保留安装包。";
+        if (hasCache) DownloadButton.Content = "安装语言包";
         if (startDownload) Loaded += async (_, _) => await InstallAsync(null);
     }
 

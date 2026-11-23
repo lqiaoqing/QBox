@@ -19,6 +19,9 @@ internal static class RapidOcrInstaller
     private static readonly TimeSpan DownloadIdleTimeout = TimeSpan.FromSeconds(45);
     private static readonly HttpClient Http = new();
 
+    internal static string GetCachedPackagePath(string modelsDirectory) =>
+        Path.Combine(Path.GetDirectoryName(modelsDirectory)!, "ocr-cache", ArchiveDirectory + ".7z");
+
     internal static string? FindExecutable(string directory, bool requireV4 = true) => FindExecutable(directory,
         requireV4 ? RapidOcrLanguage.SimplifiedChinese.IsInstalled : _ => true);
 
@@ -56,16 +59,20 @@ internal static class RapidOcrInstaller
         // 暂存目录与模型目录同卷且在目录外，识别端只会看到已完整移入的安装。
         var staging = Path.Combine(Path.GetDirectoryName(modelsDirectory)!, ".rapidocr-install-" + Guid.NewGuid().ToString("N"));
         var extracted = Path.Combine(staging, "files");
-        Directory.CreateDirectory(extracted);
         try
         {
+            Directory.CreateDirectory(extracted);
             if (localZip == null)
             {
-                var archive = Path.Combine(staging, "RapidOCR.7z");
-                await DownloadPackageAsync(archive, progress, token).ConfigureAwait(false);
-
-                progress.Report(new("正在解压六种语言的识别模型…"));
-                await ExtractOfficialPackageAsync(archive, extracted, token).ConfigureAwait(false);
+                var cache = GetCachedPackagePath(modelsDirectory);
+                if (!await TryExtractCachedPackageAsync(cache, extracted, progress, token).ConfigureAwait(false))
+                {
+                    var archive = Path.Combine(staging, "RapidOCR.7z");
+                    await DownloadPackageAsync(archive, progress, token).ConfigureAwait(false);
+                    progress.Report(new("正在解压六种语言的识别模型…"));
+                    await ExtractOfficialPackageAsync(archive, extracted, token).ConfigureAwait(false);
+                    SavePackageCache(archive, cache);
+                }
             }
             else
             {
@@ -94,6 +101,40 @@ internal static class RapidOcrInstaller
         }
     }
 
+    private static async Task<bool> TryExtractCachedPackageAsync(string cache, string destination,
+        IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
+    {
+        FileStream archive;
+        try { archive = File.OpenRead(cache); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+
+        // 校验与解压期间保持缓存只读，避免其他安装任务替换刚校验的文件。
+        await using (archive)
+        {
+            progress.Report(new("正在校验本地安装包…"));
+            if (archive.Length != PackageSize || !await HasExpectedHashAsync(archive, token).ConfigureAwait(false))
+                return false;
+
+            progress.Report(new("正在从本地缓存解压六种语言…"));
+            await ExtractOfficialPackageAsync(cache, destination, token).ConfigureAwait(false);
+            return true;
+        }
+    }
+
+    private static void SavePackageCache(string archive, string cache)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+            // 同卷移动已校验的完整文件，缓存不会留下下载到一半的压缩包。
+            File.Move(archive, cache, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // 其他实例可能正在读取缓存，缓存写入失败不影响已解压的模型。
+        }
+    }
+
     private static async Task DownloadPackageAsync(string destination, IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
     {
         try
@@ -115,9 +156,14 @@ internal static class RapidOcrInstaller
 
         progress.Report(new("正在校验安装包…"));
         await using var stream = File.OpenRead(destination);
-        var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
-        if (!hash.Equals(PackageSha256, StringComparison.OrdinalIgnoreCase))
+        if (!await HasExpectedHashAsync(stream, token).ConfigureAwait(false))
             throw new InvalidDataException("安装包校验失败，请重新下载。");
+    }
+
+    private static async Task<bool> HasExpectedHashAsync(Stream archive, CancellationToken token)
+    {
+        var hash = Convert.ToHexString(await SHA256.HashDataAsync(archive, token).ConfigureAwait(false));
+        return hash.Equals(PackageSha256, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task DownloadAsync(string url, string sourceName, string destination,
