@@ -145,7 +145,13 @@ internal static class RapidOcrInstaller
             while (true)
             {
                 timeout.CancelAfter(DownloadIdleTimeout);
-                var count = await source.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                int count;
+                try { count = await source.ReadAsync(buffer, timeout.Token).ConfigureAwait(false); }
+                catch (IOException error) when (!token.IsCancellationRequested)
+                {
+                    // TLS 流中途断开可能只抛 IOException。只转换读取异常，磁盘写入失败仍直接报错。
+                    throw new HttpRequestException($"{sourceName} 的下载连接中断。", error);
+                }
                 if (count == 0) break;
                 received += count;
                 if (received > PackageSize) throw new InvalidDataException("下载的安装包大小与官方发布不符。");
