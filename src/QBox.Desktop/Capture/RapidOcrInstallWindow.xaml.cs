@@ -12,7 +12,7 @@ public partial class RapidOcrInstallWindow : Window
     {
         InitializeComponent();
         Owner = owner;
-        PackageText.Text = $"从 GitHub 下载约 {RapidOcrInstaller.PackageSize / 1_000_000.0:F1} MB，完成后可离线识别简体中文和英文。";
+        PackageText.Text = $"优先从 Gitee 下载约 {RapidOcrInstaller.PackageSize / 1_000_000.0:F1} MB，完成后可离线识别简体中文和英文。";
         if (startDownload) Loaded += async (_, _) => await InstallAsync(null);
     }
 
@@ -58,7 +58,7 @@ public partial class RapidOcrInstallWindow : Window
         }
         catch (HttpRequestException error)
         {
-            StatusText.Text = "无法从 GitHub 下载，可检查网络后重试或导入本地 ZIP。\n" + error.Message;
+            StatusText.Text = "无法下载安装包，可检查网络后重试或导入本地 ZIP。\n" + error.Message;
             return;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or TimeoutException or Win32Exception)

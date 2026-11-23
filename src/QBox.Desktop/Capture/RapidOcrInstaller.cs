@@ -16,7 +16,8 @@ internal static class RapidOcrInstaller
     internal const string Dictionary = "dict_chinese.txt";
 
     private const string ArchiveDirectory = "RapidOCR-json_v0.2.0";
-    private const string PackageUrl = "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z";
+    private const string GiteePackageUrl = "https://gitee.com/lqiaoqing/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z";
+    private const string GitHubPackageUrl = "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z";
     private const string PackageSha256 = "7ad9b283d03436c6cd0296723188699299cb4e5cf9140b410c59543aa5793c40";
     internal const long PackageSize = 73_461_693;
     private static readonly TimeSpan DownloadIdleTimeout = TimeSpan.FromSeconds(45);
@@ -67,15 +68,7 @@ internal static class RapidOcrInstaller
             if (localZip == null)
             {
                 var archive = Path.Combine(staging, "RapidOCR.7z");
-                await DownloadAsync(archive, progress, token).ConfigureAwait(false);
-
-                progress.Report(new("正在校验安装包…"));
-                await using (var stream = File.OpenRead(archive))
-                {
-                    var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
-                    if (!hash.Equals(PackageSha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("安装包校验失败，请重新下载。");
-                }
+                await DownloadPackageAsync(archive, progress, token).ConfigureAwait(false);
 
                 progress.Report(new("正在解压简体中文 v4 模型…"));
                 await ExtractOfficialPackageAsync(archive, extracted, token).ConfigureAwait(false);
@@ -105,20 +98,47 @@ internal static class RapidOcrInstaller
         }
     }
 
-    private static async Task DownloadAsync(string destination, IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
+    private static async Task DownloadPackageAsync(string destination, IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
     {
-        progress.Report(new("正在连接 GitHub…", 0));
+        try
+        {
+            await DownloadVerifiedAsync(GiteePackageUrl, "Gitee", destination, progress, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            error is HttpRequestException or HttpIOException or TimeoutException or InvalidDataException)
+        {
+            // 下载中断或校验失败时从备用源重新下载，两个来源都必须通过同一份官方校验值。
+            await DownloadVerifiedAsync(GitHubPackageUrl, "GitHub 备用源", destination, progress, token).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task DownloadVerifiedAsync(string url, string sourceName, string destination,
+        IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
+    {
+        await DownloadAsync(url, sourceName, destination, progress, token).ConfigureAwait(false);
+
+        progress.Report(new("正在校验安装包…"));
+        await using var stream = File.OpenRead(destination);
+        var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
+        if (!hash.Equals(PackageSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("安装包校验失败，请重新下载。");
+    }
+
+    private static async Task DownloadAsync(string url, string sourceName, string destination,
+        IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
+    {
+        progress.Report(new($"正在连接 {sourceName}…", 0));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(DownloadIdleTimeout);
         try
         {
-            using var response = await Http.GetAsync(PackageUrl, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is { } length && length != PackageSize)
                 throw new InvalidDataException("下载的安装包大小与官方发布不符。");
 
             await using var source = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            await using var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            await using var target = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
             var buffer = new byte[81920];
             var received = 0L;
             var lastPercent = -1;
@@ -133,7 +153,7 @@ internal static class RapidOcrInstaller
 
                 var percent = (int)(received * 100 / PackageSize);
                 if (percent == lastPercent) continue;
-                progress.Report(new($"正在下载 {percent}% · {received / 1_000_000.0:F1} / {PackageSize / 1_000_000.0:F1} MB", percent));
+                progress.Report(new($"{sourceName} 下载 {percent}% · {received / 1_000_000.0:F1} / {PackageSize / 1_000_000.0:F1} MB", percent));
                 lastPercent = percent;
             }
 
