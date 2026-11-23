@@ -397,7 +397,7 @@
             <Border Width="1" Height="14" Background="#CBD5E1" Margin="0,0,12,0"/>
             <CheckBox x:Name="ChkEnhancedOcr" Content="高精度引擎" Style="{StaticResource PillSwitch}" VerticalAlignment="Center"
                       FontSize="12" Foreground="#475569" Margin="0,0,6,0" ToolTip="启用或关闭 RapidOCR v4 本地高精度离线引擎" Click="OnEnhancedEngineToggled"/>
-            <Button x:Name="BtnOcrEngine" Style="{StaticResource TopBarBtn}" Height="24" Padding="6,0" Margin="0" Click="OnConfigureEngineClick" ToolTip="配置或导入 RapidOCR v4 模型包">
+            <Button x:Name="BtnOcrEngine" Style="{StaticResource TopBarBtn}" Height="24" Padding="6,0" Margin="0" Click="OnConfigureEngineClick">
               <TextBlock x:Name="EngineBadgeText" Text="Windows 离线超分" FontSize="11.5" Foreground="#64748B"/>
             </Button>
           </StackPanel>

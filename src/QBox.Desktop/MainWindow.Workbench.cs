@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using QBox.Core.Clipboard;
+using QBox.Desktop.Capture;
 
 namespace QBox.Desktop;
 
@@ -602,41 +603,63 @@ public partial class MainWindow
         var enhancedOcrCheck = new CheckBox
         {
             Content = "启用高精度 OCR 引擎 (RapidOCR v4)",
-            IsChecked = _settings.UseEnhancedOcrEngine,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 4, 8, 4),
             FontSize = 12.5,
             Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85))
         };
+        var installOcr = new Button
+        {
+            Content = "安装高精度 OCR",
+            Foreground = Accent,
+            Margin = new Thickness(0, 4, 8, 8),
+            Focusable = true
+        };
+        void RefreshOcrControls()
+        {
+            enhancedOcrCheck.IsChecked = RapidOcrBridge.IsActive;
+            installOcr.Visibility = RapidOcrBridge.HasV4Package ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        void SaveEnhancedOcr(bool enable)
+        {
+            RapidOcrBridge.IsEnabled = enable;
+            if (!enable) RapidOcrBridge.ShutdownWorker();
+            _settings = _settings with { UseEnhancedOcrEngine = enable };
+            SaveSettings();
+        }
+
+        void ConfigureOcr(bool startDownload)
+        {
+            if (new RapidOcrInstallWindow(this, startDownload).ShowDialog() == true)
+            {
+                SaveEnhancedOcr(true);
+                feedbackText.Foreground = Accent;
+                feedbackText.Text = "RapidOCR v4 已安装并启用。";
+                feedbackText.Visibility = Visibility.Visible;
+            }
+            RefreshOcrControls();
+        }
+
+        installOcr.Click += (_, _) => ConfigureOcr(startDownload: true);
         enhancedOcrCheck.Click += (_, _) =>
         {
             var enable = enhancedOcrCheck.IsChecked == true;
-            if (enable && !QBox.Desktop.Capture.RapidOcrBridge.IsAvailable)
+            if (enable && !RapidOcrBridge.IsAvailable)
             {
                 enhancedOcrCheck.IsChecked = false;
-                var res = MessageBox.Show(this,
-                    QBox.Desktop.Capture.RapidOcrBridge.GetSetupGuideText() + "\n\n点击「是」打开发布页并打开模型目录，点击「否」直接打开模型目录。",
-                    "离线高精度 OCR 引擎 (RapidOCR v4 ONNX)",
-                    MessageBoxButton.YesNoCancel,
-                    MessageBoxImage.Information);
-                if (res == MessageBoxResult.Yes)
-                {
-                    QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
-                    QBox.Desktop.Capture.RapidOcrBridge.OpenDownloadPage();
-                }
-                else if (res == MessageBoxResult.No)
-                {
-                    QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory();
-                }
+                ConfigureOcr(startDownload: false);
                 return;
             }
-            QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = enable;
-            if (!enable) QBox.Desktop.Capture.RapidOcrBridge.ShutdownWorker();
-            _settings = _settings with { UseEnhancedOcrEngine = enable };
-            SaveSettings();
+            SaveEnhancedOcr(enable);
         };
+        void OnOcrControlsActivated(object? sender, EventArgs e) => RefreshOcrControls();
+        // 排版面板也能安装引擎，回到此页面时重新读取实际安装状态。
+        heroActions.Loaded += (_, _) => { Activated += OnOcrControlsActivated; RefreshOcrControls(); };
+        heroActions.Unloaded += (_, _) => Activated -= OnOcrControlsActivated;
         heroActions.Children.Add(enhancedOcrCheck);
-        heroActions.Children.Add(Button("模型目录", (_, _) => QBox.Desktop.Capture.RapidOcrBridge.OpenModelsDirectory()));
+        heroActions.Children.Add(installOcr);
+        heroActions.Children.Add(Button("模型目录", (_, _) => RapidOcrBridge.OpenModelsDirectory()));
         heroStack.Children.Add(heroActions);
         heroCard.Child = heroStack;
         p.Children.Add(heroCard);

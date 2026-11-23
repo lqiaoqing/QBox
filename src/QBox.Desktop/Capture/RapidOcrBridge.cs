@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
@@ -14,9 +13,6 @@ namespace QBox.Desktop.Capture;
 /// </summary>
 internal static class RapidOcrBridge
 {
-    private const string FallbackZipUrl =
-        "https://github.com/hiroi-sora/RapidOCR-json/releases/latest";
-
     private static readonly SemaphoreSlim EngineLock = new(1, 1);
 
     public static bool IsEnabled { get; set; }
@@ -24,29 +20,10 @@ internal static class RapidOcrBridge
     public static string ModelsDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox", "ocr-models");
 
-    public static string? FindExecutablePath()
-    {
-        var dir = ModelsDirectory;
-        if (!Directory.Exists(dir)) return null;
-        var candidates = new[]
-        {
-            Path.Combine(dir, "RapidOCR-json.exe"),
-            Path.Combine(dir, "rapidocr-json.exe"),
-            Path.Combine(dir, "RapidOCR-json_v0.2.0", "RapidOCR-json.exe")
-        };
-        foreach (var c in candidates)
-        {
-            if (File.Exists(c)) return c;
-        }
-        try
-        {
-            return Directory.EnumerateFiles(dir, "RapidOCR-json*.exe", SearchOption.AllDirectories).FirstOrDefault();
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    public static string? FindExecutablePath() => RapidOcrInstaller.FindExecutable(ModelsDirectory) ??
+        RapidOcrInstaller.FindExecutable(ModelsDirectory, requireV4: false);
+
+    public static bool HasV4Package => RapidOcrInstaller.FindExecutable(ModelsDirectory) != null;
 
     public static bool IsAvailable => FindExecutablePath() != null;
 
@@ -61,27 +38,20 @@ internal static class RapidOcrBridge
         using var proc = Process.Start(new ProcessStartInfo(ModelsDirectory) { UseShellExecute = true });
     }
 
-    public static void OpenDownloadPage()
-    {
-        using var proc = Process.Start(new ProcessStartInfo(FallbackZipUrl) { UseShellExecute = true });
-    }
-
     public static void ShutdownWorker()
     {
         // 单次 CLI 调用在识别结束后即自动退出，无需常驻进程回收。
     }
 
-    private static string BuildCliArguments(string workDir, string imagePath)
+    private static string BuildCliArguments(string workDir, string imagePath, bool useV4Models)
     {
-        var modelsDir = Path.Combine(workDir, "models");
-        var det = Path.Combine(modelsDir, "ch_PP-OCRv4_det_infer.onnx");
-        var cls = Path.Combine(modelsDir, "ch_ppocr_mobile_v2.0_cls_infer.onnx");
-        var rec = Path.Combine(modelsDir, "rec_ch_PP-OCRv4_infer.onnx");
-        var keys = Path.Combine(modelsDir, "dict_chinese.txt");
-        var modelArgs = (File.Exists(det) && File.Exists(rec) && File.Exists(keys))
-            ? $"--models=models --det=ch_PP-OCRv4_det_infer.onnx{(File.Exists(cls) ? " --cls=ch_ppocr_mobile_v2.0_cls_infer.onnx" : "")} --rec=rec_ch_PP-OCRv4_infer.onnx --keys=dict_chinese.txt"
-            : "";
-        return $"{modelArgs} --numThread=8 --doAngle=0 --ensureAscii=0 --image_path=\"{imagePath}\"".TrimStart();
+        var common = $"--numThread=8 --doAngle=0 --ensureAscii=0 --image_path=\"{imagePath}\"";
+        if (!useV4Models) return common;
+
+        var orientationModel = RapidOcrInstaller.OrientationModel;
+        var cls = File.Exists(Path.Combine(workDir, "models", orientationModel)) ? $" --cls={orientationModel}" : "";
+        return $"--models=models --det={RapidOcrInstaller.DetectionModel}{cls} --rec={RapidOcrInstaller.RecognitionModel} " +
+            $"--keys={RapidOcrInstaller.Dictionary} {common}";
     }
 
     /// <summary>
@@ -106,10 +76,11 @@ internal static class RapidOcrBridge
             {
                 var sw = Stopwatch.StartNew();
                 var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
+                var useV4Models = RapidOcrInstaller.HasV4Models(workDir);
                 var psi = new ProcessStartInfo(exePath)
                 {
                     WorkingDirectory = workDir,
-                    Arguments = BuildCliArguments(workDir, tempPng),
+                    Arguments = BuildCliArguments(workDir, tempPng, useV4Models),
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
@@ -163,7 +134,7 @@ internal static class RapidOcrBridge
                 var clustered = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
-                return new CaptureOcrResult(formatted, clustered, "RapidOCR v4", sw.ElapsedMilliseconds);
+                return new CaptureOcrResult(formatted, clustered, useV4Models ? "RapidOCR v4" : "RapidOCR", sw.ElapsedMilliseconds);
             }
             catch
             {
@@ -231,19 +202,4 @@ internal static class RapidOcrBridge
             return null;
         }
     }
-
-    public static async Task<bool> ImportZipPackageAsync(string zipPath, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath)) return false;
-        Directory.CreateDirectory(ModelsDirectory);
-        await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, ModelsDirectory, overwriteFiles: true), cancellationToken);
-        return IsAvailable;
-    }
-
-    public static string GetSetupGuideText() =>
-        $"模型目录：{ModelsDirectory}\n\n" +
-        "安装方式（保持 QBox.exe 轻量，按需启用）：\n" +
-        "1. 点击「打开发布页」下载 RapidOCR-json（PaddleOCR v4 ONNX 离线包）或使用已有压缩包；\n" +
-        "2. 将解压后的 RapidOCR-json.exe 与 models 文件夹放入上述目录（或点击「导入 ZIP 模型包」）；\n" +
-        "3. 在排版面板底部或工作台打开「启用高精度引擎」开关即可即时生效。";
 }

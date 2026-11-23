@@ -26,6 +26,7 @@ public partial class OcrWorkbenchWindow : Window
     private double _dpiToDipX = 1.0;
     private double _dpiToDipY = 1.0;
     private bool _initialized;
+    private long _recognitionVersion;
     private CaptureOcrParagraphMode _paragraphMode = CaptureOcrParagraphMode.SmartParagraphs;
     private CaptureOcrPunctuationMode _punctuationMode = CaptureOcrPunctuationMode.KeepOriginal;
 
@@ -73,6 +74,7 @@ public partial class OcrWorkbenchWindow : Window
         ImageSizeText.Text = $"{source.PixelWidth} × {source.PixelHeight} px";
         ChkAutoCopyNext.IsChecked = preferOpenPanelOnShiftC;
         UpdateEngineBadge();
+        Activated += (_, _) => UpdateEngineBadge();
         _initialized = true;
 
         Loaded += async (_, _) =>
@@ -83,13 +85,8 @@ public partial class OcrWorkbenchWindow : Window
             {
                 ResultTextBox.Text = "正在识别图中文字…";
                 StatusSummaryText.Text = "正在识别文字…";
-                var res = await NativeWinRtOcr.RecognizeAsync(_source);
+                await RecognizeCurrentImageAsync(autoCopy: _autoCopyWhenReady);
                 if (!IsLoaded) return;
-                _ocrResult = res;
-                RegenerateFormattedText(_autoCopyWhenReady && !res.IsEmpty ? "识别完成并已自动复制" : null);
-                RebuildImageHighlightBoxes();
-                if (_autoCopyWhenReady && !res.IsEmpty && !string.IsNullOrWhiteSpace(ResultTextBox.Text))
-                    _copyText(ResultTextBox.Text);
             }
             else
             {
@@ -355,11 +352,12 @@ public partial class OcrWorkbenchWindow : Window
 
     private void UpdateEngineBadge()
     {
-        ChkEnhancedOcr.IsChecked = RapidOcrBridge.IsEnabled;
-        EngineBadgeText.Text = RapidOcrBridge.IsActive
-            ? "RapidOCR v4"
-            : (RapidOcrBridge.IsAvailable ? "Windows 超分 (可启用v4)" : "Windows 超分 (配置)");
-        EngineBadgeText.Foreground = RapidOcrBridge.IsActive
+        var installed = RapidOcrBridge.HasV4Package;
+        var active = installed && RapidOcrBridge.IsEnabled;
+        ChkEnhancedOcr.IsChecked = RapidOcrBridge.IsActive;
+        EngineBadgeText.Text = installed ? (active ? "RapidOCR v4" : "Windows 超分 (可启用v4)") : "安装 RapidOCR";
+        BtnOcrEngine.ToolTip = installed ? "打开 OCR 模型目录" : "下载并安装 RapidOCR v4 或导入本地 ZIP";
+        EngineBadgeText.Foreground = active
             ? new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A))
             : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
     }
@@ -370,72 +368,47 @@ public partial class OcrWorkbenchWindow : Window
         if (enable && !RapidOcrBridge.IsAvailable)
         {
             ChkEnhancedOcr.IsChecked = false;
-            OnConfigureEngineClick(sender, e);
+            await ConfigureEngineAsync();
             return;
         }
+        await SwitchEngineAsync(enable);
+    }
+
+    private async Task SwitchEngineAsync(bool enable)
+    {
         RapidOcrBridge.IsEnabled = enable;
         if (!enable) RapidOcrBridge.ShutdownWorker();
         _onEnhancedEngineChanged?.Invoke(enable);
         UpdateEngineBadge();
 
-        StatusSummaryText.Text = enable ? "已切换 RapidOCR v4，正在重新识别…" : "已切换 Windows 离线超分，正在重新识别…";
-        var res = await NativeWinRtOcr.RecognizeAsync(_source);
-        if (!IsLoaded) return;
-        _ocrResult = res;
-        RegenerateFormattedText(enable ? "已切换 RapidOCR v4" : "已切换 Windows 超分");
-        RebuildImageHighlightBoxes();
+        StatusSummaryText.Text = "正在重新识别文字…";
+        await RecognizeCurrentImageAsync();
     }
 
-    private async void OnConfigureEngineClick(object sender, RoutedEventArgs e)
+    private async Task RecognizeCurrentImageAsync(bool autoCopy = false)
     {
-        var msg = RapidOcrBridge.IsAvailable
-            ? $"当前已启用「RapidOCR v4 高精度离线引擎」。\n\n模型目录：{RapidOcrBridge.ModelsDirectory}\n\n是否打开模型目录？"
-            : RapidOcrBridge.GetSetupGuideText() + "\n\n点击「是」导入本地 ZIP 模型包，点击「否」打开模型目录，点击「取消」关闭。";
+        // 安装或切换后重新识别，较早启动的请求不能再覆盖面板结果。
+        var version = ++_recognitionVersion;
+        var res = await NativeWinRtOcr.RecognizeAsync(_source);
+        if (!IsLoaded || version != _recognitionVersion) return;
+        _ocrResult = res;
+        var shouldCopy = autoCopy && !res.IsEmpty;
+        RegenerateFormattedText(shouldCopy ? "识别完成并已自动复制" : null);
+        RebuildImageHighlightBoxes();
+        if (shouldCopy && !string.IsNullOrWhiteSpace(ResultTextBox.Text)) _copyText(ResultTextBox.Text);
+    }
 
-        var choice = MessageBox.Show(this, msg, "离线高精度 OCR 引擎配置",
-            RapidOcrBridge.IsAvailable ? MessageBoxButton.YesNo : MessageBoxButton.YesNoCancel,
-            MessageBoxImage.Information);
+    private async void OnConfigureEngineClick(object sender, RoutedEventArgs e) => await ConfigureEngineAsync();
 
-        if (RapidOcrBridge.IsAvailable)
+    private async Task ConfigureEngineAsync()
+    {
+        if (RapidOcrBridge.HasV4Package)
         {
-            if (choice == MessageBoxResult.Yes) RapidOcrBridge.OpenModelsDirectory();
+            RapidOcrBridge.OpenModelsDirectory();
             return;
         }
 
-        if (choice == MessageBoxResult.Yes)
-        {
-            var picker = new Microsoft.Win32.OpenFileDialog
-            {
-                Title = "选择 RapidOCR-json 离线模型 ZIP 压缩包",
-                Filter = "ZIP 压缩包 (*.zip)|*.zip|所有文件 (*.*)|*.*"
-            };
-            if (picker.ShowDialog(this) == true)
-            {
-                StatusSummaryText.Text = "正在解压导入 RapidOCR 模型包…";
-                var ok = await RapidOcrBridge.ImportZipPackageAsync(picker.FileName);
-                if (ok)
-                {
-                    RapidOcrBridge.IsEnabled = true;
-                    _onEnhancedEngineChanged?.Invoke(true);
-                    UpdateEngineBadge();
-                    StatusSummaryText.Text = "已启用 RapidOCR v4 高精度引擎，正在重新识别…";
-                    var res = await NativeWinRtOcr.RecognizeAsync(_source);
-                    if (!IsLoaded) return;
-                    _ocrResult = res;
-                    RegenerateFormattedText("已切换 RapidOCR v4 引擎");
-                    RebuildImageHighlightBoxes();
-                }
-                else
-                {
-                    StatusSummaryText.Text = "导入的压缩包内未找到 RapidOCR-json.exe，请检查压缩包结构";
-                }
-            }
-        }
-        else if (choice == MessageBoxResult.No)
-        {
-            RapidOcrBridge.OpenModelsDirectory();
-            RapidOcrBridge.OpenDownloadPage();
-        }
+        if (new RapidOcrInstallWindow(this).ShowDialog() == true) await SwitchEngineAsync(true);
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
