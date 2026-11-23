@@ -98,8 +98,7 @@ internal static class NativeWinRtOcr
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var result = await Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions)).ConfigureAwait(false);
         sw.Stop();
-        RapidOcrBridge.RecordWinRtFallback(sw.ElapsedMilliseconds);
-        return result;
+        return result with { EngineName = "Windows 离线超分", ElapsedMs = sw.ElapsedMilliseconds };
     }
 
     /// <summary>

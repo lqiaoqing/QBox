@@ -29,7 +29,7 @@ public sealed class LiveVolumeIndex
         foreach (var pair in _changes)
         {
             if (previous._changes.TryGetValue(pair.Key, out var old) && ReferenceEquals(old, pair.Value)) continue;
-            var before = previous.FindFile(pair.Value.File);
+            var before = previous.FindByRecordNumber(pair.Value.File);
             if (pair.Value.Value?.Names.Any(n => n.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) == true ||
                 before?.Names.Any(n => n.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) == true) return true;
         }
@@ -50,7 +50,7 @@ public sealed class LiveVolumeIndex
         Base = index;
         Checkpoint = checkpoint;
         _changes = changes;
-        _changedDirectories = changes.Values.Any(c => c.Value?.IsDirectory == true || index.FindFile(c.File)?.IsDirectory == true);
+        _changedDirectories = changes.Values.Any(c => c.Value?.IsDirectory == true || (index.FindFile(c.File) ?? index.FindByRecordNumber(c.File.RecordNumber))?.IsDirectory == true);
         if (changes.Count == 0) return;
         var files = new Dictionary<FileReference, IndexedFile>();
         void Include(IndexedFile file, int depth = 0)
@@ -71,6 +71,12 @@ public sealed class LiveVolumeIndex
         }
         // 短命覆盖层顺序写文本，避免每次 USN 应用建去重表；基础合并时再共享重复名称。
         if (files.Count != 0) _overlay = VolumeIndex.Create(index.Geometry, checkpoint, files.Values, default, false);
+    }
+
+    internal IndexedFile? FindByRecordNumber(FileReference hint)
+    {
+        if (_changes.TryGetValue(hint.RecordNumber, out var change)) return change.Value;
+        return Base.FindFile(hint) ?? Base.FindByRecordNumber(hint.RecordNumber);
     }
 
     public IndexedFile? FindFile(FileReference id)

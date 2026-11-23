@@ -30,6 +30,8 @@ public sealed class NtfsChangeReader(INtfsVolume volume)
                 var owner = volume.ReadRecord(baseFile.RecordNumber, cancellationToken);
                 if (owner == null || owner.File != baseFile) throw new InvalidDataException("USN 扩展记录的主文件身份已改变，请稍后重试");
                 Refresh(baseFile);
+                if (saved.FindByRecordNumber(requested) is { } previousFile)
+                    changes[requested.RecordNumber] = new(previousFile.File, null);
                 visiting.Remove(requested);
                 return;
             }
@@ -41,8 +43,10 @@ public sealed class NtfsChangeReader(INtfsVolume volume)
                 foreach (var parent in file.Names.Select(n => n.Parent).Distinct())
                     if (parent != file.File && saved.FindFile(parent) == null) Refresh(parent);
             var identity = file?.File ?? requested;
-            var previous = saved.FindFile(identity);
-            if (!Equivalent(previous, file)) changes[requested.RecordNumber] = new(identity, file);
+            var previous = saved.FindByRecordNumber(identity);
+            // 删除通知可能来自复用后的序列，墓碑仍需遮住当前视图中的旧记录。
+            if (!Equivalent(previous, file))
+                changes[requested.RecordNumber] = new(file?.File ?? previous!.File, file);
             visiting.Remove(requested);
         }
         foreach (var id in batch.Records.Select(r => r.File).DistinctBy(id => id.RecordNumber)) Refresh(id);

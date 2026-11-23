@@ -46,6 +46,9 @@ public partial class MainWindow : Window
     private CaptureService? _capture;
     private System.Windows.Forms.NotifyIcon? _tray;
     private IndexUpdateJob? _update;
+    private CancellationTokenSource? _updateCts;
+    private TaskCompletionSource? _updateFinished;
+    private bool _changingIndexDirectory;
     private string? _updateText, _notice, _workerWarning, _indexWarning, _monitorWarning, _catalogWarning, _startupWarning;
     private string _snapshotText = "", _resultQuery = "";
     private long _inputVersion, _resultVersion;
@@ -700,14 +703,18 @@ public partial class MainWindow : Window
     private async Task OpenAsync(int index)
     {
         if (_opening || !CurrentResults || (uint)index >= _rows.Length) return;
-        var row = _rows[index];
-        var query = _resultQuery;
+        await OpenCandidateAsync(_rows[index].Hit.Candidate, _resultQuery);
+    }
+
+    private async Task OpenCandidateAsync(SearchCandidate candidate, string query)
+    {
+        if (_opening) return;
         _opening = true;
         Hide();
         try
         {
-            var result = await new SearchActions(_history).ActivateAsync(row.Hit.Candidate, query,
-                (candidate, token) => Task.Run(() => ShellTargetLauncher.OpenIndexed(candidate, token), token), _lifetime.Token);
+            var result = await new SearchActions(_history).ActivateAsync(candidate, query,
+                (target, token) => Task.Run(() => ShellTargetLauncher.OpenIndexed(target, token), token), _lifetime.Token);
             if (!result.Opened)
             {
                 ShowSearch();
@@ -824,7 +831,7 @@ public partial class MainWindow : Window
         var isApp = candidate.AppUserModelId != null;
         var isExistingFile = !isApp && File.Exists(target);
         var isExistingDir = !isApp && Directory.Exists(target);
-        var selectedIndex = Results.SelectedIndex;
+        var query = _resultQuery;
 
         void AddItem(string header, Action action, bool enabled = true)
         {
@@ -833,7 +840,7 @@ public partial class MainWindow : Window
             menu.Items.Add(mi);
         }
 
-        AddItem("打开 (Enter)", () => _ = OpenAsync(selectedIndex));
+        AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
@@ -1096,11 +1103,30 @@ public partial class MainWindow : Window
     {
         var picker = new OpenFolderDialog { Title = "选择 QBox 索引目录", Multiselect = false };
         if (Directory.Exists(_indexDirectory)) picker.InitialDirectory = _indexDirectory;
-        if (picker.ShowDialog(this) != true) return;
-        _indexDirectory = picker.FolderName;
-        _settings = _settings with { IndexDirectory = _indexDirectory };
-        SaveSettings();
-        await ReloadAsync();
+        if (_changingIndexDirectory || picker.ShowDialog(this) != true ||
+            string.Equals(_indexDirectory, picker.FolderName, StringComparison.OrdinalIgnoreCase)) return;
+        _changingIndexDirectory = true;
+        try
+        {
+            if (_update != null)
+            {
+                _update.Cancel();
+                _updateCts?.Cancel();
+                if (_updateFinished != null) await _updateFinished.Task;
+            }
+            _workerWarning = null;
+            _indexDirectory = picker.FolderName;
+            _settings = _settings with { IndexDirectory = _indexDirectory };
+            SaveSettings();
+            await ReloadAsync();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _store.Log(error);
+            _notice = "无法切换索引目录：" + error.Message;
+            RefreshStatus();
+        }
+        finally { _changingIndexDirectory = false; }
     }
     private void SaveSettings()
     {
@@ -1110,23 +1136,29 @@ public partial class MainWindow : Window
     private async void OnUpdate(object sender, RoutedEventArgs e) => await UpdateAsync();
     private async Task UpdateAsync()
     {
-        if (_update != null || _quitting) return;
+        if (_update != null || _quitting || _changingIndexDirectory) return;
         _notice = null;
         try { _update = new(_options, _indexDirectory); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { _store.Log(error); _notice = "无法准备索引更新：" + error.Message; RefreshStatus(); return; }
+        var job = _update;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _updateCts = cancellation;
+        _updateFinished = finished;
         _updateText = "正在等待 Windows 管理员授权…";
         BuildButton.IsEnabled = false;
         RefreshStatus();
         try
         {
-            await Task.Run(_update.Start, _lifetime.Token);
-            if (!IsVisible) _update.SetIdle(true);
+            await Task.Run(job.Start, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (!IsVisible) job.SetIdle(true);
             var exitedPolls = 0;
-            while (!_lifetime.IsCancellationRequested)
+            while (!cancellation.IsCancellationRequested)
             {
-                var status = _update.Read();
-                if (_update.HasExited && (status == null || status.State is "Running" or "Watching"))
+                var status = job.Read();
+                if (job.HasExited && (status == null || status.State is "Running" or "Watching"))
                 {
                     if (++exitedPolls >= 3) throw new IOException("索引更新进程提前退出，请查看数据目录中的日志");
                 }
@@ -1155,13 +1187,32 @@ public partial class MainWindow : Window
                         break;
                     }
                 }
-                await Task.Delay(400, _lifetime.Token);
+                await Task.Delay(400, cancellation.Token);
             }
         }
         catch (OperationCanceledException) { }
         catch (Win32Exception error) when (error.NativeErrorCode == 1223) { _notice = "已取消管理员授权。"; }
         catch (Exception error) { _store.Log(error); _notice = "索引更新未完成：" + error.Message; }
-        finally { _update?.Dispose(); _update = null; _updateText = null; _realtime = false; BuildButton.IsEnabled = true; RefreshStatus(); }
+        finally
+        {
+            try
+            {
+                // 切换目录前等提权进程读到取消文件并释放旧目录。
+                if (_changingIndexDirectory && cancellation.IsCancellationRequested) await job.WaitForExitAsync();
+            }
+            finally
+            {
+                job.Dispose();
+                _update = null;
+                _updateCts = null;
+                _updateFinished = null;
+                _updateText = null;
+                _realtime = false;
+                BuildButton.IsEnabled = true;
+                RefreshStatus();
+                finished.TrySetResult();
+            }
+        }
     }
 
     private async Task MonitorIndexesAsync()

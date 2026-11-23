@@ -44,7 +44,8 @@ public partial class CaptureOverlayWindow : Window
     private readonly Action<BitmapSource, CaptureOcrResult?> _onOpenOcrPanel;
     private readonly Func<bool> _getPreferOpenOcrPanel;
     private readonly Action<BitmapSource, double, double, double, double> _onPin;
-    private readonly Action<BitmapSource> _onSave;
+    private const string EmptyOcrPlaceholder = "（当前选区内未检测到可识别的文字）";
+    private readonly Func<BitmapSource, bool> _onSave;
 
     private double _scaleX = 1.0, _scaleY = 1.0;
     private bool _detectElements = true;
@@ -109,7 +110,7 @@ public partial class CaptureOverlayWindow : Window
         Action<BitmapSource, CaptureOcrResult?> onOpenOcrPanel,
         Func<bool> getPreferOpenOcrPanel,
         Action<BitmapSource, double, double, double, double> onPin,
-        Action<BitmapSource> onSave,
+        Func<BitmapSource, bool> onSave,
         int initialHistoryIndex = -1)
     {
         _liveScreen = screen;
@@ -1715,7 +1716,7 @@ public partial class CaptureOverlayWindow : Window
         if (res.IsEmpty)
         {
             OcrStatusText.Text = "OCR · 未识别到文字";
-            OcrResultTextBox.Text = "（当前选区内未检测到可识别的文字）";
+            OcrResultTextBox.Text = EmptyOcrPlaceholder;
             return;
         }
 
@@ -1789,9 +1790,10 @@ public partial class CaptureOverlayWindow : Window
         var target = GetEffectiveSelection();
         if (target.IsEmpty) return;
         _selection = target;
-        var bmp = RenderSelectionBitmap(recordHistory: true);
+        var bmp = RenderSelectionBitmap(recordHistory: false);
         Close();
-        _onSave(bmp);
+        if (_onSave(bmp) && _historySnapshotIndex < 0)
+            _recordHistory(_screen, target, bmp);
     }
 
     private void ResetToolButtonsHighlight()
@@ -1896,7 +1898,7 @@ public partial class CaptureOverlayWindow : Window
     private void OnOcrCopyAllClick(object sender, RoutedEventArgs e)
     {
         var text = OcrResultTextBox.Text.Trim();
-        if (text.Length > 0 && !text.StartsWith("（"))
+        if (text.Length > 0 && text != EmptyOcrPlaceholder)
         {
             _onCopyOcr(text);
             OcrStatusText.Text = "✓ 已复制全部文本";
@@ -1906,7 +1908,7 @@ public partial class CaptureOverlayWindow : Window
     private void OnOcrTranslateClick(object sender, RoutedEventArgs e)
     {
         var text = OcrResultTextBox.Text.Trim();
-        if (text.Length == 0 || text.StartsWith("（")) return;
+        if (text.Length == 0 || text == EmptyOcrPlaceholder) return;
         _onCopyOcr(text);
         Close();
         _onTranslateOcr?.Invoke(text);

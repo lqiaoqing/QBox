@@ -188,6 +188,34 @@ public sealed class VolumeIndex
         }
     }
 
+    private int[]? _physicalNodes;
+
+    internal IndexedFile? FindByRecordNumber(ulong record)
+    {
+        // 节点按完整文件引用排序，按需建立物理记录号顺序，只保存节点下标。
+        using var textLease = Text.Pin();
+        var lookup = LazyInitializer.EnsureInitialized(ref _physicalNodes, () =>
+        {
+            var entries = Enumerable.Range(0, Nodes.Length).ToArray();
+            Array.Sort(entries, (left, right) => PhysicalRecord(left).CompareTo(PhysicalRecord(right)));
+            return entries;
+        });
+        var low = 0;
+        var high = lookup.Length - 1;
+        while (low <= high)
+        {
+            var at = low + (high - low) / 2;
+            var node = lookup[at];
+            var current = PhysicalRecord(node);
+            if (current < record) low = at + 1;
+            else if (current > record) high = at - 1;
+            else return FindFile(new(Nodes[node].File));
+        }
+        return null;
+    }
+
+    private ulong PhysicalRecord(int node) => new FileReference(Nodes[node].File).RecordNumber;
+
     public IndexedFile? FindFile(FileReference id)
     {
         using var textLease = Text.Pin();

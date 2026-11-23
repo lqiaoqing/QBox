@@ -7,6 +7,45 @@ internal static class CaptureChecks
 {
     public static void Run(CheckSuite checks)
     {
+        checks.Run("OCR 保留合法数字和标识符，RapidOCR 跳过 WinRT 纠偏", () =>
+        {
+            foreach (var text in new[] { "9 警告", "19/10", "0CR123", "Fa1seFlag", "（一）标题" })
+                Equal(text, CaptureFormatting.RepairOcrLineText(text));
+            Equal("OCR False", CaptureFormatting.RepairOcrLineText("0CR Fa1se"));
+            var words = new[] { new CaptureOcrWord("0CR", new CaptureRect(0, 0, 30, 10)) };
+            var lines = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
+            Equal("0CR", lines.Single().Text);
+            var rapid = new CaptureOcrResult("0CR", lines, "RapidOCR v4", 42);
+            var windows = new CaptureOcrResult("OCR", lines, "Windows 离线超分", 81);
+            Equal("0CR", CaptureFormatting.FormatOcrResult(rapid));
+            Equal("RapidOCR v4", rapid.EngineName);
+            Equal(42L, rapid.ElapsedMs);
+            Equal("Windows 离线超分", windows.EngineName);
+            Equal(81L, windows.ElapsedMs);
+        });
+        checks.Run("截图历史索引写入失败回滚且加载和清空回收孤儿图", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-capture-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var history = new CaptureHistoryStore(root, maxEntries: 1);
+                var selection = new CaptureRect(0, 0, 1, 1);
+                var original = history.Record([1], [2], 0, 0, 1, 1, selection);
+                var index = Path.Combine(root, "history.json");
+                using (File.Open(index, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    Throws<IOException>(() => history.Record([3], [4], 0, 0, 1, 1, selection));
+                Equal(original.Id, history.Entries.Single().Id);
+                Equal(2, Directory.GetFiles(root, "*.png").Length);
+                File.WriteAllBytes(Path.Combine(root, "screen-orphan.png"), [3]);
+                var reloaded = new CaptureHistoryStore(root);
+                Equal(2, Directory.GetFiles(root, "*.png").Length);
+                File.WriteAllBytes(Path.Combine(root, "crop-orphan.png"), [4]);
+                reloaded.Clear();
+                Equal(0, Directory.GetFiles(root, "*.png").Length);
+            }
+            finally { Directory.Delete(root, recursive: true); }
+        });
         checks.Run("截图选区归一化、边界钳制、平移与并集", () =>
         {
             var rect = CaptureRect.FromPoints(200, 150, 50, 30);
@@ -83,32 +122,32 @@ internal static class CaptureChecks
                 new CaptureOcrWord("钅昔讠吴；", new CaptureRect(500, 84, 60, 20)),
                 new CaptureOcrWord("·", new CaptureRect(52, 86, 10, 18)),
                 new CaptureOcrWord("pwsh", new CaptureRect(75, 86, 52, 18)),
-                new CaptureOcrWord("-FiIe", new CaptureRect(135, 86, 48, 18)),
-                new CaptureOcrWord("scripts/verify.psl：", new CaptureRect(190, 86, 210, 18)),
+                new CaptureOcrWord("-File", new CaptureRect(135, 86, 48, 18)),
+                new CaptureOcrWord("scripts/verify.ps1：", new CaptureRect(190, 86, 210, 18)),
                 new CaptureOcrWord("2979 / 2970通过。", new CaptureRect(570, 84, 150, 20))
             };
             var lines = CaptureFormatting.ClusterWordsIntoLines(scrambledWords);
             Equal(1, lines.Count);
-            Equal("• pwsh -File scripts/verify.ps1：0警告、错误；2970/2970通过。", lines[0].Text);
+            Equal("• pwsh -File scripts/verify.ps1：0警告、错误；2979/2970通过。", lines[0].Text);
 
             // 双通道融合测试：通道 A 有「验证与打包」「渲染」，通道 B 有「0警告、0错误」
             var passA = new[]
             {
                 new CaptureOcrLine("验证与打包", new CaptureRect(50, 28, 120, 22), []),
-                new CaptureOcrLine("• pwsh -File scripts/verify.ps1：9警告9错误；", new CaptureRect(50, 84, 420, 20), []),
+                new CaptureOcrLine("• pwsh -File scripts/verify.ps1：9警告、0错误；", new CaptureRect(50, 84, 420, 20), []),
                 new CaptureOcrLine("• QBox.DesktopProbe：含实机渲染位图验证通", new CaptureRect(50, 114, 720, 20), []),
                 new CaptureOcrLine("过）。", new CaptureRect(70, 140, 48, 20), [])
             };
             var passB = new[]
             {
                 new CaptureOcrLine("窥正与打包", new CaptureRect(50, 28, 120, 22), []),
-                new CaptureOcrLine("• pwsh -FiIe scripts/verify.psl：0警告、0错误；", new CaptureRect(50, 85, 420, 20), []),
+                new CaptureOcrLine("• pwsh -File scripts/verify.ps1：9警告、0错误；", new CaptureRect(50, 85, 420, 20), []),
                 new CaptureOcrLine("• QBox.DesktopProbe：含实机染位图验证通", new CaptureRect(50, 115, 720, 20), [])
             };
             var reconciled = CaptureFormatting.ReconcileMultiPassLines(passA, passB);
             Equal(4, reconciled.Count);
             Equal("验证与打包", reconciled[0].Text);
-            Equal("• pwsh -File scripts/verify.ps1：0警告、0错误；", reconciled[1].Text);
+            Equal("• pwsh -File scripts/verify.ps1：9警告、0错误；", reconciled[1].Text);
             Equal("• QBox.DesktopProbe：含实机渲染位图验证通", reconciled[2].Text);
             Equal("过）。", reconciled[3].Text);
 
@@ -165,11 +204,11 @@ internal static class CaptureChecks
         checks.Run("OCR 等宽斜杠零、粗体粘连防护与悬挂缩进智能分段", () =>
         {
             // 1. 等宽斜杠 0 与常见伪影修复
-            Equal("pwsh -File scripts/verify.ps1：0警告、0错误，行为检查2970/2970通过。",
-                CaptureFormatting.RepairOcrLineText("pwsh -F ile scripts/verify.ps1：9警告、e错误，行为检查297e/2970通过。"));
-            Equal("1. 截图遮罩内按做OCR。",
+            Equal("9警告、19次已确认、19/10、2970/2970。",
+                CaptureFormatting.RepairOcrLineText("9警告、19次已确认、19/10、297e/2970。"));
+            Equal("1. 截图遮罩内按做OCRO",
                 CaptureFormatting.RepairOcrLineText("1，截图遮罩内按做OCRO"));
-            Equal("3. 工作台「截图与贴图」页联动",
+            Equal("3. 工作台「截图与贴图]页联动",
                 CaptureFormatting.RepairOcrLineText("3，工作台「截图与贴图]页联动"));
 
             // 2. 双通道融合拒绝粗体粘连伪影（1.0x 原生保真通道优先于粘连字「贜/儼」）
@@ -200,11 +239,11 @@ internal static class CaptureChecks
             // 4. 英文/UUID/时间/Diff 通用形近字纠偏
             Equal("UI对齐PixPin，圆角胶囊拨片（PillSwitch），窗口OnWindowPreviewMouseDown",
                 CaptureFormatting.RepairOcrLineText("IJI对齐PixPin，圆角胶囊拨片（Pi11Switch），窗口0nWindowPreviewMouseDown"));
-            Equal("Error Individual quota reached.Please upgrade your subscription to increase your limits.Resets in 143h13m1s. >",
+            Equal("Error Individual quota reached.Please upgrade your subscription tO increase your limits.Resets in 143h13m1s. >",
                 CaptureFormatting.RepairOcrLineText("Error lndividual quota reached.PIease upgrade your subscription tO increase your limits.Resets in 143h13m1S．〉"));
             Equal("Error ID: de973d76-7bd8-49b2-99f8-4f1601eee59a-1150",
                 CaptureFormatting.RepairOcrLineText("Error ID: de973d76一7bd8一49b2一99f8一4f1601eee59a一1150"));
-            Equal("3 files changed+416 -28 > Review",
+            Equal("3 files changed+416 -28 >@Review",
                 CaptureFormatting.RepairOcrLineText("3 files changed+416·28〉@Review"));
         });
     }

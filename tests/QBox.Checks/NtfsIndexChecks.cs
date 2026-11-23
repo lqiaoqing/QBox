@@ -957,6 +957,35 @@ internal static class NtfsIndexChecks
             Equal(Id(21, 8), batch.Changes.Single().File);
             Equal("new.txt", batch.Changes.Single().Value!.Names.Single().Name);
         });
+        checks.Run("实时 USN 同一物理记录删除复用再删除不会漏掉墓碑", () =>
+        {
+            using var volume = new FakeVolume();
+            volume.Bounds = _ => new(7, 1, 1, 110);
+            volume.Batches[100] = new(110, [Change(21, 105, UsnReason.FileDelete) with { File = Id(21, 8) }]);
+            var reader = new NtfsChangeReader(volume);
+            var initial = new LiveVolumeIndex(original);
+            var batch = reader.Read(initial);
+            Equal(Id(21), batch.Changes.Single().File);
+            True(batch.Changes.Single().Value == null);
+            var deleted = initial.Apply([batch]);
+            True(deleted.FindFile(Id(21)) == null);
+
+            volume.Bounds = _ => new(7, 1, 1, 120);
+            volume.Current[21] = Record(21, "reused.txt") with { File = Id(21, 9), LinkCount = 1 };
+            volume.Batches[110] = new(120, [Change(21, 115, UsnReason.FileCreate) with { File = Id(21, 9) }]);
+            var reused = deleted.Apply([reader.Read(deleted)]);
+            Equal("reused.txt", reused.FindFile(Id(21, 9))!.Names.Single().Name);
+
+            volume.Current.Remove(21);
+            volume.Bounds = _ => new(7, 1, 1, 130);
+            volume.Batches[120] = new(130, [Change(21, 125, UsnReason.FileDelete) with { File = Id(21, 10) }]);
+            var removed = reused.Apply([reader.Read(reused)]);
+            True(removed.FindFile(Id(21, 9)) == null);
+            True(removed.FindFile(Id(21)) == null);
+            var collector = new SearchCollector("reused");
+            removed.SearchInto(collector, new SelectionHistory().ForQuery("reused"));
+            Equal(0, collector.Finish().TotalMatches);
+        });
         checks.Run("实时 USN 断档拒绝继续追加", () =>
         {
             using var volume = new FakeVolume(); volume.Bounds = _ => new(8, 1, 1, 110);

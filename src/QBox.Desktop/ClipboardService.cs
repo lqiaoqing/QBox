@@ -19,6 +19,7 @@ internal sealed class ClipboardService : IDisposable
     private readonly Action<Exception> _log;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _saveTimer;
+    private readonly DispatcherTimer _pruneTimer;
     private readonly Lock _cacheGate = new();
     private readonly Dictionary<string, ImageSource> _thumbnails = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _thumbnailOrder = [];
@@ -41,6 +42,11 @@ internal sealed class ClipboardService : IDisposable
             Interval = TimeSpan.FromMilliseconds(350)
         };
         _saveTimer.Tick += (_, _) => FlushSave();
+        _pruneTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+        {
+            Interval = TimeSpan.FromMinutes(30)
+        };
+        _pruneTimer.Tick += (_, _) => PruneExpired();
     }
 
     public ClipboardStore Store => _store;
@@ -50,6 +56,7 @@ internal sealed class ClipboardService : IDisposable
         try { _store.Load(); }
         catch (Exception error) { _log(error); }
 
+        _pruneTimer.Start();
         if (hwnd == 0) return;
         _hwnd = hwnd;
         _hwndSource = HwndSource.FromHwnd(hwnd);
@@ -68,8 +75,19 @@ internal sealed class ClipboardService : IDisposable
         Changed?.Invoke();
     }
 
-    public IReadOnlyList<ClipboardEntry> Query(string? query, ClipboardFilterKind filter = ClipboardFilterKind.All, int limit = 200) =>
-        _store.Query(query, filter, limit);
+    public IReadOnlyList<ClipboardEntry> Query(string? query, ClipboardFilterKind filter = ClipboardFilterKind.All, int limit = 200)
+    {
+        PruneExpired();
+        return _store.Query(query, filter, limit);
+    }
+
+    private void PruneExpired()
+    {
+        if (!_store.PruneExpired()) return;
+        ScheduleSave();
+        // 查询可能由 Changed 的订阅者发起，延迟通知可避免刷新过程中重入。
+        _dispatcher.BeginInvoke(() => Changed?.Invoke());
+    }
 
     public ClipboardEntry? TogglePin(string id)
     {
@@ -143,13 +161,19 @@ internal sealed class ClipboardService : IDisposable
 
     public bool CopyToClipboard(ClipboardEntry entry, bool plainTextOnly)
     {
-        var written = NativeClipboard.WriteEntry(entry, _store, plainTextOnly, out var seq, PngToDib);
-        if (written)
+        try
         {
+            if (!NativeClipboard.WriteEntry(entry, _store, plainTextOnly, out var seq, PngToDib, _hwnd))
+                return false;
             _suppressedSequence = seq;
             _lastObservedSequence = seq;
+            return true;
         }
-        return written;
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _log(error);
+            return false;
+        }
     }
 
     /// <summary>
@@ -386,6 +410,7 @@ internal sealed class ClipboardService : IDisposable
 
     public void Dispose()
     {
+        _pruneTimer.Stop();
         FlushSave();
         if (_listening && _hwnd != 0)
         {

@@ -20,8 +20,6 @@ internal static class RapidOcrBridge
     private static readonly SemaphoreSlim EngineLock = new(1, 1);
 
     public static bool IsEnabled { get; set; }
-    public static string LastUsedEngine { get; private set; } = "Windows 离线超分";
-    public static long LastElapsedMs { get; private set; }
 
     public static string ModelsDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox", "ocr-models");
@@ -71,12 +69,6 @@ internal static class RapidOcrBridge
     public static void ShutdownWorker()
     {
         // 单次 CLI 调用在识别结束后即自动退出，无需常驻进程回收。
-    }
-
-    internal static void RecordWinRtFallback(long elapsedMs)
-    {
-        LastUsedEngine = "Windows 离线超分";
-        LastElapsedMs = elapsedMs;
     }
 
     private static string BuildCliArguments(string workDir, string imagePath)
@@ -130,36 +122,48 @@ internal static class RapidOcrBridge
 
                 using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 var words = new List<CaptureOcrWord>();
-                while (await proc.StandardOutput.ReadLineAsync(reqCts.Token).ConfigureAwait(false) is { } line)
-                {
-                    if (string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) continue;
-                    var parsed = TryParseRapidOcrJson(line, words);
-                    if (parsed.HasValue)
-                    {
-                        if (!parsed.Value) words.Clear();
-                        break;
-                    }
-                }
-
+                // 同时排空两条管道，避免 CLI 在等待写入日志时阻塞退出。
+                var stderr = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, reqCts.Token);
                 try
                 {
-                    if (!proc.HasExited)
-                        await proc.WaitForExitAsync(reqCts.Token).ConfigureAwait(false);
+                    var parsedResult = false;
+                    while (await proc.StandardOutput.ReadLineAsync(reqCts.Token).ConfigureAwait(false) is { } line)
+                    {
+                        if (parsedResult || string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) continue;
+                        var parsed = TryParseRapidOcrJson(line, words);
+                        if (!parsed.HasValue) continue;
+                        if (!parsed.Value) words.Clear();
+                        parsedResult = true;
+                        // 结果已到齐，只留短窗口给 CLI 排空尾部日志并退出。
+                        if (sw.Elapsed < TimeSpan.FromSeconds(9.5))
+                            reqCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+                    }
+
+                    await proc.WaitForExitAsync(reqCts.Token).ConfigureAwait(false);
                 }
-                catch
+                catch (OperationCanceledException) when (words.Count > 0)
                 {
-                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                    // 已收到有效识别结果时，清理超时进程后仍可使用该结果。
+                }
+                finally
+                {
+                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) { }
+                    finally
+                    {
+                        reqCts.Cancel();
+                        try { await stderr.ConfigureAwait(false); }
+                        catch (OperationCanceledException) { }
+                    }
                 }
 
                 sw.Stop();
                 if (words.Count == 0) return null;
 
-                var clustered = CaptureFormatting.ClusterWordsIntoLines(words);
+                var clustered = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
-                LastUsedEngine = "RapidOCR v4";
-                LastElapsedMs = sw.ElapsedMilliseconds;
-                return new CaptureOcrResult(formatted, clustered);
+                return new CaptureOcrResult(formatted, clustered, "RapidOCR v4", sw.ElapsedMilliseconds);
             }
             catch
             {

@@ -150,9 +150,9 @@ public partial class OcrWorkbenchWindow : Window
             ? "识别完成"
             : (actionLabel.StartsWith("识别", StringComparison.Ordinal) ? actionLabel : $"已切换：{actionLabel}");
         var lineCount = formatted.Split('\n').Length;
-        var engineInfo = RapidOcrBridge.LastElapsedMs > 0
-            ? $"{RapidOcrBridge.LastUsedEngine} ({RapidOcrBridge.LastElapsedMs}ms)"
-            : RapidOcrBridge.LastUsedEngine;
+        var engineInfo = _ocrResult.ElapsedMs > 0
+            ? $"{_ocrResult.EngineName} ({_ocrResult.ElapsedMs}ms)"
+            : _ocrResult.EngineName;
         StatusSummaryText.Text = $"{prefix} · {lineCount} 段/行 · {formatted.Length} 字 · {engineInfo}";
         UpdateEngineBadge();
     }

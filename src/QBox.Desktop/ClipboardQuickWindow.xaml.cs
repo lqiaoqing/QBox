@@ -463,18 +463,17 @@ public partial class ClipboardQuickWindow : Window
         PasteEntry(row.Entry, plainTextOnly);
     }
 
-    private void PasteEntry(ClipboardEntry entry, bool plainTextOnly)
+    private async void PasteEntry(ClipboardEntry entry, bool plainTextOnly)
     {
-        if (!_service.CopyToClipboard(entry, plainTextOnly)) return;
-        var target = _target.WindowHandle;
-        if (_stayOpen)
+        if (!_service.CopyToClipboard(entry, plainTextOnly))
         {
-            if (target != 0) _ = Task.Run(() => ClipboardTargetPaster.PasteToWindow(target));
+            System.Windows.MessageBox.Show("无法写入系统剪贴板。", "QBox");
             return;
         }
-        Hide();
-        if (target != 0)
-            _ = Task.Run(() => ClipboardTargetPaster.PasteToWindow(target));
+        var target = _target.WindowHandle;
+        if (!_stayOpen) Hide();
+        if (!await Task.Run(() => ClipboardTargetPaster.PasteToWindow(target)))
+            System.Windows.MessageBox.Show("已复制到剪贴板，请手动粘贴。", "QBox");
     }
 
     private void CloseAndRestoreFocus()

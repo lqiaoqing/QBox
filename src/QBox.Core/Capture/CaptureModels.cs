@@ -93,7 +93,8 @@ public sealed record CaptureOcrLine(string Text, CaptureRect Bounds, IReadOnlyLi
 /// <summary>
 /// 离线 OCR 识别结果。
 /// </summary>
-public sealed record CaptureOcrResult(string FullText, IReadOnlyList<CaptureOcrLine> Lines)
+public sealed record CaptureOcrResult(string FullText, IReadOnlyList<CaptureOcrLine> Lines,
+    string? EngineName = null, long ElapsedMs = 0)
 {
     public bool IsEmpty => string.IsNullOrWhiteSpace(FullText) || Lines.Count == 0;
 }
@@ -154,7 +155,7 @@ public static class CaptureFormatting
     /// <summary>
     /// 将乱序或被内联代码底色拆碎的词块按垂直 Y 重叠度聚类为真实视觉水平行，并在行内严格按 X 从左到右排序。
     /// </summary>
-    public static IReadOnlyList<CaptureOcrLine> ClusterWordsIntoLines(IReadOnlyList<CaptureOcrWord> rawWords)
+    public static IReadOnlyList<CaptureOcrLine> ClusterWordsIntoLines(IReadOnlyList<CaptureOcrWord> rawWords, bool repairWinRtText = true)
     {
         if (rawWords.Count == 0) return [];
         var valid = rawWords.Where(w => !string.IsNullOrWhiteSpace(w.Text) && !w.Bounds.IsEmpty)
@@ -202,7 +203,8 @@ public static class CaptureFormatting
             var orderedWords = row.OrderBy(w => w.Bounds.X).ToList();
             CaptureRect bounds = default;
             foreach (var w in orderedWords) bounds = CaptureRect.Union(bounds, w.Bounds);
-            var text = RepairOcrLineText(ComposeOcrLineText(orderedWords));
+            var text = ComposeOcrLineText(orderedWords);
+            if (repairWinRtText) text = RepairOcrLineText(text);
             if (!string.IsNullOrWhiteSpace(text))
                 result.Add(new CaptureOcrLine(text, bounds, orderedWords));
         }
@@ -265,81 +267,9 @@ public static class CaptureFormatting
             s = $"{s[0]}. {s[2..].TrimStart()}";
         }
 
-        // 修复文件小图标在路径前被误识为标点或方块汉字「，/0/同/回/口」以及常见等宽斜杠零/直角引号伪影
-        s = s.Replace("pwsh一", "pwsh -", StringComparison.Ordinal)
-             .Replace("pwsh —", "pwsh -", StringComparison.Ordinal)
-             .Replace("：，releases/", "：releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace(": ,releases/", ": releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace("：0 releases/", "：releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace("：0releases/", "：releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace("同releases/", "releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace("同reIeases/", "releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace("回releases/", "releases/", StringComparison.OrdinalIgnoreCase)
-             .Replace("reIeases/", "releases/", StringComparison.Ordinal)
-             .Replace("-FiIe", "-File", StringComparison.Ordinal)
-             .Replace("-F ile", "-File", StringComparison.Ordinal)
-             .Replace("-Fite", "-File", StringComparison.Ordinal)
-             .Replace(".psl", ".ps1", StringComparison.Ordinal)
-             .Replace("．psl", ".ps1", StringComparison.Ordinal)
-             .Replace("verify．ps1", "verify.ps1", StringComparison.Ordinal)
-             .Replace("O.2.", "0.2.", StringComparison.Ordinal)
-             .Replace("Q Box.exe", "QBox.exe", StringComparison.Ordinal)
-             .Replace("QBOX.DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
-             .Replace("QBOX·DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
-             .Replace("QBox·DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
-             .Replace("QBox，DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
-             .Replace("QBox．DesktopProbe", "QBox.DesktopProbe", StringComparison.Ordinal)
-             .Replace("life cycle", "lifecycle", StringComparison.Ordinal)
-             .Replace("pa ssed", "passed", StringComparison.Ordinal)
-             .Replace("prob e", "probe", StringComparison.Ordinal)
-             .Replace("9警告", "0警告", StringComparison.Ordinal)
-             .Replace("9 警告", "0 警告", StringComparison.Ordinal)
-             .Replace("e警告", "0警告", StringComparison.Ordinal)
-             .Replace("9错误", "0错误", StringComparison.Ordinal)
-             .Replace("9 错误", "0 错误", StringComparison.Ordinal)
-             .Replace("e错误", "0错误", StringComparison.Ordinal)
-             .Replace("297花", "2970", StringComparison.Ordinal)
-             .Replace("1e次", "10次", StringComparison.Ordinal)
-             .Replace("1e 次", "10 次", StringComparison.Ordinal)
-             .Replace("19次已确认", "10次已确认", StringComparison.Ordinal)
-             .Replace("19 次已确认", "10 次已确认", StringComparison.Ordinal)
-             .Replace("历史I/N", "历史1/N", StringComparison.Ordinal)
-             .Replace("历史 I/N", "历史 1/N", StringComparison.Ordinal)
-             .Replace("做OCRO", "做OCR。", StringComparison.Ordinal)
-             .Replace("做 OCRO", "做 OCR。", StringComparison.Ordinal)
-             .Replace("「截图与贴图]", "「截图与贴图」", StringComparison.Ordinal)
-             .Replace("[截图与贴图」", "「截图与贴图」", StringComparison.Ordinal)
-             .Replace("「最近截图历史]", "「最近截图历史」", StringComparison.Ordinal)
-             .Replace("[最近截图历史」", "「最近截图历史」", StringComparison.Ordinal)
-             .Replace("低内存存储策略．", "低内存存储策略：", StringComparison.Ordinal)
-             .Replace("页联动在「", "页联动：在「", StringComparison.Ordinal)
-             .Replace("页联动．在「", "页联动：在「", StringComparison.Ordinal)
-             .Replace("缩略图网格支持", "缩略图网格，支持", StringComparison.Ordinal)
-             .Replace("提示卡，／查看", "提示卡，/．查看", StringComparison.Ordinal)
-             .Replace("提示卡，/查看", "提示卡，/．查看", StringComparison.Ordinal)
-             .Replace("QBOX\\capture-history", "QBox\\capture-history", StringComparison.Ordinal)
-             .Replace("Desktop I ifecycle", "Desktop lifecycle", StringComparison.Ordinal)
-             .Replace("+1468·139", "+1468 -139", StringComparison.Ordinal)
-             .Replace("+1468．139", "+1468 -139", StringComparison.Ordinal)
-             .Replace("+1468一139", "+1468 -139", StringComparison.Ordinal)
-             .Replace("〉@Review", " > Review", StringComparison.Ordinal)
-             .Replace("〉@Revi ew", " > Review", StringComparison.Ordinal)
-             .Replace("〉 Review", " > Review", StringComparison.Ordinal)
-             .Replace(">@Review", " > Review", StringComparison.Ordinal)
-             .Replace("@Revi ew", "Review", StringComparison.Ordinal)
-             .Replace("Revi ew", "Review", StringComparison.Ordinal)
-             .Replace("xamI", "xaml", StringComparison.Ordinal)
-             .Replace("xam、", "xaml、", StringComparison.Ordinal)
-             .Replace("（巴Ocr", "（Ocr", StringComparison.Ordinal)
-             .Replace("0CR", "OCR", StringComparison.Ordinal)
-             .Replace("oCR", "OCR", StringComparison.Ordinal)
-             .Replace("Fa1se", "False", StringComparison.Ordinal)
-             .Replace(" tO ", " to ", StringComparison.Ordinal);
-
-        if (s.StartsWith("0 releases/", StringComparison.OrdinalIgnoreCase))
-            s = "• " + s[2..];
-        else if (s.StartsWith("，releases/", StringComparison.OrdinalIgnoreCase))
-            s = s[1..];
+        // WinRT 的形近字只在独立词内修复，保留数字和标识符。
+        s = Regex.Replace(s, @"(?<![A-Za-z0-9_])(?:0CR|oCR)(?![A-Za-z0-9_])", "OCR");
+        s = Regex.Replace(s, @"(?<![A-Za-z0-9_])Fa1se(?![A-Za-z0-9_])", "False");
 
         s = RepairLatinAndSymbolArtifacts(s);
 
@@ -419,7 +349,7 @@ public static class CaptureFormatting
     }
 
     /// <summary>
-    /// 修复形如 2979/2970、297e/2970 或 2970/2979 的等宽斜杠 0 误判为 9 或 e。
+    /// 修复形如 297e/2970 的等宽斜杠 0 误判为 e。
     /// </summary>
     private static string RepairRatioSymmetry(string text)
     {
@@ -443,8 +373,8 @@ public static class CaptureFormatting
                 {
                     if (leftSpan[k] != rightSpan[k])
                     {
-                        if ((leftSpan[k] is '9' or 'e' && rightSpan[k] == '0') ||
-                            (leftSpan[k] == '0' && rightSpan[k] is '9' or 'e'))
+                        if ((leftSpan[k] is 'e' && rightSpan[k] == '0') ||
+                            (leftSpan[k] == '0' && rightSpan[k] is 'e'))
                         {
                             leftSpan[k] = '0';
                             rightSpan[k] = '0';
@@ -698,8 +628,8 @@ public static class CaptureFormatting
         c is '贜' or '儼' or '剥' or '窥' or '鱼' or '奄' or '洹' or '迫' or '吒' or '钅' or '讠' or '扌' or '忄' or '亻' or '冫' or '氵' or '彳' or '刂';
 
     private static bool AreConfusableChars(char a, char b) =>
-        (a == '0' && (b is '9' or 'e' or 'O' or 'o')) ||
-        (b == '0' && (a is '9' or 'e' or 'O' or 'o')) ||
+        (a == '0' && (b is 'e' or 'O' or 'o')) ||
+        (b == '0' && (a is 'e' or 'O' or 'o')) ||
         (a == 'l' && b == 'I') || (a == 'I' && b == 'l') ||
         (a == '1' && b == 'I') || (b == '1' && a == 'I') ||
         (a == '查' && (b is '鱼' or '直' or '奄')) ||
@@ -713,8 +643,8 @@ public static class CaptureFormatting
         if (a == b) return a;
         if (IsCorruptedFusionGlyph(a) && !IsCorruptedFusionGlyph(b)) return b;
         if (IsCorruptedFusionGlyph(b) && !IsCorruptedFusionGlyph(a)) return a;
-        if (a == '0' && b is '9' or 'e' or 'O') return '0';
-        if (b == '0' && a is '9' or 'e' or 'O') return '0';
+        if (a == '0' && b is 'e' or 'O') return '0';
+        if (b == '0' && a is 'e' or 'O') return '0';
         if (a == 'l' && b == 'I') return 'l';
         if (b == 'l' && a == 'I') return 'l';
         if (a == '1' && b == 'I') return '1';
@@ -986,87 +916,102 @@ public sealed class CaptureHistoryStore
         var screenFile = $"screen-{id}.png";
         var cropFile = $"crop-{id}.png";
 
-        File.WriteAllBytes(Path.Combine(_directory, screenFile), screenPngBytes);
-        File.WriteAllBytes(Path.Combine(_directory, cropFile), cropPngBytes);
-
         var entry = new CaptureHistoryEntry(
             id, now, virtualLeft, virtualTop, screenWidth, screenHeight, selection, screenFile, cropFile);
-        _entries.Insert(0, entry);
-        TrimExcess();
-        Save();
+        var next = _entries.Prepend(entry).Take(_maxEntries).ToArray();
+
+        try
+        {
+            File.WriteAllBytes(GetScreenPath(entry), screenPngBytes);
+            File.WriteAllBytes(GetCropPath(entry), cropPngBytes);
+            if (!Save(next)) throw new IOException("无法保存截图历史索引");
+        }
+        catch
+        {
+            TryDeleteFile(GetScreenPath(entry));
+            TryDeleteFile(GetCropPath(entry));
+            throw;
+        }
+
+        // 保留旧图片到新索引提交成功，保存失败时仍可打开旧历史。
+        _entries.Clear();
+        _entries.AddRange(next);
+        CleanupOrphanImages();
         return entry;
     }
 
     public bool Delete(string id)
     {
-        var idx = _entries.FindIndex(e => string.Equals(e.Id, id, StringComparison.Ordinal));
-        if (idx < 0) return false;
-        var entry = _entries[idx];
-        _entries.RemoveAt(idx);
-        TryDeleteFile(GetScreenPath(entry));
-        TryDeleteFile(GetCropPath(entry));
-        Save();
+        var next = _entries.Where(e => !string.Equals(e.Id, id, StringComparison.Ordinal)).ToArray();
+        if (next.Length == _entries.Count || !Save(next)) return false;
+        _entries.Clear();
+        _entries.AddRange(next);
+        CleanupOrphanImages();
         return true;
     }
 
     public void Clear()
     {
-        foreach (var entry in _entries)
-        {
-            TryDeleteFile(GetScreenPath(entry));
-            TryDeleteFile(GetCropPath(entry));
-        }
+        if (!Save([])) throw new IOException("无法清空截图历史索引");
         _entries.Clear();
-        Save();
-    }
-
-    private void TrimExcess()
-    {
-        while (_entries.Count > _maxEntries)
-        {
-            var last = _entries[^1];
-            _entries.RemoveAt(_entries.Count - 1);
-            TryDeleteFile(GetScreenPath(last));
-            TryDeleteFile(GetCropPath(last));
-        }
+        CleanupOrphanImages();
     }
 
     private void Load()
     {
-        _entries.Clear();
         var indexPath = Path.Combine(_directory, "history.json");
-        if (!File.Exists(indexPath)) return;
         try
         {
-            var json = File.ReadAllText(indexPath);
-            var loaded = JsonSerializer.Deserialize<List<CaptureHistoryEntry>>(json);
-            if (loaded == null) return;
-            foreach (var item in loaded)
-            {
-                if (File.Exists(GetCropPath(item)))
-                    _entries.Add(item);
-            }
-            TrimExcess();
+            var loaded = File.Exists(indexPath)
+                ? JsonSerializer.Deserialize<List<CaptureHistoryEntry>>(File.ReadAllText(indexPath)) ?? []
+                : [];
+            _entries.AddRange(loaded.Where(item => File.Exists(GetCropPath(item))).Take(_maxEntries));
+            CleanupOrphanImages();
         }
-        catch
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            // 历史索引损坏时忽略并重新建立
+            // 无法读取索引时保留原图，避免把未知记录误当成孤儿。
         }
     }
 
-    private void Save()
+    private void CleanupOrphanImages()
     {
+        if (!Directory.Exists(_directory)) return;
+        var retained = _entries.SelectMany(e => new[] { e.ScreenFileName, e.CropFileName })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var pattern in new[] { "screen-*.png", "crop-*.png" })
+                foreach (var path in Directory.EnumerateFiles(_directory, pattern))
+                    if (!retained.Contains(Path.GetFileName(path))) TryDeleteFile(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private bool Save(IReadOnlyList<CaptureHistoryEntry> entries)
+    {
+        var indexPath = Path.Combine(_directory, "history.json");
+        var tempPath = indexPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             Directory.CreateDirectory(_directory);
-            var indexPath = Path.Combine(_directory, "history.json");
-            var json = JsonSerializer.Serialize(_entries);
-            File.WriteAllText(indexPath, json);
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(entries));
+            // Windows 可能短暂占用新文件或旧索引，重试替换时保留原索引。
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, indexPath, overwrite: true);
+                    return true;
+                }
+                catch (IOException) when (attempt < 4) { Thread.Sleep(20); }
+            }
         }
-        catch
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            // 忽略磁盘只读或瞬时占用异常
+            return false;
         }
+        finally { TryDeleteFile(tempPath); }
     }
 
     private static void TryDeleteFile(string path)

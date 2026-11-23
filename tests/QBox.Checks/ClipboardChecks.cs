@@ -8,6 +8,49 @@ internal static class ClipboardChecks
 {
     public static void Run(CheckSuite checks)
     {
+        checks.Run("剪贴板备份合并升级同正文的纯文本并保留 HTML", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var archive = Path.Combine(root, "backup.qboxclip");
+                var source = new ClipboardStore(Path.Combine(root, "source"));
+                var destination = new ClipboardStore(Path.Combine(root, "destination"));
+                var html = Encoding.UTF8.GetBytes("<b>同一正文</b>");
+                var rich = source.Add(new(ClipboardEntryKind.Html, Text: "同一正文", HtmlBytes: html))!;
+                var plain = destination.Add(new(ClipboardEntryKind.Text, Text: "同一正文"))!;
+                source.ExportArchive(archive, pinnedOnly: false);
+                destination.ImportArchive(archive);
+                var merged = destination.Query(null).Single();
+                Equal(plain.Id, merged.Id);
+                Equal(ClipboardEntryKind.Html, merged.Kind);
+                Equal(rich.ByteSize, merged.ByteSize);
+                True(html.SequenceEqual(destination.ReadHtmlBytes(merged)!));
+            }
+            finally { Directory.Delete(root, recursive: true); }
+        });
+        checks.Run("剪贴板重复项目和主动清理均淘汰过期的非置顶项", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+                var store = new ClipboardStore(root, retentionDays: 1, timeProvider: clock);
+                var pinned = store.Add(new(ClipboardEntryKind.Text, Text: "置顶"))!;
+                store.TogglePin(pinned.Id);
+                store.Add(new(ClipboardEntryKind.Text, Text: "旧项目"));
+                clock.Advance(TimeSpan.FromHours(20));
+                var recent = store.Add(new(ClipboardEntryKind.Text, Text: "近期"))!;
+                clock.Advance(TimeSpan.FromHours(6));
+                Equal(recent.Id, store.Add(new(ClipboardEntryKind.Text, Text: "近期"))!.Id);
+                Equal(2, store.Count);
+                clock.Advance(TimeSpan.FromDays(2));
+                True(store.PruneExpired());
+                Equal(pinned.Id, store.Query(null).Single().Id);
+                True(!store.PruneExpired());
+            }
+            finally { Directory.Delete(root, recursive: true); }
+        });
         checks.Run("剪贴板采集文本、HTML、图片、文件并按哈希去重顶前", () =>
         {
             var root = CreateTempDir();
@@ -102,7 +145,7 @@ internal static class ClipboardChecks
                 store.Add(new(ClipboardEntryKind.Text, Text: "产品设计评审纪要"));
                 store.Add(new(ClipboardEntryKind.Html, Text: "Alpha Release Notes", HtmlBytes: Encoding.UTF8.GetBytes("<p>Alpha</p>")));
                 store.Add(new(ClipboardEntryKind.Image, ImageBytes: [9, 8, 7], ImageWidth: 100, ImageHeight: 100));
-                store.Add(new(ClipboardEntryKind.Files, Files: [@"D:\Work\汇报材料.pptx"]));
+                store.Add(new(ClipboardEntryKind.Files, Files: [@"C:\Sample\汇报材料.pptx"]));
 
                 Equal(2, store.Query(null, ClipboardFilterKind.Text).Count);
                 Equal(1, store.Query(null, ClipboardFilterKind.Image).Count);

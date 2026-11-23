@@ -265,8 +265,12 @@ internal sealed class CaptureService : IDisposable
 
     public void ClearHistory()
     {
-        _historyStore.Clear();
-        HistoryChanged?.Invoke();
+        try
+        {
+            _historyStore.Clear();
+            HistoryChanged?.Invoke();
+        }
+        catch (IOException error) { _log(error); }
     }
 
     public BitmapSource? LoadHistoryCropBitmap(CaptureHistoryEntry entry, int decodePixelWidth = 0)
@@ -362,7 +366,7 @@ internal sealed class CaptureService : IDisposable
         return ms.ToArray();
     }
 
-    public void SaveBitmap(BitmapSource source)
+    public bool SaveBitmap(BitmapSource source)
     {
         try
         {
@@ -379,17 +383,19 @@ internal sealed class CaptureService : IDisposable
                 InitialDirectory = initialDir,
                 FileName = $"QBox-Capture-{DateTime.Now:yyyyMMdd-HHmmss}.png"
             };
-            if (picker.ShowDialog() != true) return;
+            if (picker.ShowDialog() != true) return false;
             BitmapEncoder encoder = Path.GetExtension(picker.FileName).Equals(".jpg", StringComparison.OrdinalIgnoreCase)
                 ? new JpegBitmapEncoder { QualityLevel = 95 }
                 : new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(source));
             using var fs = File.Create(picker.FileName);
             encoder.Save(fs);
+            return true;
         }
         catch (Exception error)
         {
             _log(error);
+            return false;
         }
     }
 

@@ -27,9 +27,12 @@ public static class ClipboardTargetPaster
         return new(foreground, cursor.X, cursor.Y, false);
     }
 
-    public static void RestoreFocus(nint targetWindow)
+    public static bool RestoreFocus(nint targetWindow)
     {
-        if (targetWindow == 0 || !IsWindow(targetWindow)) return;
+        if (targetWindow == 0 || !IsWindow(targetWindow) || !IsWindowVisible(targetWindow) || IsIconic(targetWindow))
+            return false;
+        if (GetForegroundWindow() == targetWindow) return true;
+        bool requested;
         var currentThread = GetCurrentThreadId();
         var targetThread = GetWindowThreadProcessId(targetWindow, out _);
         if (targetThread != 0 && targetThread != currentThread && AttachThreadInput(currentThread, targetThread, true))
@@ -37,39 +40,43 @@ public static class ClipboardTargetPaster
             try
             {
                 BringWindowToTop(targetWindow);
-                SetForegroundWindow(targetWindow);
+                requested = SetForegroundWindow(targetWindow);
             }
             finally { AttachThreadInput(currentThread, targetThread, false); }
         }
         else
         {
             BringWindowToTop(targetWindow);
-            SetForegroundWindow(targetWindow);
+            requested = SetForegroundWindow(targetWindow);
         }
+        // 前台切换可能在目标线程处理消息后才完成。
+        if (!requested) return GetForegroundWindow() == targetWindow;
+        for (var attempt = 0; attempt < 12 && GetForegroundWindow() != targetWindow; attempt++)
+            Thread.Sleep(10);
+        return GetForegroundWindow() == targetWindow;
     }
 
-    public static void PasteToWindow(nint targetWindow)
+    public static bool PasteToWindow(nint targetWindow)
     {
-        RestoreFocus(targetWindow);
-        WaitModifiersReleased();
-        SendCtrlV();
+        if (!RestoreFocus(targetWindow)) return false;
+        return WaitModifiersReleased() && GetForegroundWindow() == targetWindow && SendCtrlV();
     }
 
-    private static void WaitModifiersReleased()
+    private static bool WaitModifiersReleased()
     {
         // Shift+Enter 等操作后若物理修饰键尚未抬起，直接发送 Ctrl+V 会被目标窗口识别成 Ctrl+Shift+V。
         for (var i = 0; i < 15; i++)
         {
             if (!IsDown(0x10) && !IsDown(0x12) && !IsDown(0x5b) && !IsDown(0x5c) && !IsDown(0x11))
-                break;
+                return true;
             Thread.Sleep(10);
         }
-        Thread.Sleep(25);
+        return false;
     }
 
     private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
-    private static void SendCtrlV()
+    private static bool SendCtrlV()
     {
         const ushort vkControl = 0x11;
         const ushort vkV = 0x56;
@@ -81,7 +88,7 @@ public static class ClipboardTargetPaster
             KeyInput(vkV, keyUp),
             KeyInput(vkControl, keyUp)
         };
-        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) == inputs.Length;
     }
 
     private static Input KeyInput(ushort vk, uint flags) => new()
@@ -135,6 +142,12 @@ public static class ClipboardTargetPaster
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
     [DllImport("user32.dll")]

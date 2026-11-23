@@ -147,6 +147,7 @@ public sealed class ClipboardStore
                 {
                     _entries.Insert(CountPinned(), updated);
                 }
+                if (PruneExpiredAndExcess(now)) CleanupOrphanBlobs();
                 return updated;
             }
 
@@ -449,6 +450,10 @@ public sealed class ClipboardStore
                     var existing = _entries[existingIndex];
                     var updatedTextBlob = existing.TextBlobName ?? textBlob;
                     var updatedPayloadBlob = existing.PayloadBlobName ?? payloadBlob;
+                    // 纯文本与同正文的 HTML 共用哈希，只有备份确实带有 HTML 数据时才升级。
+                    var promoteHtml = existing.Kind == ClipboardEntryKind.Text && raw.Kind == ClipboardEntryKind.Html &&
+                        payloadBlob != null && payloadBlob.EndsWith(".html", StringComparison.OrdinalIgnoreCase);
+                    if (promoteHtml) updatedPayloadBlob = payloadBlob;
                     if (updatedTextBlob != null && stagedBlobs.TryGetValue(updatedTextBlob, out var tb))
                         WriteBlobIfMissing(updatedTextBlob, tb);
                     if (updatedPayloadBlob != null && stagedBlobs.TryGetValue(updatedPayloadBlob, out var pb))
@@ -456,6 +461,8 @@ public sealed class ClipboardStore
 
                     _entries[existingIndex] = existing with
                     {
+                        Kind = promoteHtml ? ClipboardEntryKind.Html : existing.Kind,
+                        ByteSize = promoteHtml ? raw.ByteSize : existing.ByteSize,
                         IsPinned = existing.IsPinned || raw.IsPinned,
                         UpdatedAt = raw.UpdatedAt > existing.UpdatedAt ? raw.UpdatedAt : existing.UpdatedAt,
                         TextBlobName = updatedTextBlob,
@@ -580,6 +587,16 @@ public sealed class ClipboardStore
         var ordered = _entries.OrderByDescending(entry => entry.IsPinned).ToList();
         _entries.Clear();
         _entries.AddRange(ordered);
+    }
+
+    public bool PruneExpired()
+    {
+        lock (_gate)
+        {
+            if (!PruneExpiredAndExcess(_time.GetUtcNow())) return false;
+            CleanupOrphanBlobs();
+            return true;
+        }
     }
 
     private bool PruneExpiredAndExcess(DateTimeOffset now)

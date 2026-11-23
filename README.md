@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，后续扩展为剪贴板与截图工具箱。当前产品构建版 **0.2.33**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图与 OCR。当前产品构建版 **0.2.34**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -34,13 +34,14 @@ pwsh -File scripts/dev.ps1
 - 0.2.3 增加有距离上限的名称共享、低频 ASCII 稀疏预筛，并跳过无变化重查和隐藏窗口的前台任务；实际收益与性能边界见 [续作记录](docs/2026-11-15-内存优化续作.md)。
 - 0.2.4 在窗口持续隐藏后回收工作集，并按 Listary 习惯分阶段展开快捷窗口与完整界面；完整列表物化上限为 2000 条。匹配、排序和历史不变。
 - 0.2.5 将隐藏后工作集回收改为约 10 秒；完整界面改为一次续填到 2000 条；已显示的当前查询可用单击或 Enter 打开。匹配、排序和历史不变。
-- 尚未完全达到 Listary 的冷启动相关性标准，排名规则研究暂停。剪贴板、截图模块未开发；未将非 NTFS/网络卷列为已支持能力。
+- 尚未完全达到 Listary 的冷启动相关性标准，排名规则研究暂停。非 NTFS 和网络卷暂未列为支持范围。
+- 剪贴板支持搜索历史、置顶、备份导入导出和快捷粘贴。截图支持标注、马赛克、截图历史、贴图和离线 OCR，另可选用 RapidOCR v4。
 
 产品运行不加载 Listary，不调用其搜索接口或读取其配置/历史。完整边界见 [ROADMAP](ROADMAP.md)。
 
 ## 使用发布版
 
-运行 [`releases/0.2.9/QBox.exe`](releases/0.2.9/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
+运行 [`releases/0.2.34/QBox.exe`](releases/0.2.34/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
 
 另有可选的 [0.2.3-global.1 全局名称共享试用版](releases/0.2.3-global.1/README.md)，使用独立程序和数据目录，用于比较内存与查询体验。
 
@@ -60,7 +61,9 @@ pwsh -File scripts/verify.ps1
 pwsh -File scripts/publish.ps1 -OutputRoot work/package
 ```
 
-普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。`QBox.Checks` 是控制台检查程序，不是 `dotnet test` 项目；务必使用 `verify.ps1`。当前源码验证为 685 组匹配检查、2,939 项行为检查，真实 UI/卷操作另有验收记录。
+普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。`QBox.Checks` 是控制台检查程序，不是 `dotnet test` 项目；务必使用 `verify.ps1`。当前源码验证为 685 组匹配检查、2,977 项行为检查，真实 UI/卷操作另有验收记录。
+
+正式桌面包使用 `pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/0.2.34 -SkipRust` 生成。
 
 发布脚本可以从没有 `obj` 的干净仓库直接执行，自动 restore；输出含 CLI、桌面程序及项目/第三方许可。运行窗口中的 EXE 可能被占用，开发时建议输出到 `work/package`，不要覆盖正在运行的正式目录。
 

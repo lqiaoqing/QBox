@@ -84,43 +84,49 @@ public static class NativeClipboard
         ClipboardStore store,
         bool plainTextOnly,
         out uint sequenceAfterWrite,
-        Func<byte[], byte[]?>? pngToDib = null)
+        Func<byte[], byte[]?>? pngToDib = null,
+        nint ownerHwnd = 0)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(store);
-        sequenceAfterWrite = GetClipboardSequenceNumber();
+        sequenceAfterWrite = 0;
 
-        if (!TryOpenClipboard()) return false;
+        // 写入时必须指定所有者窗口，否则清空后无法登记剪贴板数据。
+        if (ownerHwnd == 0 || !TryOpenClipboard(ownerHwnd)) return false;
         try
         {
             if (!EmptyClipboard()) return false;
 
+            var written = false;
             if (plainTextOnly || entry.Kind == ClipboardEntryKind.Text)
             {
-                var text = store.ReadText(entry);
-                SetUnicodeText(text);
+                written = SetUnicodeText(store.ReadText(entry));
             }
             else if (entry.Kind == ClipboardEntryKind.Html)
             {
                 var text = store.ReadText(entry);
-                if (!string.IsNullOrEmpty(text)) SetUnicodeText(text);
+                written = !string.IsNullOrEmpty(text) && SetUnicodeText(text);
                 var htmlBytes = store.ReadHtmlBytes(entry);
-                if (CfHtml != 0 && htmlBytes is { Length: > 0 }) SetBytes(CfHtml, htmlBytes, appendNullByte: true);
+                if (CfHtml != 0 && htmlBytes is { Length: > 0 })
+                    written |= SetBytes(CfHtml, htmlBytes, appendNullByte: true);
             }
             else if (entry.Kind == ClipboardEntryKind.Files && entry.Files is { Length: > 0 })
             {
-                SetDropFiles(entry.Files);
+                written = SetDropFiles(entry.Files);
             }
             else if (entry.Kind == ClipboardEntryKind.Image)
             {
                 var path = store.GetImageBlobPath(entry);
                 if (path == null) return false;
                 var pngBytes = File.ReadAllBytes(path);
-                if (CfPng != 0) SetBytes(CfPng, pngBytes, appendNullByte: false);
+                if (CfPng != 0 && pngBytes.Length > 0)
+                    written = SetBytes(CfPng, pngBytes, appendNullByte: false);
                 var dib = pngToDib?.Invoke(pngBytes);
-                if (dib is { Length: > 0 }) SetBytes(CfDib, dib, appendNullByte: false);
+                if (dib is { Length: > 0 })
+                    written |= SetBytes(CfDib, dib, appendNullByte: false);
             }
 
+            if (!written) return false;
             sequenceAfterWrite = GetClipboardSequenceNumber();
             return true;
         }
@@ -130,12 +136,12 @@ public static class NativeClipboard
         }
     }
 
-    private static bool TryOpenClipboard()
+    private static bool TryOpenClipboard(nint hwnd = 0)
     {
         // 其他软件刚完成复制时可能短暂占用剪贴板锁，进行短重试避免漏采。
         for (var attempt = 0; attempt < 6; attempt++)
         {
-            if (OpenClipboard(0)) return true;
+            if (OpenClipboard(hwnd)) return true;
             Thread.Sleep(10);
         }
         return false;
@@ -229,13 +235,13 @@ public static class NativeClipboard
         return files.ToArray();
     }
 
-    private static void SetUnicodeText(string text)
+    private static bool SetUnicodeText(string text)
     {
         var bytes = Encoding.Unicode.GetBytes(text + "\0");
-        SetBytes(CfUnicodeText, bytes, appendNullByte: false);
+        return SetBytes(CfUnicodeText, bytes, appendNullByte: false);
     }
 
-    private static void SetDropFiles(string[] files)
+    private static bool SetDropFiles(string[] files)
     {
         // DROPFILES 头 20 字节 + UTF-16LE 双空结尾文件列表。
         var joined = string.Join('\0', files) + "\0\0";
@@ -244,19 +250,19 @@ public static class NativeClipboard
         BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(0, 4), 20); // pFiles offset
         BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(16, 4), 1); // fWide = TRUE
         Buffer.BlockCopy(pathBytes, 0, buffer, 20, pathBytes.Length);
-        SetBytes(CfHDrop, buffer, appendNullByte: false);
+        return SetBytes(CfHDrop, buffer, appendNullByte: false);
     }
 
-    private static void SetBytes(uint format, byte[] data, bool appendNullByte)
+    private static bool SetBytes(uint format, byte[] data, bool appendNullByte)
     {
         var total = data.Length + (appendNullByte ? 1 : 0);
         var hGlobal = GlobalAlloc(GmemMoveable, (nuint)total);
-        if (hGlobal == 0) return;
+        if (hGlobal == 0) return false;
         var ptr = GlobalLock(hGlobal);
         if (ptr == 0)
         {
             GlobalFree(hGlobal);
-            return;
+            return false;
         }
         try
         {
@@ -265,8 +271,9 @@ public static class NativeClipboard
         }
         finally { GlobalUnlock(hGlobal); }
 
-        if (SetClipboardData(format, hGlobal) == 0)
-            GlobalFree(hGlobal);
+        if (SetClipboardData(format, hGlobal) != 0) return true;
+        GlobalFree(hGlobal);
+        return false;
     }
 
     private static bool TryReadPngDimensions(byte[] png, out int width, out int height)
