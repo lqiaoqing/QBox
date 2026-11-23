@@ -1,4 +1,4 @@
-﻿param([string]$OutputDirectory = 'artifacts\QBox', [switch]$GlobalNameSharing, [switch]$SkipRust)
+﻿param([string]$OutputDirectory = 'releases\QBox', [switch]$GlobalNameSharing, [switch]$SkipRust, [string]$VersionOverride)
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path $PSScriptRoot -Parent
 $env:DOTNET_CLI_HOME = Join-Path $workspace 'work\dotnet-home'
@@ -13,6 +13,9 @@ try {
         # 使用独立 SDK 产物目录，避免把全局策略 DLL 留在标准版的 bin/obj 中。
         $modeArguments = @('-p:QBoxGlobalNameSharing=true', '-p:UseArtifactsOutput=true',
             ('-p:ArtifactsPath=' + (Join-Path $workspace 'work\global-sharing-build')))
+    }
+    if ($VersionOverride) {
+        $modeArguments += "-p:Version=$VersionOverride"
     }
     dotnet publish src\QBox.Desktop -c Release -r win-x64 --self-contained false -o $OutputDirectory `
         -p:PublishSingleFile=true -p:PublishSelfContained=false -p:SelfContained=false -p:EnableRuntimePackDownload=false `

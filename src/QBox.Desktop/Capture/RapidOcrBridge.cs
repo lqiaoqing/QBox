@@ -14,6 +14,7 @@ namespace QBox.Desktop.Capture;
 internal static class RapidOcrBridge
 {
     private static readonly SemaphoreSlim EngineLock = new(1, 1);
+    private const int EnglishTrialMinimumWidth = 1200;
 
     public static bool IsEnabled { get; set; }
 
@@ -60,7 +61,7 @@ internal static class RapidOcrBridge
     }
 
     /// <summary>
-    /// 使用 RapidOCR v4 ONNX 离线引擎快速识别位图（~1.5s），未启用/未安装或返回错误码时立即回退到 WinRT OCR。
+    /// 使用 RapidOCR 离线识别位图，未启用、未安装或没有结果时交给调用方回退。
     /// </summary>
     public static async Task<CaptureOcrResult?> TryRecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions,
         RapidOcrLanguage? language, CancellationToken token)
@@ -86,66 +87,23 @@ internal static class RapidOcrBridge
                 var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
                 var selected = language ?? RapidOcrLanguage.SimplifiedChinese;
                 var model = selected.IsInstalled(workDir) ? selected : null;
-                var psi = new ProcessStartInfo(exePath)
-                {
-                    WorkingDirectory = workDir,
-                    Arguments = BuildCliArguments(workDir, tempPng, model),
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc == null) return null;
-
-                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                reqCts.CancelAfter(TimeSpan.FromSeconds(10));
-                var words = new List<CaptureOcrWord>();
-                // 同时排空两条管道，避免 CLI 在等待写入日志时阻塞退出。
-                var stderr = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, reqCts.Token);
-                try
-                {
-                    var parsedResult = false;
-                    while (await proc.StandardOutput.ReadLineAsync(reqCts.Token).ConfigureAwait(false) is { } line)
-                    {
-                        if (parsedResult || string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) continue;
-                        var parsed = TryParseRapidOcrJson(line, words);
-                        if (!parsed.HasValue) continue;
-                        if (!parsed.Value) words.Clear();
-                        parsedResult = true;
-                        // 结果已到齐，只留短窗口给 CLI 排空尾部日志并退出。
-                        if (sw.Elapsed < TimeSpan.FromSeconds(9.5))
-                            reqCts.CancelAfter(TimeSpan.FromMilliseconds(500));
-                    }
-
-                    await proc.WaitForExitAsync(reqCts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (words.Count > 0 && !token.IsCancellationRequested)
-                {
-                    // 已收到有效识别结果时，清理超时进程后仍可使用该结果。
-                }
-                finally
-                {
-                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
-                    catch (InvalidOperationException) { }
-                    finally
-                    {
-                        reqCts.Cancel();
-                        try { await stderr.ConfigureAwait(false); }
-                        catch (OperationCanceledException) { }
-                    }
-                }
+                // 短图的推理时间不足以抵消新运行库的启动开销，试用版只加速宽幅英文截图。
+                var trialPath = Path.Combine(AppContext.BaseDirectory, "ocr-fast", "QBox.RapidOCR.exe");
+                var words = model == RapidOcrLanguage.English && source.PixelWidth >= EnglishTrialMinimumWidth && File.Exists(trialPath)
+                    ? await RunEnglishTrialAsync(trialPath, workDir, tempPng, model, token).ConfigureAwait(false)
+                    : null;
+                var usedEnglishTrial = words is { Count: > 0 };
+                if (!usedEnglishTrial)
+                    words = await RunEngineAsync(exePath, workDir, tempPng, model, token).ConfigureAwait(false);
 
                 sw.Stop();
                 token.ThrowIfCancellationRequested();
-                if (words.Count == 0) return null;
-
+                if (words is not { Count: > 0 }) return null;
                 var clustered = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
-                var engineName = model == RapidOcrLanguage.SimplifiedChinese ? "RapidOCR v4" :
+                var engineName = usedEnglishTrial ? "RapidOCR · English 加速试用" :
+                    model == RapidOcrLanguage.SimplifiedChinese ? "RapidOCR v4" :
                     model == null ? "RapidOCR" : $"RapidOCR · {model.Label}";
                 return new CaptureOcrResult(formatted, clustered, engineName, sw.ElapsedMilliseconds);
             }
@@ -166,6 +124,72 @@ internal static class RapidOcrBridge
         {
             try { if (File.Exists(tempPng)) File.Delete(tempPng); } catch { }
         }
+    }
+
+    private static async Task<List<CaptureOcrWord>?> RunEnglishTrialAsync(string executable, string workDir,
+        string imagePath, RapidOcrLanguage model, CancellationToken token)
+    {
+        try { return await RunEngineAsync(executable, workDir, imagePath, model, token).ConfigureAwait(false); }
+        catch (Exception) when (!token.IsCancellationRequested) { return null; }
+    }
+
+    private static async Task<List<CaptureOcrWord>?> RunEngineAsync(string exePath, string workDir,
+        string tempPng, RapidOcrLanguage? model, CancellationToken token)
+    {
+        var sw = Stopwatch.StartNew();
+        var psi = new ProcessStartInfo(exePath)
+        {
+            WorkingDirectory = workDir,
+            Arguments = BuildCliArguments(workDir, tempPng, model),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8
+        };
+
+        using var proc = Process.Start(psi);
+        if (proc == null) return null;
+
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(10));
+        var words = new List<CaptureOcrWord>();
+        // 同时排空两条管道，避免 CLI 在等待写入日志时阻塞退出。
+        var stderr = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, reqCts.Token);
+        try
+        {
+            var parsedResult = false;
+            while (await proc.StandardOutput.ReadLineAsync(reqCts.Token).ConfigureAwait(false) is { } line)
+            {
+                if (parsedResult || string.IsNullOrWhiteSpace(line) || !line.TrimStart().StartsWith('{')) continue;
+                var parsed = TryParseRapidOcrJson(line, words);
+                if (!parsed.HasValue) continue;
+                if (!parsed.Value) words.Clear();
+                parsedResult = true;
+                // 结果已到齐，只留短窗口给 CLI 排空尾部日志并退出。
+                if (sw.Elapsed < TimeSpan.FromSeconds(9.5))
+                    reqCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+            }
+
+            await proc.WaitForExitAsync(reqCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (words.Count > 0 && !token.IsCancellationRequested)
+        {
+            // 已收到有效识别结果时，清理超时进程后仍可使用该结果。
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+            finally
+            {
+                reqCts.Cancel();
+                try { await stderr.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+        }
+
+        return words;
     }
 
     /// <summary>

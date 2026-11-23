@@ -102,10 +102,16 @@ pwsh -File scripts/publish.ps1 -OutputRoot work/package
 # CLI 与桌面完整发布，可以从没有 bin/obj 的干净仓库开始
 pwsh -File scripts/publish.ps1 -OutputRoot work/package
 # 只发布桌面版
-pwsh -File scripts/publish-desktop.ps1 -OutputDirectory work/desktop-package
+pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/QBox
 ```
 
 发布为使用 .NET 10 桌面运行时的 Windows x64 程序。输出中的 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/pinyin-data-LICENSE.txt` 需要随发布物保留。脚本不管理 Git 标签、不上传发布物，也不会停止已运行的程序。替换正在使用的正式 EXE 前应退出对应实例；已有版本归档不要无故覆盖。
+
+### 英文 OCR 加速试用版
+
+先用 `publish-desktop.ps1` 发布桌面程序。在 VS 的 x64 开发者 PowerShell 中运行 `build-rapidocr-english-trial.ps1`，将 `-OutputDirectory` 指向试用目录下的 `ocr-fast`，将 `-RuntimeDirectory` 指向 ONNX Runtime 1.32.0 的 Windows x64 DLL 目录。试用包需附上第三方许可。
+
+排版面板选中 English，且原图宽度至少 1200 像素时，才会尝试加速程序。模型沿用安装目录中的英文模型。试用识别成功时，状态栏显示「English 加速试用」。启动失败、超时或结果为空时，应用会使用原版 RapidOCR。试用程序依赖 Microsoft Visual C++ x64 运行库。
 
 Windows CI 的检查顺序是：仓库材料检查 → 无构建缓存的发布 → 全部自动检查 → 准备开发实例（不显示窗口）→ 查询样例并核对隔离配置。工作流使用固定提交的官方 [checkout](https://github.com/actions/checkout) 与 [setup-dotnet](https://github.com/actions/setup-dotnet)，只申请 contents 读取权限。尚未推送的工作流不能宣称已在 GitHub 通过；本地干净副本验证另见 [协作整理记录](docs/2026-11-14-仓库协作整理.md)。
 
