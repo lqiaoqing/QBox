@@ -10,10 +10,6 @@ internal readonly record struct RapidOcrInstallProgress(string Message, int? Per
 internal static class RapidOcrInstaller
 {
     internal const string ExecutableName = "RapidOCR-json.exe";
-    internal const string DetectionModel = "ch_PP-OCRv4_det_infer.onnx";
-    internal const string RecognitionModel = "rec_ch_PP-OCRv4_infer.onnx";
-    internal const string OrientationModel = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
-    internal const string Dictionary = "dict_chinese.txt";
 
     private const string ArchiveDirectory = "RapidOCR-json_v0.2.0";
     private const string GiteePackageUrl = "https://gitee.com/lqiaoqing/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z";
@@ -23,11 +19,14 @@ internal static class RapidOcrInstaller
     private static readonly TimeSpan DownloadIdleTimeout = TimeSpan.FromSeconds(45);
     private static readonly HttpClient Http = new();
 
-    internal static string? FindExecutable(string directory, bool requireV4 = true)
+    internal static string? FindExecutable(string directory, bool requireV4 = true) => FindExecutable(directory,
+        requireV4 ? RapidOcrLanguage.SimplifiedChinese.IsInstalled : _ => true);
+
+    internal static string? FindExecutable(string directory, Func<string, bool> hasModels)
     {
         if (!Directory.Exists(directory)) return null;
         bool IsReady(string executable) => File.Exists(executable) &&
-            (!requireV4 || HasV4Models(Path.GetDirectoryName(executable)!));
+            hasModels(Path.GetDirectoryName(executable)!);
 
         var direct = Path.Combine(directory, ExecutableName);
         if (IsReady(direct)) return direct;
@@ -46,18 +45,13 @@ internal static class RapidOcrInstaller
         }
     }
 
-    internal static bool HasV4Models(string directory)
-    {
-        var models = Path.Combine(directory, "models");
-        return File.Exists(Path.Combine(models, DetectionModel)) &&
-            File.Exists(Path.Combine(models, RecognitionModel)) && File.Exists(Path.Combine(models, Dictionary));
-    }
-
     internal static async Task InstallAsync(string modelsDirectory, string? localZip,
-        IProgress<RapidOcrInstallProgress> progress, CancellationToken token)
+        IProgress<RapidOcrInstallProgress> progress, CancellationToken token, bool requireAllLanguages = false)
     {
         token.ThrowIfCancellationRequested();
-        if (FindExecutable(modelsDirectory) != null) return;
+        var requireCompletePack = localZip == null || requireAllLanguages;
+        Func<string, bool> hasModels = requireCompletePack ? RapidOcrLanguage.AllInstalled : RapidOcrLanguage.SimplifiedChinese.IsInstalled;
+        if (FindExecutable(modelsDirectory, hasModels) != null) return;
 
         // 暂存目录与模型目录同卷且在目录外，识别端只会看到已完整移入的安装。
         var staging = Path.Combine(Path.GetDirectoryName(modelsDirectory)!, ".rapidocr-install-" + Guid.NewGuid().ToString("N"));
@@ -70,7 +64,7 @@ internal static class RapidOcrInstaller
                 var archive = Path.Combine(staging, "RapidOCR.7z");
                 await DownloadPackageAsync(archive, progress, token).ConfigureAwait(false);
 
-                progress.Report(new("正在解压简体中文 v4 模型…"));
+                progress.Report(new("正在解压六种语言的识别模型…"));
                 await ExtractOfficialPackageAsync(archive, extracted, token).ConfigureAwait(false);
             }
             else
@@ -79,12 +73,14 @@ internal static class RapidOcrInstaller
                 await ZipFile.ExtractToDirectoryAsync(localZip, extracted, token).ConfigureAwait(false);
             }
 
-            var executable = FindExecutable(extracted)
-                ?? throw new InvalidDataException("安装包缺少 RapidOCR-json.exe 或简体中文 v4 模型。");
+            var executable = FindExecutable(extracted, hasModels)
+                ?? throw new InvalidDataException(requireCompletePack
+                    ? "安装包缺少 RapidOCR-json.exe 或部分语言模型，请使用完整安装包。"
+                    : "安装包缺少 RapidOCR-json.exe 或简体中文 v4 模型。");
             progress.Report(new("正在安装引擎…"));
             token.ThrowIfCancellationRequested();
             Directory.CreateDirectory(modelsDirectory);
-            if (FindExecutable(modelsDirectory) == null)
+            if (FindExecutable(modelsDirectory, hasModels) == null)
             {
                 // 每次使用独立的安装目录，保留用户手动放入的模型和其他实例已经安装的文件。
                 var installed = Path.Combine(modelsDirectory, "RapidOCR-v4-" + Guid.NewGuid().ToString("N")[..8]);
@@ -183,11 +179,13 @@ internal static class RapidOcrInstaller
             CreateNoWindow = true,
             RedirectStandardError = true
         };
-        // 官方包包含多套语言模型，只解压当前 QBox 需要的简中 v4 文件。
-        foreach (var argument in new[] { "-xf", archive, "-C", destination, "--", $"{ArchiveDirectory}/{ExecutableName}",
-            $"{ArchiveDirectory}/models/{DetectionModel}", $"{ArchiveDirectory}/models/{RecognitionModel}",
-            $"{ArchiveDirectory}/models/{OrientationModel}", $"{ArchiveDirectory}/models/{Dictionary}" })
+        foreach (var argument in new[] { "-xf", archive, "-C", destination, "--", $"{ArchiveDirectory}/{ExecutableName}" })
             start.ArgumentList.Add(argument);
+        // 各语言共用的检测或方向模型只解压一次。
+        var files = RapidOcrLanguage.All.SelectMany(language => new[] { language.Detection, language.Recognition, language.Dictionary })
+            .Append(RapidOcrLanguage.Orientation).Distinct(StringComparer.Ordinal);
+        foreach (var file in files)
+            start.ArgumentList.Add($"{ArchiveDirectory}/models/{file}");
 
         using var process = Process.Start(start) ?? throw new IOException("无法启动 Windows 解压工具。");
         var error = process.StandardError.ReadToEndAsync();

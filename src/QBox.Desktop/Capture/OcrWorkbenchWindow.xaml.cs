@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shell;
 using QBox.Core.Capture;
+using QBox.Core.Search;
 
 namespace QBox.Desktop.Capture;
 
@@ -26,7 +27,9 @@ public partial class OcrWorkbenchWindow : Window
     private double _dpiToDipX = 1.0;
     private double _dpiToDipY = 1.0;
     private bool _initialized;
-    private long _recognitionVersion;
+    private readonly LatestQueryGate _recognition = new();
+    private RapidOcrLanguage _selectedLanguage = RapidOcrLanguage.SimplifiedChinese;
+    private bool _choosingLanguage;
     private CaptureOcrParagraphMode _paragraphMode = CaptureOcrParagraphMode.SmartParagraphs;
     private CaptureOcrPunctuationMode _punctuationMode = CaptureOcrPunctuationMode.KeepOriginal;
 
@@ -73,8 +76,11 @@ public partial class OcrWorkbenchWindow : Window
         PreviewImage.Source = source;
         ImageSizeText.Text = $"{source.PixelWidth} × {source.PixelHeight} px";
         ChkAutoCopyNext.IsChecked = preferOpenPanelOnShiftC;
-        UpdateEngineBadge();
-        Activated += (_, _) => UpdateEngineBadge();
+        OcrLanguageBox.ItemsSource = RapidOcrLanguage.All;
+        OcrLanguageBox.SelectedItem = _selectedLanguage;
+        UpdateEngineControls();
+        Activated += (_, _) => UpdateEngineControls();
+        Closed += (_, _) => _recognition.Dispose();
         _initialized = true;
 
         Loaded += async (_, _) =>
@@ -151,7 +157,7 @@ public partial class OcrWorkbenchWindow : Window
             ? $"{_ocrResult.EngineName} ({_ocrResult.ElapsedMs}ms)"
             : _ocrResult.EngineName;
         StatusSummaryText.Text = $"{prefix} · {lineCount} 段/行 · {formatted.Length} 字 · {engineInfo}";
-        UpdateEngineBadge();
+        UpdateEngineControls();
     }
 
     private void RebuildImageHighlightBoxes()
@@ -350,16 +356,13 @@ public partial class OcrWorkbenchWindow : Window
         _onPreferPanelChanged?.Invoke(ChkAutoCopyNext.IsChecked == true);
     }
 
-    private void UpdateEngineBadge()
+    private void UpdateEngineControls()
     {
-        var installed = RapidOcrBridge.HasV4Package;
-        var active = installed && RapidOcrBridge.IsEnabled;
-        ChkEnhancedOcr.IsChecked = RapidOcrBridge.IsActive;
-        EngineBadgeText.Text = installed ? (active ? "RapidOCR v4" : "Windows 超分 (可启用v4)") : "安装 RapidOCR";
-        BtnOcrEngine.ToolTip = installed ? "打开 OCR 模型目录" : "下载并安装 RapidOCR v4 或导入本地 ZIP";
-        EngineBadgeText.Foreground = active
-            ? new SolidColorBrush(Color.FromRgb(0x16, 0xA3, 0x4A))
-            : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+        var installed = RapidOcrBridge.IsAvailable;
+        ChkEnhancedOcr.IsChecked = installed && RapidOcrBridge.IsEnabled;
+        OcrLanguageBox.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        OcrLanguageBox.IsEnabled = ChkEnhancedOcr.IsChecked == true;
+        InstallOcrButton.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async void OnEnhancedEngineToggled(object sender, RoutedEventArgs e)
@@ -379,7 +382,7 @@ public partial class OcrWorkbenchWindow : Window
         RapidOcrBridge.IsEnabled = enable;
         if (!enable) RapidOcrBridge.ShutdownWorker();
         _onEnhancedEngineChanged?.Invoke(enable);
-        UpdateEngineBadge();
+        UpdateEngineControls();
 
         StatusSummaryText.Text = "正在重新识别文字…";
         await RecognizeCurrentImageAsync();
@@ -387,10 +390,12 @@ public partial class OcrWorkbenchWindow : Window
 
     private async Task RecognizeCurrentImageAsync(bool autoCopy = false)
     {
-        // 安装或切换后重新识别，较早启动的请求不能再覆盖面板结果。
-        var version = ++_recognitionVersion;
-        var res = await NativeWinRtOcr.RecognizeAsync(_source);
-        if (!IsLoaded || version != _recognitionVersion) return;
+        // 连续切换语言时取消旧进程，只有最新选择可以刷新界面和剪贴板。
+        using var request = _recognition.Begin();
+        CaptureOcrResult res;
+        try { res = await NativeWinRtOcr.RecognizeForLanguageAsync(_source, null, _selectedLanguage, request.Token); }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { return; }
+        if (!IsLoaded || !_recognition.IsCurrent(request)) return;
         _ocrResult = res;
         var shouldCopy = autoCopy && !res.IsEmpty;
         RegenerateFormattedText(shouldCopy ? "识别完成并已自动复制" : null);
@@ -402,13 +407,29 @@ public partial class OcrWorkbenchWindow : Window
 
     private async Task ConfigureEngineAsync()
     {
-        if (RapidOcrBridge.HasV4Package)
-        {
-            RapidOcrBridge.OpenModelsDirectory();
-            return;
-        }
-
         if (new RapidOcrInstallWindow(this).ShowDialog() == true) await SwitchEngineAsync(true);
+    }
+
+    private async void OnOcrLanguageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initialized || _choosingLanguage || OcrLanguageBox.SelectedItem is not RapidOcrLanguage language ||
+            language == _selectedLanguage) return;
+
+        _choosingLanguage = true;
+        try
+        {
+            if (!RapidOcrBridge.HasLanguage(language) &&
+                new RapidOcrInstallWindow(this, requireAllLanguages: true).ShowDialog() != true)
+            {
+                OcrLanguageBox.SelectedItem = _selectedLanguage;
+                return;
+            }
+            _selectedLanguage = language;
+        }
+        finally { _choosingLanguage = false; }
+
+        StatusSummaryText.Text = $"正在使用 {_selectedLanguage.Label} 重新识别…";
+        await RecognizeCurrentImageAsync();
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

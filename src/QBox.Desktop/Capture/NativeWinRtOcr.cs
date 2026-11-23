@@ -74,9 +74,14 @@ internal static class NativeWinRtOcr
     /// <summary>
     /// 对给定 WPF 位图执行离线 OCR 识别：若本地已配置 RapidOCR v4 ONNX 增强引擎则优先调用，否则使用 Windows 原生双通道超分。
     /// </summary>
-    public static async Task<CaptureOcrResult> RecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
+    public static Task<CaptureOcrResult> RecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null) =>
+        RecognizeForLanguageAsync(source, layoutOptions, null, CancellationToken.None);
+
+    internal static async Task<CaptureOcrResult> RecognizeForLanguageAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions,
+        RapidOcrLanguage? language, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(source);
+        token.ThrowIfCancellationRequested();
         var origW = source.PixelWidth;
         var origH = source.PixelHeight;
         if (origW <= 2 || origH <= 2)
@@ -84,11 +89,12 @@ internal static class NativeWinRtOcr
 
         if (RapidOcrBridge.IsActive)
         {
-            var rapidRes = await RapidOcrBridge.TryRecognizeAsync(source, layoutOptions).ConfigureAwait(false);
+            var rapidRes = await RapidOcrBridge.TryRecognizeAsync(source, layoutOptions, language, token).ConfigureAwait(false);
             if (rapidRes != null && !rapidRes.IsEmpty)
                 return rapidRes;
         }
 
+        token.ThrowIfCancellationRequested();
         BitmapSource bgraSource = source.Format == MediaPixelFormats.Bgra32
             ? source
             : new FormatConvertedBitmap(source, MediaPixelFormats.Bgra32, null, 0);
@@ -96,7 +102,7 @@ internal static class NativeWinRtOcr
         bgraSource.CopyPixels(rawBgra, origW * 4, 0);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = await Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions)).ConfigureAwait(false);
+        var result = await Task.Run(() => RecognizeHighAccuracy(rawBgra, origW, origH, layoutOptions), token).ConfigureAwait(false);
         sw.Stop();
         return result with { EngineName = "Windows 离线超分", ElapsedMs = sw.ElapsedMilliseconds };
     }

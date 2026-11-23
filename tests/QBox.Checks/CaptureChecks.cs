@@ -23,6 +23,22 @@ internal static class CaptureChecks
             Equal("Windows 离线超分", windows.EngineName);
             Equal(81L, windows.ElapsedMs);
         });
+        checks.Run("OCR 保留俄语和韩语的分词空格", () =>
+        {
+            foreach (var (first, second) in new[] { ("привет", "мир"), ("한국어", "텍스트") })
+            {
+                var words = new CaptureOcrWord[]
+                {
+                    new(first, new CaptureRect(0, 0, 70, 20)),
+                    new(second, new CaptureRect(76, 0, 60, 20)),
+                    new("12345", new CaptureRect(142, 0, 65, 20))
+                };
+                var lines = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
+                var result = new CaptureOcrResult(string.Empty, lines);
+                Equal($"{first} {second} 12345", CaptureFormatting.FormatOcrResult(result));
+                Equal($"{first}{second}12345", CaptureFormatting.FormatOcrResult(result, new(RemoveSpaces: true)));
+            }
+        });
         checks.Run("截图历史索引写入失败回滚且加载和清空回收孤儿图", () =>
         {
             var root = Path.Combine(Path.GetTempPath(), "qbox-capture-" + Guid.NewGuid().ToString("N"));

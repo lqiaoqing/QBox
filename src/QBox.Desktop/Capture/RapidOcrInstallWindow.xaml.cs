@@ -7,12 +7,14 @@ namespace QBox.Desktop.Capture;
 public partial class RapidOcrInstallWindow : Window
 {
     private CancellationTokenSource? _installation;
+    private readonly bool _requireAllLanguages;
 
-    internal RapidOcrInstallWindow(Window owner, bool startDownload = false)
+    internal RapidOcrInstallWindow(Window owner, bool startDownload = false, bool requireAllLanguages = false)
     {
         InitializeComponent();
         Owner = owner;
-        PackageText.Text = $"优先从 Gitee 下载约 {RapidOcrInstaller.PackageSize / 1_000_000.0:F1} MB，完成后可离线识别简体中文和英文。";
+        _requireAllLanguages = requireAllLanguages;
+        PackageText.Text = $"优先从 Gitee 下载约 {RapidOcrInstaller.PackageSize / 1_000_000.0:F1} MB，安装六种语言的离线识别模型。";
         if (startDownload) Loaded += async (_, _) => await InstallAsync(null);
     }
 
@@ -49,7 +51,7 @@ public partial class RapidOcrInstallWindow : Window
 
         try
         {
-            await RapidOcrInstaller.InstallAsync(RapidOcrBridge.ModelsDirectory, localZip, progress, operation.Token);
+            await RapidOcrInstaller.InstallAsync(RapidOcrBridge.ModelsDirectory, localZip, progress, operation.Token, _requireAllLanguages);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {

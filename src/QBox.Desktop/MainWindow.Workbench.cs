@@ -618,7 +618,8 @@ public partial class MainWindow
         void RefreshOcrControls()
         {
             enhancedOcrCheck.IsChecked = RapidOcrBridge.IsActive;
-            installOcr.Visibility = RapidOcrBridge.HasV4Package ? Visibility.Collapsed : Visibility.Visible;
+            installOcr.Content = RapidOcrBridge.IsAvailable ? "补齐 OCR 语言" : "安装高精度 OCR";
+            installOcr.Visibility = RapidOcrBridge.HasAllLanguages ? Visibility.Collapsed : Visibility.Visible;
         }
 
         void SaveEnhancedOcr(bool enable)
@@ -631,7 +632,7 @@ public partial class MainWindow
 
         void ConfigureOcr(bool startDownload)
         {
-            if (new RapidOcrInstallWindow(this, startDownload).ShowDialog() == true)
+            if (new RapidOcrInstallWindow(this, startDownload, requireAllLanguages: RapidOcrBridge.IsAvailable).ShowDialog() == true)
             {
                 SaveEnhancedOcr(true);
                 feedbackText.Foreground = Accent;

@@ -23,7 +23,12 @@ internal static class RapidOcrBridge
     public static string? FindExecutablePath() => RapidOcrInstaller.FindExecutable(ModelsDirectory) ??
         RapidOcrInstaller.FindExecutable(ModelsDirectory, requireV4: false);
 
-    public static bool HasV4Package => RapidOcrInstaller.FindExecutable(ModelsDirectory) != null;
+    public static bool HasAllLanguages => RapidOcrInstaller.FindExecutable(ModelsDirectory, RapidOcrLanguage.AllInstalled) != null;
+
+    internal static bool HasLanguage(RapidOcrLanguage language) => FindExecutableForLanguage(language) != null;
+
+    private static string? FindExecutableForLanguage(RapidOcrLanguage language) =>
+        RapidOcrInstaller.FindExecutable(ModelsDirectory, language.IsInstalled);
 
     public static bool IsAvailable => FindExecutablePath() != null;
 
@@ -43,24 +48,27 @@ internal static class RapidOcrBridge
         // 单次 CLI 调用在识别结束后即自动退出，无需常驻进程回收。
     }
 
-    private static string BuildCliArguments(string workDir, string imagePath, bool useV4Models)
+    private static string BuildCliArguments(string workDir, string imagePath, RapidOcrLanguage? language)
     {
         var common = $"--numThread=8 --doAngle=0 --ensureAscii=0 --image_path=\"{imagePath}\"";
-        if (!useV4Models) return common;
+        if (language == null) return common;
 
-        var orientationModel = RapidOcrInstaller.OrientationModel;
+        var orientationModel = RapidOcrLanguage.Orientation;
         var cls = File.Exists(Path.Combine(workDir, "models", orientationModel)) ? $" --cls={orientationModel}" : "";
-        return $"--models=models --det={RapidOcrInstaller.DetectionModel}{cls} --rec={RapidOcrInstaller.RecognitionModel} " +
-            $"--keys={RapidOcrInstaller.Dictionary} {common}";
+        return $"--models=models --det={language.Detection}{cls} --rec={language.Recognition} " +
+            $"--keys={language.Dictionary} {common}";
     }
 
     /// <summary>
     /// 使用 RapidOCR v4 ONNX 离线引擎快速识别位图（~1.5s），未启用/未安装或返回错误码时立即回退到 WinRT OCR。
     /// </summary>
-    public static async Task<CaptureOcrResult?> TryRecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions = null)
+    public static async Task<CaptureOcrResult?> TryRecognizeAsync(BitmapSource source, CaptureOcrLayoutOptions? layoutOptions,
+        RapidOcrLanguage? language, CancellationToken token)
     {
         if (!IsEnabled) return null;
-        var exePath = FindExecutablePath();
+        token.ThrowIfCancellationRequested();
+        var exePath = language == null || language == RapidOcrLanguage.SimplifiedChinese
+            ? FindExecutablePath() : FindExecutableForLanguage(language);
         if (exePath == null) return null;
 
         var tempPng = Path.Combine(Path.GetTempPath(), $"qbox-ocr-{Guid.NewGuid():N}.png");
@@ -71,16 +79,17 @@ internal static class RapidOcrBridge
             using (var fs = File.Create(tempPng))
                 encoder.Save(fs);
 
-            await EngineLock.WaitAsync().ConfigureAwait(false);
+            await EngineLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 var sw = Stopwatch.StartNew();
                 var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
-                var useV4Models = RapidOcrInstaller.HasV4Models(workDir);
+                var selected = language ?? RapidOcrLanguage.SimplifiedChinese;
+                var model = selected.IsInstalled(workDir) ? selected : null;
                 var psi = new ProcessStartInfo(exePath)
                 {
                     WorkingDirectory = workDir,
-                    Arguments = BuildCliArguments(workDir, tempPng, useV4Models),
+                    Arguments = BuildCliArguments(workDir, tempPng, model),
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
@@ -91,7 +100,8 @@ internal static class RapidOcrBridge
                 using var proc = Process.Start(psi);
                 if (proc == null) return null;
 
-                using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                reqCts.CancelAfter(TimeSpan.FromSeconds(10));
                 var words = new List<CaptureOcrWord>();
                 // 同时排空两条管道，避免 CLI 在等待写入日志时阻塞退出。
                 var stderr = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, reqCts.Token);
@@ -112,7 +122,7 @@ internal static class RapidOcrBridge
 
                     await proc.WaitForExitAsync(reqCts.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (words.Count > 0)
+                catch (OperationCanceledException) when (words.Count > 0 && !token.IsCancellationRequested)
                 {
                     // 已收到有效识别结果时，清理超时进程后仍可使用该结果。
                 }
@@ -129,12 +139,15 @@ internal static class RapidOcrBridge
                 }
 
                 sw.Stop();
+                token.ThrowIfCancellationRequested();
                 if (words.Count == 0) return null;
 
                 var clustered = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
-                return new CaptureOcrResult(formatted, clustered, useV4Models ? "RapidOCR v4" : "RapidOCR", sw.ElapsedMilliseconds);
+                var engineName = model == RapidOcrLanguage.SimplifiedChinese ? "RapidOCR v4" :
+                    model == null ? "RapidOCR" : $"RapidOCR · {model.Label}";
+                return new CaptureOcrResult(formatted, clustered, engineName, sw.ElapsedMilliseconds);
             }
             catch
             {

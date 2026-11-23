@@ -231,8 +231,8 @@ public static class CaptureFormatting
                 var lineHeight = Math.Max(12, Math.Max(prev.Bounds.Height, word.Bounds.Height));
                 var wideColumnGap = gap > lineHeight * 1.15;
                 var noSpacePunct = prevChar is '/' or '.' or '-' or '_' || nextChar is '/' or '.' or ':';
-                var bothAsciiWord = !noSpacePunct && IsAsciiWordChar(prevChar) && IsAsciiWordChar(nextChar) && gap >= 2;
-                if (wideColumnGap || bothAsciiWord)
+                var wordGap = !noSpacePunct && IsSpacedWordChar(prevChar) && IsSpacedWordChar(nextChar) && gap >= 2;
+                if (wideColumnGap || wordGap)
                     sb.Append(' ');
             }
             sb.Append(token);
@@ -692,7 +692,7 @@ public static class CaptureFormatting
             if (opt.ParagraphMode == CaptureOcrParagraphMode.MergeLineBreaks)
             {
                 var nextFirst = lines[i + 1].Text.TrimStart();
-                if (!opt.RemoveSpaces && nextFirst.Length > 0 && IsAsciiWordChar(curText[^1]) && IsAsciiWordChar(nextFirst[0]))
+                if (!opt.RemoveSpaces && nextFirst.Length > 0 && IsSpacedWordChar(curText[^1]) && IsSpacedWordChar(nextFirst[0]))
                     sb.Append(' ');
                 continue;
             }
@@ -705,7 +705,7 @@ public static class CaptureFormatting
             {
                 sb.AppendLine();
             }
-            else if (!opt.RemoveSpaces && nextTrim.Length > 0 && IsAsciiWordChar(curText[^1]) && IsAsciiWordChar(nextTrim[0]))
+            else if (!opt.RemoveSpaces && nextTrim.Length > 0 && IsSpacedWordChar(curText[^1]) && IsSpacedWordChar(nextTrim[0]))
             {
                 sb.Append(' ');
             }
@@ -774,7 +774,7 @@ public static class CaptureFormatting
                 var prev = sb.Length > 0 ? sb[^1] : '\0';
                 var next = i + 1 < text.Length ? text[i + 1] : '\0';
                 if (prev == '•' || (prev == '.' && sb.Length >= 2 && char.IsDigit(sb[^2])) ||
-                    (IsAsciiWordChar(prev) && IsAsciiWordChar(next)) || prev is ':' or '：')
+                    (IsSpacedWordChar(prev) && IsSpacedWordChar(next)) || prev is ':' or '：')
                 {
                     sb.Append(' ');
                 }
@@ -831,8 +831,10 @@ public static class CaptureFormatting
         return sb.ToString();
     }
 
-    private static bool IsAsciiWordChar(char c) =>
-        c <= 0x7F && (char.IsLetterOrDigit(c) || c is '_' or '-' or '/' or '.' or ':');
+    // 俄语和韩语依靠词间空格分词，不能按中日文的规则去掉这些空格。
+    private static bool IsSpacedWordChar(char c) =>
+        c <= 0x7F && (char.IsLetterOrDigit(c) || c is '_' or '-' or '/' or '.' or ':') ||
+        c is >= '\uAC00' and <= '\uD7A3' || (c is >= '\u0400' and <= '\u052F' && char.IsLetter(c));
 
     private static bool IsCjk(char c) =>
         c is >= '\u4E00' and <= '\u9FFF';
