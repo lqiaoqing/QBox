@@ -6,10 +6,37 @@ namespace QBox.Desktop.Capture;
 
 public partial class RapidOcrInstallWindow : Window
 {
+    private static RapidOcrInstallWindow? _openDialog;
+    private readonly TaskCompletionSource<bool> _dialogCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? _installation;
-    private readonly bool _requireAllLanguages;
+    private bool _requireAllLanguages;
 
-    internal RapidOcrInstallWindow(Window owner, bool startDownload = false, bool requireAllLanguages = false)
+    internal static Task<bool> ShowSharedAsync(Window owner, bool startDownload = false, bool requireAllLanguages = false)
+    {
+        if (_openDialog is { } current)
+        {
+            current._requireAllLanguages |= requireAllLanguages;
+            if (current.IsVisible)
+            {
+                if (current.WindowState == WindowState.Minimized) current.WindowState = WindowState.Normal;
+                current.Activate();
+            }
+            return current._dialogCompletion.Task;
+        }
+
+        var dialog = new RapidOcrInstallWindow(owner, startDownload, requireAllLanguages);
+        // ShowDialog 会继续派发界面消息，必须先登记窗口，以便其他入口复用同一安装结果。
+        _openDialog = dialog;
+        try { dialog._dialogCompletion.SetResult(dialog.ShowDialog() == true); }
+        finally
+        {
+            _openDialog = null;
+            dialog._dialogCompletion.TrySetResult(false);
+        }
+        return dialog._dialogCompletion.Task;
+    }
+
+    private RapidOcrInstallWindow(Window owner, bool startDownload, bool requireAllLanguages)
     {
         InitializeComponent();
         Owner = owner;

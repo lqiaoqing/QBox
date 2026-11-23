@@ -56,8 +56,13 @@ internal static class RapidOcrInstaller
         Func<string, bool> hasModels = requireCompletePack ? RapidOcrLanguage.AllInstalled : RapidOcrLanguage.SimplifiedChinese.IsInstalled;
         if (FindExecutable(modelsDirectory, hasModels) != null) return;
 
+        var parentDirectory = Path.GetDirectoryName(modelsDirectory)!;
+        Directory.CreateDirectory(parentDirectory);
+        using var installationLock = AcquireInstallationLock(parentDirectory);
+        if (FindExecutable(modelsDirectory, hasModels) != null) return;
+
         // 暂存目录与模型目录同卷且在目录外，识别端只会看到已完整移入的安装。
-        var staging = Path.Combine(Path.GetDirectoryName(modelsDirectory)!, ".rapidocr-install-" + Guid.NewGuid().ToString("N"));
+        var staging = Path.Combine(parentDirectory, ".rapidocr-install-" + Guid.NewGuid().ToString("N"));
         var extracted = Path.Combine(staging, "files");
         try
         {
@@ -98,6 +103,20 @@ internal static class RapidOcrInstaller
         {
             try { Directory.Delete(staging, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static FileStream AcquireInstallationLock(string parentDirectory)
+    {
+        try
+        {
+            // 不同 QBox 实例共用模型和缓存，持有独占句柄直到安装及清理结束。
+            return new FileStream(Path.Combine(parentDirectory, ".rapidocr-install.lock"), FileMode.OpenOrCreate,
+                FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException error) when ((error.HResult & 0xFFFF) is 32 or 33)
+        {
+            throw new IOException("另一个 QBox 实例正在安装 OCR，请等待安装完成后重试。", error);
         }
     }
 

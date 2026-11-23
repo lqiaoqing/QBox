@@ -407,7 +407,7 @@ public partial class OcrWorkbenchWindow : Window
 
     private async Task ConfigureEngineAsync()
     {
-        if (new RapidOcrInstallWindow(this).ShowDialog() == true) await SwitchEngineAsync(true);
+        if (await RapidOcrInstallWindow.ShowSharedAsync(this) && IsLoaded) await SwitchEngineAsync(true);
     }
 
     private async void OnOcrLanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -418,11 +418,16 @@ public partial class OcrWorkbenchWindow : Window
         _choosingLanguage = true;
         try
         {
-            if (!RapidOcrBridge.HasLanguage(language) &&
-                new RapidOcrInstallWindow(this, requireAllLanguages: true).ShowDialog() != true)
+            if (!RapidOcrBridge.HasLanguage(language))
             {
-                OcrLanguageBox.SelectedItem = _selectedLanguage;
-                return;
+                var installed = await RapidOcrInstallWindow.ShowSharedAsync(this, requireAllLanguages: true);
+                if (!IsLoaded) return;
+                if (!installed || !RapidOcrBridge.HasLanguage(language))
+                {
+                    OcrLanguageBox.SelectedItem = _selectedLanguage;
+                    if (installed) StatusSummaryText.Text = "当前安装包缺少所选语言，请补齐 OCR 语言。";
+                    return;
+                }
             }
             _selectedLanguage = language;
         }

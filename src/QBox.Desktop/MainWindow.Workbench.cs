@@ -630,9 +630,9 @@ public partial class MainWindow
             SaveSettings();
         }
 
-        void ConfigureOcr(bool startDownload)
+        async Task ConfigureOcrAsync(bool startDownload)
         {
-            if (new RapidOcrInstallWindow(this, startDownload, requireAllLanguages: RapidOcrBridge.IsAvailable).ShowDialog() == true)
+            if (await RapidOcrInstallWindow.ShowSharedAsync(this, startDownload, requireAllLanguages: RapidOcrBridge.IsAvailable))
             {
                 SaveEnhancedOcr(true);
                 feedbackText.Foreground = Accent;
@@ -642,14 +642,14 @@ public partial class MainWindow
             RefreshOcrControls();
         }
 
-        installOcr.Click += (_, _) => ConfigureOcr(startDownload: true);
-        enhancedOcrCheck.Click += (_, _) =>
+        installOcr.Click += async (_, _) => await ConfigureOcrAsync(startDownload: true);
+        enhancedOcrCheck.Click += async (_, _) =>
         {
             var enable = enhancedOcrCheck.IsChecked == true;
             if (enable && !RapidOcrBridge.IsAvailable)
             {
                 enhancedOcrCheck.IsChecked = false;
-                ConfigureOcr(startDownload: false);
+                await ConfigureOcrAsync(startDownload: false);
                 return;
             }
             SaveEnhancedOcr(enable);
