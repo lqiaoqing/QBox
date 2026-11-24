@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using QBox.Core.Capture;
 
@@ -15,6 +17,8 @@ internal static class RapidOcrBridge
 {
     private static readonly SemaphoreSlim EngineLock = new(1, 1);
     private const int EnglishTrialMinimumWidth = 1200;
+    private const int WideTextMinimumWidth = 1536;
+    private const int WideTextMinimumAspectRatio = 10;
 
     public static bool IsEnabled { get; set; }
 
@@ -49,15 +53,41 @@ internal static class RapidOcrBridge
         // 单次 CLI 调用在识别结束后即自动退出，无需常驻进程回收。
     }
 
-    private static string BuildCliArguments(string workDir, string imagePath, RapidOcrLanguage? language)
+    private static string BuildCliArguments(string workDir, string imagePath, RapidOcrLanguage? language, int? detectionSideLimit)
     {
         var common = $"--numThread=8 --doAngle=0 --ensureAscii=0 --image_path=\"{imagePath}\"";
+        if (detectionSideLimit is int limit) common += $" --maxSideLen={limit}";
         if (language == null) return common;
 
         var orientationModel = RapidOcrLanguage.Orientation;
         var cls = File.Exists(Path.Combine(workDir, "models", orientationModel)) ? $" --cls={orientationModel}" : "";
         return $"--models=models --det={language.Detection}{cls} --rec={language.Recognition} " +
             $"--keys={language.Dictionary} {common}";
+    }
+
+    private static int? GetDetectionSideLimit(BitmapSource source, RapidOcrLanguage language)
+    {
+        if (language != RapidOcrLanguage.English && language != RapidOcrLanguage.SimplifiedChinese)
+            return null;
+        if (source.PixelWidth < WideTextMinimumWidth || source.PixelHeight > source.PixelWidth / WideTextMinimumAspectRatio)
+            return null;
+
+        // 深底宽图放大检测后可能只返回几段残缺文本，反而跳过原有的 Windows OCR 回退。
+        var pixels = source.Format == PixelFormats.Bgra32
+            ? source
+            : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        var pixel = new byte[4];
+        var lightCorners = 0;
+        foreach (var x in new[] { 0, source.PixelWidth - 1 })
+        foreach (var y in new[] { 0, source.PixelHeight - 1 })
+        {
+            pixels.CopyPixels(new Int32Rect(x, y, 1, 1), pixel, 4, 0);
+            if (pixel[3] >= 240 && (pixel[0] + 2 * pixel[1] + pixel[2]) >= 4 * 160)
+                lightCorners++;
+        }
+
+        // 宽而矮的浅底小字在默认 1024 检测下容易断框，英文和简中分别使用样本验证过的尺寸。
+        return lightCorners >= 3 ? (language == RapidOcrLanguage.English ? 1536 : 2048) : null;
     }
 
     /// <summary>
@@ -68,6 +98,7 @@ internal static class RapidOcrBridge
     {
         if (!IsEnabled) return null;
         token.ThrowIfCancellationRequested();
+        var selected = language ?? RapidOcrLanguage.SimplifiedChinese;
         var exePath = language == null || language == RapidOcrLanguage.SimplifiedChinese
             ? FindExecutablePath() : FindExecutableForLanguage(language);
         if (exePath == null) return null;
@@ -80,21 +111,23 @@ internal static class RapidOcrBridge
             using (var fs = File.Create(tempPng))
                 encoder.Save(fs);
 
+            var sourceWidth = source.PixelWidth;
+            var wideDetectionSideLimit = GetDetectionSideLimit(source, selected);
             await EngineLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 var sw = Stopwatch.StartNew();
                 var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
-                var selected = language ?? RapidOcrLanguage.SimplifiedChinese;
                 var model = selected.IsInstalled(workDir) ? selected : null;
+                var detectionSideLimit = model != null ? wideDetectionSideLimit : null;
                 // 短图的推理时间不足以抵消新运行库的启动开销，试用版只加速宽幅英文截图。
                 var trialPath = Path.Combine(AppContext.BaseDirectory, "ocr-fast", "QBox.RapidOCR.exe");
-                var words = model == RapidOcrLanguage.English && source.PixelWidth >= EnglishTrialMinimumWidth && File.Exists(trialPath)
-                    ? await RunEnglishTrialAsync(trialPath, workDir, tempPng, model, token).ConfigureAwait(false)
+                var words = model == RapidOcrLanguage.English && sourceWidth >= EnglishTrialMinimumWidth && File.Exists(trialPath)
+                    ? await RunEnglishTrialAsync(trialPath, workDir, tempPng, model, detectionSideLimit, token).ConfigureAwait(false)
                     : null;
                 var usedEnglishTrial = words is { Count: > 0 };
                 if (!usedEnglishTrial)
-                    words = await RunEngineAsync(exePath, workDir, tempPng, model, token).ConfigureAwait(false);
+                    words = await RunEngineAsync(exePath, workDir, tempPng, model, detectionSideLimit, token).ConfigureAwait(false);
 
                 sw.Stop();
                 token.ThrowIfCancellationRequested();
@@ -127,20 +160,20 @@ internal static class RapidOcrBridge
     }
 
     private static async Task<List<CaptureOcrWord>?> RunEnglishTrialAsync(string executable, string workDir,
-        string imagePath, RapidOcrLanguage model, CancellationToken token)
+        string imagePath, RapidOcrLanguage model, int? detectionSideLimit, CancellationToken token)
     {
-        try { return await RunEngineAsync(executable, workDir, imagePath, model, token).ConfigureAwait(false); }
+        try { return await RunEngineAsync(executable, workDir, imagePath, model, detectionSideLimit, token).ConfigureAwait(false); }
         catch (Exception) when (!token.IsCancellationRequested) { return null; }
     }
 
     private static async Task<List<CaptureOcrWord>?> RunEngineAsync(string exePath, string workDir,
-        string tempPng, RapidOcrLanguage? model, CancellationToken token)
+        string tempPng, RapidOcrLanguage? model, int? detectionSideLimit, CancellationToken token)
     {
         var sw = Stopwatch.StartNew();
         var psi = new ProcessStartInfo(exePath)
         {
             WorkingDirectory = workDir,
-            Arguments = BuildCliArguments(workDir, tempPng, model),
+            Arguments = BuildCliArguments(workDir, tempPng, model, detectionSideLimit),
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
