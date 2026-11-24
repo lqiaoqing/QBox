@@ -104,29 +104,55 @@ internal static class RapidOcrBridge
         if (exePath == null) return null;
 
         var tempPng = Path.Combine(Path.GetTempPath(), $"qbox-ocr-{Guid.NewGuid():N}.png");
+        string? croppedPng = null;
         try
         {
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(source));
-            using (var fs = File.Create(tempPng))
-                encoder.Save(fs);
-
+            var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
+            var model = selected.IsInstalled(workDir) ? selected : null;
+            var trialDirectory = Path.Combine(AppContext.BaseDirectory, "ocr-fast");
+            var adaptivePath = Path.Combine(trialDirectory, "QBox.RapidOCR.Adaptive.exe");
+            var hasAdaptiveEngine = File.Exists(adaptivePath);
+            var region = model != null && hasAdaptiveEngine ? RapidOcrTextRegion.TryCreate(source, model) : null;
             var sourceWidth = source.PixelWidth;
-            var wideDetectionSideLimit = GetDetectionSideLimit(source, selected);
+            var detectionSideLimit = model != null ? GetDetectionSideLimit(source, model) : null;
+            SavePng(source, tempPng);
+            if (region != null && !ReferenceEquals(source, region.Image))
+            {
+                croppedPng = Path.ChangeExtension(tempPng, ".crop.png");
+                SavePng(region.Image, croppedPng);
+            }
             await EngineLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 var sw = Stopwatch.StartNew();
-                var workDir = Path.GetDirectoryName(exePath) ?? ModelsDirectory;
-                var model = selected.IsInstalled(workDir) ? selected : null;
-                var detectionSideLimit = model != null ? wideDetectionSideLimit : null;
-                // 短图的推理时间不足以抵消新运行库的启动开销，试用版只加速宽幅英文截图。
-                var trialPath = Path.Combine(AppContext.BaseDirectory, "ocr-fast", "QBox.RapidOCR.exe");
-                var words = model == RapidOcrLanguage.English && sourceWidth >= EnglishTrialMinimumWidth && File.Exists(trialPath)
-                    ? await RunEnglishTrialAsync(trialPath, workDir, tempPng, model, detectionSideLimit, token).ConfigureAwait(false)
-                    : null;
-                var usedEnglishTrial = words is { Count: > 0 };
-                if (!usedEnglishTrial)
+                List<CaptureOcrWord>? words = null;
+                var usedAdaptive = false;
+                var usedEnglishTrial = false;
+                if (region != null && model != null)
+                {
+                    words = await RunTrialAsync(adaptivePath, workDir, croppedPng ?? tempPng, model,
+                        -region.DetectionLimit, token).ConfigureAwait(false);
+                    usedAdaptive = words is { Count: > 0 };
+                    // 引擎返回的是裁后坐标，恢复到原图才能正确画高亮框。
+                    if (usedAdaptive && words != null && region.Top != 0)
+                    {
+                        for (var i = 0; i < words.Count; i++)
+                        {
+                            var word = words[i];
+                            if (!word.Bounds.IsEmpty)
+                                words[i] = word with { Bounds = word.Bounds with { Y = word.Bounds.Y + region.Top } };
+                        }
+                    }
+                }
+                else if (model == RapidOcrLanguage.English && sourceWidth >= EnglishTrialMinimumWidth)
+                {
+                    var trialPath = hasAdaptiveEngine ? adaptivePath : Path.Combine(trialDirectory, "QBox.RapidOCR.exe");
+                    if (File.Exists(trialPath))
+                        words = await RunTrialAsync(trialPath, workDir, tempPng, model, detectionSideLimit, token).ConfigureAwait(false);
+                    usedEnglishTrial = words is { Count: > 0 };
+                }
+
+                if (words is not { Count: > 0 })
                     words = await RunEngineAsync(exePath, workDir, tempPng, model, detectionSideLimit, token).ConfigureAwait(false);
 
                 sw.Stop();
@@ -135,7 +161,8 @@ internal static class RapidOcrBridge
                 var clustered = CaptureFormatting.ClusterWordsIntoLines(words, repairWinRtText: false);
                 var raw = new CaptureOcrResult(string.Join(Environment.NewLine, clustered.Select(l => l.Text)), clustered);
                 var formatted = CaptureFormatting.FormatOcrResult(raw, layoutOptions ?? CaptureOcrLayoutOptions.Default);
-                var engineName = usedEnglishTrial ? "RapidOCR · English 加速试用" :
+                var engineName = usedAdaptive ? $"RapidOCR · {selected.Label} 自适应试用" :
+                    usedEnglishTrial ? "RapidOCR · English 加速试用" :
                     model == RapidOcrLanguage.SimplifiedChinese ? "RapidOCR v4" :
                     model == null ? "RapidOCR" : $"RapidOCR · {model.Label}";
                 return new CaptureOcrResult(formatted, clustered, engineName, sw.ElapsedMilliseconds);
@@ -155,11 +182,25 @@ internal static class RapidOcrBridge
         }
         finally
         {
-            try { if (File.Exists(tempPng)) File.Delete(tempPng); } catch { }
+            DeleteTemporaryImage(tempPng);
+            if (croppedPng != null) DeleteTemporaryImage(croppedPng);
         }
     }
 
-    private static async Task<List<CaptureOcrWord>?> RunEnglishTrialAsync(string executable, string workDir,
+    private static void SavePng(BitmapSource source, string path)
+    {
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(source));
+        using var stream = File.Create(path);
+        encoder.Save(stream);
+    }
+
+    private static void DeleteTemporaryImage(string path)
+    {
+        try { File.Delete(path); } catch { }
+    }
+
+    private static async Task<List<CaptureOcrWord>?> RunTrialAsync(string executable, string workDir,
         string imagePath, RapidOcrLanguage model, int? detectionSideLimit, CancellationToken token)
     {
         try { return await RunEngineAsync(executable, workDir, imagePath, model, detectionSideLimit, token).ConfigureAwait(false); }
