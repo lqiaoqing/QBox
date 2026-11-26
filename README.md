@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图与 OCR。当前产品构建版 **0.2.37**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图与 OCR。当前产品构建版 **0.2.38**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,7 +43,7 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/0.2.37/QBox.exe`](releases/0.2.37/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
+运行 [`releases/0.2.38/QBox.exe`](releases/0.2.38/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
 
 另有可选的 [0.2.3-global.1 全局名称共享试用版](releases/0.2.3-global.1/README.md)，使用独立程序和数据目录，用于比较内存与查询体验。
 
@@ -65,7 +65,7 @@ pwsh -File scripts/publish.ps1 -OutputRoot work/package
 
 普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。`QBox.Checks` 是控制台检查程序，不是 `dotnet test` 项目；务必使用 `verify.ps1`。当前源码验证为 685 组匹配检查、2,977 项行为检查，真实 UI/卷操作另有验收记录。
 
-正式桌面包使用 `pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/0.2.37 -SkipRust` 生成。
+桌面程序使用 `pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/0.2.38 -SkipRust` 生成。随包提供的 OCR 自适应程序及其许可按[开发说明](DEVELOPING.md#ocr-自适应检测试用版)添加。
 
 发布脚本可以从没有 `obj` 的干净仓库直接执行，自动 restore；输出含 CLI、桌面程序及项目/第三方许可。运行窗口中的 EXE 可能被占用，开发时建议输出到 `work/package`，不要覆盖正在运行的正式目录。
 

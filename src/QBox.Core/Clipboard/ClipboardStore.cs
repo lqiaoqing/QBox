@@ -210,14 +210,17 @@ public sealed class ClipboardStore
                 return filtered.Take(Math.Max(1, limit)).ToArray();
 
             var prepared = new FuzzyMatcher().Prepare(search);
-            var scored = new List<(ClipboardEntry Entry, int Score)>();
+            var numericSearch = search.All(char.IsAsciiDigit);
+            var scored = new List<(ClipboardEntry Entry, int LiteralRank, int Score)>();
             foreach (var entry in filtered)
             {
+                var literalRank = GetLiteralRank(entry, search, numericSearch);
                 var score = ScoreEntry(entry, prepared);
-                if (score > 0) scored.Add((entry, score));
+                if (literalRank > 0 || score > 0) scored.Add((entry, literalRank, score));
             }
             return scored
                 .OrderByDescending(item => item.Entry.IsPinned)
+                .ThenByDescending(item => item.LiteralRank)
                 .ThenByDescending(item => item.Score)
                 .ThenByDescending(item => item.Entry.UpdatedAt)
                 .Take(Math.Max(1, limit))
@@ -535,6 +538,27 @@ public sealed class ClipboardStore
         !string.IsNullOrWhiteSpace(name) &&
         Path.GetFileName(name) == name &&
         !name.Contains("..", StringComparison.Ordinal);
+
+    private int GetLiteralRank(ClipboardEntry entry, string search, bool numericSearch)
+    {
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        if (entry.InlineText is { } text)
+        {
+            if (string.Equals(text, search, comparison)) return 3;
+            if (!text.Contains(search, comparison)) return 0;
+            // 输入编号片段时，单独复制的编号优先于包含同样片段的日志。
+            return numericSearch && text.All(char.IsAsciiDigit) ? 2 : 1;
+        }
+        if (entry.Files is { Length: > 0 } files)
+            return files.Any(file => file.Contains(search, comparison)) ? 1 : 0;
+        if (entry.Summary.Contains(search, comparison)) return 1;
+        if (!IsSafeBlobName(entry.TextBlobName)) return 0;
+
+        // 摘要可能截掉日志后半段。大文本只做连续匹配，避免在正文上运行模糊对齐。
+        try { return ReadText(entry).Contains(search, comparison) ? 1 : 0; }
+        catch (IOException) { return 0; }
+        catch (UnauthorizedAccessException) { return 0; }
+    }
 
     private int ScoreEntry(ClipboardEntry entry, PreparedQuery query)
     {

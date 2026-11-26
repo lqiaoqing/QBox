@@ -63,13 +63,13 @@ public partial class MainWindow
     private void ToggleClipboard()
     {
         if (_quitting || _clipboard == null) return;
-        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, SaveClipboardQuickPosition);
+        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench);
         if (_clipboardQuick.IsVisible)
         {
             _clipboardQuick.Hide();
             return;
         }
-        _clipboardQuick.ShowAtTarget(_settings.ClipboardQuickLeft, _settings.ClipboardQuickTop);
+        _clipboardQuick.ShowAtTarget();
     }
 
     private void ExpandClipboardToWorkbench(string query, ClipboardFilterKind filter, string? selectedId)
@@ -91,12 +91,6 @@ public partial class MainWindow
         if (!wasVisible) PlaceWindow(true);
         WindowState = WindowState.Normal;
         ActivateWindow();
-    }
-
-    private void SaveClipboardQuickPosition(double left, double top)
-    {
-        _settings = _settings with { ClipboardQuickLeft = left, ClipboardQuickTop = top };
-        SaveSettings();
     }
 
     private void StartCapture()

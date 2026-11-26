@@ -136,6 +136,33 @@ internal static class ClipboardChecks
             finally { DeleteDir(root); }
         });
 
+        checks.Run("剪贴板连续命中优先并搜索长文本正文", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                var exact = store.Add(new(ClipboardEntryKind.Text, Text: "001"))!;
+                var suffix = store.Add(new(ClipboardEntryKind.Text, Text: "866784062116001"))!;
+                var loose = store.Add(new(ClipboardEntryKind.Text, Text: "0901 item"))!;
+                var pinned = store.Add(new(ClipboardEntryKind.Text, Text: "01001 saved"))!;
+                store.TogglePin(pinned.Id);
+                var longEntry = store.Add(new(ClipboardEntryKind.Text,
+                    Text: new string('z', ClipboardLimits.InlineTextThresholdBytes + 1) + " 866784062116001"))!;
+                store.Save();
+                var reopened = new ClipboardStore(root);
+                reopened.Load();
+
+                var hits = reopened.Query("001");
+                Equal(pinned.Id, hits[0].Id);
+                Equal(exact.Id, hits[1].Id);
+                Equal(suffix.Id, hits[2].Id);
+                Equal(longEntry.Id, hits[3].Id);
+                Equal(loose.Id, hits[4].Id);
+            }
+            finally { DeleteDir(root); }
+        });
+
         checks.Run("剪贴板支持类型筛选与中文拼音模糊搜索", () =>
         {
             var root = CreateTempDir();

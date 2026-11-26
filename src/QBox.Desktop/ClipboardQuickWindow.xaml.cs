@@ -24,7 +24,6 @@ public partial class ClipboardQuickWindow : Window
     private const int WmMButtonDown = 0x0207;
     private readonly ClipboardService _service;
     private readonly Action<string, ClipboardFilterKind, string?> _expandToWorkbench;
-    private readonly Action<double, double> _savePosition;
     private readonly MouseHookCallback _mouseCallback;
     private ClipboardFilterKind _filter = ClipboardFilterKind.All;
     private ClipboardTargetPaster.TargetAnchor _target;
@@ -35,20 +34,19 @@ public partial class ClipboardQuickWindow : Window
 
     internal ClipboardQuickWindow(
         ClipboardService service,
-        Action<string, ClipboardFilterKind, string?> expandToWorkbench,
-        Action<double, double> savePosition)
+        Action<string, ClipboardFilterKind, string?> expandToWorkbench)
     {
         _service = service;
         _expandToWorkbench = expandToWorkbench;
-        _savePosition = savePosition;
         _mouseCallback = OnGlobalMouse;
         InitializeComponent();
         IsVisibleChanged += OnVisibilityChanged;
         _service.Changed += OnServiceChanged;
     }
 
-    public void ShowAtTarget(double? savedLeft, double? savedTop)
+    public void ShowAtTarget()
     {
+        var cursor = System.Windows.Forms.Cursor.Position;
         _target = ClipboardTargetPaster.CaptureTarget();
         CloseOverlay();
         SearchBox.Text = "";
@@ -56,9 +54,11 @@ public partial class ClipboardQuickWindow : Window
         FilterAll.IsChecked = true;
         _selectedId = null;
         RefreshList();
-        PositionWindow(savedLeft, savedTop);
+        var hwnd = new WindowInteropHelper(this).EnsureHandle();
+        PositionWindow(hwnd, cursor);
         Show();
         WindowState = WindowState.Normal;
+        PositionWindow(hwnd, cursor);
         EnsureHwndHook();
         ActivateWindow();
         FocusSearchBox();
@@ -516,7 +516,6 @@ public partial class ClipboardQuickWindow : Window
         try
         {
             DragMove();
-            _savePosition(Left, Top);
         }
         catch (InvalidOperationException) { }
         finally { _dragging = false; }
@@ -537,28 +536,18 @@ public partial class ClipboardQuickWindow : Window
         Hide();
     }
 
-    private void PositionWindow(double? savedLeft, double? savedTop)
+    private static void PositionWindow(nint hwnd, System.Drawing.Point cursor)
     {
-        var work = SystemParameters.WorkArea;
-        double left, top;
-        if (savedLeft.HasValue && savedTop.HasValue &&
-            savedLeft.Value >= work.Left - Width * 0.5 && savedLeft.Value <= work.Right - 40 &&
-            savedTop.Value >= work.Top && savedTop.Value <= work.Bottom - 40)
-        {
-            left = savedLeft.Value;
-            top = savedTop.Value;
-        }
-        else
-        {
-            var source = PresentationSource.FromVisual(this);
-            var scaleX = source?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
-            var scaleY = source?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
-            left = _target.ScreenX * scaleX + 8;
-            top = _target.ScreenY * scaleY + 8;
-        }
-
-        Left = Math.Clamp(left, work.Left + 8, Math.Max(work.Left + 8, work.Right - Width - 8));
-        Top = Math.Clamp(top, work.Top + 8, Math.Max(work.Top + 8, work.Bottom - Height - 8));
+        var work = System.Windows.Forms.Screen.FromPoint(cursor).WorkingArea;
+        if (!GetWindowRect(hwnd, out var bounds)) return;
+        const int margin = 8;
+        // 鼠标和显示器工作区都是物理像素，避免把主屏 DPI 套用到副屏坐标。
+        var left = Math.Clamp(cursor.X + margin, work.Left + margin,
+            Math.Max(work.Left + margin, work.Right - (bounds.Right - bounds.Left) - margin));
+        var top = Math.Clamp(cursor.Y + margin, work.Top + margin,
+            Math.Max(work.Top + margin, work.Bottom - (bounds.Bottom - bounds.Top) - margin));
+        const uint noSizeOrActivation = 0x0015; // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+        SetWindowPos(hwnd, 0, left, top, 0, 0, noSizeOrActivation);
     }
 
     private void ActivateWindow()
@@ -632,6 +621,9 @@ public partial class ClipboardQuickWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern nint SetWindowsHookExW(int kind, MouseHookCallback callback, nint module, uint thread);
     [DllImport("user32.dll")]
