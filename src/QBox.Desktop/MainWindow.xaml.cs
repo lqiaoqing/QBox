@@ -123,6 +123,14 @@ public partial class MainWindow : Window
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log, _options.StateDirectory, OpenTranslateWithText,
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
+        _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_quitting && !IsVisible)
+            {
+                _idleReclaim.Stop();
+                _idleReclaim.Start();
+            }
+        });
         _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {

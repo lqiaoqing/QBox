@@ -24,9 +24,11 @@ internal sealed class CaptureService : IDisposable
     private readonly List<PinImageWindow> _pins = [];
     private CaptureOverlayWindow? _activeOverlay;
     private bool _preferOpenOcrPanelOnShiftC = true;
+    private CancellationTokenSource? _reclaimCts;
 
     public event Action? PinsChanged;
     public event Action? HistoryChanged;
+    public event Action? CaptureSessionEnded;
 
     public CaptureService(
         ClipboardService? clipboard,
@@ -82,7 +84,7 @@ internal sealed class CaptureService : IDisposable
             overlay.Closed += (_, _) =>
             {
                 if (ReferenceEquals(_activeOverlay, overlay)) _activeOverlay = null;
-                ReclaimLargeCaptureBuffers();
+                ScheduleReclaimLargeCaptureBuffers();
             };
             overlay.Show();
         }
@@ -204,16 +206,33 @@ internal sealed class CaptureService : IDisposable
         {
             ArrangeCollapsedPins();
             PinsChanged?.Invoke();
-            ReclaimLargeCaptureBuffers();
+            ScheduleReclaimLargeCaptureBuffers();
         }
     }
 
-    private static void ReclaimLargeCaptureBuffers()
+    private void ScheduleReclaimLargeCaptureBuffers()
     {
-        // 全屏像素数组与截图编码缓冲均进入大对象堆（Gen 2），仅回收 Gen 1 无法释放；
-        // 使用非阻塞第 2 代回收并请求 LOH 压缩，及时归还不再使用的截图大缓冲。
-        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
+        // 必须等 Close() 退栈且 WPF 视觉树脱离后延迟回收，否则调用栈与闭包仍根持有全屏截图对象；
+        // 同时用阻塞式 Gen2 + LOH 压缩与终结器等待，释放全屏 byte[] 与非托管 WIC/MIL 位图。
+        _reclaimCts?.Cancel();
+        _reclaimCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _reclaimCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(800, cts.Token);
+                if (cts.IsCancellationRequested || _activeOverlay != null) return;
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                CaptureSessionEnded?.Invoke();
+            }
+            catch (OperationCanceledException) { }
+        });
     }
 
     public void CopyBitmap(BitmapSource source)
@@ -410,6 +429,9 @@ internal sealed class CaptureService : IDisposable
 
     public void Dispose()
     {
+        _reclaimCts?.Cancel();
+        _reclaimCts?.Dispose();
+        _reclaimCts = null;
         _activeOverlay?.Close();
         _activeOverlay = null;
         CloseAllPins();
