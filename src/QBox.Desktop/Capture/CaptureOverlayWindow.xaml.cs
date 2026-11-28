@@ -857,6 +857,8 @@ public partial class CaptureOverlayWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         StopRectAnimation();
+        DesktopImage.Source = null;
+        CursorLayer.Source = null;
         _inspector.Dispose();
         base.OnClosed(e);
     }

@@ -428,6 +428,8 @@ public partial class PinImageWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _hudTimer.Stop();
+        PinImage.Source = null;
+        CollapsedThumb.Source = null;
         _onClosedCallback(this);
         base.OnClosed(e);
     }

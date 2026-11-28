@@ -82,7 +82,7 @@ internal sealed class CaptureService : IDisposable
             overlay.Closed += (_, _) =>
             {
                 if (ReferenceEquals(_activeOverlay, overlay)) _activeOverlay = null;
-                GC.Collect(1, GCCollectionMode.Optimized, blocking: false);
+                ReclaimLargeCaptureBuffers();
             };
             overlay.Show();
         }
@@ -204,7 +204,16 @@ internal sealed class CaptureService : IDisposable
         {
             ArrangeCollapsedPins();
             PinsChanged?.Invoke();
+            ReclaimLargeCaptureBuffers();
         }
+    }
+
+    private static void ReclaimLargeCaptureBuffers()
+    {
+        // 全屏像素数组与截图编码缓冲均进入大对象堆（Gen 2），仅回收 Gen 1 无法释放；
+        // 使用非阻塞第 2 代回收并请求 LOH 压缩，及时归还不再使用的截图大缓冲。
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
     }
 
     public void CopyBitmap(BitmapSource source)
