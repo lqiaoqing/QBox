@@ -475,6 +475,11 @@ internal static class CoreChecks
             True(!state.Complete(v2, t0.AddMilliseconds(100), succeeded: true));
             True(!state.ShouldStart(t0.AddSeconds(5), TimeSpan.FromSeconds(30)));
             True(state.ShouldStart(t0.AddSeconds(31), TimeSpan.FromSeconds(30)));
+
+            // 隐藏期间传入 null 间隔时不做周期性刷新，仅响应快捷方式变更标脏。
+            True(!state.ShouldStart(t0.AddMinutes(10), null));
+            state.MarkShortcutSourceChanged();
+            True(state.ShouldStart(t0.AddMinutes(10), null));
         });
         checks.Run("索引全量重载使在途快捷方式刷新失效", () =>
         {

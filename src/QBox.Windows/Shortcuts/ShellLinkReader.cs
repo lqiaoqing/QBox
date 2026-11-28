@@ -13,7 +13,22 @@ public sealed record ShortcutAction(string Target, string Arguments, string Work
 [SupportedOSPlatform("windows")]
 internal static class ShellLinkReader
 {
-    public static ShortcutAction? Read(SearchCandidate candidate)
+    // 同一批扫描在专属 STA 线程内复用字符缓冲区，避免每个快捷方式重复分配大 StringBuilder。
+    internal sealed class Buffers
+    {
+        public StringBuilder Target { get; } = new(32768);
+        public StringBuilder Arguments { get; } = new(32768);
+        public StringBuilder WorkingDirectory { get; } = new(32768);
+
+        public void Clear()
+        {
+            Target.Clear();
+            Arguments.Clear();
+            WorkingDirectory.Clear();
+        }
+    }
+
+    public static ShortcutAction? Read(SearchCandidate candidate, Buffers? buffers = null)
     {
         var fields = candidate.Id.Split(':');
         if (fields.Length != 5 || fields[0] != "ntfs") return null;
@@ -26,7 +41,9 @@ internal static class ShellLinkReader
             // 只读 Load 和读取已保存字段；不调用 Resolve，避免修改快捷方式或搜索丢失目标。
             ((IPersistFile)instance).Load(candidate.Target, 0);
             var link = (IShellLinkW)instance;
-            var target = new StringBuilder(32768); var arguments = new StringBuilder(32768); var working = new StringBuilder(32768);
+            buffers ??= new Buffers();
+            buffers.Clear();
+            var target = buffers.Target; var arguments = buffers.Arguments; var working = buffers.WorkingDirectory;
             Marshal.ThrowExceptionForHR(link.GetPath(target, target.Capacity, IntPtr.Zero, 4));
             Marshal.ThrowExceptionForHR(link.GetArguments(arguments, arguments.Capacity));
             Marshal.ThrowExceptionForHR(link.GetWorkingDirectory(working, working.Capacity));

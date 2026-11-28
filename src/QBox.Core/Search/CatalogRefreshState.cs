@@ -42,14 +42,14 @@ public sealed class CatalogRefreshState
     }
 
     /// <summary>
-    /// 判断当前是否需要发起新一轮目录刷新。
+    /// 判断当前是否需要发起新一轮目录刷新；传入 null 时仅在快捷方式源标脏后刷新。
     /// </summary>
-    public bool ShouldStart(DateTimeOffset now, TimeSpan interval)
+    public bool ShouldStart(DateTimeOffset now, TimeSpan? interval)
     {
         lock (_gate)
         {
             if (_refreshing) return false;
-            return _dirty || now - _lastRefreshedAt > interval;
+            return _dirty || (interval is { } period && now - _lastRefreshedAt > period);
         }
     }
 

@@ -63,6 +63,7 @@ public partial class MainWindow : Window
     private bool _realtime;
     private readonly CatalogRefreshState _catalogState = new(DateTimeOffset.UtcNow);
     private static readonly TimeSpan CatalogRefreshInterval = TimeSpan.FromSeconds(30);
+    private static readonly string[] ShortcutRoots = ShortcutCatalog.DefaultRoots();
     private DateTimeOffset _indexRetryAt = DateTimeOffset.MaxValue;
     private int _indexPathCount;
     private HashSet<string> _failedIndexes = new(StringComparer.OrdinalIgnoreCase);
@@ -344,7 +345,14 @@ public partial class MainWindow : Window
 
     private void OnIdleReclaim(object? sender, EventArgs e)
     {
-        if (_quitting || IsVisible || (_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        if (_quitting || IsVisible)
+        {
+            _idleReclaim.Stop();
+            return;
+        }
+        // 剪贴板面板可见或前台任务正在执行时延后裁剪，保留定时器等待下一轮重试。
+        if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        _idleReclaim.Stop();
         _searchWarmup.Cancel();
         foreach (var live in _liveIndexes) live.View.ReleaseIdleCaches();
         _icons.ReleaseIdleCache();
@@ -1240,7 +1248,7 @@ public partial class MainWindow : Window
                     if (after.Where((source, i) => !ReferenceEquals(source, before[i])).Any())
                     {
                         var contentChanged = after.Where((source, i) => !source.View.HasSameSearchContent(before[i].View)).Any();
-                        if (after.Where((source, i) => source.View.HasShortcutChangesFrom(before[i].View)).Any())
+                        if (after.Where((source, i) => source.View.HasShortcutChangesFrom(before[i].View, ShortcutRoots)).Any())
                             _catalogState.MarkShortcutSourceChanged();
                         if (contentChanged) MigrateHistory(before.Select(source => source.View).ToArray(), after.Select(source => source.View).ToArray());
                         _liveIndexes = after;
@@ -1261,7 +1269,9 @@ public partial class MainWindow : Window
                         // 即使查询文本未变，也取消旧视图的查询，防止更新后又展示已删除项。
                         if (contentChanged) await SearchAsync();
                     }
-                    if (_catalogState.ShouldStart(DateTimeOffset.UtcNow, CatalogRefreshInterval)) _ = RefreshCatalogsAsync();
+                    // 窗口隐藏时不做 30 秒周期性全量扫描，仅在快捷方式目录发生实际变更时刷新。
+                    var refreshInterval = IsVisible ? CatalogRefreshInterval : (TimeSpan?)null;
+                    if (_catalogState.ShouldStart(DateTimeOffset.UtcNow, refreshInterval)) _ = RefreshCatalogsAsync();
                 }
                 catch (IndexBaseChangedException) { await ReloadAsync(true); }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)

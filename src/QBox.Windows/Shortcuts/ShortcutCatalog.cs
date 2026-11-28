@@ -56,6 +56,14 @@ public sealed class ShortcutCatalog
         return Load(indexes.SelectMany(index => index.ShortcutCandidates(cancellationToken)), cancellationToken);
     }
 
+    internal static string[] NormalizeRoots(IEnumerable<string> roots) =>
+        roots.Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar).ToArray();
+
+    public static string[] DefaultRoots() =>
+        NormalizeRoots(new[] { Environment.SpecialFolder.StartMenu, Environment.SpecialFolder.CommonStartMenu,
+            Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.CommonDesktopDirectory }
+            .Select(Environment.GetFolderPath).Where(path => path.Length != 0));
+
     private static ShortcutCatalog Load(IEnumerable<SearchCandidate> candidates, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsWindows()) return Empty;
@@ -64,11 +72,10 @@ public sealed class ShortcutCatalog
         {
             try
             {
-                var roots = new[] { Environment.SpecialFolder.StartMenu, Environment.SpecialFolder.CommonStartMenu,
-                    Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.CommonDesktopDirectory }
-                    .Select(Environment.GetFolderPath).Where(path => path.Length != 0).ToArray();
+                var roots = DefaultRoots();
+                var buffers = OperatingSystem.IsWindows() ? new ShellLinkReader.Buffers() : null;
                 completed.SetResult(Create(candidates, roots,
-                    candidate => OperatingSystem.IsWindows() ? ShellLinkReader.Read(candidate) : null, cancellationToken));
+                    candidate => OperatingSystem.IsWindows() ? ShellLinkReader.Read(candidate, buffers) : null, cancellationToken));
             }
             catch (Exception error) { completed.SetException(error); }
         }) { IsBackground = true, Name = "QBox shortcut metadata" };
@@ -81,7 +88,7 @@ public sealed class ShortcutCatalog
         Func<SearchCandidate, ShortcutAction?> read, CancellationToken cancellationToken = default)
     {
         var groups = new Dictionary<ShortcutAction, List<SearchCandidate>>();
-        var folders = roots.Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar).ToArray();
+        var folders = NormalizeRoots(roots);
         foreach (var candidate in shortcuts)
         {
             cancellationToken.ThrowIfCancellationRequested();

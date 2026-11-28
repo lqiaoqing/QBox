@@ -24,14 +24,29 @@ public sealed class LiveVolumeIndex
     // 纯检查点推进共享同一不可变变更集合，不能仅因日志游标变化重算查询。
     public bool HasSameSearchContent(LiveVolumeIndex other) => ReferenceEquals(Base, other.Base) && ReferenceEquals(_changes, other._changes);
 
-    public bool HasShortcutChangesFrom(LiveVolumeIndex previous)
+    public bool HasShortcutChangesFrom(LiveVolumeIndex previous, IReadOnlyList<string>? normalizedShortcutRoots = null)
     {
         foreach (var pair in _changes)
         {
             if (previous._changes.TryGetValue(pair.Key, out var old) && ReferenceEquals(old, pair.Value)) continue;
             var before = previous.FindByRecordNumber(pair.Value.File);
-            if (pair.Value.Value?.Names.Any(n => n.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) == true ||
-                before?.Names.Any(n => n.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) == true) return true;
+            if (HasShortcutInRoots(pair.Value.Value, normalizedShortcutRoots) ||
+                previous.HasShortcutInRoots(before, normalizedShortcutRoots)) return true;
+        }
+        return false;
+    }
+
+    private bool HasShortcutInRoots(IndexedFile? file, IReadOnlyList<string>? normalizedRoots)
+    {
+        if (file == null) return false;
+        foreach (var name in file.Names)
+        {
+            if (!name.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) continue;
+            if (normalizedRoots == null) return true;
+            var parentPath = DirectoryPath(name.Parent, []);
+            if (parentPath == null) continue;
+            var folder = Path.TrimEndingDirectorySeparator(parentPath) + Path.DirectorySeparatorChar;
+            if (normalizedRoots.Any(root => folder.StartsWith(root, StringComparison.OrdinalIgnoreCase))) return true;
         }
         return false;
     }
