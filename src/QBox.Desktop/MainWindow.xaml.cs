@@ -60,6 +60,7 @@ public partial class MainWindow : Window
     private Point _resultPressPosition;
     private ListBoxItem? _resultPressItem;
     private bool _monitorRunning;
+    private readonly SemaphoreSlim _monitorWake = new(0, 1);
     private bool _realtime;
     private readonly CatalogRefreshState _catalogState = new(DateTimeOffset.UtcNow);
     private static readonly TimeSpan CatalogRefreshInterval = TimeSpan.FromSeconds(30);
@@ -315,6 +316,11 @@ public partial class MainWindow : Window
         {
             _idleReclaim.Stop();
             _update?.SetIdle(false);
+            if (_monitorWake.CurrentCount == 0)
+            {
+                try { _monitorWake.Release(); }
+                catch (SemaphoreFullException) { }
+            }
             _chrome.ShowFromHidden();
             ApplyChrome();
             StartSearchWarmup();
@@ -1231,7 +1237,8 @@ public partial class MainWindow : Window
         {
             while (!_lifetime.IsCancellationRequested)
             {
-                await Task.Delay(500, _lifetime.Token);
+                // 窗口隐藏时放宽增量检查周期至 10 秒，唤出时由信号量立即唤醒同步。
+                await _monitorWake.WaitAsync(IsVisible ? 500 : 10_000, _lifetime.Token);
                 if (_loading) continue;
                 var before = _liveIndexes; var directory = _indexDirectory;
                 var failed = _failedIndexes; var pathCount = _indexPathCount; var retryAt = _indexRetryAt;
@@ -1282,7 +1289,7 @@ public partial class MainWindow : Window
             }
         }
         catch (OperationCanceledException) { }
-        finally { _monitorRunning = false; }
+        finally { _monitorRunning = false; _monitorWake.Dispose(); }
     }
 
     private void MigrateHistory(LiveVolumeIndex[] before, LiveVolumeIndex[] after)

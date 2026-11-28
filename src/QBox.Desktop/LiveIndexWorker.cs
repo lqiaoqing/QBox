@@ -16,6 +16,15 @@ internal static class LiveIndexWorker
         var drives = new Dictionary<string, UpdateDrive>(StringComparer.OrdinalIgnoreCase);
         using var cancellation = new CancellationTokenSource();
         using var searchWarmup = new SearchHotPathWarmup();
+        using var wake = new ManualResetEventSlim(false);
+        using var idleWatcher = CreateIdleWatcher(directory, wake);
+        void WaitNextPoll()
+        {
+            var delay = IdleWorkingSetReclaim.IsIdle(directory) ? 10_000 : 750;
+            WaitHandle.WaitAny([cancellation.Token.WaitHandle, wake.WaitHandle], delay);
+            wake.Reset();
+            cancellation.Token.ThrowIfCancellationRequested();
+        }
         void PauseWarmupForWrite()
         {
             searchWarmup.Cancel();
@@ -52,7 +61,7 @@ internal static class LiveIndexWorker
                 {
                     // 磁盘枚举本身出现瞬态故障时保留现有会话并等待下一轮重试，避免直接终止工作进程。
                     Save("Watching", "磁盘枚举稍后重试：" + probe.EnumerationError);
-                    if (cancellation.Token.WaitHandle.WaitOne(750)) cancellation.Token.ThrowIfCancellationRequested();
+                    WaitNextPoll();
                     continue;
                 }
                 foreach (var (root, message) in probe.FailedRoots)
@@ -101,10 +110,10 @@ internal static class LiveIndexWorker
                 }
                 else if (IdleWorkingSetReclaim.TryConsumeWarmup(directory) && !IdleWorkingSetReclaim.IsIdle(directory))
                 {
-                    // 预取放到独立后台线程，不占用 Poll 与 750 ms 空闲等待的主循环。
+                    // 预取放到独立后台线程，不占用 Poll 与空闲等待的主循环。
                     searchWarmup.Begin(sessions.Values.Select(session => session.View));
                 }
-                if (cancellation.Token.WaitHandle.WaitOne(750)) cancellation.Token.ThrowIfCancellationRequested();
+                WaitNextPoll();
             }
         }
         catch (OperationCanceledException) { Save("Cancelled"); return 0; }
@@ -114,6 +123,25 @@ internal static class LiveIndexWorker
             searchWarmup.Cancel();
             searchWarmup.Wait(TimeSpan.FromSeconds(2));
             foreach (var session in sessions.Values) session.Dispose();
+        }
+    }
+
+    private static FileSystemWatcher? CreateIdleWatcher(string directory, ManualResetEventSlim wake)
+    {
+        try
+        {
+            // 仅监听 idle 标记删除，窗口唤出时立即结束 10 秒休眠并切回 750 ms 轮询。
+            var watcher = new FileSystemWatcher(directory, IdleWorkingSetReclaim.IdleFileName)
+            {
+                NotifyFilter = NotifyFilters.FileName,
+                EnableRaisingEvents = true
+            };
+            watcher.Deleted += (_, _) => { try { wake.Set(); } catch (ObjectDisposedException) { } };
+            return watcher;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return null;
         }
     }
 
