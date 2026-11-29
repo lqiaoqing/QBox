@@ -57,6 +57,8 @@ public partial class MainWindow : Window
     private bool _loading, _searching, _silentRefresh, _loaded, _quitting, _opening;
     private Action<System.Windows.Input.KeyEventArgs>? _hotkeyCaptureHandler;
     private bool _dragging, _activating;
+    private nint _outsideMouseHook;
+    private readonly MouseHookCallback _outsideMouseCallback;
     private Point _resultPressPosition;
     private ListBoxItem? _resultPressItem;
     private bool _monitorRunning;
@@ -90,6 +92,7 @@ public partial class MainWindow : Window
         _options = options;
         _store = store;
         _settings = settings;
+        _outsideMouseCallback = OnGlobalMouse;
         _indexDirectory = store.ResolveIndexDirectory(options, settings);
         try { _history = new(new FileHistoryPersistence(Path.Combine(options.StateDirectory, "history.json"))); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -125,6 +128,7 @@ public partial class MainWindow : Window
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {
+            if (!_quitting) _hotkey?.EnsureKeyboardHook();
             if (!_quitting && !IsVisible)
             {
                 _idleReclaim.Stop();
@@ -253,6 +257,7 @@ public partial class MainWindow : Window
     private void ApplyChromeAfterKindChange()
     {
         ApplyChrome();
+        UpdateOutsideMouseHook();
         _limit = SearchChromeLayout.ResultLimit(_chrome.Kind);
         FocusQueryBox();
         if (IsVisible && QueryBox.Text.Length != 0) _ = SearchAsync();
@@ -331,12 +336,15 @@ public partial class MainWindow : Window
             }
             _chrome.ShowFromHidden();
             ApplyChrome();
+            UpdateOutsideMouseHook();
             StartSearchWarmup();
             if (_loaded) _ = SearchAsync();
             return;
         }
         // 结束前台请求而不停止索引监测；下次显示从最新视图重查，旧结果不可打开。
         // 隐藏后不保留输入，下次唤起是空的紧凑搜索框；同一次显示中切完整/快捷界面不走这里。
+        UninstallOutsideMouseHook();
+        _hotkey?.EnsureKeyboardHook();
         _chrome.Reset();
         QueryBox.Text = "";
         _resultQuery = "";
@@ -416,6 +424,51 @@ public partial class MainWindow : Window
         if (_quitting || _activating || !IsVisible || _dragging || !SearchChromeLayout.HideOnDeactivation(_chrome.Kind)) return;
         if (HasOpenContextMenu()) return;
         Hide();
+    }
+
+    private void UpdateOutsideMouseHook()
+    {
+        if (!_quitting && IsVisible && SearchChromeLayout.HideOnDeactivation(_chrome.Kind))
+        {
+            if (_outsideMouseHook == 0)
+                // 仅在快捷搜索浮窗可见期间挂载全局鼠标监听，弥补高权限窗口或未夺焦时 Deactivated 不触发的问题。
+                _outsideMouseHook = SetWindowsHookExW(14, _outsideMouseCallback, GetModuleHandleW(null), 0);
+        }
+        else
+        {
+            UninstallOutsideMouseHook();
+        }
+    }
+
+    private void UninstallOutsideMouseHook()
+    {
+        if (_outsideMouseHook == 0) return;
+        UnhookWindowsHookEx(_outsideMouseHook);
+        _outsideMouseHook = 0;
+    }
+
+    private nint OnGlobalMouse(int code, nint message, nint data)
+    {
+        if (code >= 0 && (message == 0x0201 || message == 0x0204 || message == 0x0207) &&
+            !_quitting && !_activating && IsVisible && !_dragging && SearchChromeLayout.HideOnDeactivation(_chrome.Kind))
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0 && GetWindowRect(hwnd, out var rect))
+            {
+                var x = System.Runtime.InteropServices.Marshal.ReadInt32(data, 0);
+                var y = System.Runtime.InteropServices.Marshal.ReadInt32(data, 4);
+                if (x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom)
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_quitting || _activating || !IsVisible || _dragging || !SearchChromeLayout.HideOnDeactivation(_chrome.Kind)) return;
+                        if (HasOpenContextMenu()) return;
+                        Hide();
+                    });
+                }
+            }
+        }
+        return CallNextHookEx(_outsideMouseHook, code, message, data);
     }
 
     private bool HasOpenContextMenu()
@@ -1382,6 +1435,7 @@ public partial class MainWindow : Window
         try { _update?.Cancel(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { _store.Log(error); }
         _idleReclaim.Stop();
+        UninstallOutsideMouseHook();
         _autoFillTimer.Stop();
         _searchWarmup.Cancel();
         _lifetime.Cancel();
@@ -1419,4 +1473,19 @@ public partial class MainWindow : Window
     private static extern bool BringWindowToTop(nint hwnd);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+    private delegate nint MouseHookCallback(int code, nint message, nint data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern nint SetWindowsHookExW(int kind, MouseHookCallback callback, nint module, uint thread);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(nint hook);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern nint GetModuleHandleW(string? name);
 }

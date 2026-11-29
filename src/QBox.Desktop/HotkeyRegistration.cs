@@ -84,6 +84,18 @@ internal sealed class HotkeyRegistration : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// 在系统瞬态卡顿导致低级键盘钩子被静默摘除后，按需重挂双击 Ctrl 钩子以自愈。
+    /// </summary>
+    public void EnsureKeyboardHook()
+    {
+        if (Setting != "DoubleCtrl") return;
+        var next = SetWindowsHookExW(13, _keyboardCallback, GetModuleHandleW(null), 0);
+        if (next == 0) return;
+        if (_keyboardHook != 0) UnhookWindowsHookEx(_keyboardHook);
+        _keyboardHook = next;
+    }
+
     public bool SetClipboard(string setting) =>
         SetAuxSlot(ref _clipboardId, v => ClipboardSetting = v, v => ClipboardDisplay = v, ClipboardSetting, setting, 1);
 
