@@ -212,8 +212,8 @@ internal sealed class CaptureService : IDisposable
 
     private void ScheduleReclaimLargeCaptureBuffers()
     {
-        // 必须等 Close() 退栈且 WPF 视觉树脱离后延迟回收，否则调用栈与闭包仍根持有全屏截图对象；
-        // 同时用阻塞式 Gen2 + LOH 压缩与终结器等待，释放全屏 byte[] 与非托管 WIC/MIL 位图。
+        // 必须等 Close() 退栈后再回收，且严禁使用阻塞式 LOH 压缩（blocking: true）：
+        // 阻塞 GC 会暂停 UI 线程超过 LowLevelHooksTimeout，导致双击 Ctrl 的 WH_KEYBOARD_LL 钩子被系统静默摘除。
         _reclaimCts?.Cancel();
         _reclaimCts?.Dispose();
         var cts = new CancellationTokenSource();
@@ -224,11 +224,9 @@ internal sealed class CaptureService : IDisposable
             {
                 await Task.Delay(800, cts.Token);
                 if (cts.IsCancellationRequested || _activeOverlay != null) return;
-                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.Collect(2, GCCollectionMode.Forced, blocking: false);
                 GC.WaitForPendingFinalizers();
-                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.Collect(2, GCCollectionMode.Forced, blocking: false);
                 CaptureSessionEnded?.Invoke();
             }
             catch (OperationCanceledException) { }
