@@ -34,7 +34,8 @@ public partial class MainWindow
             _translationQuick.HidePanel(restoreFocus: true);
             return;
         }
-        // QBox 主窗口在前台时，直接切换到工作台翻译页，避免再弹出悬浮快捷框。
+        // 只要 QBox 主界面未关闭/最小化，按下 Ctrl+2 都直接带入划词结果并跳到主界面翻译工作台。
+        var jumpToWorkbench = IsVisible && WindowState != WindowState.Minimized;
         if (IsVisible && IsActive)
         {
             OpenTranslationWorkbench("");
@@ -59,7 +60,16 @@ public partial class MainWindow
             }
             finally { _translationHotkeyActive = false; }
         }
-        if (!_quitting) ShowTranslationQuick(text, target);
+        if (_quitting) return;
+        if (jumpToWorkbench)
+        {
+            _translationQuick?.HidePanel();
+            OpenTranslationWorkbench(text);
+        }
+        else
+        {
+            ShowTranslationQuick(text, target);
+        }
     }
 
     private void ShowTranslationQuick(string text, nint target)
