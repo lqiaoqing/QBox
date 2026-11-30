@@ -24,7 +24,6 @@ public partial class MainWindow
             () => _settings.TranslateDeepLApiKey,
             () => new(_settings.TranslateOpenAiBaseUrl, _settings.TranslateOpenAiApiKey,
                 _settings.TranslateOpenAiModel, _settings.TranslateOpenAiPrompt), _store.Log);
-        _translation.WarmDictionary();
     }
 
     private async void ToggleTranslation()
@@ -144,7 +143,6 @@ public partial class MainWindow
             dialog.ShowDialog();
         }
         if (_quitting) return;
-        _translation.WarmDictionary();
         _translationQuick?.RefreshInstalledComponents(quick != null);
         _translationWorkbench?.RefreshInstalledComponents(workbench != null);
     }
@@ -298,7 +296,7 @@ public partial class MainWindow
     {
         if (_translation == null) return "离线组件尚未初始化。";
         var installer = _translation.Installer;
-        return $"推理运行时 · {(installer.HasRuntime ? "已安装" : "未安装")}    模型 · {(installer.HasModel ? "已安装" : "未安装")}    词典 · {(installer.HasDictionary ? "已安装" : "未安装")}";
+        return $"推理运行时 · {(installer.HasRuntime ? "已安装" : "未安装")}    模型 · {(installer.HasModel ? "已安装" : "未安装")}";
     }
 
     private void ShutdownTranslation()

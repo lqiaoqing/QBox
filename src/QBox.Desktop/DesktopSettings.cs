@@ -131,7 +131,7 @@ internal sealed class DesktopStore(string stateDirectory)
 
     private static string NormalizeTranslationEngine(string? engine, string fallback) => engine switch
     {
-        TranslationEngineIds.OfflineDict or TranslationEngineIds.OfflineHyMt or TranslationEngineIds.OnlineBing
+        TranslationEngineIds.OfflineHyMt or TranslationEngineIds.OnlineBing
             or TranslationEngineIds.OnlineGoogle or TranslationEngineIds.OnlineDeepL or TranslationEngineIds.OnlineOpenAi => engine,
         _ => fallback
     };

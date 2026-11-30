@@ -23,7 +23,6 @@ public partial class TranslationEditor : UserControl
     private readonly List<ResultCard> _cards = [];
     private bool _updating;
     private bool _quick;
-    private bool _allowDictionaryForInstallRetry;
     private int _revision;
 
     internal string SourceText => Input.Text;
@@ -75,7 +74,6 @@ public partial class TranslationEditor : UserControl
         var settings = _settings();
         var choices = _coordinator.Providers.Where(provider => !provider.IsOnline || settings.TranslateAllowOnline)
             .Select(provider => new EngineChoice(provider.EngineId, provider.DisplayName, provider.IsOnline)).ToList();
-        choices.Insert(1, new(TranslationEngineIds.OfflineDict, "ECDICT 词典", false));
         _updating = true;
         try
         {
@@ -129,24 +127,21 @@ public partial class TranslationEditor : UserControl
     internal void RefreshInstalledComponents(bool retry)
     {
         if (InstallGuide.Visibility != Visibility.Visible || !IsOfflineEngineReady) return;
-        var allowDictionary = _allowDictionaryForInstallRetry;
-        var localRequest = SelectedEngine == TranslationEngineIds.OfflineHyMt
-            || (!allowDictionary && SelectedEngine == TranslationEngineIds.OfflineDict);
         // 只重试当前面板中原来被安装引导挡住的本机请求。
-        if (retry && localRequest && CompareMode.IsChecked != true && !string.IsNullOrWhiteSpace(Input.Text))
+        if (retry && SelectedEngine == TranslationEngineIds.OfflineHyMt && CompareMode.IsChecked != true && !string.IsNullOrWhiteSpace(Input.Text))
         {
-            _ = TranslateAsync(allowDictionary);
+            _ = TranslateAsync();
             return;
         }
         SetupCards();
         Status.Text = "离线翻译组件已就绪。";
     }
 
-    private async Task TranslateAsync(bool allowDictionary = true)
+    private async Task TranslateAsync()
     {
         var coordinator = _coordinator;
         if (coordinator == null || string.IsNullOrWhiteSpace(Input.Text)) return;
-        if (allowDictionary && CompareMode.IsChecked == true && CompareEngine.SelectedValue == null)
+        if (CompareMode.IsChecked == true && CompareEngine.SelectedValue == null)
         {
             Status.Text = "请选择对照副引擎。";
             return;
@@ -158,10 +153,9 @@ public partial class TranslationEditor : UserControl
         }
         _debounce.Stop();
         var revision = ++_revision;
-        var engine = !allowDictionary && SelectedEngine == TranslationEngineIds.OfflineDict
-            ? TranslationEngineIds.OfflineHyMt : SelectedEngine;
+        var engine = SelectedEngine;
         var request = new TranslationRequest(Input.Text, SourceLanguage.SelectedValue as string ?? "auto",
-            TargetLanguage.SelectedValue as string ?? "auto", engine, allowDictionary);
+            TargetLanguage.SelectedValue as string ?? "auto", engine);
         var compare = CompareMode.IsChecked == true && CompareEngine.SelectedValue is string;
         SetupCards();
         CancelButton.Visibility = Visibility.Visible;
@@ -187,15 +181,14 @@ public partial class TranslationEditor : UserControl
             // 完整译文覆盖已排队的流式片段，避免慢 UI 在结果完成后再次追加。
             CancelButton.Visibility = Visibility.Collapsed;
             _revision++;
-            for (var index = 0; index < results.Length; index++) ShowResult(_cards[index], results[index]);
+            for (var index = 0; index < results.Length; index++) ShowResult(_cards[index], results[index], request.SourceText);
             var first = results[0];
             CopyButton.IsEnabled = first.ErrorMessage == null;
             Status.Text = first.ErrorMessage == null ? Summary(first) : first.ErrorMessage;
             if (!compare && first.EngineId == TranslationEngineIds.OfflineHyMt && first.ErrorMessage != null
                 && !IsOfflineEngineReady)
             {
-                _allowDictionaryForInstallRetry = allowDictionary;
-                InstallHint.Text = "句段翻译需要推理运行时与 " + TranslationModelInstaller.ModelLabel + "（约 1.1 GB）。";
+                InstallHint.Text = "离线翻译需要推理运行时与 " + TranslationModelInstaller.ModelLabel + "（约 1.1 GB）。";
                 InstallGuide.Visibility = Visibility.Visible;
             }
             if (HistoryPanel.Visibility == Visibility.Visible) RefreshHistory();
@@ -216,9 +209,8 @@ public partial class TranslationEditor : UserControl
 
     private void SetPendingName(ResultCard card, string engine) => card.Label.Text = EngineDisplayName(engine);
 
-    private string EngineDisplayName(string engine) => engine == TranslationEngineIds.OfflineDict
-        ? "ECDICT 词典"
-        : _coordinator?.Providers.FirstOrDefault(provider => provider.EngineId == engine)?.DisplayName ?? "历史引擎";
+    private string EngineDisplayName(string engine) =>
+        _coordinator?.Providers.FirstOrDefault(provider => provider.EngineId == engine)?.DisplayName ?? "历史引擎";
 
     private static string Summary(TranslationResult result)
     {
@@ -264,10 +256,11 @@ public partial class TranslationEditor : UserControl
         UpdateLayoutMode(ActualWidth);
     }
 
-    private void ShowResult(ResultCard card, TranslationResult result)
+    private void ShowResult(ResultCard card, TranslationResult result, string sourceText)
     {
         card.Label.Text = result.ErrorMessage == null ? Summary(result) : result.EngineDisplayName;
         card.Text.Clear();
+        card.Pills.Children.Clear();
         card.Copy.IsEnabled = result.ErrorMessage == null;
         card.CopyText = result.TranslatedText;
         if (result.ErrorMessage != null)
@@ -275,24 +268,31 @@ public partial class TranslationEditor : UserControl
             card.Text.Text = result.ErrorMessage;
             return;
         }
-        if (result.Dictionary is { } dictionary)
-        {
-            card.Label.Text = string.IsNullOrWhiteSpace(dictionary.Phonetic)
-                ? dictionary.Word : $"{dictionary.Word}  /{dictionary.Phonetic}/";
-            card.Text.Text = string.Join("\n\n", new[] { dictionary.Pos, result.TranslatedText,
-                string.IsNullOrWhiteSpace(dictionary.Exchange) ? "" : "词形变化 · " + dictionary.Exchange }
-                .Where(value => !string.IsNullOrWhiteSpace(value)));
-            var full = new Button { Content = "完整语境翻译" };
-            full.Click += (_, _) => _ = TranslateAsync(allowDictionary: false);
-            card.Pills.Children.Add(full);
-            return;
-        }
         card.Text.Text = result.TranslatedText;
-        if (result.TargetLanguage != "en") return;
-        foreach (var pair in NamingConverter.ConvertAll(result.TranslatedText))
+
+        // 译文为英文或原文为简短英文时，都直接展示可一键复制的程序员命名胶囊。
+        var namingCandidate = result.TargetLanguage == "en" ? result.TranslatedText
+            : result.DetectedSourceLanguage == "en" ? sourceText : "";
+        var namings = NamingConverter.ConvertAll(namingCandidate);
+        if (namings.Count == 0) return;
+        card.Pills.Children.Add(new TextBlock
         {
-            var pill = new Button { Content = pair.Key, ToolTip = pair.Value, FontSize = 11 };
-            pill.Click += (_, _) => Copy(pair.Value);
+            Text = "变量命名：",
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Color.FromRgb(83, 98, 122)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 4)
+        });
+        foreach (var pair in namings)
+        {
+            var pill = new Button
+            {
+                Content = pair.Value,
+                ToolTip = $"{pair.Key} · 点击复制",
+                FontSize = 11,
+                Padding = new Thickness(7, 2, 7, 2)
+            };
+            pill.Click += (_, _) => Copy(pair.Value, $"已复制 {pair.Key}：{pair.Value}");
             card.Pills.Children.Add(pill);
         }
     }
@@ -308,6 +308,14 @@ public partial class TranslationEditor : UserControl
         InputCard.Margin = split ? new Thickness(0, 0, 9, 4) : new Thickness(0, 0, 0, 6);
     }
 
+    private void ScheduleAutoTranslate()
+    {
+        if (string.IsNullOrWhiteSpace(Input.Text)) return;
+        _debounce.Interval = TimeSpan.FromMilliseconds(Input.Text.Length <= 300 ? 450 : 800);
+        _debounce.Stop();
+        _debounce.Start();
+    }
+
     private void OnInputChanged(object sender, TextChangedEventArgs e)
     {
         if (_updating || _coordinator == null) return;
@@ -315,9 +323,7 @@ public partial class TranslationEditor : UserControl
         UpdateCount();
         SetupCards();
         Status.Text = "";
-        if (!_quick || string.IsNullOrWhiteSpace(Input.Text)) return;
-        if (Input.Text.Length <= 300) _debounce.Start();
-        else Status.Text = "长文本请按 Ctrl+Enter 翻译。";
+        ScheduleAutoTranslate();
     }
 
     private void UpdateCount() => CountText.Text = $"{Input.Text.Length} 字符";
@@ -334,7 +340,7 @@ public partial class TranslationEditor : UserControl
             _saveEngines?.Invoke(SelectedEngine, CompareEngine.SelectedValue as string ?? "", compare);
         SetupCards();
         Status.Text = "";
-        if (_quick && Input.Text.Length <= 300 && !string.IsNullOrWhiteSpace(Input.Text)) _debounce.Start();
+        ScheduleAutoTranslate();
     }
 
     private void OnSwap(object sender, RoutedEventArgs e)
@@ -363,10 +369,10 @@ public partial class TranslationEditor : UserControl
         }
     }
 
-    private void Copy(string text)
+    private void Copy(string text, string? message = null)
     {
         if (string.IsNullOrEmpty(text)) return;
-        try { System.Windows.Clipboard.SetText(text); Status.Text = "已复制。"; }
+        try { System.Windows.Clipboard.SetText(text); Status.Text = message ?? "已复制。"; }
         catch (ExternalException) { Status.Text = "剪贴板正在使用，请重试。"; }
     }
 
@@ -409,7 +415,7 @@ public partial class TranslationEditor : UserControl
         TargetLanguage.SelectedValue = entry.TargetLanguage;
         _updating = false;
         ShowResult(_cards[0], new(entry.EngineId, EngineDisplayName(entry.EngineId), entry.SourceLanguage, entry.TargetLanguage,
-            entry.TranslatedText, null, TimeSpan.Zero, !entry.EngineId.StartsWith("online-", StringComparison.Ordinal)));
+            entry.TranslatedText, TimeSpan.Zero, !entry.EngineId.StartsWith("online-", StringComparison.Ordinal)), entry.SourceText);
         CopyButton.IsEnabled = true;
         Status.Text = $"历史译文 · {entry.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
     }

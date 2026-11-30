@@ -17,7 +17,7 @@ internal static partial class TranslationChecks
                     TranslationEngineIds.OnlineGoogle, TranslationEngineIds.OnlineOpenAi }.Select(id =>
                     new Probe(id, true, (_, _, _) => throw new InvalidOperationException("不应调用网络"))).ToArray();
                 using var gate = new LatestQueryGate();
-                var coordinator = new TranslationCoordinator(providers, () => false, _ => null, new(path));
+                var coordinator = new TranslationCoordinator(providers, () => false, new(path));
                 foreach (var provider in providers)
                 {
                     var result = await coordinator.TranslateAsync(gate, Request("a sentence", provider.EngineId));
@@ -47,7 +47,7 @@ internal static partial class TranslationChecks
                     secondStarted.TrySetResult();
                     return Task.FromResult(Success(request, "副"));
                 });
-                var coordinator = new TranslationCoordinator([first, second], () => true, _ => null, new(path));
+                var coordinator = new TranslationCoordinator([first, second], () => true, new(path));
                 using var gate = new LatestQueryGate();
                 var raw = new string('a', 710) + "." + new string('b', 130) + "\r\n\r\n" + "last";
                 var output = "";
@@ -79,7 +79,7 @@ internal static partial class TranslationChecks
                     }
                     return Success(request, "完成");
                 });
-                var coordinator = new TranslationCoordinator([provider], () => false, _ => null, new(path));
+                var coordinator = new TranslationCoordinator([provider], () => false, new(path));
                 using var gate = new LatestQueryGate();
                 var stale = "";
                 var old = coordinator.TranslateAsync(gate, Request("old", "local"), text => stale += text);
@@ -95,17 +95,16 @@ internal static partial class TranslationChecks
             }
             finally { Directory.Delete(path, recursive: true); }
         });
-        await checks.RunAsync("已选在线引擎不被词典替换，离线快查只用于英译中", async () =>
+        await checks.RunAsync("离线与在线引擎按选定方向独立执行", async () =>
         {
             var path = Directory.CreateTempSubdirectory("qbox-translation-").FullName;
             try
             {
-                DictionaryEntry? Lookup(string word) => new(word, "", "查词", "", "", "", 0, false, "");
                 var offline = new Probe("local", false, (request, _, _) => Task.FromResult(Success(request, "离线译文")));
                 var online = new Probe("online", true, (request, _, _) => Task.FromResult(Success(request, "在线译文")));
-                var coordinator = new TranslationCoordinator([offline, online], () => true, Lookup, new(path));
+                var coordinator = new TranslationCoordinator([offline, online], () => true, new(path));
                 using var gate = new LatestQueryGate();
-                Equal("查词", (await coordinator.TranslateAsync(gate, Request("test", "local"))).TranslatedText);
+                Equal("离线译文", (await coordinator.TranslateAsync(gate, Request("test", "local"))).TranslatedText);
                 Equal("在线译文", (await coordinator.TranslateAsync(gate, Request("test", "online"))).TranslatedText);
                 var spanish = Request("test", "local") with { TargetLanguage = "es" };
                 Equal("离线译文", (await coordinator.TranslateAsync(gate, spanish)).TranslatedText);
@@ -116,7 +115,7 @@ internal static partial class TranslationChecks
 
     private static TranslationRequest Request(string text, string engine) => new(text, "en", "auto", engine);
     private static TranslationResult Success(TranslationRequest request, string text) =>
-        new(request.EngineId, request.EngineId, request.SourceLanguage, request.TargetLanguage, text, null, TimeSpan.Zero, true);
+        new(request.EngineId, request.EngineId, request.SourceLanguage, request.TargetLanguage, text, TimeSpan.Zero, true);
 
     private sealed class Probe(string id, bool online,
         Func<TranslationRequest, Action<string>?, CancellationToken, Task<TranslationResult>> translate) : ITranslationProvider

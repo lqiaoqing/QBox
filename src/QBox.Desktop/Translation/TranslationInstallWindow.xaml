@@ -6,7 +6,7 @@
         FontFamily="Microsoft YaHei UI" Closing="OnClosing">
     <StackPanel Margin="20">
         <TextBlock Text="离线引擎管理" FontSize="21" FontWeight="SemiBold" Foreground="#253147"/>
-        <TextBlock Text="句段翻译需要推理运行时和模型。ECDICT 词典可以独立安装。" Margin="0,6,0,12"
+        <TextBlock Text="离线翻译需要安装推理运行时与 HY-MT 模型，下载或导入本地文件均可。" Margin="0,6,0,12"
                    Foreground="#53627A" TextWrapping="Wrap"/>
         <StackPanel x:Name="Rows"/>
         <ProgressBar x:Name="ProgressBar" Height="7" Maximum="100" Margin="0,12,0,0" Foreground="#2466D1"

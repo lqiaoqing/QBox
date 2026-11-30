@@ -6,7 +6,7 @@ using QBox.Core.Translation;
 
 namespace QBox.Desktop.Translation;
 
-internal enum TranslationComponent { Runtime, Model, Dictionary }
+internal enum TranslationComponent { Runtime, Model }
 internal sealed record TranslationInstallStatus(TranslationComponent Component, bool Installed, long Bytes);
 internal sealed record TranslationInstallProgress(string Message, int? Percent = null);
 
@@ -15,7 +15,6 @@ internal sealed class TranslationModelInstaller(string directory)
     internal const string ModelLabel = "HY-MT1.5 1.8B · Q4_K_M";
     private const string RuntimeVersion = "b12855";
     private const string ModelAsset = "/tencent/HY-MT1.5-1.8B-GGUF/resolve/265b2e615a7dc9b06c435dc878829ad99a512ba2/HY-MT1.5-1.8B-Q4_K_M.gguf";
-    private const string DictionarySource = "https://raw.githubusercontent.com/skywind3000/ECDICT/9c46923fb81a2eb6c264a3a1689562ea7bc56b6a/ecdict.csv";
     private const long MaxArchiveBytes = 8L * 1024 * 1024 * 1024;
     private static readonly HttpClient Downloads = new() { Timeout = Timeout.InfiniteTimeSpan };
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(45);
@@ -26,10 +25,8 @@ internal sealed class TranslationModelInstaller(string directory)
     private string RuntimeFolder(string flavor) => Path.Combine(RuntimeRoot, flavor);
     internal string RuntimePath(string flavor) => Path.Combine(RuntimeFolder(flavor), "llama-server.exe");
     internal string ModelPath => Path.Combine(directory, "models", "hy-mt-1.8b-q4_k_m.gguf");
-    internal string DictionaryPath => Path.Combine(directory, "dict", "ecdict.qdict");
     internal bool HasRuntime => File.Exists(RuntimePath("cpu")) || File.Exists(RuntimePath("vulkan"));
     internal bool HasModel => File.Exists(ModelPath);
-    internal bool HasDictionary => File.Exists(DictionaryPath);
 
     private static Asset RuntimeAsset(string flavor, string sha)
     {
@@ -43,16 +40,12 @@ internal sealed class TranslationModelInstaller(string directory)
     private static readonly Asset Model = new("HY-MT1.5-1.8B-Q4_K_M.gguf",
         "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7",
         "https://hf-mirror.com" + ModelAsset, "https://huggingface.co" + ModelAsset);
-    private static readonly Asset Dictionary = new("ecdict-9c46923.csv",
-        "D1ECBDF9EE2B920AFB6F430CA6B6BB9F559588CF0DFF86E04BD255F9390843CC",
-        "https://ghfast.top/" + DictionarySource, DictionarySource);
 
     internal TranslationInstallStatus GetStatus(TranslationComponent component) => component switch
     {
         TranslationComponent.Runtime => new(component, HasRuntime, Directory.Exists(RuntimeRoot)
             ? Directory.EnumerateFiles(RuntimeRoot, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length) : 0),
-        TranslationComponent.Model => new(component, HasModel, FileBytes(ModelPath)),
-        _ => new(component, HasDictionary, FileBytes(DictionaryPath))
+        _ => new(component, HasModel, FileBytes(ModelPath))
     };
 
     internal async Task InstallAsync(TranslationComponent component, string? localPath,
@@ -95,12 +88,6 @@ internal sealed class TranslationModelInstaller(string directory)
                 case TranslationComponent.Model:
                     await InstallModelAsync(localPath, stage, progress, token).ConfigureAwait(false);
                     break;
-                case TranslationComponent.Dictionary:
-                    var dictionaryPackage = localPath ?? await GetPackageAsync(Dictionary, progress, token).ConfigureAwait(false);
-                    var csv = await ResolvePayloadAsync(dictionaryPackage, stage, ".csv", token).ConfigureAwait(false);
-                    progress.Report(new("正在构建离线词典索引…"));
-                    await Task.Run(() => EcdictIndex.BuildFromCsv(csv, DictionaryPath, token), token).ConfigureAwait(false);
-                    break;
             }
             progress.Report(new("安装完成。", 100));
         }
@@ -124,7 +111,6 @@ internal sealed class TranslationModelInstaller(string directory)
                 if (Directory.Exists(RuntimeRoot)) Directory.Delete(RuntimeRoot, recursive: true);
                 break;
             case TranslationComponent.Model: File.Delete(ModelPath); break;
-            case TranslationComponent.Dictionary: File.Delete(DictionaryPath); break;
         }
         DeleteCachedPackages(component);
     }
@@ -150,8 +136,7 @@ internal sealed class TranslationModelInstaller(string directory)
         Asset[] assets = component switch
         {
             TranslationComponent.Runtime => [Cpu, Vulkan],
-            TranslationComponent.Model => [Model],
-            _ => [Dictionary]
+            _ => [Model]
         };
         foreach (var asset in assets)
         {
@@ -234,9 +219,12 @@ internal sealed class TranslationModelInstaller(string directory)
         var extracted = Path.Combine(stage, "extracted");
         await ExtractAsync(path, extracted, token).ConfigureAwait(false);
         var files = Directory.GetFiles(extracted, "*" + extension, SearchOption.AllDirectories);
-        if (extension == ".csv" && files.FirstOrDefault(file => Path.GetFileName(file).Equals("ecdict.csv", StringComparison.OrdinalIgnoreCase)) is { } ecdict)
-            return ecdict;
-        if (files.Length != 1) throw new InvalidDataException($"压缩包需要包含一个可识别的 {extension} 文件。");
+        if (extension == ".gguf" && files.FirstOrDefault(file => Path.GetFileName(file).Equals(Model.Name, StringComparison.OrdinalIgnoreCase)) is { } preferred)
+            return preferred;
+        if (files.Length == 0)
+            throw new InvalidDataException($"压缩包内未找到 {extension} 文件，请确认下载的是 GGUF 模型包。");
+        if (files.Length > 1)
+            throw new InvalidDataException($"压缩包内包含多个 {extension} 文件，请解压后直接导入目标 {extension} 文件。");
         return files[0];
     }
 

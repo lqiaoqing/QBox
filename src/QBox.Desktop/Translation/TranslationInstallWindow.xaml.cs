@@ -55,8 +55,7 @@ public partial class TranslationInstallWindow : Window
     private static string ComponentName(TranslationComponent component) => component switch
     {
         TranslationComponent.Runtime => "llama-server 推理运行时",
-        TranslationComponent.Model => TranslationModelInstaller.ModelLabel,
-        _ => "ECDICT 离线词典"
+        _ => TranslationModelInstaller.ModelLabel
     };
 
     private static Button ActionButton(string label, Action action)
@@ -75,8 +74,7 @@ public partial class TranslationInstallWindow : Window
             Filter = component switch
             {
                 TranslationComponent.Runtime => "llama-server ZIP|*.zip",
-                TranslationComponent.Model => "GGUF 模型或 ZIP|*.gguf;*.zip",
-                _ => "ECDICT CSV 或 ZIP|*.csv;*.zip"
+                _ => "GGUF 模型或 ZIP|*.gguf;*.zip"
             }
         };
         if (dialog.ShowDialog(this) == true) await InstallAsync(component, dialog.FileName);
@@ -89,7 +87,7 @@ public partial class TranslationInstallWindow : Window
         IProgress<TranslationInstallProgress> progress, CancellationToken token)
     {
         Task Install(CancellationToken current) => _service.Installer.InstallAsync(component, path, progress, current);
-        return component == TranslationComponent.Dictionary ? Install(token) : _service.ChangeRuntimeAsync(Install, token);
+        return _service.ChangeRuntimeAsync(Install, token);
     }
 
     private async void OnInstallAll(object sender, RoutedEventArgs e)
@@ -115,7 +113,7 @@ public partial class TranslationInstallWindow : Window
         {
             Task Remove(CancellationToken cancellation) =>
                 Task.Run(() => _service.Installer.Uninstall(component, cacheOnly: !installed), cancellation);
-            if (!installed || component == TranslationComponent.Dictionary) await Remove(token);
+            if (!installed) await Remove(token);
             else await _service.ChangeRuntimeAsync(Remove, token);
         });
     }

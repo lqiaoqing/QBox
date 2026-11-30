@@ -19,12 +19,13 @@ internal static class AccessibleSelectionReader
                 var root = AutomationElement.FromHandle(window);
                 var focus = AutomationElement.FocusedElement;
                 if (focus == null || root.Current.ProcessId != focus.Current.ProcessId) return default;
-                if (focus.Current.IsPassword) return new AccessibleSelection(true, null);
+                if (focus.Current.IsPassword) return new AccessibleSelection(Blocked: true, Text: null);
                 if (!focus.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) || pattern is not TextPattern text)
                     return default;
 
-                return new AccessibleSelection(true, string.Join("\n", text.GetSelection()
-                    .Select(range => range.GetText(-1)).Where(value => !string.IsNullOrWhiteSpace(value))));
+                var selected = string.Join("\n", text.GetSelection()
+                    .Select(range => range.GetText(-1)).Where(value => !string.IsNullOrWhiteSpace(value)));
+                return string.IsNullOrWhiteSpace(selected) ? default : new AccessibleSelection(Blocked: false, Text: selected);
             }
             catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {

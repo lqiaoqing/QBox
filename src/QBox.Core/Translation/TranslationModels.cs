@@ -21,7 +21,6 @@ public sealed record TranslationLanguage(string Code, string DisplayName, string
 
 public static class TranslationEngineIds
 {
-    public const string OfflineDict = "offline-dict";
     public const string OfflineHyMt = "offline-hymt";
     public const string OnlineBing = "online-bing";
     public const string OnlineGoogle = "online-google";
@@ -30,14 +29,11 @@ public static class TranslationEngineIds
 }
 
 public sealed record TranslationRequest(
-    string SourceText, string SourceLanguage, string TargetLanguage, string EngineId, bool AllowDictionaryFastPath = true);
-
-public sealed record DictionaryEntry(
-    string Word, string Phonetic, string Translation, string Definition, string Pos, string Exchange, int Collins, bool Oxford, string Tag);
+    string SourceText, string SourceLanguage, string TargetLanguage, string EngineId);
 
 public sealed record TranslationResult(
     string EngineId, string EngineDisplayName, string DetectedSourceLanguage, string TargetLanguage,
-    string TranslatedText, DictionaryEntry? Dictionary, TimeSpan Elapsed, bool IsFromOffline, string? ErrorMessage = null);
+    string TranslatedText, TimeSpan Elapsed, bool IsFromOffline, string? ErrorMessage = null);
 
 public sealed record TranslationHistoryEntry(
     string Id, string SourceText, string TranslatedText, string SourceLanguage, string TargetLanguage,

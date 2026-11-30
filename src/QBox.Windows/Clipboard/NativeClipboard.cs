@@ -136,72 +136,69 @@ public static class NativeClipboard
         }
     }
 
-    internal readonly record struct RestorableClipboardText(uint Sequence, nint Owner, string? Text);
+    internal readonly record struct RestorableClipboardSnapshot(
+        uint Sequence, string? Text, byte[]? HtmlBytes, byte[]? PngBytes, byte[]? DibBytes, string[]? Files, bool IsEmpty);
 
-    internal static bool TryReadRestorableText(out RestorableClipboardText snapshot)
+    internal static bool TryBackupClipboard(out RestorableClipboardSnapshot snapshot)
     {
         snapshot = default;
-        if (!OpenClipboard(0)) return false;
+        if (!TryOpenClipboard()) return false;
         try
         {
-            var hasText = false;
-            uint format = 0;
-            while ((format = EnumClipboardFormats(format)) != 0)
+            var seq = GetClipboardSequenceNumber();
+            var isEmpty = EnumClipboardFormats(0) == 0;
+            if (isEmpty)
             {
-                // 只放行 Windows 可以由 Unicode 文本重新合成的标准纯文本格式。
-                if (format is not (1 or 7 or CfUnicodeText or 16)) return false;
-                hasText = true;
+                snapshot = new(seq, null, null, null, null, null, IsEmpty: true);
+                return true;
             }
-            if (Marshal.GetLastPInvokeError() != 0) return false;
-            var text = hasText ? ReadUnicodeText() : null;
-            if (hasText && text == null) return false;
-            snapshot = new(GetClipboardSequenceNumber(), GetClipboardOwner(), text);
+            var files = IsClipboardFormatAvailable(CfHDrop) ? ReadDropFiles() : null;
+            var png = CfPng != 0 && IsClipboardFormatAvailable(CfPng) ? ReadGlobalBytes(CfPng) : null;
+            var dib = IsClipboardFormatAvailable(CfDib) ? ReadGlobalBytes(CfDib) : null;
+            var html = CfHtml != 0 && IsClipboardFormatAvailable(CfHtml) ? ReadGlobalBytes(CfHtml, trimNullTerminator: true) : null;
+            var text = IsClipboardFormatAvailable(CfUnicodeText) ? ReadUnicodeText() : null;
+            snapshot = new(seq, text, html, png, dib, files, IsEmpty: false);
             return true;
         }
         finally { CloseClipboard(); }
     }
 
-    internal static bool IsClipboardOwnedByWindowProcess(nint window)
-    {
-        var owner = GetClipboardOwner();
-        if (owner == 0 || window == 0) return false;
-        _ = GetWindowThreadProcessId(owner, out var ownerProcess);
-        _ = GetWindowThreadProcessId(window, out var windowProcess);
-        return ownerProcess != 0 && ownerProcess == windowProcess;
-    }
-
-    internal static bool ClipboardSnapshotIsCurrent(RestorableClipboardText snapshot) =>
-        GetClipboardSequenceNumber() == snapshot.Sequence && GetClipboardOwner() == snapshot.Owner;
-
-    internal static bool TryReadCopiedText(nint window, uint sequence, out string? text, out uint copiedSequence)
+    internal static bool TryReadCopiedText(uint expectedSequence, out string? text, out uint copiedSequence)
     {
         text = null;
         copiedSequence = 0;
-        if (sequence == 0 || !OpenClipboard(0)) return false;
+        if (expectedSequence == 0 || !TryOpenClipboard()) return false;
         try
         {
-            if (GetClipboardSequenceNumber() != sequence || !IsClipboardOwnedByWindowProcess(window)) return false;
-            if (!IsIgnoredSnapshot()) text = ReadUnicodeText();
-            // 延迟渲染 Unicode 文本可在同一所有者持有剪贴板时更新序列号。
+            if (GetClipboardSequenceNumber() != expectedSequence) return false;
+            if (!IsIgnoredSnapshot() && IsClipboardFormatAvailable(CfUnicodeText))
+                text = ReadUnicodeText();
             copiedSequence = GetClipboardSequenceNumber();
-            return copiedSequence != 0 && IsClipboardOwnedByWindowProcess(window);
+            return copiedSequence != 0;
         }
         finally { CloseClipboard(); }
     }
 
-    internal static bool TryRestoreText(RestorableClipboardText original, uint expected, nint owner, out uint sequence)
+    internal static bool TryRestoreClipboard(RestorableClipboardSnapshot original, uint expected, nint owner, out uint sequence)
     {
         sequence = 0;
         if (!TryOpenClipboard(owner)) return false;
         try
         {
-            // 在同一次锁定内校验序列号并写回，避免覆盖校验后到达的新内容。
+            // 在同一次锁定内校验序列号并写回，避免覆盖抓取后到达的用户新内容。
             if (GetClipboardSequenceNumber() != expected || !EmptyClipboard()) return false;
-            if (original.Text != null && !SetUnicodeText(original.Text)) return false;
+            if (!original.IsEmpty)
+            {
+                if (original.Files is { Length: > 0 }) SetDropFiles(original.Files);
+                if (original.PngBytes is { Length: > 0 } && CfPng != 0) SetBytes(CfPng, original.PngBytes, appendNullByte: false);
+                if (original.DibBytes is { Length: > 0 }) SetBytes(CfDib, original.DibBytes, appendNullByte: false);
+                if (original.HtmlBytes is { Length: > 0 } && CfHtml != 0) SetBytes(CfHtml, original.HtmlBytes, appendNullByte: true);
+                if (original.Text != null) SetUnicodeText(original.Text);
+            }
         }
         finally { CloseClipboard(); }
         sequence = GetClipboardSequenceNumber();
-        return sequence != 0 && GetClipboardOwner() == owner;
+        return sequence != 0;
     }
 
     [DllImport("user32.dll", SetLastError = true)]

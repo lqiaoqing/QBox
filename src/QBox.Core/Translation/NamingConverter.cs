@@ -7,9 +7,10 @@ public static partial class NamingConverter
     public static IReadOnlyDictionary<string, string> ConvertAll(string englishText, bool keepArticles = false)
     {
         var values = new Dictionary<string, string>();
-        if (!EnglishText().IsMatch(englishText)) return values;
-        var matches = EnglishWord().Matches(englishText);
-        if (matches.Count is < 1 or > 6) return values;
+        var trimmed = englishText?.Trim() ?? "";
+        if (trimmed.Length == 0 || !EnglishText().IsMatch(trimmed)) return values;
+        var matches = EnglishWord().Matches(trimmed);
+        if (matches.Count is < 1 or > 8) return values;
         var words = matches.Select(match => match.Value.ToLowerInvariant())
             .Where(word => keepArticles || word is not ("a" or "an" or "the")).ToArray();
         if (words.Length == 0) return values;

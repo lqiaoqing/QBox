@@ -67,7 +67,7 @@ internal abstract class OnlineTranslationProvider(Func<bool> allowOnline) : ITra
         }
         if (message != null && EngineId is TranslationEngineIds.OnlineBing or TranslationEngineIds.OnlineGoogle)
             if (allowOnline()) message += " 免 Key 通道为实验功能，可切回离线或改用已配置 API Key 的引擎。";
-        return new(EngineId, DisplayName, request.SourceLanguage, request.TargetLanguage, text, null, elapsed.Elapsed, false, message);
+        return new(EngineId, DisplayName, request.SourceLanguage, request.TargetLanguage, text, elapsed.Elapsed, false, message);
     }
 
     protected async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)

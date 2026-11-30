@@ -87,7 +87,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
             _log(failure);
             error = failure is IOException or InvalidDataException ? failure.Message : "离线引擎暂不可用，请检查安装状态。";
         }
-        return new(EngineId, DisplayName, request.SourceLanguage, request.TargetLanguage, text, null, clock.Elapsed, true, error);
+        return new(EngineId, DisplayName, request.SourceLanguage, request.TargetLanguage, text, clock.Elapsed, true, error);
     }
 
     internal async Task RunExclusiveAsync(Func<CancellationToken, Task> action, bool stopServer, CancellationToken cancellationToken)

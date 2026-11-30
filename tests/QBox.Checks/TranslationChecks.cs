@@ -45,28 +45,6 @@ internal static partial class TranslationChecks
             Equal("userId", NamingConverter.ConvertAll("user  ID")["camelCase"]);
             Equal(0, NamingConverter.ConvertAll("标识符").Count);
         });
-        checks.Run("ECDICT 编译支持引用字段、大小写和词形还原", () =>
-        {
-            var root = Directory.CreateTempSubdirectory("qbox-translation-").FullName;
-            try
-            {
-                var csv = Path.Combine(root, "ecd.csv");
-                var output = Path.Combine(root, "ecd.qdict");
-                File.WriteAllText(csv, "word,phonetic,definition,translation,collins,oxford\n"
-                    + "study,,study,学习,0,0\nrun,rʌn,\"a \"\"race\"\",\r\nmove\",跑,2,1\ntranslate,,translate,翻译,0,0\n");
-                EcdictIndex.BuildFromCsv(csv, output);
-                using var dict = new EcdictIndex(output);
-                True(dict.TryLookup("RUN", out var entry));
-                Equal("a \"race\",\r\nmove".ReplaceLineEndings("\n"), entry!.Definition.ReplaceLineEndings("\n"));
-                Equal(2, entry.Collins);
-                True(entry.Oxford);
-                True(dict.TryLookup("running", out var running) && running?.Word == "run");
-                True(dict.TryLookup("studies", out var studies) && studies?.Word == "study");
-                True(dict.TryLookup("translated", out var translated) && translated?.Word == "translate");
-                True(!dict.TryLookup("unlisted", out _));
-            }
-            finally { Directory.Delete(root, recursive: true); }
-        });
         checks.Run("翻译历史去重、收藏保护及损坏原件保留", () =>
         {
             var root = Directory.CreateTempSubdirectory("qbox-translation-").FullName;
@@ -76,7 +54,7 @@ internal static partial class TranslationChecks
                 File.WriteAllText(path, "broken");
                 var store = new TranslationHistoryStore(root, limit: 2);
                 Equal("broken", File.ReadAllText(path));
-                var result = new TranslationResult("local", "本机", "en", "zh-Hans", "旧译文", null, TimeSpan.Zero, true);
+                var result = new TranslationResult("local", "本机", "en", "zh-Hans", "旧译文", TimeSpan.Zero, true);
                 store.Record("hello", result);
                 var first = store.Query().Single();
                 store.ToggleFavorite(first.Id);

@@ -8,7 +8,6 @@ namespace QBox.Core.Translation;
 public sealed partial class TranslationCoordinator(
     IEnumerable<ITranslationProvider> providers,
     Func<bool> allowOnline,
-    Func<string, DictionaryEntry?> lookup,
     TranslationHistoryStore history,
     Action<Exception>? log = null)
 {
@@ -32,8 +31,8 @@ public sealed partial class TranslationCoordinator(
     {
         // 对照的两侧共享同一输入版本，但各自按选定引擎执行。
         return RunAsync(gate, (notify, token) => Task.WhenAll(
-            TranslateEngineAsync(request with { AllowDictionaryFastPath = false }, notify, onPrimary, token),
-            TranslateEngineAsync(request with { EngineId = secondaryEngine, AllowDictionaryFastPath = false }, notify, onSecondary, token)),
+            TranslateEngineAsync(request, notify, onPrimary, token),
+            TranslateEngineAsync(request with { EngineId = secondaryEngine }, notify, onSecondary, token)),
             cancellationToken);
     }
 
@@ -59,12 +58,11 @@ public sealed partial class TranslationCoordinator(
         if (source == "auto") source = LanguageDetector.Detect(request.SourceText);
         var target = LanguageDetector.ResolveTargetLanguage(source, request.TargetLanguage);
         request = request with { SourceLanguage = source, TargetLanguage = target };
-        var dictionaryOnly = request.EngineId == TranslationEngineIds.OfflineDict;
         _providers.TryGetValue(request.EngineId, out var provider);
         var online = provider?.IsOnline == true;
-        var name = dictionaryOnly ? "ECDICT" : provider?.DisplayName ?? request.EngineId;
+        var name = provider?.DisplayName ?? request.EngineId;
         TranslationResult Error(string message) =>
-            new(request.EngineId, name, source, target, "", null, clock.Elapsed, !online, message);
+            new(request.EngineId, name, source, target, "", clock.Elapsed, !online, message);
         TranslationResult Save(TranslationResult result)
         {
             notify(() =>
@@ -78,23 +76,6 @@ public sealed partial class TranslationCoordinator(
         token.ThrowIfCancellationRequested();
         if (online && !allowOnline()) return Error(OfflineMessage);
         if (string.IsNullOrWhiteSpace(request.SourceText)) return Error("请输入要翻译的文字。");
-
-        if (!online && (dictionaryOnly || request.AllowDictionaryFastPath) && source == "en" && target == "zh-Hans"
-            && LanguageDetector.IsSingleWordOrShortPhrase(request.SourceText))
-        {
-            try
-            {
-                if (lookup(request.SourceText) is { } entry)
-                    return Save(new(TranslationEngineIds.OfflineDict, "ECDICT", source, target,
-                        entry.Translation.Replace("\\n", "\n", StringComparison.Ordinal), entry, clock.Elapsed, true));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                log?.Invoke(error);
-                if (dictionaryOnly) return Error("离线词典无法读取，请在离线引擎管理中重新安装。");
-            }
-        }
-        if (dictionaryOnly) return Error("离线词典未找到词条。请检查词典是否已安装，或试用完整语境翻译。");
         if (provider == null) return Error("该翻译引擎不可用。");
         if (!provider.IsConfigured)
             return Error(online ? "请先在翻译设置中配置此引擎。" : "尚未安装离线翻译模型或推理引擎。");
@@ -126,7 +107,7 @@ public sealed partial class TranslationCoordinator(
             translated.Append(result.TranslatedText);
             if (!emitted) notify(() => onDelta?.Invoke(result.TranslatedText));
         }
-        return Save(new(request.EngineId, name, source, target, translated.ToString(), null, clock.Elapsed, !online));
+        return Save(new(request.EngineId, name, source, target, translated.ToString(), clock.Elapsed, !online));
     }
 
     private static IEnumerable<string> Split(string text, int limit)
