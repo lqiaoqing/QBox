@@ -49,14 +49,14 @@ internal static partial class TranslationChecks
                 });
                 var coordinator = new TranslationCoordinator([first, second], () => true, new(path));
                 using var gate = new LatestQueryGate();
-                var raw = new string('a', 1100) + "." + new string('b', 200) + "\r\n\r\n" + "last";
+                var raw = new string('a', 710) + "." + new string('b', 130) + "\r\n\r\n" + "last";
                 var output = "";
                 var segments = new List<(int Current, int Total)>();
                 var results = await coordinator.TranslateCompareAsync(gate, Request(raw, "first"), "second", part => output += part);
-                True(counts.SequenceEqual([1101, 200, 4]));
+                True(counts.SequenceEqual([711, 130, 4]));
                 Equal("译文译文\r\n\r\n译文", results[0].TranslatedText);
                 Equal(output, results[0].TranslatedText);
-                Equal("副副\r\n\r\n副", results[1].TranslatedText);
+                Equal("副", results[1].TranslatedText);
                 Equal(2, coordinator.History.Query().Count);
                 _ = await coordinator.TranslateAsync(gate, Request(raw, "first"), null, default, (c, t) => segments.Add((c, t)));
                 True(segments.SequenceEqual([(1, 3), (2, 3), (3, 3)]));

@@ -221,8 +221,8 @@ public partial class MainWindow
         page.Children.Add(Text("离线加速后端", 14, Muted));
         var backendOptions = new[]
         {
-            new KeyValuePair<string, string>("auto", "自动（独显用 Vulkan / 核显用 CPU）"),
-            new KeyValuePair<string, string>("cpu", "仅 CPU（核显笔记本推荐）"),
+            new KeyValuePair<string, string>("auto", "自动（优先 Vulkan，失败回退 CPU）"),
+            new KeyValuePair<string, string>("cpu", "仅 CPU（短句更快，持续负载较高）"),
             new KeyValuePair<string, string>("vulkan", "Vulkan 显卡")
         };
         var backendCombo = new ComboBox

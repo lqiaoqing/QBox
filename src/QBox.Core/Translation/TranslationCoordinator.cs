@@ -14,7 +14,7 @@ public sealed partial class TranslationCoordinator(
     private readonly Dictionary<string, ITranslationProvider> _providers =
         providers.ToDictionary(provider => provider.EngineId, StringComparer.Ordinal);
     private const string OfflineMessage = "当前为纯离线模式，请在设置中开启联网翻译。";
-    private const int LocalLimit = 1200;
+    private const int LocalLimit = 800;
     private const int OnlineLimit = 1200;
     private const int GoogleQueryLimit = 600;
     public IReadOnlyCollection<ITranslationProvider> Providers => _providers.Values;
