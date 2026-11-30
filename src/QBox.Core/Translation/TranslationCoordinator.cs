@@ -14,16 +14,16 @@ public sealed partial class TranslationCoordinator(
     private readonly Dictionary<string, ITranslationProvider> _providers =
         providers.ToDictionary(provider => provider.EngineId, StringComparer.Ordinal);
     private const string OfflineMessage = "当前为纯离线模式，请在设置中开启联网翻译。";
-    private const int LocalLimit = 800;
+    private const int LocalLimit = 1200;
     private const int OnlineLimit = 1200;
     private const int GoogleQueryLimit = 600;
     public IReadOnlyCollection<ITranslationProvider> Providers => _providers.Values;
     public TranslationHistoryStore History => history;
 
     public Task<TranslationResult> TranslateAsync(LatestQueryGate gate, TranslationRequest request,
-        Action<string>? onDelta = null, CancellationToken cancellationToken = default)
+        Action<string>? onDelta = null, CancellationToken cancellationToken = default, Action<int, int>? onSegment = null)
     {
-        return RunAsync(gate, (notify, token) => TranslateEngineAsync(request, notify, onDelta, token), cancellationToken);
+        return RunAsync(gate, (notify, token) => TranslateEngineAsync(request, notify, onDelta, onSegment, token), cancellationToken);
     }
 
     public Task<TranslationResult[]> TranslateCompareAsync(LatestQueryGate gate, TranslationRequest request, string secondaryEngine,
@@ -31,8 +31,8 @@ public sealed partial class TranslationCoordinator(
     {
         // 对照的两侧共享同一输入版本，但各自按选定引擎执行。
         return RunAsync(gate, (notify, token) => Task.WhenAll(
-            TranslateEngineAsync(request, notify, onPrimary, token),
-            TranslateEngineAsync(request with { EngineId = secondaryEngine }, notify, onSecondary, token)),
+            TranslateEngineAsync(request, notify, onPrimary, null, token),
+            TranslateEngineAsync(request with { EngineId = secondaryEngine }, notify, onSecondary, null, token)),
             cancellationToken);
     }
 
@@ -51,7 +51,7 @@ public sealed partial class TranslationCoordinator(
     }
 
     private async Task<TranslationResult> TranslateEngineAsync(TranslationRequest request, Action<Action> notify,
-        Action<string>? onDelta, CancellationToken token)
+        Action<string>? onDelta, Action<int, int>? onSegment, CancellationToken token)
     {
         var clock = Stopwatch.StartNew();
         var source = TranslationLanguage.Get(request.SourceLanguage).Code;
@@ -83,7 +83,10 @@ public sealed partial class TranslationCoordinator(
         var translated = new StringBuilder();
         // Google 实验接口将原文放在查询串中，需要为 UTF-8 百分号编码预留空间。
         var chunkLimit = !online ? LocalLimit : request.EngineId == TranslationEngineIds.OnlineGoogle ? GoogleQueryLimit : OnlineLimit;
-        foreach (var part in Split(request.SourceText, chunkLimit))
+        var parts = Split(request.SourceText, chunkLimit).ToArray();
+        var totalSegments = parts.Count(part => !string.IsNullOrWhiteSpace(part));
+        var currentSegment = 0;
+        foreach (var part in parts)
         {
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(part))
@@ -93,6 +96,13 @@ public sealed partial class TranslationCoordinator(
                 continue;
             }
             if (online && !allowOnline()) return Error(OfflineMessage);
+
+            currentSegment++;
+            if (totalSegments > 1 && onSegment != null)
+            {
+                var segmentIndex = currentSegment;
+                notify(() => onSegment(segmentIndex, totalSegments));
+            }
 
             var emitted = false;
             var result = await provider.TranslateAsync(request with { SourceText = part }, delta =>

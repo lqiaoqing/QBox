@@ -21,6 +21,7 @@ public partial class MainWindow
     private void InitializeTranslation()
     {
         _translation = new(_options.StateDirectory, () => _settings.TranslateAllowOnline, () => _settings.TranslateIdleMinutes,
+            () => _settings.TranslateOfflineBackend,
             () => _settings.TranslateDeepLApiKey,
             () => new(_settings.TranslateOpenAiBaseUrl, _settings.TranslateOpenAiApiKey,
                 _settings.TranslateOpenAiModel, _settings.TranslateOpenAiPrompt), _store.Log);
@@ -216,6 +217,33 @@ public partial class MainWindow
             minutes.Text = _settings.TranslateIdleMinutes.ToString(CultureInfo.InvariantCulture);
         }));
         page.Children.Add(idleRow);
+
+        page.Children.Add(Text("离线加速后端", 14, Muted));
+        var backendOptions = new[]
+        {
+            new KeyValuePair<string, string>("auto", "自动（独显用 Vulkan / 核显用 CPU）"),
+            new KeyValuePair<string, string>("cpu", "仅 CPU（核显笔记本推荐）"),
+            new KeyValuePair<string, string>("vulkan", "Vulkan 显卡")
+        };
+        var backendCombo = new ComboBox
+        {
+            ItemsSource = backendOptions,
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = _settings.TranslateOfflineBackend,
+            MinWidth = 260,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        backendCombo.SelectionChanged += (_, _) =>
+        {
+            if (backendCombo.SelectedValue is not string value || value == _settings.TranslateOfflineBackend) return;
+            _settings = _settings with { TranslateOfflineBackend = value };
+            SaveSettings();
+            if (_translation != null)
+                _ = _translation.ChangeRuntimeAsync(_ => Task.CompletedTask);
+        };
+        page.Children.Add(backendCombo);
 
         var online = new CheckBox { Content = "开启联网翻译", IsChecked = _settings.TranslateAllowOnline, Margin = new Thickness(0, 4, 0, 8) };
         page.Children.Add(online);

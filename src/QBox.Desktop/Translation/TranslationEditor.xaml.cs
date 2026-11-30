@@ -172,11 +172,20 @@ public partial class TranslationEditor : UserControl
             });
         };
 
+        Action<int, int> OnSegment = (current, total) =>
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (revision == _revision)
+                    Status.Text = $"正在翻译第 {current}/{total} 段…";
+            });
+        };
+
         try
         {
             TranslationResult[] results = compare
                 ? await coordinator.TranslateCompareAsync(_gate, request, (string)CompareEngine.SelectedValue, StreamTo(0), StreamTo(1))
-                : [await coordinator.TranslateAsync(_gate, request, StreamTo(0))];
+                : [await coordinator.TranslateAsync(_gate, request, StreamTo(0), onSegment: OnSegment)];
             if (revision != _revision) return;
             // 完整译文覆盖已排队的流式片段，避免慢 UI 在结果完成后再次追加。
             CancelButton.Visibility = Visibility.Collapsed;

@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using QBox.Core.Translation;
 
 namespace QBox.Desktop.Translation;
@@ -17,6 +18,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
 
     private readonly TranslationModelInstaller _installer;
     private readonly Func<int> _idleMinutes;
+    private readonly Func<string> _backendPreference;
     private readonly Action<Exception> _log;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _requests = new(1);
@@ -27,17 +29,20 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
     private bool _preferCpuThisSession;
     private bool _disposed;
     private long _lastFinished;
+    private static readonly Lazy<bool> DiscreteGpuAvailable = new(DetectDiscreteGpu);
     private sealed record Server(Process Process, Uri Url, string Key);
 
     public string EngineId => TranslationEngineIds.OfflineHyMt;
-    public string DisplayName => "离线 HY-MT";
+    public string DisplayName => "HY-MT 1.8B";
     public bool IsOnline => false;
     public bool IsConfigured => _installer.HasRuntime && _installer.HasModel;
 
-    internal LocalLlmTranslationProvider(TranslationModelInstaller installer, Func<int> idleMinutes, Action<Exception> log)
+    internal LocalLlmTranslationProvider(TranslationModelInstaller installer, Func<int> idleMinutes,
+        Func<string> backendPreference, Action<Exception> log)
     {
         _installer = installer;
         _idleMinutes = idleMinutes;
+        _backendPreference = backendPreference;
         _log = log;
         _idleTimer = new Timer(ReleaseIdle);
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
@@ -131,7 +136,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
         }
 
         Exception? startFailure = null;
-        foreach (var flavor in _preferCpuThisSession ? new[] { "cpu" } : new[] { "vulkan", "cpu" })
+        foreach (var flavor in ResolveFlavorOrder())
         {
             var executable = _installer.RuntimePath(flavor);
             if (!File.Exists(executable)) continue;
@@ -155,6 +160,17 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
         throw new IOException("离线推理引擎启动失败或未在 15 秒内就绪，请检查运行时与模型。", startFailure);
     }
 
+    private string[] ResolveFlavorOrder()
+    {
+        var preference = _backendPreference();
+        if (preference == "cpu") return ["cpu"];
+        if (preference == "vulkan") return _preferCpuThisSession ? ["cpu"] : ["vulkan", "cpu"];
+        // 自动模式：仅在检测到独立显卡时优先 Vulkan，核显或无独显机器直接走 CPU 以获得更高速度。
+        if (_preferCpuThisSession || !DiscreteGpuAvailable.Value)
+            return File.Exists(_installer.RuntimePath("cpu")) ? ["cpu", "vulkan"] : ["vulkan"];
+        return ["vulkan", "cpu"];
+    }
+
     private Server Start(string executable, bool cpu, CancellationToken token)
     {
         lock (_gate)
@@ -174,7 +190,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
             foreach (var arg in new[]
             {
                 "--model", _installer.ModelPath, "--host", "127.0.0.1", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                "--ctx-size", "2048", "--parallel", "1", "--threads", threads,
+                "--ctx-size", "3072", "--parallel", "1", "--threads", threads,
                 "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-warmup",
                 "--n-gpu-layers", cpu ? "0" : "auto", "--api-key", key, "--log-disable", "--no-webui"
             })
@@ -263,4 +279,60 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
             StopServer();
         }
     }
+
+    private static bool DetectDiscreteGpu()
+    {
+        nint factory = 0;
+        try
+        {
+            var iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+            if (CreateDXGIFactory1(in iid, out factory) != 0 || factory == 0) return false;
+            var enumAdapters1 = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Fn>(GetVTableSlot(factory, 12));
+            for (uint index = 0; enumAdapters1(factory, index, out var adapter) == 0; index++)
+            {
+                try
+                {
+                    var getDesc1 = Marshal.GetDelegateForFunctionPointer<GetDesc1Fn>(GetVTableSlot(adapter, 10));
+                    if (getDesc1(adapter, out var desc) == 0
+                        && (desc.Flags & 2) == 0 // 非软件渲染适配器
+                        && desc.DedicatedVideoMemory >= 1536UL * 1024 * 1024)
+                    {
+                        return true;
+                    }
+                }
+                finally { Marshal.Release(adapter); }
+            }
+        }
+        catch { }
+        finally { if (factory != 0) Marshal.Release(factory); }
+        return false;
+    }
+
+    private static nint GetVTableSlot(nint comObject, int slot) =>
+        Marshal.ReadIntPtr(Marshal.ReadIntPtr(comObject), slot * IntPtr.Size);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int EnumAdapters1Fn(nint factory, uint index, out nint adapter);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDesc1Fn(nint adapter, out DxgiAdapterDesc1 desc);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DxgiAdapterDesc1
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string Description;
+        public uint VendorId;
+        public uint DeviceId;
+        public uint SubSysId;
+        public uint Revision;
+        public nuint DedicatedVideoMemory;
+        public nuint DedicatedSystemMemory;
+        public nuint SharedSystemMemory;
+        public long AdapterLuid;
+        public uint Flags;
+    }
+
+    [DllImport("dxgi.dll")]
+    private static extern int CreateDXGIFactory1(in Guid riid, out nint factory);
 }

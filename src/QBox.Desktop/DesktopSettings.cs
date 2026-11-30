@@ -50,6 +50,7 @@ public sealed record DesktopSettings(
     string TranslateCompareEngine = TranslationEngineIds.OnlineBing,
     bool TranslateCompareEnabled = false,
     int TranslateIdleMinutes = 3,
+    string TranslateOfflineBackend = "auto",
     double? TranslateQuickLeft = null,
     double? TranslateQuickTop = null,
     string TranslateDeepLApiKey = "",
@@ -114,6 +115,8 @@ internal sealed class DesktopStore(string stateDirectory)
                 TranslateCompareEngine = settings.TranslateCompareEngine == ""
                     ? "" : NormalizeTranslationEngine(settings.TranslateCompareEngine, TranslationEngineIds.OnlineBing),
                 TranslateIdleMinutes = settings.TranslateIdleMinutes <= 0 ? 3 : Math.Clamp(settings.TranslateIdleMinutes, 1, 60),
+                TranslateOfflineBackend = settings.TranslateOfflineBackend is "auto" or "cpu" or "vulkan"
+                    ? settings.TranslateOfflineBackend : "auto",
                 TranslateDeepLApiKey = ReadTranslationKey(settings.TranslateDeepLApiKey),
                 TranslateOpenAiApiKey = ReadTranslationKey(settings.TranslateOpenAiApiKey),
                 TranslateOpenAiBaseUrl = settings.TranslateOpenAiBaseUrl ?? DesktopDefaults.TranslateOpenAiBaseUrl,
