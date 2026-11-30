@@ -1,0 +1,128 @@
+<UserControl x:Class="QBox.Desktop.Translation.TranslationEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="#F9FBFE" Foreground="#253147" FontFamily="Microsoft YaHei UI"
+             SizeChanged="OnSizeChanged" PreviewKeyDown="OnKeyDown">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="FavoriteVisibility"/>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="Margin" Value="0,0,6,4"/>
+            <Setter Property="Background" Value="#F2F5FA"/>
+            <Setter Property="BorderBrush" Value="#CED7E6"/>
+            <Setter Property="Foreground" Value="#253147"/>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#2466D1"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderBrush" Value="#2466D1"/>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Padding" Value="5,3"/>
+            <Setter Property="Margin" Value="0,0,6,4"/>
+            <Setter Property="MinWidth" Value="72"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="BorderBrush" Value="#CED7E6"/>
+            <Setter Property="Foreground" Value="#253147"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid Margin="12,8,12,10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <WrapPanel Grid.Row="0" Margin="0,0,0,6">
+            <ComboBox x:Name="SourceLanguage" AutomationProperties.Name="源语言" SelectionChanged="OnOptionsChanged"/>
+            <Button Click="OnSwap" Content="⇄" ToolTip="交换语言" AutomationProperties.Name="交换语言"/>
+            <ComboBox x:Name="TargetLanguage" AutomationProperties.Name="目标语言" SelectionChanged="OnOptionsChanged"/>
+            <ComboBox x:Name="PrimaryEngine" AutomationProperties.Name="主引擎" SelectionChanged="OnOptionsChanged"/>
+            <WrapPanel x:Name="WorkbenchTools">
+                <CheckBox x:Name="CompareMode" Content="双引擎对照" Margin="2,5,8,0" Click="OnOptionsChanged"/>
+                <ComboBox x:Name="CompareEngine" MinWidth="105" AutomationProperties.Name="副引擎" SelectionChanged="OnOptionsChanged"/>
+                <Button Content="历史记录" Click="OnHistoryToggle"/>
+                <Button Content="离线引擎管理" Click="OnInstall"/>
+                <Button x:Name="QuickButton" Content="快捷面板" Click="OnOpenQuick"/>
+            </WrapPanel>
+        </WrapPanel>
+        <UniformGrid Grid.Row="1" x:Name="EditorColumns" Columns="1">
+            <Border x:Name="InputCard" Background="White" BorderBrush="#CED7E6" BorderThickness="1" CornerRadius="6" Margin="0,0,0,6">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel>
+                        <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+                            <Button x:Name="PasteButton" Content="粘贴" Click="OnPaste"/>
+                            <Button Content="整理换行" ToolTip="整理 PDF 或论文的断行" Click="OnTidy"/>
+                            <Button Content="清空" Click="OnClear"/>
+                        </WrapPanel>
+                        <TextBlock Text="原文" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    </DockPanel>
+                    <TextBox x:Name="Input" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto" AutomationProperties.Name="原文" TextChanged="OnInputChanged"/>
+                    <TextBlock x:Name="CountText" Grid.Row="2" Margin="1,3,0,0" Foreground="#53627A" FontSize="11"/>
+                </Grid>
+            </Border>
+            <Grid x:Name="OutputArea">
+                <UniformGrid x:Name="OutputCards" Columns="1"/>
+                <Border x:Name="InstallGuide" Background="#F2F5FA" BorderBrush="#CED7E6" BorderThickness="1"
+                        CornerRadius="6" Visibility="Collapsed" Padding="10">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="尚未安装离线翻译组件" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="InstallHint" Margin="0,5,0,8" Foreground="#53627A" TextWrapping="Wrap"/>
+                            <WrapPanel>
+                                <Button Content="安装离线引擎…" Style="{StaticResource PrimaryButton}" Click="OnInstall"/>
+                                <Button Content="导入本地模型" Click="OnImport"/>
+                                <Button x:Name="OnlineGuide" Content="开启联网翻译" Click="OnOpenSettings"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+            </Grid>
+        </UniformGrid>
+        <DockPanel Grid.Row="2" Margin="0,8,0,0" LastChildFill="True">
+            <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+                <Button x:Name="CancelButton" Content="取消" Click="OnCancel" Visibility="Collapsed"/>
+                <Button x:Name="CopyButton" Content="复制译文" Click="OnCopy" ToolTip="Ctrl+Shift+C" IsEnabled="False"/>
+                <Button Content="翻译" Style="{StaticResource PrimaryButton}" Click="OnTranslate" ToolTip="Ctrl+Enter"/>
+            </WrapPanel>
+            <TextBlock x:Name="Status" Foreground="#53627A" VerticalAlignment="Center" Margin="0,0,6,4"
+                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <Border x:Name="HistoryPanel" Grid.Row="3" Background="#F2F5FA" BorderBrush="#CED7E6" BorderThickness="1"
+                CornerRadius="6" Padding="8" Visibility="Collapsed" Margin="0,5,0,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <WrapPanel>
+                    <TextBox x:Name="HistoryQuery" MinWidth="160" AutomationProperties.Name="搜索翻译历史" Margin="0,0,8,4" TextChanged="OnHistoryFilter"/>
+                    <CheckBox x:Name="FavoritesOnly" Content="仅收藏" Click="OnHistoryFilter" Margin="0,6,8,0"/>
+                    <Button x:Name="FavoriteButton" Content="收藏/取消" Click="OnFavorite"/>
+                    <Button Content="删除" Click="OnDeleteHistory"/>
+                    <Button Content="清空非收藏" Click="OnClearHistory"/>
+                </WrapPanel>
+                <ListBox x:Name="HistoryList" Grid.Row="1" MaxHeight="145" AutomationProperties.Name="翻译历史"
+                         SelectionChanged="OnHistorySelected">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="★ " Foreground="#2466D1" Visibility="{Binding IsFavorite, Converter={StaticResource FavoriteVisibility}}"/>
+                                <TextBlock Text="{Binding SourceText}" TextTrimming="CharacterEllipsis" MaxWidth="325" Margin="0,0,8,0"/>
+                                <TextBlock Text="{Binding TranslatedText}" TextTrimming="CharacterEllipsis" MaxWidth="240" Foreground="#53627A"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

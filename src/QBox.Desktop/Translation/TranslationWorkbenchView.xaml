@@ -1,0 +1,10 @@
+<UserControl x:Class="QBox.Desktop.Translation.TranslationWorkbenchView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="#F9FBFE" FontFamily="Microsoft YaHei UI">
+    <DockPanel Margin="8">
+        <TextBlock DockPanel.Dock="Top" Text="翻译" FontSize="24" Foreground="#253147"
+                   FontWeight="SemiBold" Margin="12,8,0,4"/>
+        <ContentControl x:Name="EditorHost"/>
+    </DockPanel>
+</UserControl>

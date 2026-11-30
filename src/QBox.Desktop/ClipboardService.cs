@@ -29,6 +29,7 @@ internal sealed class ClipboardService : IDisposable
     private bool _dirty;
     private uint _suppressedSequence;
     private uint _lastObservedSequence;
+    private int _captureSuspensionCount;
 
     public event Action? Changed;
 
@@ -286,16 +287,39 @@ internal sealed class ClipboardService : IDisposable
         catch (Exception error) { _log(error); }
     }
 
+    public IDisposable SuspendCapture()
+    {
+        _dispatcher.VerifyAccess();
+        _captureSuspensionCount++;
+        return new CaptureSuspension(this);
+    }
+
+    internal void SuppressCaptureSequence(uint sequence) => _suppressedSequence = sequence;
+
+    private sealed class CaptureSuspension(ClipboardService service) : IDisposable
+    {
+        private ClipboardService? _service = service;
+        public void Dispose()
+        {
+            if (_service is not { } owner) return;
+            _service = null;
+            if (--owner._captureSuspensionCount == 0) owner.ObserveClipboard();
+        }
+    }
+
+    private void ObserveClipboard()
+    {
+        var sequence = NativeClipboard.GetSequenceNumber();
+        if (sequence != 0 && sequence == _lastObservedSequence) return;
+        _lastObservedSequence = sequence;
+        // 只忽略已知的临时序列，用户期间另行复制的内容仍可进入历史。
+        if (sequence == 0 || sequence != _suppressedSequence) CaptureFromSystemClipboard();
+    }
+
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
-        if (msg == NativeClipboard.WmClipboardUpdate)
-        {
-            var seq = NativeClipboard.GetSequenceNumber();
-            if (seq != 0 && (seq == _suppressedSequence || seq == _lastObservedSequence))
-                return 0;
-            _lastObservedSequence = seq;
-            CaptureFromSystemClipboard();
-        }
+        if (msg == NativeClipboard.WmClipboardUpdate && _captureSuspensionCount == 0)
+            ObserveClipboard();
         return 0;
     }
 

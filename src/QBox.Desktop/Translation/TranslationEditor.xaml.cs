@@ -1,0 +1,424 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using QBox.Core.Search;
+using QBox.Core.Translation;
+
+namespace QBox.Desktop.Translation;
+
+public partial class TranslationEditor : UserControl
+{
+    internal sealed record EngineChoice(string Id, string Name, bool Online);
+    private readonly LatestQueryGate _gate = new();
+    private readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(450) };
+    private TranslationCoordinator? _coordinator;
+    private Func<DesktopSettings>? _settings;
+    private Action<string, string, bool>? _saveEngines;
+    private Action<bool>? _manage;
+    private Action? _openSettings;
+    private Action? _openQuick;
+    private readonly List<ResultCard> _cards = [];
+    private bool _updating;
+    private bool _quick;
+    private int _revision;
+
+    internal string SourceText => Input.Text;
+
+    public TranslationEditor()
+    {
+        InitializeComponent();
+        _debounce.Tick += (_, _) =>
+        {
+            _debounce.Stop();
+            _ = TranslateAsync();
+        };
+        Unloaded += (_, _) => CancelCurrent();
+    }
+
+    internal void Initialize(TranslationCoordinator coordinator, Func<DesktopSettings> settings,
+        Action<string, string, bool> saveEngines, Action<bool> manage, Action openSettings, Action? openQuick)
+    {
+        _coordinator = coordinator;
+        _settings = settings;
+        _saveEngines = saveEngines;
+        _manage = manage;
+        _openSettings = openSettings;
+        _openQuick = openQuick;
+        _quick = openQuick == null;
+        _updating = true;
+        WorkbenchTools.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
+        PasteButton.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
+        CountText.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
+        Input.MaxHeight = _quick ? 130 : double.PositiveInfinity;
+        foreach (var combo in new[] { SourceLanguage, TargetLanguage })
+        {
+            combo.ItemsSource = TranslationLanguage.All;
+            combo.DisplayMemberPath = nameof(TranslationLanguage.DisplayName);
+            combo.SelectedValuePath = nameof(TranslationLanguage.Code);
+            combo.SelectedValue = "auto";
+        }
+        TargetLanguage.ToolTip = "自动检测目标时，中文译为英语，其他语言译为简体中文。";
+        _updating = false;
+        RefreshOptions();
+        SetupCards();
+        UpdateLayoutMode(ActualWidth);
+    }
+
+    internal void RefreshOptions()
+    {
+        if (_coordinator == null || _settings == null) return;
+        CancelCurrent();
+        var settings = _settings();
+        var choices = _coordinator.Providers.Where(provider => !provider.IsOnline || settings.TranslateAllowOnline)
+            .Select(provider => new EngineChoice(provider.EngineId, provider.DisplayName, provider.IsOnline)).ToList();
+        choices.Insert(1, new(TranslationEngineIds.OfflineDict, "ECDICT 词典", false));
+        _updating = true;
+        try
+        {
+            ConfigureCombo(PrimaryEngine, choices);
+            PrimaryEngine.SelectedValue = choices.Any(choice => choice.Id == settings.TranslatePrimaryEngine)
+                ? settings.TranslatePrimaryEngine : TranslationEngineIds.OfflineHyMt;
+            ConfigureCombo(CompareEngine, choices);
+            CompareMode.IsChecked = !_quick && settings.TranslateCompareEnabled;
+            if (CompareMode.IsChecked == true && choices.Any(choice => choice.Id == settings.TranslateCompareEngine)
+                && settings.TranslateCompareEngine != SelectedEngine)
+                CompareEngine.SelectedValue = settings.TranslateCompareEngine;
+            CompareEngine.Visibility = CompareMode.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            OnlineGuide.Visibility = settings.TranslateAllowOnline ? Visibility.Collapsed : Visibility.Visible;
+        }
+        finally { _updating = false; }
+    }
+
+    private static void ConfigureCombo(ComboBox box, List<EngineChoice> choices)
+    {
+        box.DisplayMemberPath = nameof(EngineChoice.Name);
+        box.SelectedValuePath = nameof(EngineChoice.Id);
+        box.ItemsSource = choices;
+    }
+
+    private string SelectedEngine => PrimaryEngine.SelectedValue as string ?? TranslationEngineIds.OfflineHyMt;
+
+    internal void SetSource(string text, bool translate)
+    {
+        CancelCurrent();
+        _updating = true;
+        Input.Text = text;
+        _updating = false;
+        UpdateCount();
+        SetupCards();
+        Status.Text = "";
+        if (translate && !string.IsNullOrWhiteSpace(text)) _ = TranslateAsync();
+        else Input.Focus();
+    }
+
+    internal void CancelCurrent()
+    {
+        _debounce.Stop();
+        _gate.Cancel();
+        _revision++;
+        if (CancelButton != null) CancelButton.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task TranslateAsync(bool allowDictionary = true)
+    {
+        var coordinator = _coordinator;
+        if (coordinator == null || string.IsNullOrWhiteSpace(Input.Text)) return;
+        if (allowDictionary && CompareMode.IsChecked == true && CompareEngine.SelectedValue == null)
+        {
+            Status.Text = "请选择对照副引擎。";
+            return;
+        }
+        if (CompareMode.IsChecked == true && CompareEngine.SelectedValue as string == SelectedEngine)
+        {
+            Status.Text = "请选择不同的对照引擎。";
+            return;
+        }
+        _debounce.Stop();
+        var revision = ++_revision;
+        var engine = !allowDictionary && SelectedEngine == TranslationEngineIds.OfflineDict
+            ? TranslationEngineIds.OfflineHyMt : SelectedEngine;
+        var request = new TranslationRequest(Input.Text, SourceLanguage.SelectedValue as string ?? "auto",
+            TargetLanguage.SelectedValue as string ?? "auto", engine, allowDictionary);
+        var compare = CompareMode.IsChecked == true && CompareEngine.SelectedValue is string;
+        SetupCards();
+        CancelButton.Visibility = Visibility.Visible;
+        Status.Text = "正在翻译…";
+        SetPendingName(_cards[0], engine);
+        if (compare) SetPendingName(_cards[1], (string)CompareEngine.SelectedValue);
+
+        Action<string> StreamTo(int index) => fragment =>
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (revision == _revision && index < _cards.Count)
+                    _cards[index].Text.AppendText(fragment);
+            });
+        };
+
+        try
+        {
+            TranslationResult[] results = compare
+                ? await coordinator.TranslateCompareAsync(_gate, request, (string)CompareEngine.SelectedValue, StreamTo(0), StreamTo(1))
+                : [await coordinator.TranslateAsync(_gate, request, StreamTo(0))];
+            if (revision != _revision) return;
+            // 完整译文覆盖已排队的流式片段，避免慢 UI 在结果完成后再次追加。
+            CancelButton.Visibility = Visibility.Collapsed;
+            _revision++;
+            for (var index = 0; index < results.Length; index++) ShowResult(_cards[index], results[index]);
+            var first = results[0];
+            CopyButton.IsEnabled = first.ErrorMessage == null;
+            Status.Text = first.ErrorMessage == null ? Summary(first) : first.ErrorMessage;
+            if (!compare && first.EngineId == TranslationEngineIds.OfflineHyMt && first.ErrorMessage != null
+                && coordinator.Providers.First(provider => provider.EngineId == TranslationEngineIds.OfflineHyMt).IsConfigured == false)
+            {
+                InstallHint.Text = "句段翻译需要推理运行时与 " + TranslationModelInstaller.ModelLabel + "（约 1.1 GB）。";
+                InstallGuide.Visibility = Visibility.Visible;
+            }
+            if (HistoryPanel.Visibility == Visibility.Visible) RefreshHistory();
+        }
+        catch (OperationCanceledException)
+        {
+            if (revision == _revision) Status.Text = "已取消。";
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            if (revision == _revision) Status.Text = "翻译失败，请检查引擎配置或重试。";
+        }
+        finally
+        {
+            if (revision == _revision) CancelButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SetPendingName(ResultCard card, string engine)
+    {
+        card.Label.Text = (PrimaryEngine.ItemsSource as IEnumerable<EngineChoice>)?.FirstOrDefault(choice => choice.Id == engine)?.Name ?? engine;
+    }
+
+    private static string Summary(TranslationResult result)
+    {
+        var time = result.Elapsed.TotalMilliseconds < 1000 ? $"{result.Elapsed.TotalMilliseconds:0.#} ms" : $"{result.Elapsed.TotalSeconds:0.0} s";
+        return $"{(result.IsFromOffline ? "离线" : "联网")} · {result.EngineDisplayName} · {time}";
+    }
+
+    private void SetupCards()
+    {
+        OutputCards.Children.Clear();
+        _cards.Clear();
+        InstallGuide.Visibility = Visibility.Collapsed;
+        CopyButton.IsEnabled = false;
+        var count = CompareMode.IsChecked == true && CompareEngine.SelectedValue != null ? 2 : 1;
+        for (var index = 0; index < count; index++)
+        {
+            var grid = new Grid { Margin = new Thickness(8) };
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            var label = new TextBlock { Text = "译文", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var output = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            System.Windows.Automation.AutomationProperties.SetName(output, index == 0 ? "主引擎译文" : "副引擎译文");
+            var copy = new Button { Content = "复制", IsEnabled = false };
+            DockPanel.SetDock(copy, Dock.Right);
+            header.Children.Add(copy);
+            header.Children.Add(label);
+            var pills = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+            Grid.SetRow(output, 1);
+            Grid.SetRow(pills, 2);
+            grid.Children.Add(header);
+            grid.Children.Add(output);
+            grid.Children.Add(pills);
+            var border = new Border { Background = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(206, 215, 230)),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 0, 4), Child = grid };
+            OutputCards.Children.Add(border);
+            var card = new ResultCard(label, output, pills, copy);
+            copy.Click += (_, _) => Copy(card.CopyText);
+            _cards.Add(card);
+        }
+        UpdateLayoutMode(ActualWidth);
+    }
+
+    private void ShowResult(ResultCard card, TranslationResult result)
+    {
+        card.Label.Text = result.ErrorMessage == null ? Summary(result) : result.EngineDisplayName;
+        card.Text.Clear();
+        card.Copy.IsEnabled = result.ErrorMessage == null;
+        card.CopyText = result.TranslatedText;
+        if (result.ErrorMessage != null)
+        {
+            card.Text.Text = result.ErrorMessage;
+            return;
+        }
+        if (result.Dictionary is { } dictionary)
+        {
+            card.Label.Text = $"{dictionary.Word}  /{dictionary.Phonetic}/";
+            card.Text.Text = string.Join("\n\n", new[] { dictionary.Pos, result.TranslatedText,
+                string.IsNullOrWhiteSpace(dictionary.Exchange) ? "" : "词形变化 · " + dictionary.Exchange }
+                .Where(value => !string.IsNullOrWhiteSpace(value)));
+            var full = new Button { Content = "完整语境翻译" };
+            full.Click += (_, _) => _ = TranslateAsync(allowDictionary: false);
+            card.Pills.Children.Add(full);
+            return;
+        }
+        card.Text.Text = result.TranslatedText;
+        if (result.TargetLanguage != "en") return;
+        foreach (var pair in NamingConverter.ConvertAll(result.TranslatedText))
+        {
+            var pill = new Button { Content = pair.Key, ToolTip = pair.Value, FontSize = 11 };
+            pill.Click += (_, _) => Copy(pair.Value);
+            card.Pills.Children.Add(pill);
+        }
+    }
+
+    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => UpdateLayoutMode(e.NewSize.Width);
+
+    private void UpdateLayoutMode(double width)
+    {
+        if (EditorColumns == null) return;
+        var split = !_quick && width >= 780;
+        EditorColumns.Columns = split ? 2 : 1;
+        OutputCards.Columns = _cards.Count == 2 && width >= 1040 ? 2 : 1;
+        InputCard.Margin = split ? new Thickness(0, 0, 9, 4) : new Thickness(0, 0, 0, 6);
+    }
+
+    private void OnInputChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_updating || _coordinator == null) return;
+        CancelCurrent();
+        UpdateCount();
+        SetupCards();
+        Status.Text = "";
+        if (!_quick || string.IsNullOrWhiteSpace(Input.Text)) return;
+        if (Input.Text.Length <= 300) _debounce.Start();
+        else Status.Text = "长文本请按 Ctrl+Enter 翻译。";
+    }
+
+    private void UpdateCount() => CountText.Text = $"{Input.Text.Length} 字符";
+
+    private void OnOptionsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_updating || _coordinator == null) return;
+        CancelCurrent();
+        var compare = CompareMode.IsChecked == true;
+        CompareEngine.Visibility = compare ? Visibility.Visible : Visibility.Collapsed;
+        if (CompareEngine.SelectedValue is string secondary && secondary == SelectedEngine)
+            CompareEngine.SelectedIndex = -1;
+        if (ReferenceEquals(sender, PrimaryEngine) || ReferenceEquals(sender, CompareEngine) || ReferenceEquals(sender, CompareMode))
+            _saveEngines?.Invoke(SelectedEngine, CompareEngine.SelectedValue as string ?? "", compare);
+        SetupCards();
+        Status.Text = "";
+        if (_quick && Input.Text.Length <= 300 && !string.IsNullOrWhiteSpace(Input.Text)) _debounce.Start();
+    }
+
+    private void OnSwap(object sender, RoutedEventArgs e)
+    {
+        var source = SourceLanguage.SelectedValue as string ?? "auto";
+        if (source == "auto") source = LanguageDetector.Detect(Input.Text);
+        var target = LanguageDetector.ResolveTargetLanguage(source, TargetLanguage.SelectedValue as string ?? "auto");
+        _updating = true;
+        SourceLanguage.SelectedValue = target;
+        TargetLanguage.SelectedValue = source;
+        _updating = false;
+        if (!string.IsNullOrWhiteSpace(Input.Text)) _ = TranslateAsync();
+    }
+
+    private void OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            _ = TranslateAsync();
+        }
+        else if (e.Key == Key.C && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && CopyButton.IsEnabled)
+        {
+            e.Handled = true;
+            Copy(_cards[0].CopyText);
+        }
+    }
+
+    private void Copy(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        try { System.Windows.Clipboard.SetText(text); Status.Text = "已复制。"; }
+        catch (ExternalException) { Status.Text = "剪贴板正在使用，请重试。"; }
+    }
+
+    private void OnPaste(object sender, RoutedEventArgs e)
+    {
+        try { Input.Paste(); }
+        catch (ExternalException) { Status.Text = "剪贴板正在使用，请重试。"; }
+    }
+
+    private void OnTranslate(object sender, RoutedEventArgs e) => _ = TranslateAsync();
+    private void OnCancel(object sender, RoutedEventArgs e) { CancelCurrent(); Status.Text = "已取消。"; }
+    private void OnCopy(object sender, RoutedEventArgs e) { if (_cards.Count != 0) Copy(_cards[0].CopyText); }
+    private void OnTidy(object sender, RoutedEventArgs e) => Input.Text = LanguageDetector.MergePdfLineBreaks(Input.Text);
+    private void OnClear(object sender, RoutedEventArgs e) { Input.Clear(); Input.Focus(); }
+    private void OnInstall(object sender, RoutedEventArgs e) => _manage?.Invoke(false);
+    private void OnImport(object sender, RoutedEventArgs e) => _manage?.Invoke(true);
+    private void OnOpenSettings(object sender, RoutedEventArgs e) => _openSettings?.Invoke();
+    private void OnOpenQuick(object sender, RoutedEventArgs e) => _openQuick?.Invoke();
+
+    private void OnHistoryToggle(object sender, RoutedEventArgs e)
+    {
+        HistoryPanel.Visibility = HistoryPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (HistoryPanel.Visibility == Visibility.Visible) RefreshHistory();
+    }
+
+    private void RefreshHistory()
+    {
+        if (_coordinator == null || HistoryList == null) return;
+        HistoryList.ItemsSource = _coordinator.History.Query(HistoryQuery.Text, FavoritesOnly.IsChecked == true);
+    }
+
+    private void OnHistoryFilter(object sender, RoutedEventArgs e) => RefreshHistory();
+
+    private void OnHistorySelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (HistoryList.SelectedItem is not TranslationHistoryEntry entry) return;
+        SetSource(entry.SourceText, translate: false);
+        _updating = true;
+        SourceLanguage.SelectedValue = entry.SourceLanguage;
+        TargetLanguage.SelectedValue = entry.TargetLanguage;
+        _updating = false;
+        ShowResult(_cards[0], new(entry.EngineId, entry.EngineId, entry.SourceLanguage, entry.TargetLanguage,
+            entry.TranslatedText, null, TimeSpan.Zero, !entry.EngineId.StartsWith("online-", StringComparison.Ordinal)));
+        CopyButton.IsEnabled = true;
+        Status.Text = $"历史译文 · {entry.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
+    }
+
+    private void OnFavorite(object sender, RoutedEventArgs e)
+    {
+        if (HistoryList.SelectedItem is TranslationHistoryEntry entry) MutateHistory(history => history.ToggleFavorite(entry.Id));
+    }
+
+    private void OnDeleteHistory(object sender, RoutedEventArgs e)
+    {
+        if (HistoryList.SelectedItem is TranslationHistoryEntry entry) MutateHistory(history => history.Delete(entry.Id));
+    }
+
+    private void OnClearHistory(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show("清空未收藏的翻译历史？", "翻译历史", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            MutateHistory(history => history.ClearUnfavorited());
+    }
+
+    private void MutateHistory(Action<TranslationHistoryStore> change)
+    {
+        if (_coordinator == null) return;
+        try { change(_coordinator.History); RefreshHistory(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Status.Text = "翻译历史暂时无法保存。";
+        }
+    }
+
+    private sealed record ResultCard(TextBlock Label, TextBox Text, WrapPanel Pills, Button Copy)
+    {
+        internal string CopyText { get; set; } = "";
+    }
+}

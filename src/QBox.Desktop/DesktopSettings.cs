@@ -1,5 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using QBox.Core.Clipboard;
+using QBox.Core.Translation;
 
 namespace QBox.Desktop;
 
@@ -21,6 +24,8 @@ internal static class DesktopDefaults
     public const string ClipboardHotkey = "Ctrl+Oem3";
     public const string CaptureHotkey = "Ctrl+D1";
     public const string PinClipboardHotkey = "Ctrl+Shift+D1";
+    public const string TranslateHotkey = "Ctrl+D2";
+    public const string TranslateOpenAiBaseUrl = "https://api.deepseek.com/v1";
 }
 
 public sealed record DesktopSettings(
@@ -37,7 +42,21 @@ public sealed record DesktopSettings(
     string CaptureHotkey = DesktopDefaults.CaptureHotkey,
     string PinClipboardHotkey = DesktopDefaults.PinClipboardHotkey,
     string? CaptureSaveDirectory = null,
-    bool UseEnhancedOcrEngine = false);
+    bool UseEnhancedOcrEngine = false,
+    string TranslateHotkey = DesktopDefaults.TranslateHotkey,
+    bool TranslateGrabSelection = true,
+    bool TranslateAllowOnline = false,
+    string TranslatePrimaryEngine = TranslationEngineIds.OfflineHyMt,
+    string TranslateCompareEngine = TranslationEngineIds.OnlineBing,
+    bool TranslateCompareEnabled = false,
+    int TranslateIdleMinutes = 3,
+    double? TranslateQuickLeft = null,
+    double? TranslateQuickTop = null,
+    string TranslateDeepLApiKey = "",
+    string TranslateOpenAiBaseUrl = DesktopDefaults.TranslateOpenAiBaseUrl,
+    string TranslateOpenAiApiKey = "",
+    string TranslateOpenAiModel = "deepseek-chat",
+    string TranslateOpenAiPrompt = "");
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine)
@@ -68,6 +87,7 @@ public sealed record DesktopOptions(string StateDirectory, string? IndexDirector
 
 internal sealed class DesktopStore(string stateDirectory)
 {
+    private const string ProtectedKeyPrefix = "dpapi:";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     public string DirectoryPath { get; } = stateDirectory;
     private string SettingsPath => Path.Combine(DirectoryPath, "settings.json");
@@ -87,7 +107,18 @@ internal sealed class DesktopStore(string stateDirectory)
                 ClipboardMaxEntries = settings.ClipboardMaxEntries <= 0 ? ClipboardLimits.DefaultMaxEntries : Math.Clamp(settings.ClipboardMaxEntries, 10, 5000),
                 ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650),
                 CaptureHotkey = settings.CaptureHotkey ?? DesktopDefaults.CaptureHotkey,
-                PinClipboardHotkey = settings.PinClipboardHotkey ?? DesktopDefaults.PinClipboardHotkey
+                PinClipboardHotkey = settings.PinClipboardHotkey ?? DesktopDefaults.PinClipboardHotkey,
+                TranslateHotkey = HotkeyRegistration.IsValidTranslateSetting(settings.TranslateHotkey)
+                    ? settings.TranslateHotkey : DesktopDefaults.TranslateHotkey,
+                TranslatePrimaryEngine = NormalizeTranslationEngine(settings.TranslatePrimaryEngine, TranslationEngineIds.OfflineHyMt),
+                TranslateCompareEngine = settings.TranslateCompareEngine == ""
+                    ? "" : NormalizeTranslationEngine(settings.TranslateCompareEngine, TranslationEngineIds.OnlineBing),
+                TranslateIdleMinutes = settings.TranslateIdleMinutes <= 0 ? 3 : Math.Clamp(settings.TranslateIdleMinutes, 1, 60),
+                TranslateDeepLApiKey = ReadTranslationKey(settings.TranslateDeepLApiKey),
+                TranslateOpenAiApiKey = ReadTranslationKey(settings.TranslateOpenAiApiKey),
+                TranslateOpenAiBaseUrl = settings.TranslateOpenAiBaseUrl ?? DesktopDefaults.TranslateOpenAiBaseUrl,
+                TranslateOpenAiModel = settings.TranslateOpenAiModel ?? "deepseek-chat",
+                TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? ""
             };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
@@ -98,7 +129,48 @@ internal sealed class DesktopStore(string stateDirectory)
         }
     }
 
-    public void Save(DesktopSettings settings) => WriteJson(SettingsPath, settings);
+    private static string NormalizeTranslationEngine(string? engine, string fallback) => engine switch
+    {
+        TranslationEngineIds.OfflineDict or TranslationEngineIds.OfflineHyMt or TranslationEngineIds.OnlineBing
+            or TranslationEngineIds.OnlineGoogle or TranslationEngineIds.OnlineDeepL or TranslationEngineIds.OnlineOpenAi => engine,
+        _ => fallback
+    };
+
+    public void Save(DesktopSettings settings)
+    {
+        try
+        {
+            WriteJson(SettingsPath, settings with
+            {
+                TranslateDeepLApiKey = ProtectTranslationKey(settings.TranslateDeepLApiKey),
+                TranslateOpenAiApiKey = ProtectTranslationKey(settings.TranslateOpenAiApiKey)
+            });
+        }
+        catch (CryptographicException error)
+        {
+            throw new IOException("无法保护翻译服务凭据，设置文件未更新。", error);
+        }
+    }
+
+    private string ReadTranslationKey(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.StartsWith(ProtectedKeyPrefix, StringComparison.Ordinal)) return value ?? "";
+        try
+        {
+            var ciphertext = Convert.FromBase64String(value[ProtectedKeyPrefix.Length..]);
+            return Encoding.UTF8.GetString(ProtectedData.Unprotect(ciphertext, null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception error) when (error is FormatException or CryptographicException)
+        {
+            LoadError = "翻译 API Key 无法读取，请在翻译设置中重新填写。";
+            Log(error);
+            return "";
+        }
+    }
+
+    private static string ProtectTranslationKey(string key) =>
+        string.IsNullOrEmpty(key) ? "" : ProtectedKeyPrefix +
+            Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), null, DataProtectionScope.CurrentUser));
     public static void WriteJson<T>(string path, T value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -347,6 +347,7 @@
               </Grid>
               <WrapPanel Grid.Row="1" Margin="0,10,0,0">
                 <Button x:Name="PlainCopyBtn" Content="纯文本复制" Style="{StaticResource OutlineBtn}" Margin="0,0,6,4" Click="OnPlainCopyClick"/>
+                <Button x:Name="TranslateBtn" Content="翻译" Style="{StaticResource OutlineBtn}" Margin="0,0,6,4" Click="OnTranslateClick" Visibility="Collapsed"/>
                 <Button x:Name="SaveEditBtn" Content="保存修改" Style="{StaticResource OutlineBtn}" Margin="0,0,6,4" Click="OnSaveEditClick"/>
                 <Button x:Name="OpenFolderBtn" Content="打开所在目录" Style="{StaticResource OutlineBtn}" Margin="0,0,6,4" Click="OnOpenFolderClick" Visibility="Collapsed"/>
                 <Button x:Name="PinToggleBtn" Content="置顶" Style="{StaticResource OutlineBtn}" Margin="0,0,6,4" Click="OnPinToggleClick"/>

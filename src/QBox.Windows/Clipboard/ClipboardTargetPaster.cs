@@ -59,15 +59,24 @@ public static class ClipboardTargetPaster
     public static bool PasteToWindow(nint targetWindow)
     {
         if (!RestoreFocus(targetWindow)) return false;
-        return WaitModifiersReleased() && GetForegroundWindow() == targetWindow && SendCtrlV();
+        return WaitModifiersReleased() && GetForegroundWindow() == targetWindow && SendControlKey(0x56);
     }
+
+    internal static bool IsForeground(nint window) => GetForegroundWindow() == window;
+
+    internal static bool ShortcutKeyIsDown(ushort shortcutKey) =>
+        IsDown(0x10) || IsDown(0x12) || IsDown(0x5b) || IsDown(0x5c) || IsDown(0x11)
+        || (shortcutKey != 0 && IsDown(shortcutKey));
+
+    internal static bool TryCopyToClipboard(nint window, ushort shortcutKey) =>
+        IsForeground(window) && !ShortcutKeyIsDown(shortcutKey) && SendControlKey(0x43);
 
     private static bool WaitModifiersReleased()
     {
         // Shift+Enter 等操作后若物理修饰键尚未抬起，直接发送 Ctrl+V 会被目标窗口识别成 Ctrl+Shift+V。
         for (var i = 0; i < 15; i++)
         {
-            if (!IsDown(0x10) && !IsDown(0x12) && !IsDown(0x5b) && !IsDown(0x5c) && !IsDown(0x11))
+            if (!ShortcutKeyIsDown(0))
                 return true;
             Thread.Sleep(10);
         }
@@ -76,16 +85,15 @@ public static class ClipboardTargetPaster
 
     private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
-    private static bool SendCtrlV()
+    private static bool SendControlKey(ushort key)
     {
         const ushort vkControl = 0x11;
-        const ushort vkV = 0x56;
         const uint keyUp = 0x0002;
         var inputs = new[]
         {
             KeyInput(vkControl, 0),
-            KeyInput(vkV, 0),
-            KeyInput(vkV, keyUp),
+            KeyInput(key, 0),
+            KeyInput(key, keyUp),
             KeyInput(vkControl, keyUp)
         };
         return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) == inputs.Length;

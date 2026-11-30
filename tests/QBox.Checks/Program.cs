@@ -37,6 +37,8 @@ NtfsParserChecks.Run(checks);
 NtfsIndexChecks.Run(checks);
 ControlGestureChecks.Run(checks);
 ClipboardChecks.Run(checks);
+TranslationChecks.Run(checks);
+await TranslationChecks.RunCoordinatorAsync(checks);
 CaptureChecks.Run(checks);
 LauncherOrderingChecks.Run(checks);
 ShortcutChecks.Run(checks);

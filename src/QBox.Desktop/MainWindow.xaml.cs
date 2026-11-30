@@ -84,7 +84,7 @@ public partial class MainWindow : Window
     private string? _selectionId, _selectionQuery;
     private bool _previewOpen;
     private Button? _previewReturn;
-    private string _translationText = "Hello, welcome to QBox.";
+
 
 
     internal MainWindow(DesktopOptions options, DesktopStore store, DesktopSettings settings)
@@ -123,6 +123,7 @@ public partial class MainWindow : Window
         _loaded = true;
         _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log);
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
+        InitializeTranslation();
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log, _options.StateDirectory, OpenTranslateWithText,
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
@@ -135,7 +136,7 @@ public partial class MainWindow : Window
                 _idleReclaim.Start();
             }
         });
-        _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard);
+        _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
@@ -147,6 +148,8 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "截图快捷键注册失败"));
         if (!_hotkey.SetPinClipboard(_settings.PinClipboardHotkey))
             _store.Log(new Win32Exception(_hotkey.LastError, "贴图快捷键注册失败"));
+        if (!_hotkey.SetTranslate(_settings.TranslateHotkey))
+            _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
         if (_options.StartHidden) Hide(); else ShowWorkbench();
@@ -1442,6 +1445,7 @@ public partial class MainWindow : Window
         _rustEngine?.Dispose();
         _rustEngine = null;
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
+        ShutdownTranslation();
         _capture?.Dispose();
         _clipboardQuick?.ShutdownClose();
         _clipboard?.Dispose();

@@ -136,6 +136,77 @@ public static class NativeClipboard
         }
     }
 
+    internal readonly record struct RestorableClipboardText(uint Sequence, nint Owner, string? Text);
+
+    internal static bool TryReadRestorableText(out RestorableClipboardText snapshot)
+    {
+        snapshot = default;
+        if (!OpenClipboard(0)) return false;
+        try
+        {
+            var hasText = false;
+            uint format = 0;
+            while ((format = EnumClipboardFormats(format)) != 0)
+            {
+                // 只放行 Windows 可以由 Unicode 文本重新合成的标准纯文本格式。
+                if (format is not (1 or 7 or CfUnicodeText or 16)) return false;
+                hasText = true;
+            }
+            if (Marshal.GetLastPInvokeError() != 0) return false;
+            var text = hasText ? ReadUnicodeText() : null;
+            if (hasText && text == null) return false;
+            snapshot = new(GetClipboardSequenceNumber(), GetClipboardOwner(), text);
+            return true;
+        }
+        finally { CloseClipboard(); }
+    }
+
+    internal static bool IsClipboardOwnedByWindowProcess(nint window)
+    {
+        var owner = GetClipboardOwner();
+        if (owner == 0 || window == 0) return false;
+        _ = GetWindowThreadProcessId(owner, out var ownerProcess);
+        _ = GetWindowThreadProcessId(window, out var windowProcess);
+        return ownerProcess != 0 && ownerProcess == windowProcess;
+    }
+
+    internal static bool ClipboardSnapshotIsCurrent(RestorableClipboardText snapshot) =>
+        GetClipboardSequenceNumber() == snapshot.Sequence && GetClipboardOwner() == snapshot.Owner;
+
+    internal static bool TryReadCopiedText(nint window, uint sequence, out string? text, out uint copiedSequence)
+    {
+        text = null;
+        copiedSequence = 0;
+        if (sequence == 0 || !OpenClipboard(0)) return false;
+        try
+        {
+            if (GetClipboardSequenceNumber() != sequence || !IsClipboardOwnedByWindowProcess(window)) return false;
+            if (!IsIgnoredSnapshot()) text = ReadUnicodeText();
+            // 延迟渲染 Unicode 文本可在同一所有者持有剪贴板时更新序列号。
+            copiedSequence = GetClipboardSequenceNumber();
+            return copiedSequence != 0 && IsClipboardOwnedByWindowProcess(window);
+        }
+        finally { CloseClipboard(); }
+    }
+
+    internal static bool TryRestoreText(RestorableClipboardText original, uint expected, nint owner, out uint sequence)
+    {
+        sequence = 0;
+        if (!TryOpenClipboard(owner)) return false;
+        try
+        {
+            // 在同一次锁定内校验序列号并写回，避免覆盖校验后到达的新内容。
+            if (GetClipboardSequenceNumber() != expected || !EmptyClipboard()) return false;
+            if (original.Text != null && !SetUnicodeText(original.Text)) return false;
+        }
+        finally { CloseClipboard(); }
+        sequence = GetClipboardSequenceNumber();
+        return sequence != 0 && GetClipboardOwner() == owner;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint EnumClipboardFormats(uint format);
+
     private static bool TryOpenClipboard(nint hwnd = 0)
     {
         // 其他软件刚完成复制时可能短暂占用剪贴板锁，进行短重试避免漏采。

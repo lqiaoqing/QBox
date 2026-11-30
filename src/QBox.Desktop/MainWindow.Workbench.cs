@@ -63,7 +63,7 @@ public partial class MainWindow
     private void ToggleClipboard()
     {
         if (_quitting || _clipboard == null) return;
-        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench);
+        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, OpenTranslateWithText);
         if (_clipboardQuick.IsVisible)
         {
             _clipboardQuick.Hide();
@@ -109,16 +109,12 @@ public partial class MainWindow
 
     private void OpenTranslateWithText(string text)
     {
-        if (_quitting) return;
-        _translationText = text;
-        var wasVisible = IsVisible;
-        if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
-        _chrome.TryExpandToFull();
-        SetPage("Translate");
-        ApplyChromeAfterKindChange();
-        if (!wasVisible) PlaceWindow(true);
-        WindowState = WindowState.Normal;
-        ActivateWindow();
+        if (_quitting || string.IsNullOrWhiteSpace(text)) return;
+        // 联动入口把短选区留在当前窗口附近，较长原文使用工作台的完整编辑空间。
+        if (text.Length <= 240 && text.ReplaceLineEndings("\n").Count(character => character == '\n') < 4)
+            ShowTranslationQuick(text, QBox.Windows.Clipboard.ClipboardTargetPaster.CaptureTarget().WindowHandle);
+        else
+            OpenTranslationWorkbench(text);
     }
 
     private void PinFromClipboard()
@@ -171,10 +167,13 @@ public partial class MainWindow
                     _clipboardSearch = search;
                     _clipboardFilter = filter;
                     _clipboardSelected = selected;
-                });
+                },
+                OpenTranslateWithText);
         }
         if (page == "Capture" && _capture != null)
             return BuildRealCapturePage();
+        if (page == "Translate" && _translation != null)
+            return GetTranslationWorkbench();
         var p = Page(page switch { "Clipboard" => "剪贴板", "Capture" => "截图与贴图", "Desktop" => "桌面整理", _ => "翻译" });
         if (page == "Clipboard")
         {
@@ -196,12 +195,6 @@ public partial class MainWindow
             var result = Text("整理前：报告.docx    草图.png    备忘.txt", 14);
             p.Children.Add(result);
             p.Children.Add(Button("预览样例整理", (_, _) => result.Text = "整理后：文档 / 报告.docx、备忘.txt    图片 / 草图.png"));
-        }
-        else
-        {
-            p.Children.Add(Text("输入示例文字，查看翻译界面。不会连接翻译服务。", 14, Muted));
-            var open = Button("查看快捷面板", (_, _) => OpenPreview("Translate")); _previewReturn = open; p.Children.Add(open);
-            AddTranslation(p);
         }
         return Scroll(p);
     }
@@ -249,23 +242,12 @@ public partial class MainWindow
         Update();
     }
 
-    private void AddTranslation(Panel p)
-    {
-        p.Children.Add(Text("原文", 15));
-        var input = new TextBox { Text = _translationText, AcceptsReturn = true, MinHeight = 70, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
-        input.TextChanged += (_, _) => _translationText = input.Text;
-        p.Children.Add(input); p.Children.Add(Text("译文 · 示例", 15));
-        p.Children.Add(Text("你好，欢迎使用 QBox。", 18, Accent));
-        p.Children.Add(Button("复制译文（演示）", (_, _) => { }));
-    }
-
     private void OpenPreview(string page)
     {
         _previewOpen = true;
-        var p = Page(page switch { "Clipboard" => "剪贴板快捷面板", "Capture" => "截图流程", _ => "翻译快捷面板" });
+        var p = Page(page == "Clipboard" ? "剪贴板快捷面板" : "截图流程");
         p.Children.Add(Button("取消", (_, _) => ClosePreview()));
         if (page == "Clipboard") AddClipboard(p, true);
-        else if (page == "Translate") { AddTranslation(p); p.Children.Add(Button("展开到工作台", (_, _) => SetPage("Translate"))); }
         else AddCapture(p);
         var surface = new Border { Background = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(206, 215, 230)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Child = Scroll(p), MaxWidth = page == "Capture" ? 680 : 520, MaxHeight = 520, Margin = new Thickness(20), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         ToolHost.Content = surface;
@@ -303,7 +285,6 @@ public partial class MainWindow
         };
         canvas.MouseLeftButtonUp += (_, e) => { if (origin == null) return; var end = e.GetPosition(canvas); origin = null; canvas.ReleaseMouseCapture(); Canvas.SetLeft(toolbar, Math.Clamp(end.X, 0, Math.Max(0, canvas.ActualWidth - 250))); Canvas.SetTop(toolbar, Math.Clamp(end.Y + 4, 0, 190)); toolbar.Visibility = Visibility.Visible; };
         p.Children.Add(canvas);
-        p.Children.Add(Button("示例 OCR → 翻译", (_, _) => { _translationText = "示例识别文字"; SetPage("Translate"); }));
     }
 
     private void ClosePreview()
@@ -501,9 +482,7 @@ public partial class MainWindow
         generalActions.Children.Add(Button("退出 QBox", (_, _) => Quit()));
         p.Children.Add(generalActions);
 
-        // 五、其他模块（未启用）
-        p.Children.Add(Text("其他模块快捷键 · 未启用", 16));
-        p.Children.Add(Text("翻译   Ctrl + 2\n桌面整理   暂无默认", 14, Muted));
+        AddTranslationSettings(p);
         return Scroll(p);
     }
 

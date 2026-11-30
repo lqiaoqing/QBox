@@ -14,6 +14,7 @@ public partial class ClipboardWorkbenchView : UserControl
 {
     private readonly ClipboardService _service;
     private readonly Action _openQuickPanel;
+    private readonly Action<string> _openTranslation;
     private readonly Action<string, string, string> _syncState;
     private string _searchText;
     private string _filterLabel;
@@ -28,7 +29,8 @@ public partial class ClipboardWorkbenchView : UserControl
         string initialSelectedId,
         string hotkeyDisplay,
         Action openQuickPanel,
-        Action<string, string, string> syncState)
+        Action<string, string, string> syncState,
+        Action<string> openTranslation)
     {
         _service = service;
         _searchText = initialSearch;
@@ -36,6 +38,7 @@ public partial class ClipboardWorkbenchView : UserControl
         _selectedId = initialSelectedId;
         _openQuickPanel = openQuickPanel;
         _syncState = syncState;
+        _openTranslation = openTranslation;
 
         InitializeComponent();
         SubtitleText.Text = $"最近复制的内容，随时接着用 · 按 {hotkeyDisplay} 唤起快捷面板";
@@ -116,6 +119,7 @@ public partial class ClipboardWorkbenchView : UserControl
     private void ShowDetail(ClipboardItemRow? row)
     {
         ActionNotice.Text = "";
+        TranslateBtn.Visibility = row?.CanEdit == true ? Visibility.Visible : Visibility.Collapsed;
         if (row == null)
         {
             _selectedId = "";
@@ -244,6 +248,14 @@ public partial class ClipboardWorkbenchView : UserControl
     {
         if (_service.Store.FindById(_selectedId) is { } entry && _service.CopyToClipboard(entry, true))
             ActionNotice.Text = "已按纯文本复制";
+    }
+
+    private void OnTranslateClick(object sender, RoutedEventArgs e)
+    {
+        var entry = _service.Store.FindById(_selectedId);
+        if (entry?.Kind is not (ClipboardEntryKind.Text or ClipboardEntryKind.Html)) return;
+        var text = _service.Store.ReadText(entry);
+        if (!string.IsNullOrWhiteSpace(text)) _openTranslation(text);
     }
 
     private void OnSaveEditClick(object sender, RoutedEventArgs e)

@@ -1,0 +1,19 @@
+using System.Windows.Controls;
+
+namespace QBox.Desktop.Translation;
+
+public partial class TranslationWorkbenchView : UserControl
+{
+    private readonly TranslationEditor _editor;
+
+    internal TranslationWorkbenchView(TranslationEditor editor)
+    {
+        InitializeComponent();
+        _editor = editor;
+        EditorHost.Content = editor;
+    }
+
+    internal void Present(string text) => _editor.SetSource(text, translate: !string.IsNullOrWhiteSpace(text));
+    internal void RefreshOptions() => _editor.RefreshOptions();
+    internal void CancelCurrent() => _editor.CancelCurrent();
+}

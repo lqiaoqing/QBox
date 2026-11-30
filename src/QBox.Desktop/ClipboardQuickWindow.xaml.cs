@@ -24,6 +24,7 @@ public partial class ClipboardQuickWindow : Window
     private const int WmMButtonDown = 0x0207;
     private readonly ClipboardService _service;
     private readonly Action<string, ClipboardFilterKind, string?> _expandToWorkbench;
+    private readonly Action<string> _openTranslation;
     private readonly MouseHookCallback _mouseCallback;
     private ClipboardFilterKind _filter = ClipboardFilterKind.All;
     private ClipboardTargetPaster.TargetAnchor _target;
@@ -34,10 +35,12 @@ public partial class ClipboardQuickWindow : Window
 
     internal ClipboardQuickWindow(
         ClipboardService service,
-        Action<string, ClipboardFilterKind, string?> expandToWorkbench)
+        Action<string, ClipboardFilterKind, string?> expandToWorkbench,
+        Action<string> openTranslation)
     {
         _service = service;
         _expandToWorkbench = expandToWorkbench;
+        _openTranslation = openTranslation;
         _mouseCallback = OnGlobalMouse;
         InitializeComponent();
         IsVisibleChanged += OnVisibilityChanged;
@@ -242,7 +245,11 @@ public partial class ClipboardQuickWindow : Window
         Add("下移 (Ctrl+↓)", () => MoveRow(row.Id, 1));
         menu.Items.Add(new Separator());
         Add("快速预览 (F3)", () => OpenOverlay(row, edit: false));
-        if (row.CanEdit) Add("编辑文本 (Ctrl+E)", () => OpenOverlay(row, edit: true));
+        if (row.CanEdit)
+        {
+            Add("编辑文本 (Ctrl+E)", () => OpenOverlay(row, edit: true));
+            Add("翻译", () => TranslateRow(row));
+        }
         Add("删除", () => _service.Delete(row.Id));
 
         _contextMenuOpen = true;
@@ -384,6 +391,21 @@ public partial class ClipboardQuickWindow : Window
     {
         if (sender is FrameworkElement { DataContext: ClipboardItemRow row } && row.CanEdit)
             OpenOverlay(row, edit: true);
+    }
+
+    private void OnRowTranslateClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ClipboardItemRow row }) TranslateRow(row);
+        e.Handled = true;
+    }
+
+    private void TranslateRow(ClipboardItemRow row)
+    {
+        if (!row.CanEdit) return;
+        var text = _service.Store.ReadText(row.Entry);
+        if (string.IsNullOrWhiteSpace(text)) return;
+        Hide();
+        _openTranslation(text);
     }
 
     private void OnRowDeleteClick(object sender, RoutedEventArgs e)

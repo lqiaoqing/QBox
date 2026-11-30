@@ -218,6 +218,8 @@
                   <Button Content="↓" Style="{StaticResource RowActionBtn}" ToolTip="下移 (Ctrl+↓)" Click="OnRowMoveDownClick"/>
                   <Button Content="✎" Style="{StaticResource RowActionBtn}" ToolTip="编辑 (Ctrl+E)" Click="OnRowEditClick"
                           Visibility="{Binding CanEdit, Converter={StaticResource BoolToVis}}"/>
+                  <Button Content="译" Style="{StaticResource RowActionBtn}" ToolTip="翻译" AutomationProperties.Name="翻译此条目"
+                          Click="OnRowTranslateClick" Visibility="{Binding CanEdit, Converter={StaticResource BoolToVis}}"/>
                   <Button Content="×" Style="{StaticResource RowActionBtn}" ToolTip="删除" Click="OnRowDeleteClick"/>
                 </StackPanel>
               </Grid>
