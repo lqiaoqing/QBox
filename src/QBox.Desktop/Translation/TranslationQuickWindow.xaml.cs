@@ -13,18 +13,22 @@ public partial class TranslationQuickWindow : Window
     private readonly TranslationEditor _editor;
     private readonly Action<string> _expand;
     private readonly Action<double, double> _savePosition;
+    private readonly Action? _visibilityChanged;
     private nint _target;
     private bool _closing;
     private bool _modal;
     private bool _dragging;
 
-    internal TranslationQuickWindow(TranslationEditor editor, Action<string> expand, Action<double, double> savePosition)
+    internal TranslationQuickWindow(TranslationEditor editor, Action<string> expand, Action<double, double> savePosition,
+        Action? visibilityChanged = null)
     {
         InitializeComponent();
         _editor = editor;
         _expand = expand;
         _savePosition = savePosition;
+        _visibilityChanged = visibilityChanged;
         EditorHost.Content = editor;
+        IsVisibleChanged += (_, _) => _visibilityChanged?.Invoke();
     }
 
     internal void Present(nint target, string text, double? savedLeft, double? savedTop)

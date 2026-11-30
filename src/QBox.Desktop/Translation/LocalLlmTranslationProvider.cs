@@ -17,6 +17,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
 
     private readonly TranslationModelInstaller _installer;
     private readonly Func<int> _idleMinutes;
+    private readonly Func<bool> _isUiActive;
     private readonly Action<Exception> _log;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _requests = new(1);
@@ -27,6 +28,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
     private bool _preferCpuThisSession;
     private bool _disposed;
     private long _lastFinished;
+    private static readonly TimeSpan HiddenIdleTimeout = TimeSpan.FromSeconds(45);
     private sealed record Server(Process Process, Uri Url, string Key);
 
     public string EngineId => TranslationEngineIds.OfflineHyMt;
@@ -34,10 +36,11 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
     public bool IsOnline => false;
     public bool IsConfigured => _installer.HasRuntime && _installer.HasModel;
 
-    internal LocalLlmTranslationProvider(TranslationModelInstaller installer, Func<int> idleMinutes, Action<Exception> log)
+    internal LocalLlmTranslationProvider(TranslationModelInstaller installer, Func<int> idleMinutes, Func<bool> isUiActive, Action<Exception> log)
     {
         _installer = installer;
         _idleMinutes = idleMinutes;
+        _isUiActive = isUiActive;
         _log = log;
         _idleTimer = new Timer(ReleaseIdle);
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
@@ -116,7 +119,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
                 _working = false;
                 _lastFinished = Stopwatch.GetTimestamp();
                 if (!_disposed && _server != null)
-                    _idleTimer.Change(TimeSpan.FromMinutes(1), Timeout.InfiniteTimeSpan);
+                    _idleTimer.Change(GetIdleTimeout(), Timeout.InfiniteTimeSpan);
             }
             _requests.Release();
         }
@@ -170,16 +173,21 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
                 CreateNoWindow = true,
                 UseShellExecute = false
             };
+            var threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6).ToString(System.Globalization.CultureInfo.InvariantCulture);
             foreach (var arg in new[]
             {
                 "--model", _installer.ModelPath, "--host", "127.0.0.1", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                "--ctx-size", "2048", "--parallel", "1", "--n-gpu-layers", cpu ? "0" : "auto", "--api-key", key,
-                "--log-disable", "--no-webui"
+                "--ctx-size", "2048", "--parallel", "1", "--threads", threads,
+                "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-warmup",
+                "--n-gpu-layers", cpu ? "0" : "auto", "--api-key", key, "--log-disable", "--no-webui"
             })
                 info.ArgumentList.Add(arg);
             // 端口只监听回环；随机密钥用于拒绝同机对私有运行实例的误用。
             reservation.Stop();
             var process = Process.Start(info) ?? throw new IOException("无法启动 llama-server.exe。");
+            // 降低推理进程优先级，避免后台翻译抢占前台应用和 QBox 搜索响应。
+            try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             return _server = new(process, new Uri($"http://127.0.0.1:{port}/"), key);
         }
     }
@@ -210,12 +218,17 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
         return request;
     }
 
+    private TimeSpan GetIdleTimeout() =>
+        _isUiActive() ? TimeSpan.FromMinutes(Math.Clamp(_idleMinutes(), 1, 60)) : HiddenIdleTimeout;
+
+    internal void NotifyUiVisibilityChanged() => ReleaseIdle(null);
+
     private void ReleaseIdle(object? _)
     {
         lock (_gate)
         {
             if (_disposed || _working || _server == null) return;
-            var remaining = TimeSpan.FromMinutes(Math.Clamp(_idleMinutes(), 1, 60)) - Stopwatch.GetElapsedTime(_lastFinished);
+            var remaining = GetIdleTimeout() - Stopwatch.GetElapsedTime(_lastFinished);
             if (remaining <= TimeSpan.Zero) StopServer();
             else _idleTimer.Change(remaining, Timeout.InfiniteTimeSpan);
         }

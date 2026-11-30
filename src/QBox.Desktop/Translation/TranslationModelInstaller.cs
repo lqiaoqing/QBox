@@ -125,6 +125,23 @@ internal sealed class TranslationModelInstaller(string directory)
         if (HasModel) DeleteCachedPackages(TranslationComponent.Model);
     }
 
+    internal void RemoveLegacyDictionaryArtifacts()
+    {
+        var dictDir = Path.Combine(directory, "dict");
+        var hasDict = Directory.Exists(dictDir);
+        var hasCache = Directory.Exists(CacheDirectory)
+            && Directory.EnumerateFiles(CacheDirectory, "ecdict*").Any();
+        if (!hasDict && !hasCache) return;
+
+        using var installationLock = LockInstallation();
+        if (Directory.Exists(dictDir)) Directory.Delete(dictDir, recursive: true);
+        if (Directory.Exists(CacheDirectory))
+        {
+            foreach (var file in Directory.EnumerateFiles(CacheDirectory, "ecdict*"))
+                File.Delete(file);
+        }
+    }
+
     private void DeleteCachedPackages(TranslationComponent component)
     {
         if (!Directory.Exists(CacheDirectory)) return;

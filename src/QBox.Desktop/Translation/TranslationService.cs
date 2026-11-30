@@ -7,27 +7,31 @@ internal sealed class TranslationService : IDisposable
     private readonly LocalLlmTranslationProvider _local;
 
     internal TranslationService(string stateDirectory, Func<bool> allowOnline, Func<int> idleMinutes,
-        Func<string> deepLKey, Func<OpenAiTranslationOptions> openAi, Action<Exception> log)
+        Func<bool> isUiActive, Func<string> deepLKey, Func<OpenAiTranslationOptions> openAi, Action<Exception> log)
     {
         var directory = Path.Combine(stateDirectory, "translation");
         Installer = new(directory);
-        _local = new(Installer, idleMinutes, log);
+        _local = new(Installer, idleMinutes, isUiActive, log);
         Coordinator = new(
             [_local, new BingTranslationProvider(allowOnline), new GoogleTranslationProvider(allowOnline),
                 new DeepLTranslationProvider(allowOnline, deepLKey), new OpenAiCompatibleTranslationProvider(allowOnline, openAi)],
             allowOnline, new TranslationHistoryStore(directory), log);
-        if (Installer.HasModel && Installer.HasCachedPackage(TranslationComponent.Model))
+        _ = Task.Run(() =>
         {
-            _ = Task.Run(() =>
+            try
             {
-                try { Installer.RemoveInstalledModelCache(); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { log(error); }
-            });
-        }
+                if (Installer.HasModel && Installer.HasCachedPackage(TranslationComponent.Model))
+                    Installer.RemoveInstalledModelCache();
+                Installer.RemoveLegacyDictionaryArtifacts();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { log(error); }
+        });
     }
 
     internal TranslationModelInstaller Installer { get; }
     internal TranslationCoordinator Coordinator { get; }
+
+    internal void NotifyUiVisibilityChanged() => _local.NotifyUiVisibilityChanged();
 
     internal Task ChangeRuntimeAsync(Func<CancellationToken, Task> action, CancellationToken token = default) =>
         _local.RunExclusiveAsync(action, stopServer: true, token);

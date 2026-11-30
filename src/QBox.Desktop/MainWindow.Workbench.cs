@@ -57,6 +57,7 @@ public partial class MainWindow
             ToolHost.Content = page == "Settings" ? BuildSettings() : BuildToolPage(page);
         }
         ApplyChrome();
+        UpdateTranslationUiVisibility();
         if (page == "Search" && IsVisible) FocusQueryBox();
     }
 
