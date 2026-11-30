@@ -16,25 +16,14 @@ public partial class MainWindow
     private TranslationQuickWindow? _translationQuick;
     private TranslationWorkbenchView? _translationWorkbench;
     private bool _translationHotkeyActive;
-    private volatile bool _translationUiVisible;
     private CancellationTokenSource? _translationConnection;
 
     private void InitializeTranslation()
     {
         _translation = new(_options.StateDirectory, () => _settings.TranslateAllowOnline, () => _settings.TranslateIdleMinutes,
-            () => _translationUiVisible,
             () => _settings.TranslateDeepLApiKey,
             () => new(_settings.TranslateOpenAiBaseUrl, _settings.TranslateOpenAiApiKey,
                 _settings.TranslateOpenAiModel, _settings.TranslateOpenAiPrompt), _store.Log);
-    }
-
-    private void UpdateTranslationUiVisibility()
-    {
-        var active = (_translationQuick?.IsVisible == true)
-            || (IsVisible && _page == "Translate" && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full);
-        if (_translationUiVisible == active) return;
-        _translationUiVisible = active;
-        _translation?.NotifyUiVisibilityChanged();
     }
 
     private async void ToggleTranslation()
@@ -43,6 +32,12 @@ public partial class MainWindow
         if (_translationQuick is { IsVisible: true, IsActive: true })
         {
             _translationQuick.HidePanel(restoreFocus: true);
+            return;
+        }
+        // QBox 主窗口在前台时，直接切换到工作台翻译页，避免再弹出悬浮快捷框。
+        if (IsVisible && IsActive)
+        {
+            OpenTranslationWorkbench("");
             return;
         }
 
@@ -74,7 +69,7 @@ public partial class MainWindow
         {
             _settings = _settings with { TranslateQuickLeft = left, TranslateQuickTop = top };
             SaveSettings();
-        }, UpdateTranslationUiVisibility);
+        });
         _translationQuick.Present(target, text, _settings.TranslateQuickLeft, _settings.TranslateQuickTop);
     }
 

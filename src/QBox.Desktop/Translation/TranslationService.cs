@@ -7,11 +7,11 @@ internal sealed class TranslationService : IDisposable
     private readonly LocalLlmTranslationProvider _local;
 
     internal TranslationService(string stateDirectory, Func<bool> allowOnline, Func<int> idleMinutes,
-        Func<bool> isUiActive, Func<string> deepLKey, Func<OpenAiTranslationOptions> openAi, Action<Exception> log)
+        Func<string> deepLKey, Func<OpenAiTranslationOptions> openAi, Action<Exception> log)
     {
         var directory = Path.Combine(stateDirectory, "translation");
         Installer = new(directory);
-        _local = new(Installer, idleMinutes, isUiActive, log);
+        _local = new(Installer, idleMinutes, log);
         Coordinator = new(
             [_local, new BingTranslationProvider(allowOnline), new GoogleTranslationProvider(allowOnline),
                 new DeepLTranslationProvider(allowOnline, deepLKey), new OpenAiCompatibleTranslationProvider(allowOnline, openAi)],
@@ -30,8 +30,6 @@ internal sealed class TranslationService : IDisposable
 
     internal TranslationModelInstaller Installer { get; }
     internal TranslationCoordinator Coordinator { get; }
-
-    internal void NotifyUiVisibilityChanged() => _local.NotifyUiVisibilityChanged();
 
     internal Task ChangeRuntimeAsync(Func<CancellationToken, Task> action, CancellationToken token = default) =>
         _local.RunExclusiveAsync(action, stopServer: true, token);

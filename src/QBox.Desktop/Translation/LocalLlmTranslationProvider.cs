@@ -17,7 +17,6 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
 
     private readonly TranslationModelInstaller _installer;
     private readonly Func<int> _idleMinutes;
-    private readonly Func<bool> _isUiActive;
     private readonly Action<Exception> _log;
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _requests = new(1);
@@ -28,7 +27,6 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
     private bool _preferCpuThisSession;
     private bool _disposed;
     private long _lastFinished;
-    private static readonly TimeSpan HiddenIdleTimeout = TimeSpan.FromSeconds(45);
     private sealed record Server(Process Process, Uri Url, string Key);
 
     public string EngineId => TranslationEngineIds.OfflineHyMt;
@@ -36,11 +34,10 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
     public bool IsOnline => false;
     public bool IsConfigured => _installer.HasRuntime && _installer.HasModel;
 
-    internal LocalLlmTranslationProvider(TranslationModelInstaller installer, Func<int> idleMinutes, Func<bool> isUiActive, Action<Exception> log)
+    internal LocalLlmTranslationProvider(TranslationModelInstaller installer, Func<int> idleMinutes, Action<Exception> log)
     {
         _installer = installer;
         _idleMinutes = idleMinutes;
-        _isUiActive = isUiActive;
         _log = log;
         _idleTimer = new Timer(ReleaseIdle);
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
@@ -219,9 +216,7 @@ internal sealed class LocalLlmTranslationProvider : ITranslationProvider, IDispo
     }
 
     private TimeSpan GetIdleTimeout() =>
-        _isUiActive() ? TimeSpan.FromMinutes(Math.Clamp(_idleMinutes(), 1, 60)) : HiddenIdleTimeout;
-
-    internal void NotifyUiVisibilityChanged() => ReleaseIdle(null);
+        TimeSpan.FromMinutes(Math.Clamp(_idleMinutes(), 1, 60));
 
     private void ReleaseIdle(object? _)
     {
