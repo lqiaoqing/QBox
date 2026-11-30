@@ -93,13 +93,17 @@ public static partial class LanguageDetector
             {
                 merged.Length--;
             }
-            else if (char.IsAsciiLetterOrDigit(current[^1]) && char.IsAsciiLetterOrDigit(next[0]))
+            else if ((char.IsAsciiLetterOrDigit(current[^1]) && char.IsAsciiLetterOrDigit(next[0]))
+                || (",;)]".Contains(current[^1]) && IsLatinLetter(next[0])))
             {
                 merged.Append(' ');
             }
         }
         return merged.ToString();
     }
+
+    private static bool IsLatinLetter(char character) =>
+        char.IsAsciiLetter(character) || (character is >= '\u00C0' and <= '\u024F' && char.IsLetter(character));
 
     private static bool IsLikelyHeading(string line) =>
         line.Length is >= 2 and <= 48 && line.Any(char.IsAsciiLetterUpper)

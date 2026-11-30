@@ -131,7 +131,9 @@ public partial class MainWindow
     {
         if (_translation == null || _quitting) return;
         var dialog = new TranslationInstallWindow(_translation, _store.Log, import);
-        if (_translationQuick is { IsVisible: true, IsActive: true } quick)
+        var quick = _translationQuick is { IsVisible: true, IsActive: true } activeQuick ? activeQuick : null;
+        var workbench = quick == null ? ToolHost.Content as TranslationWorkbenchView : null;
+        if (quick != null)
         {
             dialog.Owner = quick;
             quick.RunModal(() => dialog.ShowDialog());
@@ -141,7 +143,10 @@ public partial class MainWindow
             if (IsVisible) dialog.Owner = this;
             dialog.ShowDialog();
         }
+        if (_quitting) return;
         _translation.WarmDictionary();
+        _translationQuick?.RefreshInstalledComponents(quick != null);
+        _translationWorkbench?.RefreshInstalledComponents(workbench != null);
     }
 
     private bool SetTranslateHotkey(string setting)

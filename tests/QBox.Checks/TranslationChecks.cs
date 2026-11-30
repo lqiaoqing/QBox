@@ -30,6 +30,8 @@ internal static partial class TranslationChecks
             Equal("wordbreak next\r\n\r\n中文换行\r\n- 列表\r\nTITLE\r\n正文".ReplaceLineEndings("\n"),
                 LanguageDetector.MergePdfLineBreaks("word-\r\nbreak\nnext\n\n中文\n换行\n- 列表\nTITLE\n正文"));
             Equal("Sentence.\nNext", LanguageDetector.MergePdfLineBreaks("Sentence.\nNext"));
+            Equal("foo, bar; baz) next] éclair", LanguageDetector.MergePdfLineBreaks("foo,\nbar;\nbaz)\nnext]\néclair"));
+            Equal("中文）下一行", LanguageDetector.MergePdfLineBreaks("中文）\n下一行"));
         });
         checks.Run("翻译生成五种程序员命名", () =>
         {

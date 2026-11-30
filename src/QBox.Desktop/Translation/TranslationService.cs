@@ -16,6 +16,14 @@ internal sealed class TranslationService : IDisposable
             [_local, new BingTranslationProvider(allowOnline), new GoogleTranslationProvider(allowOnline),
                 new DeepLTranslationProvider(allowOnline, deepLKey), new OpenAiCompatibleTranslationProvider(allowOnline, openAi)],
             allowOnline, TryLookup, new TranslationHistoryStore(directory), log);
+        if (Installer.HasModel && Installer.HasCachedPackage(TranslationComponent.Model))
+        {
+            _ = Task.Run(() =>
+            {
+                try { Installer.RemoveInstalledModelCache(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { log(error); }
+            });
+        }
     }
 
     internal TranslationModelInstaller Installer { get; }

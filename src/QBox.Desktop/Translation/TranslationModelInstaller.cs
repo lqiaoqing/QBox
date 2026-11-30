@@ -21,6 +21,7 @@ internal sealed class TranslationModelInstaller(string directory)
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(45);
     private sealed record Asset(string Name, string Sha256, string Mirror, string Official);
 
+    private string CacheDirectory => Path.Combine(directory, "cache");
     private string RuntimeRoot => Path.Combine(directory, "runtime", "llama-server");
     private string RuntimeFolder(string flavor) => Path.Combine(RuntimeRoot, flavor);
     internal string RuntimePath(string flavor) => Path.Combine(RuntimeFolder(flavor), "llama-server.exe");
@@ -92,20 +93,7 @@ internal sealed class TranslationModelInstaller(string directory)
                     }
                     break;
                 case TranslationComponent.Model:
-                    var modelPackage = localPath ?? await GetPackageAsync(Model, progress, token).ConfigureAwait(false);
-                    var model = await ResolvePayloadAsync(modelPackage, stage, ".gguf", token).ConfigureAwait(false);
-                    var candidate = Path.Combine(stage, "model.gguf");
-                    progress.Report(new("正在导入模型…"));
-                    await CopyAsync(model, candidate, token).ConfigureAwait(false);
-                    using (var stream = File.OpenRead(candidate))
-                    {
-                        var magic = new byte[4];
-                        await stream.ReadExactlyAsync(magic, token).ConfigureAwait(false);
-                        if (!magic.AsSpan().SequenceEqual("GGUF"u8))
-                            throw new InvalidDataException("所选模型不是 GGUF 文件。");
-                    }
-                    token.ThrowIfCancellationRequested();
-                    PublishFile(candidate, ModelPath);
+                    await InstallModelAsync(localPath, stage, progress, token).ConfigureAwait(false);
                     break;
                 case TranslationComponent.Dictionary:
                     var dictionaryPackage = localPath ?? await GetPackageAsync(Dictionary, progress, token).ConfigureAwait(false);
@@ -122,9 +110,14 @@ internal sealed class TranslationModelInstaller(string directory)
         }
     }
 
-    internal void Uninstall(TranslationComponent component)
+    internal void Uninstall(TranslationComponent component, bool cacheOnly = false)
     {
         using var installationLock = LockInstallation();
+        if (cacheOnly)
+        {
+            DeleteCachedPackages(component);
+            return;
+        }
         switch (component)
         {
             case TranslationComponent.Runtime:
@@ -132,6 +125,39 @@ internal sealed class TranslationModelInstaller(string directory)
                 break;
             case TranslationComponent.Model: File.Delete(ModelPath); break;
             case TranslationComponent.Dictionary: File.Delete(DictionaryPath); break;
+        }
+        DeleteCachedPackages(component);
+    }
+
+    internal bool HasCachedPackage(TranslationComponent component) => CachePaths(component).Any(File.Exists);
+
+    internal void RemoveInstalledModelCache()
+    {
+        if (!HasModel || !HasCachedPackage(TranslationComponent.Model)) return;
+        using var installationLock = LockInstallation();
+        // 升级时清理旧版留下的默认模型副本；锁内复查，避免清除正在重装的下载。
+        if (HasModel) DeleteCachedPackages(TranslationComponent.Model);
+    }
+
+    private void DeleteCachedPackages(TranslationComponent component)
+    {
+        if (!Directory.Exists(CacheDirectory)) return;
+        foreach (var path in CachePaths(component)) File.Delete(path);
+    }
+
+    private IEnumerable<string> CachePaths(TranslationComponent component)
+    {
+        Asset[] assets = component switch
+        {
+            TranslationComponent.Runtime => [Cpu, Vulkan],
+            TranslationComponent.Model => [Model],
+            _ => [Dictionary]
+        };
+        foreach (var asset in assets)
+        {
+            var path = Path.Combine(CacheDirectory, asset.Name);
+            yield return path;
+            yield return path + ".partial";
         }
     }
 
@@ -152,6 +178,37 @@ internal sealed class TranslationModelInstaller(string directory)
         {
             throw new IOException("另一个安装操作正在运行，请完成后重试。", error);
         }
+    }
+
+    private async Task InstallModelAsync(string? localPath, string stage,
+        IProgress<TranslationInstallProgress> progress, CancellationToken token)
+    {
+        if (localPath == null)
+        {
+            // 在线 GGUF 已校验 SHA256，缓存与安装目录同属状态目录，直接发布文件。
+            var verified = await GetPackageAsync(Model, progress, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            PublishFile(verified, ModelPath);
+            return;
+        }
+
+        progress.Report(new("正在导入模型…"));
+        var candidate = await ResolvePayloadAsync(localPath, stage, ".gguf", token).ConfigureAwait(false);
+        if (candidate == localPath)
+        {
+            // 仅复制用户直接选中的 GGUF；ZIP 解压内容已在暂存目录，可直接移动。
+            candidate = Path.Combine(stage, "model.gguf");
+            await CopyAsync(localPath, candidate, token).ConfigureAwait(false);
+        }
+        using (var stream = File.OpenRead(candidate))
+        {
+            var magic = new byte[4];
+            await stream.ReadExactlyAsync(magic, token).ConfigureAwait(false);
+            if (!magic.AsSpan().SequenceEqual("GGUF"u8))
+                throw new InvalidDataException("所选模型不是 GGUF 文件。");
+        }
+        token.ThrowIfCancellationRequested();
+        PublishFile(candidate, ModelPath);
     }
 
     private async Task InstallRuntimeZipAsync(string archive, string staging, string? flavor, CancellationToken token)
@@ -194,9 +251,8 @@ internal sealed class TranslationModelInstaller(string directory)
 
     private async Task<string> GetPackageAsync(Asset asset, IProgress<TranslationInstallProgress> progress, CancellationToken token)
     {
-        var cache = Path.Combine(directory, "cache");
-        Directory.CreateDirectory(cache);
-        var path = Path.Combine(cache, asset.Name);
+        Directory.CreateDirectory(CacheDirectory);
+        var path = Path.Combine(CacheDirectory, asset.Name);
         if (File.Exists(path) && await IsVerifiedAsync(path, asset, token).ConfigureAwait(false))
         {
             progress.Report(new("正在使用已校验的缓存包…"));

@@ -29,14 +29,18 @@ public partial class TranslationInstallWindow : Window
         {
             var info = _service.Installer.GetStatus(component);
             var title = ComponentName(component);
+            var hasCache = _service.Installer.HasCachedPackage(component);
             var left = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
             left.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Foreground = Brushes.Black });
-            left.Children.Add(new TextBlock { Text = info.Installed ? $"已安装 · {info.Bytes / 1048576d:0.#} MB" : "未安装",
+            left.Children.Add(new TextBlock { Text = info.Installed ? $"已安装 · {info.Bytes / 1048576d:0.#} MB"
+                : hasCache ? "未安装 · 有下载缓存" : "未安装",
                 Foreground = Brushes.DimGray, Margin = new Thickness(0, 2, 0, 0) });
             var actions = new StackPanel { Orientation = Orientation.Horizontal };
             if (!info.Installed) actions.Children.Add(ActionButton("下载", async () => await InstallAsync(component, null)));
             actions.Children.Add(ActionButton("导入…", () => ChooseImport(component)));
-            if (info.Installed) actions.Children.Add(ActionButton("卸载", async () => await UninstallAsync(component)));
+            if (info.Installed || hasCache)
+                actions.Children.Add(ActionButton(info.Installed ? "卸载" : "清理缓存",
+                    async () => await UninstallAsync(component, info.Installed)));
             var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
             DockPanel.SetDock(actions, Dock.Right);
             row.Children.Add(actions);
@@ -101,14 +105,17 @@ public partial class TranslationInstallWindow : Window
         });
     }
 
-    private Task UninstallAsync(TranslationComponent component)
+    private Task UninstallAsync(TranslationComponent component, bool installed)
     {
-        if (MessageBox.Show(this, $"卸载 {ComponentName(component)}？", Title, MessageBoxButton.YesNo, MessageBoxImage.Question)
+        var name = ComponentName(component);
+        var prompt = installed ? $"卸载 {name} 并清理下载缓存？" : $"清理 {name} 的下载缓存？";
+        if (MessageBox.Show(this, prompt, Title, MessageBoxButton.YesNo, MessageBoxImage.Question)
             != MessageBoxResult.Yes) return Task.CompletedTask;
         return RunAsync(async (_, token) =>
         {
-            Task Remove(CancellationToken cancellation) => Task.Run(() => _service.Installer.Uninstall(component), cancellation);
-            if (component == TranslationComponent.Dictionary) await Remove(token);
+            Task Remove(CancellationToken cancellation) =>
+                Task.Run(() => _service.Installer.Uninstall(component, cacheOnly: !installed), cancellation);
+            if (!installed || component == TranslationComponent.Dictionary) await Remove(token);
             else await _service.ChangeRuntimeAsync(Remove, token);
         });
     }

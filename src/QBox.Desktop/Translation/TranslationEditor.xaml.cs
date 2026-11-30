@@ -23,6 +23,7 @@ public partial class TranslationEditor : UserControl
     private readonly List<ResultCard> _cards = [];
     private bool _updating;
     private bool _quick;
+    private bool _allowDictionaryForInstallRetry;
     private int _revision;
 
     internal string SourceText => Input.Text;
@@ -122,6 +123,25 @@ public partial class TranslationEditor : UserControl
         if (CancelButton != null) CancelButton.Visibility = Visibility.Collapsed;
     }
 
+    private bool IsOfflineEngineReady => _coordinator?.Providers.Any(provider =>
+        provider.EngineId == TranslationEngineIds.OfflineHyMt && provider.IsConfigured) == true;
+
+    internal void RefreshInstalledComponents(bool retry)
+    {
+        if (InstallGuide.Visibility != Visibility.Visible || !IsOfflineEngineReady) return;
+        var allowDictionary = _allowDictionaryForInstallRetry;
+        var localRequest = SelectedEngine == TranslationEngineIds.OfflineHyMt
+            || (!allowDictionary && SelectedEngine == TranslationEngineIds.OfflineDict);
+        // 只重试当前面板中原来被安装引导挡住的本机请求。
+        if (retry && localRequest && CompareMode.IsChecked != true && !string.IsNullOrWhiteSpace(Input.Text))
+        {
+            _ = TranslateAsync(allowDictionary);
+            return;
+        }
+        SetupCards();
+        Status.Text = "离线翻译组件已就绪。";
+    }
+
     private async Task TranslateAsync(bool allowDictionary = true)
     {
         var coordinator = _coordinator;
@@ -172,8 +192,9 @@ public partial class TranslationEditor : UserControl
             CopyButton.IsEnabled = first.ErrorMessage == null;
             Status.Text = first.ErrorMessage == null ? Summary(first) : first.ErrorMessage;
             if (!compare && first.EngineId == TranslationEngineIds.OfflineHyMt && first.ErrorMessage != null
-                && coordinator.Providers.First(provider => provider.EngineId == TranslationEngineIds.OfflineHyMt).IsConfigured == false)
+                && !IsOfflineEngineReady)
             {
+                _allowDictionaryForInstallRetry = allowDictionary;
                 InstallHint.Text = "句段翻译需要推理运行时与 " + TranslationModelInstaller.ModelLabel + "（约 1.1 GB）。";
                 InstallGuide.Visibility = Visibility.Visible;
             }
@@ -193,10 +214,11 @@ public partial class TranslationEditor : UserControl
         }
     }
 
-    private void SetPendingName(ResultCard card, string engine)
-    {
-        card.Label.Text = (PrimaryEngine.ItemsSource as IEnumerable<EngineChoice>)?.FirstOrDefault(choice => choice.Id == engine)?.Name ?? engine;
-    }
+    private void SetPendingName(ResultCard card, string engine) => card.Label.Text = EngineDisplayName(engine);
+
+    private string EngineDisplayName(string engine) => engine == TranslationEngineIds.OfflineDict
+        ? "ECDICT 词典"
+        : _coordinator?.Providers.FirstOrDefault(provider => provider.EngineId == engine)?.DisplayName ?? "历史引擎";
 
     private static string Summary(TranslationResult result)
     {
@@ -255,7 +277,8 @@ public partial class TranslationEditor : UserControl
         }
         if (result.Dictionary is { } dictionary)
         {
-            card.Label.Text = $"{dictionary.Word}  /{dictionary.Phonetic}/";
+            card.Label.Text = string.IsNullOrWhiteSpace(dictionary.Phonetic)
+                ? dictionary.Word : $"{dictionary.Word}  /{dictionary.Phonetic}/";
             card.Text.Text = string.Join("\n\n", new[] { dictionary.Pos, result.TranslatedText,
                 string.IsNullOrWhiteSpace(dictionary.Exchange) ? "" : "词形变化 · " + dictionary.Exchange }
                 .Where(value => !string.IsNullOrWhiteSpace(value)));
@@ -385,7 +408,7 @@ public partial class TranslationEditor : UserControl
         SourceLanguage.SelectedValue = entry.SourceLanguage;
         TargetLanguage.SelectedValue = entry.TargetLanguage;
         _updating = false;
-        ShowResult(_cards[0], new(entry.EngineId, entry.EngineId, entry.SourceLanguage, entry.TargetLanguage,
+        ShowResult(_cards[0], new(entry.EngineId, EngineDisplayName(entry.EngineId), entry.SourceLanguage, entry.TargetLanguage,
             entry.TranslatedText, null, TimeSpan.Zero, !entry.EngineId.StartsWith("online-", StringComparison.Ordinal)));
         CopyButton.IsEnabled = true;
         Status.Text = $"历史译文 · {entry.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}";

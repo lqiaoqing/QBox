@@ -82,6 +82,7 @@ public partial class TranslationQuickWindow : Window
     }
 
     internal void RefreshOptions() => _editor.RefreshOptions();
+    internal void RefreshInstalledComponents(bool retry) => _editor.RefreshInstalledComponents(retry && IsVisible);
 
     private void OnExpand(object sender, RoutedEventArgs e)
     {
