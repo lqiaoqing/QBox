@@ -32,13 +32,14 @@ public static partial class LanguageDetector
             }
         }
 
-        // 日文常与汉字混写，所以与拉丁字母竞争时将假名和汉字合计。
-        var japanese = kana == 0 ? 0 : kana + han;
-        var chinese = kana == 0 ? han : 0;
-        var maximum = Math.Max(latin, Math.Max(cyrillic, Math.Max(hangul, Math.Max(japanese, chinese))));
+        // 单个汉字/假名/谚文的信息量相当于约 3~4 个拉丁字母，加权避免中英混排技术文档被误判为英语。
+        var japanese = kana == 0 ? 0 : (kana + han) * 3;
+        var chinese = kana == 0 ? han * 3 : 0;
+        var korean = hangul * 3;
+        var maximum = Math.Max(latin, Math.Max(cyrillic, Math.Max(korean, Math.Max(japanese, chinese))));
         if (maximum == 0) return "en";
         if (japanese == maximum) return "ja";
-        if (hangul == maximum) return "ko";
+        if (korean == maximum) return "ko";
         if (chinese == maximum) return "zh-Hans";
         if (cyrillic == maximum) return "ru";
 

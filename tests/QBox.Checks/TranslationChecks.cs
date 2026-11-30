@@ -11,7 +11,7 @@ internal static partial class TranslationChecks
         {
             foreach (var pair in new (string Code, string Text)[]
             {
-                ("zh-Hans", "中文翻译"), ("en", "This is a test."), ("ja", "本を読みます。"),
+                ("zh-Hans", "中文翻译"), ("zh-Hans", "验证与交付：dotnet build QBox.slnx -c Release 全部通过"), ("en", "This is a test."), ("ja", "本を読みます。"),
                 ("ko", "안녕하세요"), ("fr", "Bonjour, comment allez-vous ?"), ("de", "Das ist für dich."),
                 ("es", "¡Hola! Buenos días."), ("ru", "Привет мир"), ("en", "123!")
             })

@@ -35,7 +35,8 @@ public partial class TranslationEditor : UserControl
             _debounce.Stop();
             _ = TranslateAsync();
         };
-        Unloaded += (_, _) => CancelCurrent();
+        // 仅快捷面板卸载时取消请求；工作台切到设置/搜索等页面时保持后台翻译不中断。
+        Unloaded += (_, _) => { if (_quick) CancelCurrent(); };
     }
 
     internal void Initialize(TranslationCoordinator coordinator, Func<DesktopSettings> settings,
@@ -70,18 +71,25 @@ public partial class TranslationEditor : UserControl
     internal void RefreshOptions()
     {
         if (_coordinator == null || _settings == null) return;
-        CancelCurrent();
         var settings = _settings();
         var choices = _coordinator.Providers.Where(provider => !provider.IsOnline || settings.TranslateAllowOnline)
             .Select(provider => new EngineChoice(provider.EngineId, provider.DisplayName, provider.IsOnline)).ToList();
+        var currentPrimary = PrimaryEngine.SelectedValue as string;
+        var targetPrimary = choices.Any(choice => choice.Id == settings.TranslatePrimaryEngine)
+            ? settings.TranslatePrimaryEngine : TranslationEngineIds.OfflineHyMt;
+        var currentCompare = CompareEngine.SelectedValue as string;
+        var targetCompareEnabled = !_quick && settings.TranslateCompareEnabled;
+        var engineRemoved = (currentPrimary != null && !choices.Any(choice => choice.Id == currentPrimary))
+            || (CompareMode.IsChecked == true && currentCompare != null && !choices.Any(choice => choice.Id == currentCompare));
+        // 仅当已选引擎被移除（例如关闭联网开关）时才取消正在进行的翻译，切回翻译页不打断后台任务。
+        if (engineRemoved) CancelCurrent();
         _updating = true;
         try
         {
             ConfigureCombo(PrimaryEngine, choices);
-            PrimaryEngine.SelectedValue = choices.Any(choice => choice.Id == settings.TranslatePrimaryEngine)
-                ? settings.TranslatePrimaryEngine : TranslationEngineIds.OfflineHyMt;
+            PrimaryEngine.SelectedValue = targetPrimary;
             ConfigureCombo(CompareEngine, choices);
-            CompareMode.IsChecked = !_quick && settings.TranslateCompareEnabled;
+            CompareMode.IsChecked = targetCompareEnabled;
             if (CompareMode.IsChecked == true && choices.Any(choice => choice.Id == settings.TranslateCompareEngine)
                 && settings.TranslateCompareEngine != SelectedEngine)
                 CompareEngine.SelectedValue = settings.TranslateCompareEngine;
