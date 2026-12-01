@@ -18,6 +18,9 @@ public partial class MainWindow
     {
         var page = new DockPanel { Margin = new Thickness(24, 16, 24, 12) };
         page.Resources[typeof(Button)] = FindResource("WarmButton");
+        page.Resources[typeof(ComboBox)] = FindResource("WarmComboBox");
+        page.Resources[typeof(TextBox)] = FindResource("WarmSettingsTextBox");
+        page.Resources[typeof(PasswordBox)] = FindResource("WarmSettingsPasswordBox");
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         var title = Text("设置", 24, (Brush)FindResource("WarmInk"));
         title.FontWeight = FontWeights.SemiBold;
@@ -82,10 +85,14 @@ public partial class MainWindow
         var group = new StackPanel();
         var title = Text(heading, 15, (Brush)FindResource("WarmInk"));
         title.FontWeight = FontWeights.SemiBold;
-        title.Background = (Brush)FindResource("WarmShell");
         title.Padding = new Thickness(14, 9, 14, 9);
         title.Margin = new Thickness(0);
-        group.Children.Add(title);
+        group.Children.Add(new Border
+        {
+            Background = (Brush)FindResource("WarmShell"),
+            CornerRadius = new CornerRadius(9, 9, 0, 0),
+            Child = title
+        });
         page.Children.Add(new Border
         {
             Child = group,

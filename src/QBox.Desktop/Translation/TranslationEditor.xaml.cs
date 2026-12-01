@@ -241,6 +241,7 @@ public partial class TranslationEditor : UserControl
         InstallGuide.Visibility = Visibility.Collapsed;
         CopyButton.IsEnabled = false;
         var count = CompareMode.IsChecked == true && CompareEngine.SelectedValue != null ? 2 : 1;
+        EditorPanels.MinHeight = count == 2 ? 280 : 184;
         for (var index = 0; index < count; index++)
         {
             var grid = new Grid { Margin = new Thickness(8) };

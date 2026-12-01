@@ -43,7 +43,7 @@
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
         </Style>
-        <Style TargetType="ComboBox">
+        <Style TargetType="ComboBox" BasedOn="{StaticResource WarmComboBox}">
             <Setter Property="Padding" Value="5,3"/>
             <Setter Property="Margin" Value="0,0,6,4"/>
             <Setter Property="MinWidth" Value="72"/>
@@ -77,7 +77,11 @@
                 <Button x:Name="QuickButton" Content="快捷面板" Click="OnOpenQuick"/>
             </WrapPanel>
         </WrapPanel>
-        <UniformGrid Grid.Row="1" Columns="1">
+        <ScrollViewer Grid.Row="1" x:Name="EditorScroll" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+            <!-- 正常窗口让编辑区填满可用空间，窄矮窗口则滚动两张卡片，给正文留出可编辑高度。 -->
+            <UniformGrid x:Name="EditorPanels" Columns="1" MinHeight="184"
+                         Height="{Binding ViewportHeight, ElementName=EditorScroll, Mode=OneWay}">
             <Border x:Name="InputCard" Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="10" Margin="0,0,0,6">
                 <Grid Margin="8">
                     <Grid.RowDefinitions>
@@ -115,7 +119,8 @@
                     </ScrollViewer>
                 </Border>
             </Grid>
-        </UniformGrid>
+            </UniformGrid>
+        </ScrollViewer>
         <DockPanel Grid.Row="2" Margin="0,8,0,0" LastChildFill="True">
             <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
                 <Button x:Name="CancelButton" Content="取消" Click="OnCancel" Visibility="Collapsed"/>

@@ -218,8 +218,8 @@ public partial class MainWindow
         }));
         var backendOptions = new[]
         {
-            new KeyValuePair<string, string>("auto", "自动（优先 Vulkan，失败回退 CPU）"),
-            new KeyValuePair<string, string>("cpu", "仅 CPU（短句更快，持续负载较高）"),
+            new KeyValuePair<string, string>("auto", "自动"),
+            new KeyValuePair<string, string>("cpu", "仅 CPU"),
             new KeyValuePair<string, string>("vulkan", "Vulkan 显卡")
         };
         var backendCombo = new ComboBox
@@ -228,7 +228,9 @@ public partial class MainWindow
             DisplayMemberPath = "Value",
             SelectedValuePath = "Key",
             SelectedValue = _settings.TranslateOfflineBackend,
-            MaxWidth = 320
+            MinWidth = 110,
+            MaxWidth = 320,
+            ToolTip = "自动优先使用 Vulkan，失败时回退到 CPU。仅 CPU 通常适合短句，但持续负载较高。"
         };
         backendCombo.SelectionChanged += (_, _) =>
         {
