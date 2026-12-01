@@ -53,7 +53,6 @@ public partial class TranslationEditor : UserControl
         WorkbenchTools.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
         PasteButton.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
         CountText.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
-        Input.MaxHeight = _quick ? 130 : double.PositiveInfinity;
         foreach (var combo in new[] { SourceLanguage, TargetLanguage })
         {
             combo.ItemsSource = TranslationLanguage.All;
@@ -241,7 +240,9 @@ public partial class TranslationEditor : UserControl
         InstallGuide.Visibility = Visibility.Collapsed;
         CopyButton.IsEnabled = false;
         var count = CompareMode.IsChecked == true && CompareEngine.SelectedValue != null ? 2 : 1;
-        EditorPanels.MinHeight = count == 2 ? 280 : 184;
+        OutputRow.MinHeight = count == 2 ? 182 : 86;
+        // 视口太矮时让外层滚动，双引擎模式下给两张译文卡都留出正文高度。
+        EditorPanels.MinHeight = InputRow.MinHeight + ResizeRow.Height.Value + OutputRow.MinHeight;
         for (var index = 0; index < count; index++)
         {
             var grid = new Grid { Margin = new Thickness(8) };
