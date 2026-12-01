@@ -16,7 +16,7 @@ public sealed partial class TranslationCoordinator(
     private const string OfflineMessage = "当前为纯离线模式，请在设置中开启联网翻译。";
     private const int LocalLimit = 800;
     private const int OnlineLimit = 1200;
-    private const int GoogleQueryLimit = 600;
+    private const int GoogleEncodedQueryLimit = 5400;
     public IReadOnlyCollection<ITranslationProvider> Providers => _providers.Values;
     public TranslationHistoryStore History => history;
 
@@ -81,9 +81,9 @@ public sealed partial class TranslationCoordinator(
             return Error(online ? "请先在翻译设置中配置此引擎。" : "尚未安装离线翻译模型或推理引擎。");
 
         var translated = new StringBuilder();
-        // Google 实验接口将原文放在查询串中，需要为 UTF-8 百分号编码预留空间。
-        var chunkLimit = !online ? LocalLimit : request.EngineId == TranslationEngineIds.OnlineGoogle ? GoogleQueryLimit : OnlineLimit;
-        var parts = Split(request.SourceText, chunkLimit).ToArray();
+        var parts = (request.EngineId == TranslationEngineIds.OnlineGoogle && online
+            ? SplitGoogleQuery(request.SourceText)
+            : Split(request.SourceText, online ? OnlineLimit : LocalLimit)).ToArray();
         var totalSegments = parts.Count(part => !string.IsNullOrWhiteSpace(part));
         var currentSegment = 0;
         foreach (var part in parts)
@@ -149,6 +149,46 @@ public sealed partial class TranslationCoordinator(
             }
             if (remaining.Length > 0) yield return remaining;
         }
+    }
+
+    private static IEnumerable<string> SplitGoogleQuery(string text)
+    {
+        for (var start = 0; start < text.Length;)
+        {
+            var end = GetGoogleQueryEnd(text, start);
+            yield return text[start..end];
+            if (end == text.Length) yield break;
+
+            // 请求之间的换行和空格直接拼回，批次内部的段落随原文一同发送。
+            var next = end;
+            while (next < text.Length && char.IsWhiteSpace(text[next])) next++;
+            if (next > end) yield return text[end..next];
+            start = next;
+        }
+    }
+
+    private static int GetGoogleQueryEnd(string text, int start)
+    {
+        var end = start;
+        var encodedLength = 0;
+        // 与 EscapeDataString 的 UTF-8 百分号编码一致，保留原来 600 个常用汉字的预算。
+        foreach (var rune in text.AsSpan(start).EnumerateRunes())
+        {
+            var unreserved = rune.IsAscii && (char.IsAsciiLetterOrDigit((char)rune.Value) || rune.Value is '-' or '_' or '.' or '~');
+            encodedLength += unreserved ? 1 : 3 * rune.Utf8SequenceLength;
+            if (encodedLength > GoogleEncodedQueryLimit) break;
+            end += rune.Utf16SequenceLength;
+        }
+        if (end == text.Length) return end;
+
+        var batch = text.AsSpan(start, end - start);
+        var paragraphEnd = 0;
+        foreach (var separator in ParagraphBreak().EnumerateMatches(batch))
+            paragraphEnd = separator.Index;
+        if (paragraphEnd > 0) return start + paragraphEnd;
+
+        var sentenceEnd = batch.LastIndexOfAny(".!?。！？；;\n");
+        return sentenceEnd >= 0 ? start + sentenceEnd + 1 : end;
     }
 
     [GeneratedRegex(@"(\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*)", RegexOptions.CultureInvariant)]

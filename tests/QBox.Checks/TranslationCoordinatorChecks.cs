@@ -63,6 +63,39 @@ internal static partial class TranslationChecks
             }
             finally { Directory.Delete(path, recursive: true); }
         });
+        await checks.RunAsync("Google 合并英文短段并按网址编码长度拆分长文", async () =>
+        {
+            var path = Directory.CreateTempSubdirectory("qbox-translation-").FullName;
+            try
+            {
+                var requests = new List<string>();
+                var provider = new Probe(TranslationEngineIds.OnlineGoogle, true, (request, _, _) =>
+                {
+                    requests.Add(request.SourceText);
+                    return Task.FromResult(Success(request, request.SourceText));
+                });
+                var coordinator = new TranslationCoordinator([provider], () => true, new(path));
+                using var gate = new LatestQueryGate();
+                var paragraphs = string.Join("\r\n\r\n", Enumerable.Repeat(new string('a', 90), 8));
+                var result = await coordinator.TranslateAsync(gate, Request(paragraphs, provider.EngineId));
+                True(requests.SequenceEqual([paragraphs]));
+                Equal(paragraphs, result.TranslatedText);
+
+                requests.Clear();
+                var longText = new string('中', 400) + "\r\n\r\n" + new string('文', 400);
+                result = await coordinator.TranslateAsync(gate, Request(longText, provider.EngineId));
+                True(requests.SequenceEqual([new string('中', 400), new string('文', 400)]));
+                Equal(longText, result.TranslatedText);
+
+                requests.Clear();
+                var emojiAtLimit = new string('中', 599) + "😀后";
+                result = await coordinator.TranslateAsync(gate, Request(emojiAtLimit, provider.EngineId));
+                True(requests.SequenceEqual([new string('中', 599), "😀后"]));
+                True(requests.All(text => Uri.EscapeDataString(text).Length <= 5400));
+                Equal(emojiAtLimit, result.TranslatedText);
+            }
+            finally { Directory.Delete(path, recursive: true); }
+        });
         await checks.RunAsync("连续翻译取消旧请求 并忽略迟到的流式结果", async () =>
         {
             var path = Directory.CreateTempSubdirectory("qbox-translation-").FullName;
