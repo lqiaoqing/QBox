@@ -253,7 +253,13 @@ public partial class TranslationEditor : UserControl
             var output = new TextBox { Background = (Brush)FindResource("WarmResult"), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             System.Windows.Automation.AutomationProperties.SetName(output, index == 0 ? "主引擎译文" : "副引擎译文");
-            var copy = new Button { Content = "复制", IsEnabled = false };
+            var copy = new Button
+            {
+                Content = "复制",
+                Tag = FindResource("CopyGlyph"),
+                ContentTemplate = (DataTemplate)FindResource("ActionLabel"),
+                IsEnabled = false
+            };
             DockPanel.SetDock(copy, Dock.Right);
             header.Children.Add(copy);
             header.Children.Add(label);

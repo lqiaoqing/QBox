@@ -5,6 +5,20 @@
              PreviewKeyDown="OnKeyDown">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="FavoriteVisibility"/>
+        <Geometry x:Key="HistoryGlyph">M8,2 A6,6 0 1 0 8,14 A6,6 0 1 0 8,2 M8,4.5 V8 L10.5,9.5</Geometry>
+        <Geometry x:Key="CopyGlyph">M5,4 V2 H13 V11 H11 M3,5 H10 V14 H3 Z</Geometry>
+        <Geometry x:Key="TidyGlyph">M2,3.5 H13 M2,7.5 H11 Q14,7.5 14,10 Q14,12 11,12 H8 M10,10 L8,12 L10,14 M2,11.5 H5</Geometry>
+        <Geometry x:Key="SwapGlyph">M2,5 H13 M10,2 L13,5 L10,8 M14,11 H3 M6,8 L3,11 L6,14</Geometry>
+        <!-- 按钮内容继续是文字，模板只在文字旁绘制图标以保留自动化名称。 -->
+        <DataTemplate x:Key="ActionLabel">
+            <StackPanel Orientation="Horizontal">
+                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.4"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                      Data="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"
+                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                <TextBlock Text="{Binding}" VerticalAlignment="Center" Margin="5,0,0,0"/>
+            </StackPanel>
+        </DataTemplate>
         <Style TargetType="Button">
             <Setter Property="Padding" Value="9,4"/>
             <Setter Property="Margin" Value="0,0,6,4"/>
@@ -66,13 +80,18 @@
         </Grid.RowDefinitions>
         <WrapPanel Grid.Row="0" Margin="0,0,0,6">
             <ComboBox x:Name="SourceLanguage" AutomationProperties.Name="源语言" SelectionChanged="OnOptionsChanged"/>
-            <Button Click="OnSwap" Content="⇄" ToolTip="交换语言" AutomationProperties.Name="交换语言"/>
+            <Button Click="OnSwap" ToolTip="交换语言" AutomationProperties.Name="交换语言">
+                <Path Width="13" Height="13" Stretch="Uniform" Data="{StaticResource SwapGlyph}"
+                      Stroke="{StaticResource WarmInk}" StrokeThickness="1.4"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+            </Button>
             <ComboBox x:Name="TargetLanguage" AutomationProperties.Name="目标语言" SelectionChanged="OnOptionsChanged"/>
             <ComboBox x:Name="PrimaryEngine" AutomationProperties.Name="主引擎" SelectionChanged="OnOptionsChanged"/>
             <WrapPanel x:Name="WorkbenchTools">
                 <CheckBox x:Name="CompareMode" Content="双引擎对照" Margin="2,5,8,0" Click="OnOptionsChanged"/>
                 <ComboBox x:Name="CompareEngine" MinWidth="105" AutomationProperties.Name="副引擎" SelectionChanged="OnOptionsChanged"/>
-                <Button Content="历史记录" Click="OnHistoryToggle"/>
+                <Button Content="历史记录" Click="OnHistoryToggle"
+                        Tag="{StaticResource HistoryGlyph}" ContentTemplate="{StaticResource ActionLabel}"/>
                 <Button Content="离线引擎管理" Click="OnInstall"/>
                 <Button x:Name="QuickButton" Content="快捷面板" Click="OnOpenQuick"/>
             </WrapPanel>
@@ -92,7 +111,8 @@
                     <DockPanel>
                         <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
                             <Button x:Name="PasteButton" Content="粘贴" Click="OnPaste"/>
-                            <Button Content="整理换行" ToolTip="整理 PDF 或论文的断行" Click="OnTidy"/>
+                            <Button Content="整理换行" ToolTip="整理 PDF 或论文的断行" Click="OnTidy"
+                                    Tag="{StaticResource TidyGlyph}" ContentTemplate="{StaticResource ActionLabel}"/>
                             <Button Content="清空" Click="OnClear"/>
                         </WrapPanel>
                         <TextBlock Text="原文" VerticalAlignment="Center" FontWeight="SemiBold"/>
@@ -124,7 +144,8 @@
         <DockPanel Grid.Row="2" Margin="0,8,0,0" LastChildFill="True">
             <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
                 <Button x:Name="CancelButton" Content="取消" Click="OnCancel" Visibility="Collapsed"/>
-                <Button x:Name="CopyButton" Content="复制译文" Click="OnCopy" ToolTip="Ctrl+Shift+C" IsEnabled="False"/>
+                <Button x:Name="CopyButton" Content="复制译文" Click="OnCopy" ToolTip="Ctrl+Shift+C" IsEnabled="False"
+                        Tag="{StaticResource CopyGlyph}" ContentTemplate="{StaticResource ActionLabel}"/>
                 <Button Content="翻译" Style="{StaticResource PrimaryButton}" Click="OnTranslate" ToolTip="Ctrl+Enter"/>
             </WrapPanel>
             <TextBlock x:Name="Status" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center" Margin="0,0,6,4"

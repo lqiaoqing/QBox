@@ -120,7 +120,8 @@ public partial class MainWindow
         });
         control.HorizontalAlignment = HorizontalAlignment.Right;
         control.VerticalAlignment = VerticalAlignment.Center;
-        if (control is Control && string.IsNullOrEmpty(AutomationProperties.GetName(control)))
+        // 操作按钮已有可朗读的内容，只有缺少标签的输入控件才借用行标题。
+        if (control is Control and not System.Windows.Controls.Button && string.IsNullOrEmpty(AutomationProperties.GetName(control)))
             AutomationProperties.SetName(control, title);
         Grid.SetColumn(control, 1);
         row.Children.Add(control);
