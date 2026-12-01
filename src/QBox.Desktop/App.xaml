@@ -1,20 +1,137 @@
 <Application x:Class="QBox.Desktop.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ShutdownMode="OnExplicitShutdown">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:QBox.Desktop" ShutdownMode="OnExplicitShutdown">
   <Application.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="WarmTheme.xaml"/>
       </ResourceDictionary.MergedDictionaries>
-      <SolidColorBrush x:Key="Accent" Color="#2466D1" />
+
+      <SolidColorBrush x:Key="{x:Static SystemColors.WindowBrushKey}" Color="{Binding [Surface], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.WindowTextBrushKey}" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="{Binding [Shell], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.ControlTextBrushKey}" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="{Binding [Selected], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="{Binding [Shell], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.ControlLightBrushKey}" Color="{Binding [Border], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.ControlDarkBrushKey}" Color="{Binding [Muted], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.GrayTextBrushKey}" Color="{Binding [Muted], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.MenuBrushKey}" Color="{Binding [Surface], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.MenuTextBrushKey}" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.InfoBrushKey}" Color="{Binding [Surface], Source={x:Static local:QBoxTheme.Current}}"/>
+      <SolidColorBrush x:Key="{x:Static SystemColors.InfoTextBrushKey}" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+      <Style TargetType="TextBox">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="PasswordBox">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="ListBox">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="ListView">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="ContextMenu">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="ToolTip">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="ProgressBar">
+        <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmAccent}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+      </Style>
+      <Style TargetType="MenuItem">
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+      </Style>
+      <Style TargetType="CheckBox">
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="CheckBox">
+              <StackPanel Orientation="Horizontal" Background="Transparent">
+                <Border x:Name="Indicator" Width="14" Height="14" BorderThickness="1" CornerRadius="3"
+                        Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmMuted}" VerticalAlignment="Center">
+                  <Path x:Name="Mark" Data="M1,4 L4,7 L9,1" StrokeThickness="1.4" Stroke="{StaticResource WarmOnAccent}"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                </Border>
+                <ContentPresenter Margin="5,0,0,0" VerticalAlignment="Center"/>
+              </StackPanel>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                  <Setter TargetName="Indicator" Property="Background" Value="{StaticResource WarmAccent}"/>
+                  <Setter TargetName="Indicator" Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
+                  <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="{x:Null}">
+                  <Setter TargetName="Indicator" Property="Background" Value="{StaticResource WarmAccent}"/>
+                  <Setter TargetName="Mark" Property="Data" Value="M1,4 H9"/>
+                  <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                  <Setter TargetName="Indicator" Property="BorderBrush" Value="{StaticResource WarmSelectedText}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                  <Setter Property="Opacity" Value="0.5"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+      </Style>
+      <Style TargetType="ComboBoxItem">
+        <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+        <Setter Property="Padding" Value="8,4"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="ComboBoxItem">
+              <Border x:Name="Row" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                <ContentPresenter/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsHighlighted" Value="True">
+                  <Setter TargetName="Row" Property="Background" Value="{StaticResource WarmSelected}"/>
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                  <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                  <Setter Property="Opacity" Value="0.5"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
       <Style TargetType="Button">
         <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Foreground" Value="#586579"/><Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Foreground" Value="{StaticResource WarmMuted}"/><Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Padding" Value="10,6"/><Setter Property="Focusable" Value="False"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
           <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border><ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#EAF0F8"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmShell}"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>

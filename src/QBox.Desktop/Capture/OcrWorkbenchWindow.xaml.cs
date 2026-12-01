@@ -281,8 +281,8 @@ public partial class OcrWorkbenchWindow : Window
         foreach (var b in group)
         {
             var active = ReferenceEquals(b, activeButton);
-            b.Background = active ? Brushes.White : Brushes.Transparent;
-            b.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)) : new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69));
+            b.Background = active ? (Brush)b.FindResource("WarmSelected") : Brushes.Transparent;
+            b.Foreground = (Brush)b.FindResource(active ? "WarmSelectedText" : "WarmMuted");
             b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
@@ -299,8 +299,8 @@ public partial class OcrWorkbenchWindow : Window
     private void OnToggleTopmostClick(object sender, RoutedEventArgs e)
     {
         Topmost = !Topmost;
-        BtnTopmost.Background = Topmost ? new SolidColorBrush(Color.FromRgb(0xEF, 0xF6, 0xFF)) : Brushes.Transparent;
-        PinIconPath.Stroke = Topmost ? new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB)) : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8B));
+        BtnTopmost.Background = Topmost ? (Brush)FindResource("WarmSelected") : Brushes.Transparent;
+        PinIconPath.Stroke = (Brush)FindResource(Topmost ? "WarmSelectedText" : "WarmMuted");
     }
 
     private void OnZoomInClick(object sender, RoutedEventArgs e)

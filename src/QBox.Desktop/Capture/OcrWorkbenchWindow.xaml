@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="QBox 文本识别与排版" Width="920" Height="560" MinWidth="560" MinHeight="380"
         WindowStyle="None" ResizeMode="CanResizeWithGrip" Topmost="False"
-        Background="#FFFFFF" Foreground="#1E293B" FontFamily="Microsoft YaHei UI"
+        Background="{StaticResource WarmSurface}" Foreground="{StaticResource WarmInk}" FontFamily="Microsoft YaHei UI"
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True" SnapsToDevicePixels="True"
         PreviewKeyDown="OnWindowKeyDown" PreviewMouseDown="OnWindowPreviewMouseDown">
   <Window.Resources>
@@ -13,7 +13,7 @@
       <Setter Property="Padding" Value="10,5"/>
       <Setter Property="Margin" Value="0,0,6,0"/>
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#253147"/>
+      <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="Template">
@@ -24,10 +24,10 @@
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="B" Property="Background" Value="#EEF3FA"/>
+                <Setter TargetName="B" Property="Background" Value="{StaticResource WarmShell}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="B" Property="Background" Value="#DCE7FA"/>
+                <Setter TargetName="B" Property="Background" Value="{StaticResource WarmSelected}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -41,7 +41,7 @@
       <Setter Property="Padding" Value="10,0"/>
       <Setter Property="Margin" Value="1,0"/>
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#475569"/>
+      <Setter Property="Foreground" Value="{StaticResource WarmMuted}"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Template">
@@ -67,10 +67,10 @@
           <ControlTemplate TargetType="CheckBox">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <ContentPresenter x:Name="LabelHost" VerticalAlignment="Center" Margin="0,0,8,0"/>
-              <Border x:Name="Track" Width="36" Height="20" CornerRadius="10" Background="#CBD5E1" Padding="2">
-                <Border x:Name="Thumb" Width="16" Height="16" CornerRadius="8" Background="#FFFFFF" HorizontalAlignment="Left">
+              <Border x:Name="Track" Width="36" Height="20" CornerRadius="10" Background="{StaticResource WarmSwitchOff}" Padding="2">
+                <Border x:Name="Thumb" Width="16" Height="16" CornerRadius="8" Background="{StaticResource WarmSwitchThumb}" HorizontalAlignment="Left">
                   <Border.Effect>
-                    <DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.2" Color="#0F172A"/>
+                    <DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.2" Color="#120E0C"/>
                   </Border.Effect>
                 </Border>
               </Border>
@@ -80,7 +80,7 @@
                 <Setter TargetName="LabelHost" Property="Visibility" Value="Collapsed"/>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Track" Property="Background" Value="#2563EB"/>
+                <Setter TargetName="Track" Property="Background" Value="{StaticResource WarmSelectedText}"/>
                 <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
               </Trigger>
               <Trigger Property="IsMouseOver" Value="True">
@@ -93,14 +93,14 @@
     </Style>
     <Style x:Key="OcrLanguageSelector" TargetType="ComboBox">
       <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="#253147"/>
+      <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
       <Setter Property="Background" Value="White"/>
-      <Setter Property="BorderBrush" Value="#D9E2EF"/>
+      <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
       <Setter Property="MaxDropDownHeight" Value="230"/>
       <Setter Property="ItemContainerStyle">
         <Setter.Value>
           <Style TargetType="ComboBoxItem">
-            <Setter Property="Foreground" Value="#253147"/>
+            <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
             <Setter Property="Padding" Value="10,0"/>
             <Setter Property="MinHeight" Value="30"/>
             <Setter Property="Template">
@@ -110,18 +110,18 @@
                     <Grid>
                       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
                       <ContentPresenter VerticalAlignment="Center"/>
-                      <Path x:Name="SelectedMark" Grid.Column="1" Data="M 1,5 L 4,8 L 9,2" Stroke="#2466D1"
+                      <Path x:Name="SelectedMark" Grid.Column="1" Data="M 1,5 L 4,8 L 9,2" Stroke="{StaticResource WarmSelectedText}"
                             StrokeThickness="1.5" VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed"/>
                     </Grid>
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsSelected" Value="True">
-                      <Setter TargetName="ItemSurface" Property="Background" Value="#EDF4FF"/>
-                      <Setter Property="Foreground" Value="#174DA7"/>
+                      <Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource WarmSelected}"/>
+                      <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
                       <Setter TargetName="SelectedMark" Property="Visibility" Value="Visible"/>
                     </Trigger>
                     <Trigger Property="IsHighlighted" Value="True">
-                      <Setter TargetName="ItemSurface" Property="Background" Value="#DCEBFF"/>
+                      <Setter TargetName="ItemSurface" Property="Background" Value="{StaticResource WarmSelected}"/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -146,13 +146,13 @@
                                 Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                 ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
                                 ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
-              <Path Data="M 1,2 L 5,6 L 9,2" Stroke="#64748B" StrokeThickness="1.4"
+              <Path Data="M 1,2 L 5,6 L 9,2" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.4"
                     Margin="0,0,9,0" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"/>
               <Popup x:Name="PART_Popup" AllowsTransparency="True" Placement="Top" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                      VerticalOffset="-4" IsOpen="{TemplateBinding IsDropDownOpen}">
-                <Border Margin="5" Background="White" BorderBrush="#D9E2EF" BorderThickness="1" CornerRadius="8" Padding="4"
+                <Border Margin="5" Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="8" Padding="4"
                         MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
-                  <Border.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.16" Color="#253147"/></Border.Effect>
+                  <Border.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.16" Color="#120E0C"/></Border.Effect>
                   <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}" HorizontalScrollBarVisibility="Disabled"
                                 VerticalScrollBarVisibility="Auto" CanContentScroll="True">
                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
@@ -162,14 +162,14 @@
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="SelectorSurface" Property="Background" Value="#F3F7FE"/>
-                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="#ADC4E7"/>
+                <Setter TargetName="SelectorSurface" Property="Background" Value="{StaticResource WarmShell}"/>
+                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="#2466D1"/>
+                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="{StaticResource WarmSelectedText}"/>
               </Trigger>
               <Trigger Property="IsDropDownOpen" Value="True">
-                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="#2466D1"/>
+                <Setter TargetName="SelectorSurface" Property="BorderBrush" Value="{StaticResource WarmSelectedText}"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="SelectorRoot" Property="Opacity" Value="0.55"/></Trigger>
             </ControlTemplate.Triggers>
@@ -184,7 +184,7 @@
       <Setter Property="Height" Value="24"/>
       <Setter Property="Margin" Value="1,0"/>
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#475569"/>
+      <Setter Property="Foreground" Value="{StaticResource WarmMuted}"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Template">
@@ -204,7 +204,7 @@
     </Style>
   </Window.Resources>
 
-  <Border x:Name="RootFrameBorder" BorderBrush="#CBD5E1" BorderThickness="1" Background="#FFFFFF">
+  <Border x:Name="RootFrameBorder" BorderBrush="{StaticResource WarmSwitchOff}" BorderThickness="1" Background="{StaticResource WarmSurface}">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="44"/>
@@ -213,7 +213,7 @@
       </Grid.RowDefinitions>
 
       <!-- 顶部工具栏（模仿 PixPin：矢量图标、T 排版、转翻译、显示原始图片、置顶、窗口控制） -->
-      <Border Grid.Row="0" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Background="#FFFFFF" MouseLeftButtonDown="OnTitleBarDrag">
+      <Border Grid.Row="0" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,0,1" Background="{StaticResource WarmSurface}" MouseLeftButtonDown="OnTitleBarDrag">
         <Grid Margin="10,0,6,0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
@@ -224,48 +224,48 @@
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="BtnLayoutMenu" Style="{StaticResource TopBarBtn}" Height="30" Padding="10,0" Margin="0,0,4,0" Click="OnToggleLayoutMenuClick">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Path Data="M 1.5,2.5 H 11.5 M 6.5,2.5 V 12.5" Stroke="#2563EB" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="13" Height="14" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                <TextBlock Text="排版" FontSize="13" Foreground="#1E293B" VerticalAlignment="Center"/>
-                <Path x:Name="LayoutChevronPath" Data="M 1,2.5 L 4.5,6 L 8,2.5" Stroke="#64748B" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="9" Height="8" Margin="6,1,0,0" VerticalAlignment="Center"/>
+                <Path Data="M 1.5,2.5 H 11.5 M 6.5,2.5 V 12.5" Stroke="{StaticResource WarmSelectedText}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="13" Height="14" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                <TextBlock Text="排版" FontSize="13" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
+                <Path x:Name="LayoutChevronPath" Data="M 1,2.5 L 4.5,6 L 8,2.5" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="9" Height="8" Margin="6,1,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
             <Button Style="{StaticResource TopBarBtn}" Height="30" Padding="10,0" Click="OnTranslateClick" ToolTip="将当前识别结果发送到 QBox 翻译页">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Path Data="M 1.5,3.5 H 10.5 M 6,1.5 V 3.5 M 8.5,3.5 C 8,6.8 5.5,9.5 2,11.2 M 4,5.8 C 5.3,7.5 7.2,9.2 10.2,10.8" Stroke="#475569" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                <TextBlock Text="转翻译" FontSize="13" Foreground="#1E293B" VerticalAlignment="Center"/>
+                <Path Data="M 1.5,3.5 H 10.5 M 6,1.5 V 3.5 M 8.5,3.5 C 8,6.8 5.5,9.5 2,11.2 M 4,5.8 C 5.3,7.5 7.2,9.2 10.2,10.8" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                <TextBlock Text="转翻译" FontSize="13" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
           </StackPanel>
 
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
             <CheckBox x:Name="ChkShowImage" Content="显示原始图片" Style="{StaticResource PillSwitch}" IsChecked="True" VerticalAlignment="Center"
-                      FontSize="12.5" Foreground="#334155" Margin="0,0,12,0" Click="OnShowImageChanged"/>
+                      FontSize="12.5" Foreground="{StaticResource WarmInk}" Margin="0,0,12,0" Click="OnShowImageChanged"/>
             <Button x:Name="BtnTopmost" Style="{StaticResource TopBarBtn}" Width="34" Height="30" Padding="0" Margin="0,0,2,0"
                     Background="Transparent" ToolTip="置顶窗口" Click="OnToggleTopmostClick">
               <Path x:Name="PinIconPath" Data="M 4.5,2 H 10.5 L 9.5,6.2 L 11.5,8.2 H 3.5 L 5.5,6.2 Z M 7.5,8.2 V 13.5"
-                    Stroke="#64748B" StrokeThickness="1.35" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                    Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                     Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
             <Button Style="{StaticResource TopBarBtn}" Width="34" Height="30" Padding="0" Margin="0,0,2,0" Click="OnMinimizeClick" ToolTip="最小化">
-              <Path Data="M 1,5.5 H 11" Stroke="#475569" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Path Data="M 1,5.5 H 11" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
             <Button Style="{StaticResource TopBarBtn}" Width="34" Height="30" Padding="0" Margin="0,0,2,0" Click="OnMaximizeRestoreClick" ToolTip="最大化/还原">
-              <Path x:Name="MaxIconPath" Data="M 1.5,1.5 H 10.5 V 10.5 H 1.5 Z" Stroke="#475569" StrokeThickness="1.3" StrokeLineJoin="Round" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Path x:Name="MaxIconPath" Data="M 1.5,1.5 H 10.5 V 10.5 H 1.5 Z" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.3" StrokeLineJoin="Round" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Button>
             <Button Width="34" Height="30" Margin="0" Focusable="False" Cursor="Hand" Click="OnCloseClick" ToolTip="关闭 (Esc)">
               <Button.Template>
                 <ControlTemplate TargetType="Button">
                   <Border x:Name="B" Background="Transparent" CornerRadius="6">
-                    <Path x:Name="XPath" Data="M 2,2 L 10,10 M 10,2 L 2,10" Stroke="#475569" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Path x:Name="XPath" Data="M 2,2 L 10,10 M 10,2 L 2,10" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
-                      <Setter TargetName="B" Property="Background" Value="#FEE2E2"/>
-                      <Setter TargetName="XPath" Property="Stroke" Value="#DC2626"/>
+                      <Setter TargetName="B" Property="Background" Value="{StaticResource WarmDangerSurface}"/>
+                      <Setter TargetName="XPath" Property="Stroke" Value="{StaticResource WarmDanger}"/>
                     </Trigger>
                     <Trigger Property="IsPressed" Value="True">
-                      <Setter TargetName="B" Property="Background" Value="#FECACA"/>
-                      <Setter TargetName="XPath" Property="Stroke" Value="#B91C1C"/>
+                      <Setter TargetName="B" Property="Background" Value="{StaticResource WarmDangerSurface}"/>
+                      <Setter TargetName="XPath" Property="Stroke" Value="{StaticResource WarmDanger}"/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -291,15 +291,15 @@
             <RowDefinition Height="36"/>
           </Grid.RowDefinitions>
 
-          <Border Grid.Row="0" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="14,0">
+          <Border Grid.Row="0" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,0,1" Padding="14,0">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Path Data="M 1.5,2.5 H 13.5 V 12.5 H 1.5 Z M 2,10.5 L 5.5,7 L 8.5,10 L 10.5,8 L 13,10.5" Stroke="#475569" StrokeThickness="1.25" StrokeLineJoin="Round" Width="15" Height="14" Margin="0,0,7,0" VerticalAlignment="Center"/>
-              <TextBlock Text="原始图像" FontSize="13" FontWeight="SemiBold" Foreground="#1E293B" VerticalAlignment="Center"/>
-              <TextBlock Text="（点击图中高亮框可定位并复制单行）" FontSize="11.5" Foreground="#94A3B8" Margin="8,0,0,0" VerticalAlignment="Center"/>
+              <Path Data="M 1.5,2.5 H 13.5 V 12.5 H 1.5 Z M 2,10.5 L 5.5,7 L 8.5,10 L 10.5,8 L 13,10.5" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.25" StrokeLineJoin="Round" Width="15" Height="14" Margin="0,0,7,0" VerticalAlignment="Center"/>
+              <TextBlock Text="原始图像" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
+              <TextBlock Text="（点击图中高亮框可定位并复制单行）" FontSize="11.5" Foreground="{StaticResource WarmMuted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
           </Border>
 
-          <ScrollViewer x:Name="ImageScrollViewer" Grid.Row="1" Background="#F1F3F6"
+          <ScrollViewer x:Name="ImageScrollViewer" Grid.Row="1" Background="{StaticResource WarmSurface}"
                         HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                         PreviewMouseWheel="OnImagePreviewMouseWheel">
             <Grid x:Name="ImageViewportHost" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16">
@@ -308,34 +308,34 @@
             </Grid>
           </ScrollViewer>
 
-          <Border Grid.Row="2" BorderBrush="#E5E7EB" BorderThickness="0,1,0,0" Background="#FFFFFF" Padding="12,0">
+          <Border Grid.Row="2" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmSurface}" Padding="12,0">
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="ImageSizeText" Text="0 × 0 px" FontSize="12" Foreground="#64748B" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ImageSizeText" Text="0 × 0 px" FontSize="12" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center"/>
               <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Style="{StaticResource TopBarBtn}" Width="28" Height="26" Padding="0" Margin="0,0,2,0" ToolTip="缩小" Click="OnZoomOutClick">
                   <Path Data="M 6.5,1.5 A 5,5 0 1 0 6.5,11.5 A 5,5 0 1 0 6.5,1.5 M 10.2,10.2 L 13.5,13.5 M 4.2,6.5 H 8.8"
-                        Stroke="#475569" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                         Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Button>
-                <TextBlock x:Name="ZoomPercentText" Text="100%" Width="42" TextAlignment="Center" FontSize="12" Foreground="#334155" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ZoomPercentText" Text="100%" Width="42" TextAlignment="Center" FontSize="12" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
                 <Button Style="{StaticResource TopBarBtn}" Width="28" Height="26" Padding="0" Margin="2,0,0,0" ToolTip="放大" Click="OnZoomInClick">
                   <Path Data="M 6.5,1.5 A 5,5 0 1 0 6.5,11.5 A 5,5 0 1 0 6.5,1.5 M 10.2,10.2 L 13.5,13.5 M 4.2,6.5 H 8.8 M 6.5,4.2 V 8.8"
-                        Stroke="#475569" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                         Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Button>
-                <Border Width="1" Height="14" Background="#E5E7EB" Margin="8,0"/>
+                <Border Width="1" Height="14" Background="{StaticResource WarmBorder}" Margin="8,0"/>
                 <Button Style="{StaticResource TopBarBtn}" Width="30" Height="26" Padding="0" Margin="0,0,4,0" ToolTip="实际大小 (100%)" Click="OnZoomResetClick">
-                  <Border BorderBrush="#64748B" BorderThickness="1.1" CornerRadius="3" Padding="3,0">
-                    <TextBlock Text="1:1" FontSize="10.5" Foreground="#475569" FontWeight="Medium"/>
+                  <Border BorderBrush="{StaticResource WarmMuted}" BorderThickness="1.1" CornerRadius="3" Padding="3,0">
+                    <TextBlock Text="1:1" FontSize="10.5" Foreground="{StaticResource WarmMuted}" FontWeight="Medium"/>
                   </Border>
                 </Button>
                 <Button Style="{StaticResource TopBarBtn}" Width="28" Height="26" Padding="0" Margin="0" ToolTip="复制原始截图到剪贴板" Click="OnCopyImageClick">
                   <Path Data="M 5,4.5 H 12.5 V 12.5 H 5 Z M 3.5,9.5 H 2 V 2 H 9.5 V 3.5"
-                        Stroke="#475569" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        Stroke="{StaticResource WarmMuted}" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                         Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Button>
               </StackPanel>
@@ -344,7 +344,7 @@
         </Grid>
 
         <!-- 中间分隔线 -->
-        <Border x:Name="PaneDivider" Grid.Column="1" Background="#E5E7EB"/>
+        <Border x:Name="PaneDivider" Grid.Column="1" Background="{StaticResource WarmBorder}"/>
 
         <!-- 右栏：识别结果（可编辑） -->
         <Grid Grid.Column="2">
@@ -353,22 +353,22 @@
             <RowDefinition Height="*"/>
           </Grid.RowDefinitions>
 
-          <Border Grid.Row="0" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="14,0">
+          <Border Grid.Row="0" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,0,1" Padding="14,0">
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock Text="识别结果" FontSize="13" FontWeight="SemiBold" Foreground="#1E293B" VerticalAlignment="Center"/>
-                <TextBlock Text="可编辑" FontSize="12" Foreground="#94A3B8" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock Text="识别结果" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
+                <TextBlock Text="可编辑" FontSize="12" Foreground="{StaticResource WarmMuted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
               <Button Grid.Column="1" Style="{StaticResource TopBarBtn}" Height="28" Padding="10,0" Margin="0" Click="OnCopyTextClick" ToolTip="复制右侧全部文本 (Ctrl+Shift+C)">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                   <Path Data="M 5,4.5 H 12.5 V 12.5 H 5 Z M 3.5,9.5 H 2 V 2 H 9.5 V 3.5"
-                        Stroke="#2563EB" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        Stroke="{StaticResource WarmSelectedText}" StrokeThickness="1.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                         Width="14" Height="14" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                  <TextBlock Text="复制文本" FontSize="12.5" Foreground="#2563EB" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                  <TextBlock Text="复制文本" FontSize="12.5" Foreground="{StaticResource WarmSelectedText}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 </StackPanel>
               </Button>
             </Grid>
@@ -376,20 +376,20 @@
 
           <TextBox x:Name="ResultTextBox" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap"
                    VerticalScrollBarVisibility="Auto" BorderThickness="0" Padding="18,16"
-                   FontSize="15" Foreground="#1E293B" Background="#FFFFFF"
+                   FontSize="15" Foreground="{StaticResource WarmInk}" Background="{StaticResource WarmSurface}"
                    TextBlock.LineHeight="24" InputMethod.IsInputMethodEnabled="True"/>
         </Grid>
 
         <!-- PixPin 风格「T 排版」下拉浮层卡片（全单点分段胶囊 + 开关，零弹出菜单遮挡冲突） -->
         <Border x:Name="LayoutPopupCard" Grid.Column="0" Grid.ColumnSpan="3"
                 HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,6,0,0"
-                Width="346" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1"
+                Width="346" Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1"
                 CornerRadius="12" Padding="16,14" Visibility="Collapsed">
           <Border.Effect>
-            <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.16" Color="#0F172A"/>
+            <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.16" Color="#120E0C"/>
           </Border.Effect>
           <StackPanel>
-            <TextBlock Text="文本布局" FontSize="13.5" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
+            <TextBlock Text="文本布局" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource WarmInk}" Margin="0,0,0,12"/>
 
             <!-- 段落：智能分段 / 合并换行 / 保留换行 -->
             <Grid Margin="0,0,0,11">
@@ -397,10 +397,10 @@
                 <ColumnDefinition Width="52"/>
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="段落" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
-              <Border Grid.Column="1" Background="#F1F5F9" CornerRadius="7" Padding="2" HorizontalAlignment="Right">
+              <TextBlock Text="段落" FontSize="12.5" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" Background="{StaticResource WarmShell}" CornerRadius="7" Padding="2" HorizontalAlignment="Right">
                 <StackPanel Orientation="Horizontal">
-                  <Button x:Name="BtnParaSmart" Content="智能分段" Style="{StaticResource SegTabBtn}" Background="#FFFFFF" Foreground="#2563EB" FontWeight="SemiBold" Tag="SmartParagraphs" Click="OnParagraphModeClick"/>
+                  <Button x:Name="BtnParaSmart" Content="智能分段" Style="{StaticResource SegTabBtn}" Background="{StaticResource WarmSurface}" Foreground="{StaticResource WarmSelectedText}" FontWeight="SemiBold" Tag="SmartParagraphs" Click="OnParagraphModeClick"/>
                   <Button x:Name="BtnParaMerge" Content="合并换行" Style="{StaticResource SegTabBtn}" Tag="MergeLineBreaks" Click="OnParagraphModeClick"/>
                   <Button x:Name="BtnParaPreserve" Content="保留换行" Style="{StaticResource SegTabBtn}" Tag="PreserveLineBreaks" Click="OnParagraphModeClick"/>
                 </StackPanel>
@@ -413,7 +413,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="移除全部空格" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <TextBlock Text="移除全部空格" FontSize="12.5" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center"/>
               <CheckBox x:Name="ChkRemoveSpaces" Grid.Column="1" Style="{StaticResource PillSwitch}" VerticalAlignment="Center" Click="OnLayoutCheckChanged"/>
             </Grid>
 
@@ -423,17 +423,17 @@
                 <ColumnDefinition Width="52"/>
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="标点" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
-              <Border Grid.Column="1" Background="#F1F5F9" CornerRadius="7" Padding="2" HorizontalAlignment="Right">
+              <TextBlock Text="标点" FontSize="12.5" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" Background="{StaticResource WarmShell}" CornerRadius="7" Padding="2" HorizontalAlignment="Right">
                 <StackPanel Orientation="Horizontal">
-                  <Button x:Name="BtnPunctKeep" Content="保持原样" Style="{StaticResource SegTabBtn}" Background="#FFFFFF" Foreground="#2563EB" FontWeight="SemiBold" Tag="KeepOriginal" Click="OnPunctuationModeClick"/>
+                  <Button x:Name="BtnPunctKeep" Content="保持原样" Style="{StaticResource SegTabBtn}" Background="{StaticResource WarmSurface}" Foreground="{StaticResource WarmSelectedText}" FontWeight="SemiBold" Tag="KeepOriginal" Click="OnPunctuationModeClick"/>
                   <Button x:Name="BtnPunctZh" Content="中文标点" Style="{StaticResource SegTabBtn}" Tag="FullWidthChinese" Click="OnPunctuationModeClick"/>
                   <Button x:Name="BtnPunctEn" Content="英文标点" Style="{StaticResource SegTabBtn}" Tag="HalfWidthAscii" Click="OnPunctuationModeClick"/>
                 </StackPanel>
               </Border>
             </Grid>
 
-            <Border Height="1" Background="#E2E8F0" Margin="0,2,0,12"/>
+            <Border Height="1" Background="{StaticResource WarmBorder}" Margin="0,2,0,12"/>
 
             <!-- 文字大小：小 / 中 / 大 -->
             <Grid Margin="0,0,0,11">
@@ -441,11 +441,11 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="文字大小" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
-              <Border Grid.Column="1" Background="#F1F5F9" CornerRadius="7" Padding="2">
+              <TextBlock Text="文字大小" FontSize="12.5" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" Background="{StaticResource WarmShell}" CornerRadius="7" Padding="2">
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="BtnFontSmall" Content="小" Style="{StaticResource SizeSegBtn}" Click="OnFontSizeClick" Tag="13"/>
-                  <Button x:Name="BtnFontMedium" Content="中" Style="{StaticResource SizeSegBtn}" Background="#FFFFFF" Foreground="#2563EB" FontWeight="SemiBold" Click="OnFontSizeClick" Tag="15"/>
+                  <Button x:Name="BtnFontMedium" Content="中" Style="{StaticResource SizeSegBtn}" Background="{StaticResource WarmSurface}" Foreground="{StaticResource WarmSelectedText}" FontWeight="SemiBold" Click="OnFontSizeClick" Tag="15"/>
                   <Button x:Name="BtnFontLarge" Content="大" Style="{StaticResource SizeSegBtn}" Click="OnFontSizeClick" Tag="18"/>
                 </StackPanel>
               </Border>
@@ -457,32 +457,32 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="在图像中高亮识别文本" FontSize="12.5" Foreground="#475569" VerticalAlignment="Center"/>
+              <TextBlock Text="在图像中高亮识别文本" FontSize="12.5" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center"/>
               <CheckBox x:Name="ChkHighlightBoxes" Grid.Column="1" Style="{StaticResource PillSwitch}" IsChecked="True" VerticalAlignment="Center" Click="OnHighlightBoxesChanged"/>
             </Grid>
 
-            <TextBlock Text="点击选项立即生效，基于原始图像行坐标重新排版。" FontSize="11.5" Foreground="#94A3B8"/>
+            <TextBlock Text="点击选项立即生效，基于原始图像行坐标重新排版。" FontSize="11.5" Foreground="{StaticResource WarmMuted}"/>
           </StackPanel>
         </Border>
       </Grid>
 
       <!-- 底部状态栏 -->
-      <Border Grid.Row="2" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Background="#F8FAFC" Padding="14,0">
+      <Border Grid.Row="2" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" Padding="14,0">
         <Grid>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Text="✓" Foreground="#16A34A" FontWeight="Bold" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
-            <TextBlock x:Name="StatusSummaryText" Text="识别完成" FontSize="12.5" Foreground="#334155" VerticalAlignment="Center"/>
+            <TextBlock Text="✓" Foreground="{StaticResource WarmSuccess}" FontWeight="Bold" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="StatusSummaryText" Text="识别完成" FontSize="12.5" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <CheckBox x:Name="ChkAutoCopyNext" Content="Shift+C 直接打开此排版面板" Style="{StaticResource PillSwitch}" VerticalAlignment="Center"
-                      FontSize="12" Foreground="#475569" Margin="0,0,12,0" Click="OnAutoOpenPanelChanged"/>
-            <Border Width="1" Height="14" Background="#CBD5E1" Margin="0,0,12,0"/>
+                      FontSize="12" Foreground="{StaticResource WarmMuted}" Margin="0,0,12,0" Click="OnAutoOpenPanelChanged"/>
+            <Border Width="1" Height="14" Background="{StaticResource WarmSwitchOff}" Margin="0,0,12,0"/>
             <CheckBox x:Name="ChkEnhancedOcr" Content="高精度引擎" Style="{StaticResource PillSwitch}" VerticalAlignment="Center"
-                      FontSize="12" Foreground="#475569" Margin="0,0,6,0" ToolTip="启用或关闭 RapidOCR v4 本地高精度离线引擎" Click="OnEnhancedEngineToggled"/>
+                      FontSize="12" Foreground="{StaticResource WarmMuted}" Margin="0,0,6,0" ToolTip="启用或关闭 RapidOCR v4 本地高精度离线引擎" Click="OnEnhancedEngineToggled"/>
             <ComboBox x:Name="OcrLanguageBox" Style="{StaticResource OcrLanguageSelector}" Width="108" Height="27" VerticalAlignment="Center"
                       DisplayMemberPath="Label" SelectionChanged="OnOcrLanguageChanged"
                       ToolTip="切换识别语言并重新识别当前图片" AutomationProperties.Name="OCR 识别语言"/>

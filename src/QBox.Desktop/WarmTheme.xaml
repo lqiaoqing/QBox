@@ -1,16 +1,23 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <!-- 主窗口与各功能页共用暖白配色和交互状态。 -->
-  <SolidColorBrush x:Key="WarmCanvas" Color="#F9F6F3"/>
-  <SolidColorBrush x:Key="WarmShell" Color="#F1ECE8"/>
-  <SolidColorBrush x:Key="WarmSurface" Color="#FCFAF8"/>
-  <SolidColorBrush x:Key="WarmResult" Color="#F8EFEB"/>
-  <SolidColorBrush x:Key="WarmBorder" Color="#E1D9D3"/>
-  <SolidColorBrush x:Key="WarmInk" Color="#2B2623"/>
-  <SolidColorBrush x:Key="WarmMuted" Color="#675E58"/>
-  <SolidColorBrush x:Key="WarmAccent" Color="#A94F34"/>
-  <SolidColorBrush x:Key="WarmSelected" Color="#F0DDD3"/>
-  <SolidColorBrush x:Key="WarmSelectedText" Color="#88412B"/>
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:QBox.Desktop">
+  <!-- 画刷只绑定色值，控件持续使用同一份资源，主题切换时保留控件状态。 -->
+  <SolidColorBrush x:Key="WarmCanvas" Color="{Binding [Canvas], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmShell" Color="{Binding [Shell], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSurface" Color="{Binding [Surface], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmResult" Color="{Binding [Result], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmBorder" Color="{Binding [Border], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmInk" Color="{Binding [Ink], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmMuted" Color="{Binding [Muted], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmAccent" Color="{Binding [Accent], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmOnAccent" Color="{Binding [OnAccent], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSelected" Color="{Binding [Selected], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSelectedText" Color="{Binding [SelectedText], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSwitchOff" Color="{Binding [SwitchOff], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSwitchThumb" Color="{Binding [SwitchThumb], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmDanger" Color="{Binding [Danger], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmDangerSurface" Color="{Binding [DangerSurface], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSuccess" Color="{Binding [Success], Source={x:Static local:QBoxTheme.Current}}"/>
   <!-- 范围仅限设置和翻译中不可编辑的下拉框，沿用 ComboBox 的选择和键盘逻辑。 -->
   <Style x:Key="WarmComboBox" TargetType="ComboBox">
     <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
@@ -118,7 +125,7 @@
     </Setter>
   </Style>
   <Style x:Key="WarmPrimaryButton" TargetType="Button" BasedOn="{StaticResource WarmButton}">
-    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="Foreground" Value="{StaticResource WarmOnAccent}"/>
     <Setter Property="Background" Value="{StaticResource WarmAccent}"/>
     <Style.Triggers>
       <Trigger Property="IsPressed" Value="True">
@@ -158,8 +165,8 @@
       <Setter.Value>
         <ControlTemplate TargetType="CheckBox">
           <Border Background="Transparent" Padding="2">
-            <Border x:Name="Track" Width="38" Height="22" Background="#80766F" CornerRadius="11">
-              <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="White" HorizontalAlignment="Left" Margin="3,0"/>
+            <Border x:Name="Track" Width="38" Height="22" Background="{StaticResource WarmSwitchOff}" CornerRadius="11">
+              <Ellipse x:Name="Thumb" Width="16" Height="16" Fill="{StaticResource WarmSwitchThumb}" HorizontalAlignment="Left" Margin="3,0"/>
             </Border>
           </Border>
           <ControlTemplate.Triggers>
@@ -169,6 +176,35 @@
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.5"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="WarmThemeChoice" TargetType="RadioButton">
+    <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+    <Setter Property="MinWidth" Value="46"/>
+    <Setter Property="Padding" Value="9,6"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Border x:Name="Surface" CornerRadius="6" Padding="{TemplateBinding Padding}" BorderThickness="1"
+                  BorderBrush="Transparent" Background="Transparent">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSurface}"/>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSelected}"/>
+              <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

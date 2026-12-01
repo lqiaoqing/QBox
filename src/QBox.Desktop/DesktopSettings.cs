@@ -57,7 +57,8 @@ public sealed record DesktopSettings(
     string TranslateOpenAiBaseUrl = DesktopDefaults.TranslateOpenAiBaseUrl,
     string TranslateOpenAiApiKey = "",
     string TranslateOpenAiModel = "deepseek-chat",
-    string TranslateOpenAiPrompt = "");
+    string TranslateOpenAiPrompt = "",
+    string Appearance = QBoxTheme.Light);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine)

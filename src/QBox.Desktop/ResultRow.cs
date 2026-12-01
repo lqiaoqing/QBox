@@ -32,8 +32,6 @@ public sealed class HighlightedText : TextBlock
         typeof(HighlightedText), new PropertyMetadata(null, Changed));
     public string SourceText { get => (string)GetValue(SourceTextProperty); set => SetValue(SourceTextProperty, value); }
     public IReadOnlyList<TextRange>? Highlights { get => (IReadOnlyList<TextRange>?)GetValue(HighlightsProperty); set => SetValue(HighlightsProperty, value); }
-    private static readonly Brush Accent = FrozenBrush();
-    private static Brush FrozenBrush() { var brush = new SolidColorBrush(Color.FromRgb(136, 65, 43)); brush.Freeze(); return brush; }
     private static void Changed(DependencyObject item, DependencyPropertyChangedEventArgs args) => ((HighlightedText)item).Rebuild();
     private void Rebuild()
     {
@@ -44,7 +42,7 @@ public sealed class HighlightedText : TextBlock
         {
             if (range.Start < offset || range.Start > text.Length || range.Length < 0 || range.Length > text.Length - range.Start) continue;
             Inlines.Add(new Run(text[offset..range.Start]));
-            Inlines.Add(new Run(text.Substring(range.Start, range.Length)) { Foreground = Accent, FontWeight = FontWeights.SemiBold });
+            Inlines.Add(new Run(text.Substring(range.Start, range.Length)) { Foreground = Application.Current?.TryFindResource("WarmSelectedText") as Brush ?? Foreground, FontWeight = FontWeights.SemiBold });
             offset = range.Start + range.Length;
         }
         Inlines.Add(new Run(text[offset..]));

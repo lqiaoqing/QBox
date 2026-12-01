@@ -1700,7 +1700,7 @@ public partial class CaptureOverlayWindow : Window
         }
 
         SelectAnnotation(null);
-        BtnOcr.Background = new SolidColorBrush(Color.FromRgb(221, 233, 253));
+        BtnOcr.Background = (Brush)FindResource("WarmSelected");
         OcrOverlayCanvas.Children.Clear();
         OcrOverlayCanvas.Visibility = Visibility.Visible;
         OcrStatusText.Text = "正在识别文字…";
@@ -1825,7 +1825,7 @@ public partial class CaptureOverlayWindow : Window
             (BtnMosaic, CaptureAnnotationTool.Mosaic), (BtnEraser, CaptureAnnotationTool.Eraser)
         };
         foreach (var (b, t) in map)
-            b.Background = _activeTool == t ? new SolidColorBrush(Color.FromRgb(221, 233, 253)) : Brushes.Transparent;
+            b.Background = _activeTool == t ? (Brush)FindResource("WarmSelected") : Brushes.Transparent;
 
         AnnotationCanvas.IsHitTestVisible = _activeTool != CaptureAnnotationTool.None;
         PositionToolbars(true, PhysicalToDipRect(_selection));
@@ -1853,7 +1853,7 @@ public partial class CaptureOverlayWindow : Window
         foreach (var b in new[] { ThickBtnThin, ThickBtnMid, ThickBtnBold })
         {
             b.Background = ReferenceEquals(b, clicked)
-                ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD))
+                ? (Brush)FindResource("WarmSelected")
                 : Brushes.Transparent;
         }
         ApplyStyleToSelectedAnnotation();
@@ -1889,8 +1889,8 @@ public partial class CaptureOverlayWindow : Window
         foreach (var b in new[] { BtnOcrSmart, BtnOcrMerge, BtnOcrPreserve })
         {
             var active = ReferenceEquals(b, clicked);
-            b.Background = active ? new SolidColorBrush(Color.FromRgb(0xDD, 0xE9, 0xFD)) : Brushes.Transparent;
-            b.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x24, 0x66, 0xD1)) : new SolidColorBrush(Color.FromRgb(0x25, 0x31, 0x47));
+            b.Background = active ? (Brush)FindResource("WarmSelected") : Brushes.Transparent;
+            b.Foreground = active ? (Brush)FindResource("WarmSelectedText") : (Brush)FindResource("WarmInk");
         }
         RefreshQuickOcrText();
     }

@@ -105,19 +105,26 @@ public partial class MainWindow
         return group;
     }
 
-    private void AddSettingsRow(Panel group, string title, FrameworkElement control)
+    private void AddSettingsRow(Panel group, string title, FrameworkElement control, string? detail = null)
     {
         var row = new Grid { MinHeight = 42, Margin = new Thickness(14, 5, 14, 5) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
-        row.Children.Add(new TextBlock
+        var label = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        label.Children.Add(new TextBlock
         {
             Text = title,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
-            Foreground = (Brush)FindResource("WarmInk"),
-            Margin = new Thickness(0, 0, 12, 0)
+            Foreground = (Brush)FindResource("WarmInk")
         });
+        if (detail != null)
+            label.Children.Add(new TextBlock
+            {
+                Text = detail, TextWrapping = TextWrapping.Wrap, FontSize = 11,
+                Foreground = (Brush)FindResource("WarmMuted"), Margin = new Thickness(0, 3, 0, 0)
+            });
+        row.Children.Add(label);
         control.HorizontalAlignment = HorizontalAlignment.Right;
         control.VerticalAlignment = VerticalAlignment.Center;
         // 操作按钮已有可朗读的内容，只有缺少标签的输入控件才借用行标题。
@@ -149,6 +156,38 @@ public partial class MainWindow
 
     private void AddGeneralSettings(Panel page)
     {
+        var appearance = AddSettingsGroup(page, "外观");
+        var options = new WrapPanel { Orientation = Orientation.Horizontal };
+        var choices = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(1),
+            Background = (Brush)FindResource("WarmShell"),
+            Padding = new Thickness(2),
+            Child = options
+        };
+        foreach (var (mode, name) in new[]
+                 {
+                     (QBoxTheme.FollowSystem, "跟随系统"), (QBoxTheme.Light, "暖白"), (QBoxTheme.Dark, "深色")
+                 })
+        {
+            var choice = new RadioButton
+            {
+                Content = name,
+                IsChecked = QBoxTheme.Normalize(_settings.Appearance) == mode,
+                Style = (Style)FindResource("WarmThemeChoice")
+            };
+            choice.Checked += (_, _) =>
+            {
+                if (Application.Current is App app) app.ChangeAppearance(mode);
+                _settings = _settings with { Appearance = mode };
+                SaveSettings();
+            };
+            options.Children.Add(choice);
+        }
+        AddSettingsRow(appearance, "主题", choices, "切换后立即生效");
+
         var p = AddSettingsGroup(page, "通用与数据");
         AddSettingsRow(p, "应用数据", Button("打开数据目录", (_, _) => OpenDataDirectory()));
         AddSettingsRow(p, "应用", Button("退出 QBox", (_, _) => Quit()));
@@ -258,7 +297,7 @@ public partial class MainWindow
             catch (Exception error)
             {
                 _store.Log(error);
-                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                backupMessage.Foreground = (Brush)FindResource("WarmDanger");
                 backupMessage.Text = "导出失败：" + error.Message;
             }
         }
@@ -280,7 +319,7 @@ public partial class MainWindow
             catch (Exception error)
             {
                 _store.Log(error);
-                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                backupMessage.Foreground = (Brush)FindResource("WarmDanger");
                 backupMessage.Text = "导入失败：" + error.Message;
             }
         }

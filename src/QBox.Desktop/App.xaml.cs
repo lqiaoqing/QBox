@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Windows;
+using Microsoft.Win32;
 
 namespace QBox.Desktop;
 
@@ -13,6 +14,8 @@ public partial class App : System.Windows.Application
     private bool _ownsMutex;
     private DesktopStore? _store;
     private bool _workerMode;
+    private string _appearance = QBoxTheme.Light;
+    private bool _watchingAppearance;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -34,6 +37,11 @@ public partial class App : System.Windows.Application
             _instance = new(true, @"Local\QBox.Desktop." + suffix, out _ownsMutex);
             if (!_ownsMutex) { _show.Set(); Shutdown(); return; }
             var settings = _store.Load();
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+                new RoutedEventHandler((sender, _) => QBoxTheme.Current.UpdateNativeFrame((Window)sender)));
+            ChangeAppearance(settings.Appearance);
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+            _watchingAppearance = true;
             var window = new MainWindow(options, _store, settings);
             MainWindow = window;
             window.Show();
@@ -57,10 +65,25 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_watchingAppearance) SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _watch?.Cancel();
         _show?.Set();
         if (_ownsMutex) _instance?.ReleaseMutex();
         _instance?.Dispose();
         base.OnExit(e);
+    }
+
+    internal void ChangeAppearance(string? mode)
+    {
+        _appearance = QBoxTheme.Normalize(mode);
+        QBoxTheme.Current.Apply(_appearance);
+    }
+
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_appearance == QBoxTheme.FollowSystem) QBoxTheme.Current.Apply(_appearance);
+        });
     }
 }

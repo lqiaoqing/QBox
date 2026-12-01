@@ -160,13 +160,13 @@ public partial class PinImageWindow : Window
     private void OnWindowMouseEnter(object sender, MouseEventArgs e)
     {
         if (!_isCollapsed) CollapseBtn.Visibility = Visibility.Visible;
-        else CollapsedBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB));
+        else CollapsedBadge.BorderBrush = (Brush)FindResource("WarmAccent");
     }
 
     private void OnWindowMouseLeave(object sender, MouseEventArgs e)
     {
         CollapseBtn.Visibility = Visibility.Collapsed;
-        if (_isCollapsed) CollapsedBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(0xCB, 0xD5, 0xE1));
+        if (_isCollapsed) CollapsedBadge.BorderBrush = (Brush)FindResource("WarmBorder");
     }
 
     /// <summary>
@@ -197,7 +197,7 @@ public partial class PinImageWindow : Window
             PinImage.Visibility = Visibility.Visible;
             FrameBorder.CornerRadius = new CornerRadius(0);
             FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
-            FrameBorder.Background = Brushes.White;
+            FrameBorder.Background = (Brush)FindResource("WarmSurface");
 
             var borderPad = _showBorder ? 4.0 : 0.0;
             var targetW = _expandedWidth >= 24 ? _expandedWidth : Math.Max(28, _baseWidthDip * _zoom + borderPad);

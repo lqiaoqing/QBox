@@ -54,7 +54,7 @@
         </Style>
         <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Background" Value="{StaticResource WarmAccent}"/>
-            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Foreground" Value="{StaticResource WarmOnAccent}"/>
             <Setter Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
         </Style>
         <Style TargetType="ComboBox" BasedOn="{StaticResource WarmComboBox}">

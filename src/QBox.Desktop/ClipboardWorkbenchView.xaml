@@ -41,7 +41,7 @@
                 AutomationProperties.Name="剪贴板列表管理" Click="OnMoreClick">
           <Button.ContextMenu>
             <ContextMenu Placement="Bottom" Background="{StaticResource WarmSurface}">
-              <MenuItem Header="清空未置顶" Foreground="#8F3D32" Click="OnClearUnpinnedClick"/>
+              <MenuItem Header="清空未置顶" Foreground="{StaticResource WarmDanger}" Click="OnClearUnpinnedClick"/>
             </ContextMenu>
           </Button.ContextMenu>
         </Button>
@@ -233,7 +233,7 @@
               </Grid.RowDefinitions>
               <Button x:Name="CopyBtn" Style="{StaticResource PrimaryBtn}" Click="OnCopyClick" AutomationProperties.Name="复制内容">
                 <StackPanel Orientation="Horizontal">
-                  <Path Data="{StaticResource ClipboardCopyGlyph}" Style="{StaticResource ClipboardGlyph}" Stroke="White" Margin="0,0,6,0"/>
+                  <Path Data="{StaticResource ClipboardCopyGlyph}" Style="{StaticResource ClipboardGlyph}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Margin="0,0,6,0"/>
                   <TextBlock Text="复制内容"/>
                 </StackPanel>
               </Button>
@@ -247,7 +247,7 @@
                         ToolTip="记录操作" AutomationProperties.Name="剪贴板记录操作" Click="OnMoreClick">
                   <Button.ContextMenu>
                     <ContextMenu Placement="Bottom" Background="{StaticResource WarmSurface}">
-                      <MenuItem Header="删除" Foreground="#8F3D32" Click="OnDeleteClick"/>
+                      <MenuItem Header="删除" Foreground="{StaticResource WarmDanger}" Click="OnDeleteClick"/>
                     </ContextMenu>
                   </Button.ContextMenu>
                 </Button>

@@ -4,7 +4,7 @@
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Width="480" Height="410" MinWidth="380" MinHeight="320" WindowStyle="None" ResizeMode="CanResizeWithGrip"
         ShowInTaskbar="False" Topmost="True" Title="QBox 翻译" FontFamily="Microsoft YaHei UI"
-        WindowStartupLocation="Manual" Background="{StaticResource WarmCanvas}"
+        WindowStartupLocation="Manual" Background="{StaticResource WarmCanvas}" Foreground="{StaticResource WarmInk}"
         PreviewKeyDown="OnKeyDown" Deactivated="OnDeactivated" Closing="OnClosing">
     <Window.Resources>
         <Style x:Key="HeaderButton" TargetType="Button" BasedOn="{StaticResource WarmButton}">

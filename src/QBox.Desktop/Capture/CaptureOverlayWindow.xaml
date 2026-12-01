@@ -17,7 +17,7 @@
       <Setter Property="Height" Value="34"/>
       <Setter Property="Margin" Value="2,0"/>
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#253147"/>
+      <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="Template">
@@ -28,10 +28,10 @@
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="B" Property="Background" Value="#EEF3FA"/>
+                <Setter TargetName="B" Property="Background" Value="{StaticResource WarmShell}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="B" Property="Background" Value="#DCE7FA"/>
+                <Setter TargetName="B" Property="Background" Value="{StaticResource WarmSelected}"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.35"/>
@@ -243,7 +243,7 @@
       </StackPanel>
 
       <!-- 交互式 OCR 识别结果浮层（带快速排版切换与跳转到完整排版面板入口） -->
-      <Border x:Name="OcrResultPanel" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="10"
+      <Border x:Name="OcrResultPanel" Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="10"
               Padding="10,8" Width="356" Visibility="Collapsed">
         <Border.Effect>
           <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
@@ -257,29 +257,29 @@
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="OcrStatusText" Text="OCR 文字识别" FontSize="12" FontWeight="SemiBold" Foreground="#253147" VerticalAlignment="Center"/>
-            <Button Grid.Column="1" Content="排版面板 ↗" Style="{StaticResource ToolBtn}" Width="74" Height="26" FontSize="11.5" Foreground="#2466D1" FontWeight="SemiBold" ToolTip="打开 PixPin 风格双栏文本识别与排版面板" Click="OnOcrOpenWorkbenchClick"/>
-            <Button Grid.Column="2" Content="复制全部" Style="{StaticResource ToolBtn}" Width="60" Height="26" FontSize="11.5" Foreground="#2466D1" Click="OnOcrCopyAllClick"/>
+            <TextBlock x:Name="OcrStatusText" Text="OCR 文字识别" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" Content="排版面板 ↗" Style="{StaticResource ToolBtn}" Width="74" Height="26" FontSize="11.5" Foreground="{StaticResource WarmSelectedText}" FontWeight="SemiBold" ToolTip="打开 PixPin 风格双栏文本识别与排版面板" Click="OnOcrOpenWorkbenchClick"/>
+            <Button Grid.Column="2" Content="复制全部" Style="{StaticResource ToolBtn}" Width="60" Height="26" FontSize="11.5" Foreground="{StaticResource WarmSelectedText}" Click="OnOcrCopyAllClick"/>
             <Button Grid.Column="3" Content="转翻译" Style="{StaticResource ToolBtn}" Width="46" Height="26" FontSize="11.5" Click="OnOcrTranslateClick"/>
             <Button Grid.Column="4" Content="×" Style="{StaticResource ToolBtn}" Width="24" Height="26" FontSize="13" Click="OnOcrCloseClick"/>
           </Grid>
           <!-- 快速排版模式条 -->
           <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-            <Button x:Name="BtnOcrSmart" Content="智能分段" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Background="#DDE9FD" Foreground="#2466D1" Click="OnOcrQuickLayoutClick" Tag="SmartParagraphs"/>
+            <Button x:Name="BtnOcrSmart" Content="智能分段" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Background="{StaticResource WarmSelected}" Foreground="{StaticResource WarmSelectedText}" Click="OnOcrQuickLayoutClick" Tag="SmartParagraphs"/>
             <Button x:Name="BtnOcrMerge" Content="合并换行" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Click="OnOcrQuickLayoutClick" Tag="MergeLineBreaks"/>
             <Button x:Name="BtnOcrPreserve" Content="保留换行" Style="{StaticResource ToolBtn}" Width="58" Height="22" FontSize="11" Click="OnOcrQuickLayoutClick" Tag="PreserveLineBreaks"/>
-            <CheckBox x:Name="ChkOcrQuickRemoveSpace" Content="移除空格" FontSize="11" Foreground="#475569" VerticalAlignment="Center" Margin="8,0,0,0" Click="OnOcrQuickRemoveSpaceClick"/>
+            <CheckBox x:Name="ChkOcrQuickRemoveSpace" Content="移除空格" FontSize="11" Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center" Margin="8,0,0,0" Click="OnOcrQuickRemoveSpaceClick"/>
           </StackPanel>
           <TextBox x:Name="OcrResultTextBox" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="165" MinHeight="56"
-                   VerticalScrollBarVisibility="Auto" FontSize="12.5" Foreground="#1E293B" Background="#F8FAFC"
+                   VerticalScrollBarVisibility="Auto" FontSize="12.5" Foreground="{StaticResource WarmInk}" Background="{StaticResource WarmShell}"
                    BorderBrush="#E2E8F0" BorderThickness="1" Padding="6,5"
                    InputMethod.IsInputMethodEnabled="True"/>
-          <TextBlock Text="提示：点击选区内蓝色高亮行可直接复制单行，或点「排版面板 ↗」双栏对照" FontSize="10.5" Foreground="#64748B" Margin="0,5,0,0"/>
+          <TextBlock Text="提示：点击选区内蓝色高亮行可直接复制单行，或点「排版面板 ↗」双栏对照" FontSize="10.5" Foreground="{StaticResource WarmMuted}" Margin="0,5,0,0"/>
         </StackPanel>
       </Border>
 
       <!-- 标注工具属性子栏 -->
-      <Border x:Name="StyleBar" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="8"
+      <Border x:Name="StyleBar" Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="8"
               Padding="8,5" Visibility="Collapsed">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <Button x:Name="ColorBtnRed" Width="18" Height="18" Margin="2,0" Background="#E03131" BorderThickness="2" BorderBrush="#0F172A" Click="OnColorPick" Tag="#E03131" Focusable="False"/>
@@ -288,15 +288,15 @@
           <Button x:Name="ColorBtnGreen" Width="18" Height="18" Margin="2,0" Background="#2F9E44" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#2F9E44" Focusable="False"/>
           <Button x:Name="ColorBtnDark" Width="18" Height="18" Margin="2,0" Background="#1E293B" BorderThickness="1" BorderBrush="#CBD5E1" Click="OnColorPick" Tag="#1E293B" Focusable="False"/>
           <Button x:Name="ColorBtnWhite" Width="18" Height="18" Margin="2,0" Background="#FFFFFF" BorderThickness="1" BorderBrush="#94A3B8" Click="OnColorPick" Tag="#FFFFFF" Focusable="False"/>
-          <Border Width="1" Height="16" Background="#E2E8F1" Margin="8,0"/>
+          <Border Width="1" Height="16" Background="{StaticResource WarmBorder}" Margin="8,0"/>
           <Button x:Name="ThickBtnThin" Content="细" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="2"/>
-          <Button x:Name="ThickBtnMid" Content="中" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Background="#DDE9FD" Click="OnThicknessPick" Tag="4"/>
+          <Button x:Name="ThickBtnMid" Content="中" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Background="{StaticResource WarmSelected}" Click="OnThicknessPick" Tag="4"/>
           <Button x:Name="ThickBtnBold" Content="粗" Style="{StaticResource ToolBtn}" Width="24" Height="24" FontSize="11" Click="OnThicknessPick" Tag="7"/>
         </StackPanel>
       </Border>
 
       <!-- 主工具栏（矢量图标 + 柔和阴影） -->
-      <Border x:Name="ActionBar" Background="#FFFFFF" BorderBrush="#DCE4F0" BorderThickness="1" CornerRadius="10"
+      <Border x:Name="ActionBar" Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="10"
               Padding="7,5" Visibility="Collapsed">
         <Border.Effect>
           <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
@@ -329,14 +329,14 @@
           <Button x:Name="BtnEraser" Style="{StaticResource ToolBtn}" ToolTip="橡皮擦（点击删除标注）" Click="OnToolClick" Tag="Eraser">
             <Path Style="{StaticResource ToolIcon}" Data="M7,14 L15,6 L11,2 L3,10 L6,14 H15 M6,7 L10,11"/>
           </Button>
-          <Border Width="1" Height="20" Background="#E2E8F1" Margin="6,0"/>
+          <Border Width="1" Height="20" Background="{StaticResource WarmBorder}" Margin="6,0"/>
           <Button x:Name="BtnUndo" Style="{StaticResource ToolBtn}" ToolTip="撤销 (Ctrl+Z)" Click="OnUndoClick">
             <Path Style="{StaticResource ToolIcon}" Data="M6,6 H12 A4,4 0 0 1 12,14 H8 M6,6 L8.5,3.5 M6,6 L8.5,8.5"/>
           </Button>
           <Button x:Name="BtnRedo" Style="{StaticResource ToolBtn}" ToolTip="重做 (Ctrl+Y)" Click="OnRedoClick">
             <Path Style="{StaticResource ToolIcon}" Data="M12,6 H6 A4,4 0 0 0 6,14 H10 M12,6 L9.5,3.5 M12,6 L9.5,8.5"/>
           </Button>
-          <Border Width="1" Height="20" Background="#E2E8F1" Margin="6,0"/>
+          <Border Width="1" Height="20" Background="{StaticResource WarmBorder}" Margin="6,0"/>
           <Button x:Name="BtnOcr" Style="{StaticResource ToolBtn}" ToolTip="识别图中文字 (Ctrl+O · Shift+C直接复制)" Click="OnOcrClick">
             <Grid Width="18" Height="18">
               <Path Style="{StaticResource ToolIcon}" Data="M2,5 V2 H5 M13,2 H16 V5 M16,13 V16 H13 M5,16 H2 V13"/>
@@ -352,7 +352,7 @@
           <Button Style="{StaticResource ToolBtn}" ToolTip="取消 (Esc)" Click="OnCancelClick">
             <Path Style="{StaticResource ToolIcon}" Data="M4.5,4.5 L13.5,13.5 M13.5,4.5 L4.5,13.5"/>
           </Button>
-          <Button Style="{StaticResource ToolBtn}" Foreground="#2466D1" ToolTip="复制到剪贴板 (Enter)" Click="OnCopyClick">
+          <Button Style="{StaticResource ToolBtn}" Foreground="{StaticResource WarmSelectedText}" ToolTip="复制到剪贴板 (Enter)" Click="OnCopyClick">
             <Path Style="{StaticResource ToolIcon}" StrokeThickness="2" Data="M3.5,9.5 L7.2,13.2 L14.5,5"/>
           </Button>
         </StackPanel>

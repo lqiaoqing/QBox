@@ -15,8 +15,8 @@ namespace QBox.Desktop;
 
 public partial class MainWindow
 {
-    private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(36, 102, 209));
-    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(116, 129, 152));
+    private static Brush Accent => (Brush)Application.Current.FindResource("WarmSelectedText");
+    private static Brush Muted => (Brush)Application.Current.FindResource("WarmMuted");
     private Action? _cancelActiveHotkeyCapture;
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
@@ -133,7 +133,7 @@ public partial class MainWindow
     }
 
     private static TextBlock Text(string text, double size = 14, Brush? color = null) => new()
-    { Text = text, FontSize = size, Foreground = color ?? Brushes.Black, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+    { Text = text, FontSize = size, Foreground = color ?? (Brush)Application.Current.FindResource("WarmInk"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
     private static Button Button(string text, RoutedEventHandler click) { var b = new Button { Content = text, Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 4, 8, 8), HorizontalAlignment = HorizontalAlignment.Left, Focusable = true }; b.Click += click; return b; }
     private static StackPanel Page(string title)
     {
@@ -204,7 +204,7 @@ public partial class MainWindow
         var recent = new ListBox { MinHeight = 110, Margin = new Thickness(0, 0, 8, 8) };
         var right = new StackPanel { Margin = new Thickness(12, 0, 0, 0) };
         var detail = Text("", 14, Muted);
-        var thumbnail = new Border { Width = 110, Height = 70, Background = new SolidColorBrush(Color.FromRgb(207, 224, 247)), Child = new TextBlock { Text = "▧  图片示例", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Accent }, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
+        var thumbnail = new Border { Width = 110, Height = 70, Background = (Brush)FindResource("WarmSelected"), Child = new TextBlock { Text = "▧  图片示例", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Accent }, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
         void Select(ListBox list, ListBox other)
         {
             if (list.SelectedItem is not string item) return;
@@ -242,16 +242,16 @@ public partial class MainWindow
         p.Children.Add(Button("取消", (_, _) => ClosePreview()));
         if (page == "Clipboard") AddClipboard(p, true);
         else AddCapture(p);
-        var surface = new Border { Background = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(206, 215, 230)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Child = Scroll(p), MaxWidth = page == "Capture" ? 680 : 520, MaxHeight = 520, Margin = new Thickness(20), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var surface = new Border { Background = (Brush)FindResource("WarmSurface"), BorderBrush = (Brush)FindResource("WarmBorder"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Child = Scroll(p), MaxWidth = page == "Capture" ? 680 : 520, MaxHeight = 520, Margin = new Thickness(20), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         ToolHost.Content = surface;
     }
 
     private void AddCapture(Panel p)
     {
         p.Children.Add(Text("在示例区域拖动选择范围。", 14, Muted));
-        var canvas = new Canvas { MaxWidth = 450, Height = 220, Background = new SolidColorBrush(Color.FromRgb(228, 235, 245)), HorizontalAlignment = HorizontalAlignment.Stretch, ClipToBounds = true };
-        var selection = new Rectangle { Stroke = Accent, StrokeThickness = 2, Fill = new SolidColorBrush(Color.FromArgb(35, 36, 102, 209)), Visibility = Visibility.Collapsed };
-        var toolbar = new Border { Background = Brushes.White, BorderBrush = Accent, BorderThickness = new Thickness(1), Padding = new Thickness(6), Child = new TextBlock { Text = "标注   复制   保存   贴图   OCR", Foreground = Accent }, Visibility = Visibility.Collapsed };
+        var canvas = new Canvas { MaxWidth = 450, Height = 220, Background = (Brush)FindResource("WarmShell"), HorizontalAlignment = HorizontalAlignment.Stretch, ClipToBounds = true };
+        var selection = new Rectangle { Stroke = Accent, StrokeThickness = 2, Fill = (Brush)FindResource("WarmSelected"), Visibility = Visibility.Collapsed };
+        var toolbar = new Border { Background = (Brush)FindResource("WarmSurface"), BorderBrush = Accent, BorderThickness = new Thickness(1), Padding = new Thickness(6), Child = new TextBlock { Text = "标注   复制   保存   贴图   OCR", Foreground = Accent }, Visibility = Visibility.Collapsed };
         canvas.Children.Add(selection); canvas.Children.Add(toolbar);
         Point? origin = null;
         void SetBounds(Rect area)
@@ -297,7 +297,7 @@ public partial class MainWindow
         var line = (Brush)FindResource("WarmBorder");
         var selected = (Brush)FindResource("WarmSelected");
         var selectedInk = (Brush)FindResource("WarmSelectedText");
-        var danger = new SolidColorBrush(Color.FromRgb(143, 61, 50));
+        var danger = (Brush)FindResource("WarmDanger");
         var p = new StackPanel { Margin = new Thickness(28, 22, 28, 28) };
 
         const string captureGlyph = "M2,6 V2 H6 M10,2 H14 V6 M14,10 V14 H10 M6,14 H2 V10";
@@ -787,7 +787,7 @@ public partial class MainWindow
                 message.Text = "当前：" + getCurrentDisplay();
                 return;
             }
-            message.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+            message.Foreground = (Brush)FindResource("WarmDanger");
             message.Text = _notice ?? "注册失败";
             RebuildItems(getCurrentSetting());
         };
@@ -821,7 +821,7 @@ public partial class MainWindow
             }
             else
             {
-                message.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                message.Foreground = (Brush)FindResource("WarmDanger");
                 message.Text = _notice ?? "该快捷键已被占用或冲突";
                 RebuildItems(getCurrentSetting());
             }
