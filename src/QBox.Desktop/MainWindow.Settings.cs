@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -191,6 +192,12 @@ public partial class MainWindow
         var p = AddSettingsGroup(page, "通用与数据");
         AddSettingsRow(p, "应用数据", Button("打开数据目录", (_, _) => OpenDataDirectory()));
         AddSettingsRow(p, "应用", Button("退出 QBox", (_, _) => Quit()));
+
+        // 直接读取构建版本，保留预览版后缀并隐藏 Git 构建元数据。
+        var assembly = typeof(MainWindow).Assembly;
+        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var about = AddSettingsGroup(page, "关于 QBox");
+        AddSettingsRow(about, "版本", SettingsValue(version?.Split('+', 2)[0] ?? assembly.GetName().Version?.ToString() ?? "未知"));
     }
 
     private void AddSearchSettings(Panel page)
