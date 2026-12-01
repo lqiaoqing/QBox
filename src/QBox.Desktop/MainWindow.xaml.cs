@@ -160,22 +160,12 @@ public partial class MainWindow : Window
 
     private void SetupTray()
     {
-        using var bitmap = new System.Drawing.Bitmap(32, 32);
-        using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+        _tray = new()
         {
-            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            graphics.Clear(System.Drawing.Color.FromArgb(36, 102, 209));
-            using var pen = new System.Drawing.Pen(System.Drawing.Color.White, 3);
-            graphics.DrawEllipse(pen, 7, 6, 16, 16);
-            graphics.DrawLine(pen, 18, 19, 25, 26);
-        }
-        var handle = bitmap.GetHicon();
-        try
-        {
-            using var temporary = System.Drawing.Icon.FromHandle(handle);
-            _tray = new() { Icon = (System.Drawing.Icon)temporary.Clone(), Text = DesktopDefaults.DisplayName + " · " + _hotkey!.Display, Visible = true };
-        }
-        finally { DestroyIcon(handle); }
+            Icon = WindowIconHelper.CreateTrayIcon(),
+            Text = DesktopDefaults.DisplayName + " · " + _hotkey!.Display,
+            Visible = true
+        };
         _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ShowWorkbench);
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("打开搜索", null, (_, _) => Dispatcher.BeginInvoke(ShowSearch));
@@ -1459,9 +1449,6 @@ public partial class MainWindow : Window
         public HistorySnapshot Read() => HistorySnapshot.Empty;
         public void Write(HistorySnapshot snapshot) => throw new IOException(message);
     }
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool DestroyIcon(nint icon);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
     [System.Runtime.InteropServices.DllImport("user32.dll")]

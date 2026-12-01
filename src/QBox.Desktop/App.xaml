@@ -24,14 +24,15 @@
         <GeometryDrawing Brush="#F5C662" Geometry="M2,10 L30,10 L30,25 Q30,28 27,28 L5,28 Q2,28 2,25 Z"/>
       </DrawingGroup></DrawingImage.Drawing></DrawingImage>
       <DrawingImage x:Key="FileIcon"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing Brush="#E6EBF3" Geometry="M7,2 L20,2 L27,9 L27,29 L7,29 Z"/>
-        <GeometryDrawing Brush="#AABAD0" Geometry="M20,2 L20,10 L27,10 Z"/>
-        <GeometryDrawing Brush="#8A9BB5" Geometry="M12,16 L22,16 L22,18 L12,18 Z M12,21 L22,21 L22,23 L12,23 Z"/>
+        <GeometryDrawing Brush="#EEE5DE" Geometry="M7,2 L20,2 L27,9 L27,29 L7,29 Z"/>
+        <GeometryDrawing Brush="#C8B2A4" Geometry="M20,2 L20,10 L27,10 Z"/>
+        <GeometryDrawing Brush="#857167" Geometry="M12,16 L22,16 L22,18 L12,18 Z M12,21 L22,21 L22,23 L12,23 Z"/>
       </DrawingGroup></DrawingImage.Drawing></DrawingImage>
+      <!-- 应用结果在 Shell 图标加载前使用通用窗口轮廓。 -->
       <DrawingImage x:Key="AppIcon"><DrawingImage.Drawing><DrawingGroup>
-        <GeometryDrawing Brush="#2563EB" Geometry="M6,2 L26,2 Q30,2 30,6 L30,26 Q30,30 26,30 L6,30 Q2,30 2,26 L2,6 Q2,2 6,2 Z"/>
-        <GeometryDrawing Geometry="M15,8 A7,7 0 1 0 15,22 A7,7 0 1 0 15,8 Z M19,19 L24,24">
-          <GeometryDrawing.Pen><Pen Brush="White" Thickness="3" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
+        <GeometryDrawing Brush="#EEE5DE" Geometry="M5,5 H27 Q29,5 29,7 V25 Q29,27 27,27 H5 Q3,27 3,25 V7 Q3,5 5,5 Z"/>
+        <GeometryDrawing Geometry="M3,12 H29 M7,8.5 H9 M12,8.5 H14 M8,17 H23 M8,21 H18">
+          <GeometryDrawing.Pen><Pen Brush="#857167" Thickness="1.8" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
         </GeometryDrawing>
       </DrawingGroup></DrawingImage.Drawing></DrawingImage>
     </ResourceDictionary>

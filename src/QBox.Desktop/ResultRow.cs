@@ -33,7 +33,7 @@ public sealed class HighlightedText : TextBlock
     public string SourceText { get => (string)GetValue(SourceTextProperty); set => SetValue(SourceTextProperty, value); }
     public IReadOnlyList<TextRange>? Highlights { get => (IReadOnlyList<TextRange>?)GetValue(HighlightsProperty); set => SetValue(HighlightsProperty, value); }
     private static readonly Brush Accent = FrozenBrush();
-    private static Brush FrozenBrush() { var brush = new SolidColorBrush(Color.FromRgb(36, 102, 209)); brush.Freeze(); return brush; }
+    private static Brush FrozenBrush() { var brush = new SolidColorBrush(Color.FromRgb(136, 65, 43)); brush.Freeze(); return brush; }
     private static void Changed(DependencyObject item, DependencyPropertyChangedEventArgs args) => ((HighlightedText)item).Rebuild();
     private void Rebuild()
     {

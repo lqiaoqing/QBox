@@ -6,9 +6,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>QBox</AssemblyName>
-    <Version>0.2.60</Version>
+    <Version>0.2.61</Version>
     <Product>QBox</Product>
     <Description>Windows 文件与应用搜索</Description>
+    <ApplicationIcon>Assets\QBox.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <PropertyGroup Condition="'$(QBoxGlobalNameSharing)' == 'true'">
@@ -18,6 +19,7 @@
     <Product>QBox 全局共享试用版</Product>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\QBox.ico" />
     <ProjectReference Include="../QBox.Core/QBox.Core.csproj" />
     <ProjectReference Include="../QBox.Windows/QBox.Windows.csproj" />
   </ItemGroup>
