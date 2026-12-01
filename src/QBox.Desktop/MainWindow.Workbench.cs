@@ -18,7 +18,6 @@ public partial class MainWindow
     private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(36, 102, 209));
     private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(116, 129, 152));
     private Action? _cancelActiveHotkeyCapture;
-    private Action? _capturePageRefresh;
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
     private readonly string[] _clipboardItems = ["项目会议纪要 · 明天上午 10 点", "图片 · 产品草图.png", "文件 · 工作计划.docx", "已置顶 · 常用地址"];
@@ -33,12 +32,6 @@ public partial class MainWindow
         _cancelActiveHotkeyCapture?.Invoke();
         _cancelActiveHotkeyCapture = null;
         _hotkeyCaptureHandler = null;
-        if (_capture != null && _capturePageRefresh != null)
-        {
-            _capture.PinsChanged -= _capturePageRefresh;
-            _capture.HistoryChanged -= _capturePageRefresh;
-            _capturePageRefresh = null;
-        }
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
             previousClipboardView.Detach();
         _previewOpen = false;
@@ -297,64 +290,69 @@ public partial class MainWindow
     private UIElement BuildRealCapturePage()
     {
         var capture = _capture!;
+        var ink = (Brush)FindResource("WarmInk");
+        var muted = (Brush)FindResource("WarmMuted");
+        var shell = (Brush)FindResource("WarmShell");
+        var paper = (Brush)FindResource("WarmSurface");
+        var line = (Brush)FindResource("WarmBorder");
+        var selected = (Brush)FindResource("WarmSelected");
+        var selectedInk = (Brush)FindResource("WarmSelectedText");
+        var danger = new SolidColorBrush(Color.FromRgb(143, 61, 50));
         var p = new StackPanel { Margin = new Thickness(28, 22, 28, 28) };
 
-        // 顶部概览与主操作卡片
-        var heroCard = new Border
-        {
-            Background = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(20, 16, 20, 16),
-            Margin = new Thickness(0, 0, 0, 18)
-        };
-        var heroStack = new StackPanel();
-        var heroInfo = new StackPanel();
-        var titleRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-        titleRow.Children.Add(new TextBlock { Text = "截图与贴图", FontSize = 22, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(15, 23, 42)), VerticalAlignment = VerticalAlignment.Center });
-        var statsBadge = new Border
-        {
-            Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 3, 10, 3),
-            Margin = new Thickness(12, 2, 0, 2),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var statsText = new TextBlock { FontSize = 12, Foreground = Accent, FontWeight = FontWeights.Medium };
-        statsBadge.Child = statsText;
-        titleRow.Children.Add(statsBadge);
-        heroInfo.Children.Add(titleRow);
-        heroInfo.Children.Add(new TextBlock
-        {
-            Text = $"截图热键：{HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)}   ·   剪贴板贴图：{HotkeyRegistration.FormatClipboardDisplay(_settings.PinClipboardHotkey)}   ·   支持智能元素吸附、离线 OCR 排版与桌面贴图收纳",
-            FontSize = 12.5,
-            Foreground = Muted,
-            TextWrapping = TextWrapping.Wrap
-        });
-        heroStack.Children.Add(heroInfo);
+        const string captureGlyph = "M2,6 V2 H6 M10,2 H14 V6 M14,10 V14 H10 M6,14 H2 V10";
+        const string pinGlyph = "M8,2 L14,8 M9,3 L7,7 H4 L3,8 L8,13 L9,12 V9 L13,7 M6,11 L2,15";
+        const string folderGlyph = "M2,13 V4 H6 L8,6 H14 V13 Z";
+        const string copyGlyph = "M6,4 V2 H14 V10 H12 M2,5 H11 V14 H2 Z";
 
-        var heroActions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) };
-        var startBtn = new Button
+        Button CaptureAction(string label, RoutedEventHandler action, string? glyph = null, bool primary = false, string? key = null)
         {
-            Content = "开始截图",
-            Background = Accent,
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(16, 8, 16, 8),
-            Margin = new Thickness(0, 0, 8, 0),
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Cursor = Cursors.Hand
-        };
-        startBtn.Click += (_, _) => StartCaptureFromWorkbench();
-        heroActions.Children.Add(startBtn);
+            var button = new Button
+            {
+                Content = label,
+                Style = (Style)FindResource(primary ? "WarmPrimaryButton" : "WarmButton"),
+                Margin = new Thickness(0, 0, 6, 5),
+                Padding = new Thickness(9, 5, 9, 5)
+            };
+            if (glyph != null)
+            {
+                var content = new StackPanel { Orientation = Orientation.Horizontal };
+                var icon = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse(glyph),
+                    Width = 14,
+                    Height = 14,
+                    Stretch = Stretch.Uniform,
+                    StrokeThickness = 1.4,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    Margin = new Thickness(0, 0, 5, 0)
+                };
+                icon.SetBinding(Shape.StrokeProperty, new System.Windows.Data.Binding(nameof(Control.Foreground)) { Source = button });
+                content.Children.Add(icon);
+                content.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                if (!string.IsNullOrEmpty(key))
+                    content.Children.Add(new TextBlock { Text = key, FontSize = 11, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                button.Content = content;
+                System.Windows.Automation.AutomationProperties.SetName(button, label);
+            }
+            button.Click += action;
+            return button;
+        }
 
-        var feedbackText = Text("", 12, Accent);
+        var pageTitle = Text("截图与贴图", 24, ink);
+        pageTitle.FontWeight = FontWeights.SemiBold;
+        p.Children.Add(pageTitle);
+        var heroActions = new WrapPanel { Margin = new Thickness(0, 2, 0, 12) };
+        var captureKey = string.IsNullOrWhiteSpace(_settings.CaptureHotkey) ? null : HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey);
+        heroActions.Children.Add(CaptureAction("开始截图", (_, _) => StartCaptureFromWorkbench(), captureGlyph, primary: true, key: captureKey));
+
+        var feedbackText = Text("", 12, selectedInk);
         feedbackText.Visibility = Visibility.Collapsed;
-        feedbackText.Margin = new Thickness(0, 0, 0, 12);
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(feedbackText, System.Windows.Automation.AutomationLiveSetting.Polite);
 
-        heroActions.Children.Add(Button("贴图剪贴板", (_, _) =>
+        var pinClipboard = CaptureAction("贴图剪贴板", (_, _) =>
         {
             if (_capture?.PinFromClipboard() == true)
             {
@@ -362,14 +360,14 @@ public partial class MainWindow
             }
             else
             {
-                feedbackText.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                feedbackText.Foreground = danger;
                 feedbackText.Text = "剪贴板或历史记录中暂无可贴图的图片。";
                 feedbackText.Visibility = Visibility.Visible;
             }
-        }));
-        heroActions.Children.Add(Button("收纳全部贴图", (_, _) => capture.CollapseAllPins()));
-        heroActions.Children.Add(Button("关闭全部贴图", (_, _) => capture.CloseAllPins()));
-        heroActions.Children.Add(Button("保存目录", (_, _) =>
+        }, pinGlyph);
+        pinClipboard.ToolTip = "剪贴板贴图快捷键：" + HotkeyRegistration.FormatClipboardDisplay(_settings.PinClipboardHotkey);
+        heroActions.Children.Add(pinClipboard);
+        heroActions.Children.Add(CaptureAction("保存目录", (_, _) =>
         {
             try
             {
@@ -380,22 +378,22 @@ public partial class MainWindow
                 using var proc = Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
             }
             catch (Exception error) { _store.Log(error); }
-        }));
-        var enhancedOcrCheck = new CheckBox
-        {
-            Content = "启用高精度 OCR 引擎 (RapidOCR v4)",
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 4, 8, 4),
-            FontSize = 12.5,
-            Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85))
-        };
+        }, folderGlyph));
+
+        var enhancedOcrCheck = SettingsSwitch(RapidOcrBridge.IsActive);
+        enhancedOcrCheck.VerticalAlignment = VerticalAlignment.Center;
+        enhancedOcrCheck.ToolTip = "启用高精度 OCR 引擎（RapidOCR v4）";
+        System.Windows.Automation.AutomationProperties.SetName(enhancedOcrCheck, "高精度 OCR");
+        var ocrToggle = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 6, 5) };
+        ocrToggle.Children.Add(new TextBlock { Text = "高精度 OCR", Foreground = ink, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        ocrToggle.Children.Add(enhancedOcrCheck);
         var installOcr = new Button
         {
-            Content = "安装高精度 OCR",
-            Foreground = Accent,
-            Margin = new Thickness(0, 4, 8, 8),
-            Focusable = true
+            Style = (Style)FindResource("WarmButton"),
+            Foreground = selectedInk,
+            Margin = new Thickness(0, 0, 6, 5)
         };
+
         void RefreshOcrControls()
         {
             enhancedOcrCheck.IsChecked = RapidOcrBridge.IsActive;
@@ -416,7 +414,7 @@ public partial class MainWindow
             if (await RapidOcrInstallWindow.ShowSharedAsync(this, startDownload, requireAllLanguages: RapidOcrBridge.IsAvailable))
             {
                 SaveEnhancedOcr(true);
-                feedbackText.Foreground = Accent;
+                feedbackText.Foreground = selectedInk;
                 feedbackText.Text = "RapidOCR v4 已安装并启用。";
                 feedbackText.Visibility = Visibility.Visible;
             }
@@ -439,77 +437,68 @@ public partial class MainWindow
         // 排版面板也能安装引擎，回到此页面时重新读取实际安装状态。
         heroActions.Loaded += (_, _) => { Activated += OnOcrControlsActivated; RefreshOcrControls(); };
         heroActions.Unloaded += (_, _) => Activated -= OnOcrControlsActivated;
-        heroActions.Children.Add(enhancedOcrCheck);
+        heroActions.Children.Add(ocrToggle);
         heroActions.Children.Add(installOcr);
-        heroActions.Children.Add(Button("模型目录", (_, _) => RapidOcrBridge.OpenModelsDirectory()));
-        heroStack.Children.Add(heroActions);
-        heroCard.Child = heroStack;
-        p.Children.Add(heroCard);
+        heroActions.Children.Add(CaptureAction("模型目录", (_, _) => RapidOcrBridge.OpenModelsDirectory()));
+        p.Children.Add(heroActions);
         p.Children.Add(feedbackText);
 
-        // 一、当前桌面贴图
-        var pinsHeader = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        pinsHeader.Children.Add(new TextBlock { Text = "当前桌面贴图", FontSize = 15.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(30, 41, 59)), VerticalAlignment = VerticalAlignment.Center });
-        pinsHeader.Children.Add(new TextBlock { Text = "（可在贴图上按 M 或点击右上角图标收纳至桌面右侧边缘）", FontSize = 12, Foreground = Muted, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-        p.Children.Add(pinsHeader);
-
-        var pinsHost = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
-        var emptyPins = new Border
+        DockPanel SectionHeading(string title, TextBlock count, params Button[] actions)
         {
-            Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(18, 14, 18, 14),
-            Margin = new Thickness(0, 0, 0, 16),
-            Child = new TextBlock
+            var header = new DockPanel { Margin = new Thickness(0, 2, 0, 8) };
+            var right = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+            foreach (var action in actions) right.Children.Add(action);
+            DockPanel.SetDock(right, Dock.Right);
+            header.Children.Add(right);
+            var left = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = ink, VerticalAlignment = VerticalAlignment.Center });
+            left.Children.Add(new Border
             {
-                Text = "当前桌面上没有活动的贴图浮窗。截图时按 Ctrl+T（悬停或锁定选区均可）即可将图片原位贴在桌面上。",
-                FontSize = 13,
-                Foreground = Muted
-            }
-        };
+                Background = shell, CornerRadius = new CornerRadius(8), Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = count
+            });
+            header.Children.Add(left);
+            return header;
+        }
+
+        Border EmptyCard(string title, string hint)
+        {
+            var content = new WrapPanel();
+            content.Children.Add(new TextBlock { Text = title, Foreground = ink, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 12, 0) });
+            content.Children.Add(new TextBlock { Text = hint, Foreground = muted, TextWrapping = TextWrapping.Wrap });
+            return new Border
+            {
+                Background = paper, BorderBrush = line, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 12, 14, 12),
+                Margin = new Thickness(0, 0, 0, 18), Child = content
+            };
+        }
+
+        var pinsCount = new TextBlock { Foreground = muted };
+        var collapsePins = CaptureAction("收纳全部", (_, _) => capture.CollapseAllPins());
+        var closePins = CaptureAction("关闭全部", (_, _) => capture.CloseAllPins());
+        p.Children.Add(SectionHeading("当前桌面贴图", pinsCount, collapsePins, closePins));
+        var pinsHost = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
+        var emptyPins = EmptyCard("暂无桌面贴图", "截图后按 Ctrl + T 即可贴图");
         p.Children.Add(emptyPins);
         p.Children.Add(pinsHost);
 
-        // 二、最近截图历史
-        var historyHeader = new Grid { Margin = new Thickness(0, 2, 0, 8) };
-        historyHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        historyHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var histTitleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        histTitleStack.Children.Add(new TextBlock { Text = "最近截图历史", FontSize = 15.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(30, 41, 59)), VerticalAlignment = VerticalAlignment.Center });
-        histTitleStack.Children.Add(new TextBlock { Text = "（截图中按 , / . 回溯完整画面）", FontSize = 12, Foreground = Muted, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-        historyHeader.Children.Add(histTitleStack);
-        var clearHistBtn = Button("清空历史", (_, _) => capture.ClearHistory());
-        Grid.SetColumn(clearHistBtn, 1);
-        historyHeader.Children.Add(clearHistBtn);
-        p.Children.Add(historyHeader);
-
-        var historyHost = new WrapPanel { Margin = new Thickness(0, 0, 0, 16) };
-        var emptyHistory = new Border
-        {
-            Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(18, 14, 18, 14),
-            Margin = new Thickness(0, 0, 0, 16),
-            Child = new TextBlock
-            {
-                Text = "暂无历史截图记录。每次完成复制、贴图、保存或 Shift+C 识字后会自动保存在此。",
-                FontSize = 13,
-                Foreground = Muted
-            }
-        };
+        var historyCount = new TextBlock { Foreground = muted };
+        var clearHistBtn = CaptureAction("清空历史", (_, _) => capture.ClearHistory());
+        clearHistBtn.Foreground = danger;
+        p.Children.Add(SectionHeading("最近截图历史", historyCount, clearHistBtn));
+        var historyHost = new System.Windows.Controls.Primitives.UniformGrid { Columns = 1, Margin = new Thickness(0, 0, 0, 16) };
+        historyHost.SizeChanged += (_, e) => historyHost.Columns = e.NewSize.Width >= 580 ? 2 : 1;
+        var emptyHistory = EmptyCard("暂无历史截图", "截图后复制、贴图、保存或识字，记录会出现在这里。");
         p.Children.Add(emptyHistory);
         p.Children.Add(historyHost);
 
         // 三、快捷键速览卡片网格
-        p.Children.Add(new TextBlock { Text = "常用快捷键速览", FontSize = 15.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Margin = new Thickness(0, 2, 0, 8) });
+        p.Children.Add(new TextBlock { Text = "常用快捷键速览", FontSize = 15.5, FontWeight = FontWeights.SemiBold, Foreground = ink, Margin = new Thickness(0, 2, 0, 8) });
         var shortcutCard = new Border
         {
-            Background = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+            Background = paper,
+            BorderBrush = line,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(16, 14, 16, 10)
@@ -532,61 +521,50 @@ public partial class MainWindow
         ];
         foreach (var (key, desc) in shortcuts)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Width = 340, Margin = new Thickness(0, 0, 16, 8) };
+            var row = new WrapPanel { MaxWidth = 340, Margin = new Thickness(0, 0, 12, 8) };
             var keyCap = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(241, 245, 249)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225)),
+                Background = shell,
+                BorderBrush = line,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(7, 2, 7, 2),
                 Margin = new Thickness(0, 0, 8, 0),
                 MinWidth = 98
             };
-            keyCap.Child = new TextBlock { Text = key, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(30, 41, 59)), TextAlignment = TextAlignment.Center };
+            keyCap.Child = new TextBlock { Text = key, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = ink, TextAlignment = TextAlignment.Center };
             row.Children.Add(keyCap);
-            row.Children.Add(new TextBlock { Text = desc, FontSize = 12, Foreground = Muted, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = desc, FontSize = 12, Foreground = muted, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
             shortcutGrid.Children.Add(row);
         }
         shortcutCard.Child = shortcutGrid;
         p.Children.Add(shortcutCard);
 
-        Button MakeMiniAction(string text, RoutedEventHandler handler, bool primary = false)
+        Button MakeMiniAction(string text, RoutedEventHandler handler, bool primary = false, string? glyph = null)
         {
-            var b = new Button
+            var button = CaptureAction(text, handler, glyph);
+            if (primary)
             {
-                Content = text,
-                Padding = new Thickness(9, 4, 9, 4),
-                Margin = new Thickness(0, 0, 6, 6),
-                FontSize = 12,
-                Cursor = Cursors.Hand,
-                Background = primary ? new SolidColorBrush(Color.FromRgb(239, 246, 255)) : new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-                Foreground = primary ? Accent : new SolidColorBrush(Color.FromRgb(51, 65, 85)),
-                BorderBrush = new SolidColorBrush(primary ? Color.FromRgb(191, 219, 254) : Color.FromRgb(226, 232, 240)),
-                BorderThickness = new Thickness(1)
-            };
-            b.Click += handler;
-            return b;
-        }
-
-        void UpdateStatsBadge()
-        {
-            statsText.Text = $"{capture.ActivePins.Count} 个桌面贴图 · {capture.HistoryStore.Entries.Count} 条历史记录";
+                button.Background = selected;
+                button.Foreground = selectedInk;
+            }
+            return button;
         }
 
         void RefreshPinsOnly()
         {
             pinsHost.Children.Clear();
             var active = capture.ActivePins;
-            UpdateStatsBadge();
-
+            pinsCount.Text = active.Count.ToString();
+            collapsePins.IsEnabled = closePins.IsEnabled = active.Count > 0;
+            pinsHost.Visibility = active.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             emptyPins.Visibility = active.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var pin in active)
             {
                 var card = new Border
                 {
-                    Background = Brushes.White,
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                    Background = paper,
+                    BorderBrush = line,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(12),
@@ -596,8 +574,8 @@ public partial class MainWindow
                 var box = new StackPanel();
                 var previewBox = new Border
                 {
-                    Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(241, 245, 249)),
+                    Background = shell,
+                    BorderBrush = shell,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(7),
                     Height = 108,
@@ -606,7 +584,7 @@ public partial class MainWindow
                     Child = new Image { Source = pin.SourceBitmap, Stretch = Stretch.Uniform }
                 };
                 box.Children.Add(previewBox);
-                box.Children.Add(new TextBlock { Text = pin.SummaryText, FontSize = 12, Foreground = Muted, Margin = new Thickness(0, 0, 0, 8) });
+                box.Children.Add(new TextBlock { Text = pin.SummaryText, FontSize = 12, Foreground = muted, Margin = new Thickness(0, 0, 0, 8) });
                 var row = new WrapPanel();
                 row.Children.Add(MakeMiniAction(pin.IsCollapsed ? "原位展开" : "置前查看", (_, _) => pin.FocusAndReveal(), primary: true));
                 row.Children.Add(MakeMiniAction(pin.IsCollapsed ? "展开" : "收纳", (_, _) => pin.ToggleCollapseToIcon()));
@@ -622,7 +600,8 @@ public partial class MainWindow
         {
             historyHost.Children.Clear();
             var histories = capture.HistoryStore.Entries;
-            UpdateStatsBadge();
+            historyCount.Text = histories.Count.ToString();
+            historyHost.Visibility = histories.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             emptyHistory.Visibility = histories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             clearHistBtn.IsEnabled = histories.Count > 0;
             for (var i = 0; i < histories.Count; i++)
@@ -633,24 +612,23 @@ public partial class MainWindow
                 var thumbBmp = capture.LoadHistoryCropBitmap(entry, decodePixelWidth: 320);
                 var card = new Border
                 {
-                    Background = Brushes.White,
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                    Background = paper,
+                    BorderBrush = line,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(12),
-                    Margin = new Thickness(0, 0, 12, 12),
-                    Width = 266
+                    Margin = new Thickness(0, 0, 10, 10)
                 };
                 var box = new StackPanel();
                 if (thumbBmp != null)
                 {
                     box.Children.Add(new Border
                     {
-                        Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-                        BorderBrush = new SolidColorBrush(Color.FromRgb(241, 245, 249)),
+                        Background = shell,
+                        BorderBrush = shell,
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(7),
-                        Height = 112,
+                        Height = 145,
                         Padding = new Thickness(6),
                         Margin = new Thickness(0, 0, 0, 8),
                         Child = new Image { Source = thumbBmp, Stretch = Stretch.Uniform }
@@ -660,7 +638,7 @@ public partial class MainWindow
                 {
                     Text = $"{entry.Selection.Width} × {entry.Selection.Height} px  ·  {entry.CapturedAt:MM-dd HH:mm:ss}",
                     FontSize = 12,
-                    Foreground = Muted,
+                    Foreground = muted,
                     Margin = new Thickness(0, 0, 0, 8)
                 });
                 var actionsWrap = new WrapPanel();
@@ -669,38 +647,67 @@ public partial class MainWindow
                     var fullBmp = capture.LoadHistoryCropBitmap(entry);
                     if (fullBmp == null) return;
                     capture.CopyBitmap(fullBmp);
-                    feedbackText.Foreground = Accent;
+                    feedbackText.Foreground = selectedInk;
                     feedbackText.Text = "已复制该历史截图到剪贴板。";
                     feedbackText.Visibility = Visibility.Visible;
-                }));
+                }, glyph: copyGlyph));
                 actionsWrap.Children.Add(MakeMiniAction("贴图", (_, _) =>
                 {
                     var fullBmp = capture.LoadHistoryCropBitmap(entry);
                     if (fullBmp == null) return;
                     var work = SystemParameters.WorkArea;
                     capture.CreatePin(fullBmp, work.Left + 80, work.Top + 80);
-                }));
+                }, glyph: pinGlyph));
                 actionsWrap.Children.Add(MakeMiniAction("OCR 排版", (_, _) =>
                 {
                     var fullBmp = capture.LoadHistoryCropBitmap(entry);
                     if (fullBmp == null) return;
                     capture.OpenOcrWorkbench(fullBmp, null, autoCopyWhenReady: true);
-                }, primary: true));
-                actionsWrap.Children.Add(MakeMiniAction("重截", (_, _) => StartCaptureFromWorkbench(idx)));
-                actionsWrap.Children.Add(MakeMiniAction("删除", (_, _) => capture.DeleteHistoryEntry(entry.Id)));
+                }, primary: true, glyph: captureGlyph));
+                var more = CaptureAction("⋯", (sender, _) =>
+                {
+                    if (sender is not Button { ContextMenu: { } context } button) return;
+                    context.PlacementTarget = button;
+                    context.IsOpen = true;
+                });
+                more.ToolTip = "更多操作";
+                System.Windows.Automation.AutomationProperties.SetName(more, "更多操作");
+                var menu = new ContextMenu
+                {
+                    Background = paper, BorderBrush = line,
+                    Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
+                };
+                var recapture = new MenuItem { Header = "重截" };
+                recapture.Click += (_, _) => StartCaptureFromWorkbench(idx);
+                var delete = new MenuItem { Header = "删除", Foreground = danger };
+                delete.Click += (_, _) => capture.DeleteHistoryEntry(entry.Id);
+                menu.Items.Add(recapture);
+                menu.Items.Add(delete);
+                more.ContextMenu = menu;
+                actionsWrap.Children.Add(more);
                 box.Children.Add(actionsWrap);
                 card.Child = box;
                 historyHost.Children.Add(card);
             }
         }
 
-        _capturePageRefresh = () => Dispatcher.BeginInvoke(RefreshPinsOnly);
-        Action historyRefresh = () => Dispatcher.BeginInvoke(RefreshHistoryOnly);
-        capture.PinsChanged += _capturePageRefresh;
-        capture.HistoryChanged += historyRefresh;
-        RefreshPinsOnly();
-        RefreshHistoryOnly();
-        return Scroll(p);
+        var page = Scroll(p);
+        // 页面离开时一起解除订阅，避免历史变化继续刷新已卸载的卡片。
+        void OnPinsChanged() => Dispatcher.BeginInvoke(() => { if (page.IsLoaded) RefreshPinsOnly(); });
+        void OnHistoryChanged() => Dispatcher.BeginInvoke(() => { if (page.IsLoaded) RefreshHistoryOnly(); });
+        page.Loaded += (_, _) =>
+        {
+            capture.PinsChanged += OnPinsChanged;
+            capture.HistoryChanged += OnHistoryChanged;
+            RefreshPinsOnly();
+            RefreshHistoryOnly();
+        };
+        page.Unloaded += (_, _) =>
+        {
+            capture.PinsChanged -= OnPinsChanged;
+            capture.HistoryChanged -= OnHistoryChanged;
+        };
+        return page;
     }
 
     private bool SetCaptureHotkey(string setting)
