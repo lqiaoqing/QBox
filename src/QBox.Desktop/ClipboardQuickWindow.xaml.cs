@@ -230,7 +230,7 @@ public partial class ClipboardQuickWindow : Window
 
     private void ShowRowContextMenu(ClipboardItemRow row)
     {
-        var menu = new ContextMenu();
+        var menu = new ContextMenu { Background = (Brush)FindResource("WarmSurface"), BorderBrush = (Brush)FindResource("WarmBorder") };
         void Add(string header, Action action, bool enabled = true)
         {
             var item = new MenuItem { Header = header, IsEnabled = enabled };
@@ -509,8 +509,8 @@ public partial class ClipboardQuickWindow : Window
     private void OnToggleStayOpen(object sender, RoutedEventArgs e)
     {
         _stayOpen = !_stayOpen;
-        StayOpenButton.Background = _stayOpen ? new SolidColorBrush(Color.FromRgb(221, 233, 253)) : Brushes.Transparent;
-        StayOpenButton.Foreground = _stayOpen ? new SolidColorBrush(Color.FromRgb(36, 102, 209)) : new SolidColorBrush(Color.FromRgb(94, 110, 135));
+        StayOpenButton.Background = (Brush)FindResource(_stayOpen ? "WarmSelected" : "WarmSurface");
+        StayOpenButton.Foreground = (Brush)FindResource(_stayOpen ? "WarmSelectedText" : "WarmInk");
         StayOpenButton.ToolTip = _stayOpen ? "已固定窗口（点击取消）" : "固定窗口（不自动收起）";
         FocusSearchBox();
     }

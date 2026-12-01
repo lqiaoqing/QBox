@@ -3,96 +3,23 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="QBox 剪贴板" Width="460" Height="480" MinWidth="380" MinHeight="340"
         WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
-        Background="#F9FBFE" Foreground="#253147" FontFamily="Microsoft YaHei UI"
+        Background="{StaticResource WarmCanvas}" Foreground="{StaticResource WarmInk}" FontFamily="Microsoft YaHei UI"
         UseLayoutRounding="True" SnapsToDevicePixels="True" WindowStartupLocation="Manual"
         PreviewKeyDown="OnKeyDown" Deactivated="OnDeactivated" Closing="OnClosing">
   <Window.Resources>
-    <BooleanToVisibilityConverter x:Key="BoolToVis"/>
-    <Style x:Key="FilterPill" TargetType="RadioButton">
-      <Setter Property="Focusable" Value="False"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,6,0"/>
-      <Setter Property="Padding" Value="9,4"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="#53627A"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Pill" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Pill" Property="Background" Value="#E8EEF6"/>
-              </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Pill" Property="Background" Value="#DDE9FD"/>
-                <Setter Property="Foreground" Value="#2466D1"/>
-                <Setter Property="FontWeight" Value="SemiBold"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="HeaderIconBtn" TargetType="Button">
-      <Setter Property="Focusable" Value="False"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#5E6E87"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Padding" Value="6,4"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="#E8EEF6"/>
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="#D6E2F5"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="RowActionBtn" TargetType="Button">
-      <Setter Property="Focusable" Value="False"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Width" Value="22"/>
-      <Setter Property="Height" Value="22"/>
-      <Setter Property="Margin" Value="2,0,0,0"/>
-      <Setter Property="Background" Value="#F3F6FB"/>
-      <Setter Property="Foreground" Value="#4E5E78"/>
-      <Setter Property="BorderBrush" Value="#D5DFEE"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="Padding" Value="0"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="B" Property="Background" Value="#DDE9FD"/>
-                <Setter TargetName="B" Property="BorderBrush" Value="#8CB2EE"/>
-                <Setter Property="Foreground" Value="#2466D1"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="ClipboardTheme.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+      <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+      <Style x:Key="HeaderIconBtn" TargetType="Button" BasedOn="{StaticResource WarmButton}">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Padding" Value="7,4"/>
+        <Setter Property="FontSize" Value="12"/>
+      </Style>
+    </ResourceDictionary>
   </Window.Resources>
-  <Border BorderBrush="#CED7E6" BorderThickness="1" CornerRadius="10" Background="#F9FBFE" MouseLeftButtonDown="OnDrag">
+  <Border BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="10" Background="{StaticResource WarmCanvas}" MouseLeftButtonDown="OnDrag">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -107,33 +34,47 @@
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <TextBox x:Name="SearchBox" BorderThickness="0" Background="Transparent" FontSize="15" Foreground="#253147"
-                 Padding="2,4,8,4" VerticalContentAlignment="Center" TextChanged="OnSearchChanged"
-                 AutomationProperties.Name="搜索剪贴板历史" SpellCheck.IsEnabled="False"/>
-        <TextBlock Text="搜索剪贴板（支持拼音）" FontSize="15" Foreground="#A8B2C1" VerticalAlignment="Center" Margin="2,0,8,0" IsHitTestVisible="False">
-          <TextBlock.Style>
-            <Style TargetType="TextBlock">
-              <Setter Property="Visibility" Value="Collapsed"/>
-              <Style.Triggers>
-                <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
-                  <Setter Property="Visibility" Value="Visible"/>
-                </DataTrigger>
-              </Style.Triggers>
-            </Style>
-          </TextBlock.Style>
-        </TextBlock>
-        <Button x:Name="StayOpenButton" Grid.Column="1" Content="📌" Style="{StaticResource HeaderIconBtn}" Margin="0,0,4,0"
-                Click="OnToggleStayOpen" ToolTip="固定窗口（不自动收起）" AutomationProperties.Name="固定窗口"/>
-        <Button Grid.Column="2" Content="展开" Style="{StaticResource HeaderIconBtn}" Background="#EEF3FB" Foreground="#2466D1"
+        <Border Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1"
+                CornerRadius="8" Padding="8,2" Margin="0,0,6,0">
+          <DockPanel>
+            <Path DockPanel.Dock="Left" Data="{StaticResource ClipboardSearchGlyph}" Style="{StaticResource ClipboardGlyph}" Margin="0,0,6,0"/>
+            <Grid>
+              <TextBox x:Name="SearchBox" BorderThickness="0" Background="Transparent" FontSize="14" Foreground="{StaticResource WarmInk}"
+                       Padding="1,4" VerticalContentAlignment="Center" TextChanged="OnSearchChanged"
+                       AutomationProperties.Name="搜索剪贴板历史" SpellCheck.IsEnabled="False"/>
+              <TextBlock Text="搜索剪贴板（支持拼音）" Foreground="{StaticResource WarmMuted}" TextTrimming="CharacterEllipsis"
+                         FontSize="13" VerticalAlignment="Center" IsHitTestVisible="False">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value="">
+                        <Setter Property="Visibility" Value="Visible"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
+            </Grid>
+          </DockPanel>
+        </Border>
+        <Button x:Name="StayOpenButton" Grid.Column="1" Style="{StaticResource HeaderIconBtn}" Margin="0,0,4,0"
+                Click="OnToggleStayOpen" ToolTip="固定窗口（不自动收起）" AutomationProperties.Name="固定窗口">
+          <Path Data="{StaticResource ClipboardWindowPinGlyph}" Style="{StaticResource ClipboardGlyph}"
+                Stroke="{Binding Foreground, ElementName=StayOpenButton}"/>
+        </Button>
+        <Button Grid.Column="2" Content="展开" Style="{StaticResource HeaderIconBtn}" Background="{StaticResource WarmShell}" Foreground="{StaticResource WarmSelectedText}"
                 Margin="0,0,4,0" Padding="8,4" Click="OnExpandClick" ToolTip="展开到工作台剪贴板页" AutomationProperties.Name="展开到工作台"/>
-        <Button Grid.Column="3" Content="×" Style="{StaticResource HeaderIconBtn}" FontSize="16" Width="28" Height="26" Padding="0"
-                Click="OnCloseClick" ToolTip="关闭 · Esc" AutomationProperties.Name="关闭剪贴板面板"/>
+        <Button Grid.Column="3" Style="{StaticResource HeaderIconBtn}" Width="28" Padding="0"
+                Click="OnCloseClick" ToolTip="关闭 · Esc" AutomationProperties.Name="关闭剪贴板面板">
+          <Path Data="{StaticResource ClipboardCloseGlyph}" Style="{StaticResource ClipboardGlyph}" Width="11" Height="11"/>
+        </Button>
       </Grid>
       <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="12,0,12,8">
-        <RadioButton x:Name="FilterAll" Content="全部" Style="{StaticResource FilterPill}" IsChecked="True" Checked="OnFilterChanged" Tag="All"/>
-        <RadioButton x:Name="FilterText" Content="文字" Style="{StaticResource FilterPill}" Checked="OnFilterChanged" Tag="Text"/>
-        <RadioButton x:Name="FilterImage" Content="图片" Style="{StaticResource FilterPill}" Checked="OnFilterChanged" Tag="Image"/>
-        <RadioButton x:Name="FilterFiles" Content="文件" Style="{StaticResource FilterPill}" Checked="OnFilterChanged" Tag="Files"/>
+        <RadioButton x:Name="FilterAll" Content="全部" Style="{StaticResource ClipboardFilter}" IsChecked="True" Checked="OnFilterChanged" Tag="All"/>
+        <RadioButton x:Name="FilterText" Content="文字" Style="{StaticResource ClipboardFilter}" Checked="OnFilterChanged" Tag="Text"/>
+        <RadioButton x:Name="FilterImage" Content="图片" Style="{StaticResource ClipboardFilter}" Checked="OnFilterChanged" Tag="Image"/>
+        <RadioButton x:Name="FilterFiles" Content="文件" Style="{StaticResource ClipboardFilter}" Checked="OnFilterChanged" Tag="Files"/>
       </StackPanel>
       <Grid Grid.Row="2" Margin="8,0,8,6">
         <ListBox x:Name="HistoryList" BorderThickness="0" Background="Transparent"
@@ -153,25 +94,17 @@
                   <ControlTemplate TargetType="ListBoxItem">
                     <StackPanel>
                       <Border x:Name="Row" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                        <Grid>
-                          <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="3"/>
-                            <ColumnDefinition Width="*"/>
-                          </Grid.ColumnDefinitions>
-                          <Border x:Name="AccentBar" Width="3" CornerRadius="1.5" Background="Transparent" Margin="0,1,6,1"/>
-                          <ContentPresenter Grid.Column="1"/>
-                        </Grid>
+                        <ContentPresenter/>
                       </Border>
-                      <Border x:Name="PinnedDivider" Height="1" Background="#D9E2F0" Margin="6,4,6,3" Visibility="Collapsed"/>
+                      <Border x:Name="PinnedDivider" Height="1" Background="{StaticResource WarmBorder}" Margin="6,4,6,3" Visibility="Collapsed"/>
                     </StackPanel>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="Row" Property="Background" Value="#EDF2F9"/>
+                        <Setter TargetName="Row" Property="Background" Value="{StaticResource WarmShell}"/>
                       </Trigger>
                       <Trigger Property="IsSelected" Value="True">
-                        <Setter TargetName="Row" Property="Background" Value="#DDE9FD"/>
-                        <Setter TargetName="Row" Property="BorderBrush" Value="#9EC0F5"/>
-                        <Setter TargetName="AccentBar" Property="Background" Value="#2466D1"/>
+                        <Setter TargetName="Row" Property="Background" Value="{StaticResource WarmSelected}"/>
+                        <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource WarmSelected}"/>
                       </Trigger>
                       <DataTrigger Binding="{Binding IsLastPinned}" Value="True">
                         <Setter TargetName="PinnedDivider" Property="Visibility" Value="Visible"/>
@@ -191,12 +124,16 @@
                   <ColumnDefinition Width="Auto"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Border Background="#E8EEF8" CornerRadius="4" Padding="5,2" Margin="0,0,8,0" VerticalAlignment="Top">
-                  <TextBlock Text="{Binding TypeBadge}" FontSize="11" Foreground="#3762A8" FontWeight="SemiBold"/>
+                <Border Background="{StaticResource WarmShell}" CornerRadius="6" Width="26" Height="26" Margin="0,0,8,0" VerticalAlignment="Center">
+                  <Path Style="{StaticResource ClipboardKindGlyph}"/>
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                  <TextBlock Text="{Binding Summary}" FontSize="13.5" Foreground="#253147" TextTrimming="CharacterEllipsis" MaxHeight="20"/>
-                  <TextBlock Text="{Binding MetaText}" FontSize="11" Foreground="#7A869B" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="★" FontSize="13" Foreground="{StaticResource WarmSelectedText}"
+                               Margin="6,0,0,0" ToolTip="此记录已置顶" Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}"/>
+                    <TextBlock Text="{Binding Summary}" FontSize="13.5" Foreground="{StaticResource WarmInk}" TextTrimming="CharacterEllipsis" MaxHeight="20"/>
+                  </DockPanel>
+                  <TextBlock Text="{Binding MetaText}" FontSize="11" Foreground="{StaticResource WarmMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
                 <Image Grid.Column="2" Width="44" Height="32" Stretch="UniformToFill" Margin="8,0,0,0" Source="{Binding Thumbnail}">
                   <Image.Style>
@@ -210,20 +147,25 @@
                     </Style>
                   </Image.Style>
                 </Image>
-                <TextBlock Grid.Column="3" Text="{Binding IndexHint}" FontSize="11" Foreground="#98A4B8" VerticalAlignment="Center" Margin="8,0,2,0"
-                           x:Name="IndexBadge"/>
+                <Border Grid.Column="3" x:Name="IndexBadge" Style="{StaticResource ClipboardKeycap}" Margin="8,0,2,0">
+                  <TextBlock Text="{Binding IndexHint}" FontSize="11" Foreground="{StaticResource WarmMuted}"/>
+                </Border>
                 <StackPanel x:Name="HoverActions" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0" Visibility="Collapsed">
-                  <Button Content="{Binding PinGlyph}" Style="{StaticResource RowActionBtn}" ToolTip="{Binding PinTooltip}" Click="OnRowPinClick"/>
-                  <Button Content="↑" Style="{StaticResource RowActionBtn}" ToolTip="上移 (Ctrl+↑)" Click="OnRowMoveUpClick"/>
-                  <Button Content="↓" Style="{StaticResource RowActionBtn}" ToolTip="下移 (Ctrl+↓)" Click="OnRowMoveDownClick"/>
-                  <Button Content="✎" Style="{StaticResource RowActionBtn}" ToolTip="编辑 (Ctrl+E)" Click="OnRowEditClick"
+                  <Button Content="{Binding PinGlyph}" Style="{StaticResource ClipboardStarButton}" ToolTip="{Binding PinTooltip}"
+                          AutomationProperties.Name="{Binding PinTooltip}" Click="OnRowPinClick"/>
+                  <Button Content="↑" Style="{StaticResource ClipboardRowAction}" ToolTip="上移 (Ctrl+↑)" Click="OnRowMoveUpClick"/>
+                  <Button Content="↓" Style="{StaticResource ClipboardRowAction}" ToolTip="下移 (Ctrl+↓)" Click="OnRowMoveDownClick"/>
+                  <Button Content="✎" Style="{StaticResource ClipboardRowAction}" ToolTip="编辑 (Ctrl+E)" Click="OnRowEditClick"
                           Visibility="{Binding CanEdit, Converter={StaticResource BoolToVis}}"/>
-                  <Button Content="译" Style="{StaticResource RowActionBtn}" ToolTip="翻译" AutomationProperties.Name="翻译此条目"
+                  <Button Content="译" Style="{StaticResource ClipboardRowAction}" ToolTip="翻译" AutomationProperties.Name="翻译此条目"
                           Click="OnRowTranslateClick" Visibility="{Binding CanEdit, Converter={StaticResource BoolToVis}}"/>
-                  <Button Content="×" Style="{StaticResource RowActionBtn}" ToolTip="删除" Click="OnRowDeleteClick"/>
+                  <Button Content="×" Style="{StaticResource ClipboardRowAction}" ToolTip="删除" Click="OnRowDeleteClick"/>
                 </StackPanel>
               </Grid>
               <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IndexHint}" Value="">
+                  <Setter TargetName="IndexBadge" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
                 <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                   <Setter TargetName="HoverActions" Property="Visibility" Value="Visible"/>
                   <Setter TargetName="IndexBadge" Property="Visibility" Value="Collapsed"/>
@@ -232,30 +174,47 @@
             </DataTemplate>
           </ListBox.ItemTemplate>
         </ListBox>
-        <TextBlock x:Name="EmptyHint" Text="暂无剪贴板记录" Foreground="#8490A3" FontSize="13"
+        <TextBlock x:Name="EmptyHint" Text="暂无剪贴板记录" Foreground="{StaticResource WarmMuted}" FontSize="13"
                    HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
         <!-- 内联编辑与快速预览覆盖层 -->
-        <Border x:Name="OverlayPanel" Background="#F9FBFE" BorderBrush="#CED7E6" BorderThickness="1" CornerRadius="8" Padding="12" Visibility="Collapsed">
+        <Border x:Name="OverlayPanel" Background="{StaticResource WarmCanvas}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="8" Padding="12" Visibility="Collapsed">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="*"/>
               <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <TextBlock x:Name="OverlayTitle" FontSize="14" FontWeight="SemiBold" Foreground="#253147" Margin="0,0,0,8"/>
+            <TextBlock x:Name="OverlayTitle" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource WarmInk}" Margin="0,0,0,8"/>
             <TextBox x:Name="OverlayEditor" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                     FontSize="13" Padding="8" BorderBrush="#CED7E6" BorderThickness="1" Visibility="Collapsed"/>
+                     FontSize="13" Padding="8" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" Visibility="Collapsed"/>
             <Image x:Name="OverlayImage" Grid.Row="1" Stretch="Uniform" Visibility="Collapsed"/>
             <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-              <Button x:Name="OverlaySaveBtn" Content="保存" Padding="12,5" Margin="0,0,8,0" Background="#2466D1" Foreground="White"
-                      BorderThickness="0" Cursor="Hand" Click="OnOverlaySaveClick" Visibility="Collapsed"/>
-              <Button Content="关闭" Padding="12,5" Background="#E8EEF6" Foreground="#253147" BorderThickness="0" Cursor="Hand" Click="OnOverlayCloseClick"/>
+              <Button x:Name="OverlaySaveBtn" Content="保存" Style="{StaticResource WarmPrimaryButton}" Margin="0,0,8,0"
+                      Click="OnOverlaySaveClick" Visibility="Collapsed"/>
+              <Button Content="关闭" Style="{StaticResource WarmButton}" Click="OnOverlayCloseClick"/>
             </StackPanel>
           </Grid>
         </Border>
       </Grid>
-      <Border Grid.Row="3" BorderBrush="#E2E8F1" BorderThickness="0,1,0,0" Background="#F0F4FA" Padding="12,6">
-        <TextBlock Text="Enter 粘贴 · Shift+Enter 纯文本 · Alt+1~9 直贴 · F3 预览 · 右键更多操作" FontSize="11" Foreground="#748198" TextTrimming="CharacterEllipsis"/>
+      <Border Grid.Row="3" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" Padding="12,6">
+        <WrapPanel TextElement.FontSize="11" TextElement.Foreground="{StaticResource WarmMuted}" ToolTip="右键查看更多操作">
+          <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
+            <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="Enter"/></Border>
+            <TextBlock Text="粘贴" Margin="4,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
+            <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="Shift+Enter"/></Border>
+            <TextBlock Text="纯文本" Margin="4,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
+            <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="Alt+1–9"/></Border>
+            <TextBlock Text="直贴" Margin="4,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
+            <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="F3"/></Border>
+            <TextBlock Text="预览" Margin="4,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </WrapPanel>
       </Border>
     </Grid>
   </Border>

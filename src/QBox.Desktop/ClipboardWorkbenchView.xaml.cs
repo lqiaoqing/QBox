@@ -41,8 +41,7 @@ public partial class ClipboardWorkbenchView : UserControl
         _openTranslation = openTranslation;
 
         InitializeComponent();
-        SubtitleText.Text = $"最近复制的内容，随时接着用 · 按 {hotkeyDisplay} 唤起快捷面板";
-        QuickPanelBtn.Content = $"快捷面板 ({hotkeyDisplay})";
+        QuickPanelBtn.Content = hotkeyDisplay == "已禁用" ? "快捷面板" : $"快捷面板 ({hotkeyDisplay})";
 
         SearchBox.Text = _searchText;
         (initialFilter switch
@@ -128,7 +127,7 @@ public partial class ClipboardWorkbenchView : UserControl
             ImageSurface.Visibility = Visibility.Collapsed;
             EmptyDetailHint.Visibility = Visibility.Visible;
             DetailImage.Source = null;
-            CopyBtn.IsEnabled = PlainCopyBtn.IsEnabled = SaveEditBtn.IsEnabled = PinToggleBtn.IsEnabled = DeleteBtn.IsEnabled = false;
+            CopyBtn.IsEnabled = PlainCopyBtn.IsEnabled = SaveEditBtn.IsEnabled = PinToggleBtn.IsEnabled = DetailMoreBtn.IsEnabled = false;
             OpenFolderBtn.Visibility = Visibility.Collapsed;
             SyncHostState();
             return;
@@ -138,7 +137,7 @@ public partial class ClipboardWorkbenchView : UserControl
         var entry = row.Entry;
         DetailMeta.Text = $"{row.TypeBadge} · {row.MetaText} · {entry.ByteSize:N0} 字节";
         EmptyDetailHint.Visibility = Visibility.Collapsed;
-        CopyBtn.IsEnabled = PinToggleBtn.IsEnabled = DeleteBtn.IsEnabled = true;
+        CopyBtn.IsEnabled = PinToggleBtn.IsEnabled = DetailMoreBtn.IsEnabled = true;
         PinToggleBtn.Content = entry.IsPinned ? "取消置顶" : "置顶";
 
         if (entry.Kind == ClipboardEntryKind.Image)
@@ -315,10 +314,27 @@ public partial class ClipboardWorkbenchView : UserControl
         }
     }
 
-    private void OnRowDeleteClick(object sender, RoutedEventArgs e)
+    private void OnContentSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: ClipboardItemRow row })
-            _service.Delete(row.Id);
+        // 窄窗将预览放到列表下方，防止固定的双栏最小宽度把操作区推出窗口。
+        var stacked = WorkbenchScroll.ActualWidth < 580;
+        ContentCard.MinHeight = stacked ? 480 : 0;
+        ListColumn.Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(1.15, GridUnitType.Star);
+        DividerColumn.Width = new GridLength(stacked ? 0 : 1);
+        PreviewColumn.Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        DividerRow.Height = new GridLength(stacked ? 1 : 0);
+        PreviewRow.Height = stacked ? new GridLength(1.25, GridUnitType.Star) : new GridLength(0);
+        Grid.SetRow(ContentDivider, stacked ? 1 : 0);
+        Grid.SetColumn(ContentDivider, stacked ? 0 : 1);
+        Grid.SetRow(PreviewArea, stacked ? 2 : 0);
+        Grid.SetColumn(PreviewArea, stacked ? 0 : 2);
+    }
+
+    private void OnMoreClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { ContextMenu: { } context } button) return;
+        context.PlacementTarget = button;
+        context.IsOpen = true;
     }
 
     private void OnViewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)

@@ -15,6 +15,7 @@ internal sealed class ClipboardItemRow(ClipboardEntry entry, int index = -1, boo
     public ClipboardEntry Entry { get; } = entry;
     public string Id => Entry.Id;
     public string Summary => Entry.Summary;
+    public ClipboardEntryKind Kind => Entry.Kind;
     public bool IsPinned => Entry.IsPinned;
     public bool IsImage => Entry.Kind == ClipboardEntryKind.Image;
     public bool CanEdit => Entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html;
@@ -25,10 +26,10 @@ internal sealed class ClipboardItemRow(ClipboardEntry entry, int index = -1, boo
 
     public string TypeBadge => Entry.Kind switch
     {
-        ClipboardEntryKind.Image => "图",
+        ClipboardEntryKind.Image => "图片",
         ClipboardEntryKind.Files => "文件",
-        ClipboardEntryKind.Html => "富",
-        _ => "文"
+        ClipboardEntryKind.Html => "富文本",
+        _ => "文字"
     };
 
     public string MetaText
