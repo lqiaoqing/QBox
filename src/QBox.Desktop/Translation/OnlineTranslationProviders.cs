@@ -93,40 +93,23 @@ internal abstract class OnlineTranslationProvider(Func<bool> allowOnline) : ITra
 
 internal sealed class BingTranslationProvider(Func<bool> allowOnline) : OnlineTranslationProvider(allowOnline)
 {
-    private readonly SemaphoreSlim _tokenGate = new(1);
-    private string? _accessToken;
-    private DateTimeOffset _validUntil;
     public override string EngineId => TranslationEngineIds.OnlineBing;
     public override string DisplayName => "微软必应（实验）";
 
     protected override async Task<string> TranslateOnlineAsync(TranslationRequest request, Action<string>? onDelta, CancellationToken token)
     {
-        var auth = await GetAccessTokenAsync(token).ConfigureAwait(false);
         var source = Uri.EscapeDataString(request.SourceLanguage);
         var target = Uri.EscapeDataString(request.TargetLanguage);
+        // 此免 Key 端点直接接收字符串数组，无需请求旧版 Edge 认证令牌。
         using var message = new HttpRequestMessage(HttpMethod.Post,
-            $"https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&from={source}&to={target}");
-        message.Headers.Authorization = new("Bearer", auth);
-        message.Content = JsonContent.Create(new[] { new { Text = request.SourceText } });
+            $"https://edge.microsoft.com/translate/translatetext?from={source}&to={target}&isEnterpriseClient=false");
+        // Edge 会拒绝没有浏览器 User-Agent 的请求。
+        message.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+        message.Headers.Accept.Add(new("application/json"));
+        message.Content = JsonContent.Create(new[] { request.SourceText });
         using var response = await SendAsync(message, token).ConfigureAwait(false);
         using var json = await TranslationHttp.ReadJsonAsync(response, token).ConfigureAwait(false);
         return json.RootElement[0].GetProperty("translations")[0].GetProperty("text").GetString() ?? "";
-    }
-
-    private async Task<string> GetAccessTokenAsync(CancellationToken token)
-    {
-        await _tokenGate.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            if (_accessToken != null && DateTimeOffset.UtcNow < _validUntil) return _accessToken;
-            using var message = new HttpRequestMessage(HttpMethod.Get, "https://edge.microsoft.com/translate/auth");
-            using var response = await SendAsync(message, token).ConfigureAwait(false);
-            var value = (await response.Content.ReadAsStringAsync(token).ConfigureAwait(false)).Trim();
-            if (value.Length == 0) throw new InvalidDataException("空认证响应。");
-            _validUntil = DateTimeOffset.UtcNow.AddMinutes(8);
-            return _accessToken = value;
-        }
-        finally { _tokenGate.Release(); }
     }
 }
 
