@@ -17,7 +17,7 @@ public partial class MainWindow
     private UIElement BuildSettings()
     {
         var page = new DockPanel { Margin = new Thickness(24, 16, 24, 12) };
-        page.Resources[typeof(Button)] = FindResource("WarmSettingsButton");
+        page.Resources[typeof(Button)] = FindResource("WarmButton");
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         var title = Text("设置", 24, (Brush)FindResource("WarmInk"));
         title.FontWeight = FontWeights.SemiBold;

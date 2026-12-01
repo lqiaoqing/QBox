@@ -11,7 +11,7 @@
   <SolidColorBrush x:Key="WarmAccent" Color="#A94F34"/>
   <SolidColorBrush x:Key="WarmSelected" Color="#F0DDD3"/>
   <SolidColorBrush x:Key="WarmSelectedText" Color="#88412B"/>
-  <Style x:Key="WarmSettingsButton" TargetType="Button">
+  <Style x:Key="WarmButton" TargetType="Button">
     <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
     <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
     <Setter Property="Padding" Value="10,6"/>
@@ -27,6 +27,9 @@
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
             </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmSelectedText}"/>
+            </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSelected}"/>
             </Trigger>
@@ -37,6 +40,15 @@
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+  </Style>
+  <Style x:Key="WarmPrimaryButton" TargetType="Button" BasedOn="{StaticResource WarmButton}">
+    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="Background" Value="{StaticResource WarmAccent}"/>
+    <Style.Triggers>
+      <Trigger Property="IsPressed" Value="True">
+        <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+      </Trigger>
+    </Style.Triggers>
   </Style>
   <Style x:Key="WarmSettingsTab" TargetType="RadioButton">
     <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>

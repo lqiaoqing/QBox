@@ -6,19 +6,70 @@
         ShowInTaskbar="False" Topmost="True" Title="QBox 翻译" FontFamily="Microsoft YaHei UI"
         WindowStartupLocation="Manual" Background="{StaticResource WarmCanvas}"
         PreviewKeyDown="OnKeyDown" Deactivated="OnDeactivated" Closing="OnClosing">
+    <Window.Resources>
+        <Style x:Key="HeaderButton" TargetType="Button" BasedOn="{StaticResource WarmButton}">
+            <Setter Property="Padding" Value="7,3"/>
+            <Setter Property="Margin" Value="4,0,0,0"/>
+        </Style>
+        <Style x:Key="HeaderIcon" TargetType="Path">
+            <Setter Property="Width" Value="13"/>
+            <Setter Property="Height" Value="13"/>
+            <Setter Property="Stretch" Value="Uniform"/>
+            <Setter Property="Stroke" Value="{StaticResource WarmInk}"/>
+            <Setter Property="StrokeThickness" Value="1.5"/>
+            <Setter Property="StrokeStartLineCap" Value="Round"/>
+            <Setter Property="StrokeEndLineCap" Value="Round"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+        </Style>
+    </Window.Resources>
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
     <Border BorderBrush="{StaticResource WarmBorder}" BorderThickness="1">
         <DockPanel>
-            <DockPanel DockPanel.Dock="Top" Height="36" Background="{StaticResource WarmShell}" MouseLeftButtonDown="OnDragBar">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,4,6,4">
-                    <ToggleButton x:Name="Pin" Padding="8,2" Margin="0,0,4,0" Content="置顶" ToolTip="保持面板可见"/>
-                    <Button Padding="8,2" Margin="0,0,4,0" Content="工作台 ↗" Click="OnExpand"/>
-                    <Button Padding="8,2" Content="×" Click="OnClose" AutomationProperties.Name="关闭"/>
-                </StackPanel>
-                <TextBlock Text="翻译" Foreground="{StaticResource WarmInk}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0"/>
-            </DockPanel>
+            <Border DockPanel.Dock="Top" Background="{StaticResource WarmShell}" BorderBrush="{StaticResource WarmBorder}"
+                    BorderThickness="0,0,0,1" MouseLeftButtonDown="OnDragBar">
+                <DockPanel Height="39">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,5,8,5">
+                        <ToggleButton x:Name="Pin" Padding="7,3" ToolTip="保持面板可见" AutomationProperties.Name="置顶">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="PinSurface" Padding="{TemplateBinding Padding}" CornerRadius="8"
+                                            Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1">
+                                        <ContentPresenter VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="PinSurface" Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="PinSurface" Property="Background" Value="{StaticResource WarmSelected}"/>
+                                            <Setter TargetName="PinSurface" Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
+                                            <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource HeaderIcon}" Data="M5,2 H11 M6,2 V6 L4,9 H12 L10,6 V2 M8,9 V14"
+                                      Stroke="{Binding Foreground, ElementName=Pin}" Margin="0,0,5,0"/>
+                                <TextBlock Text="置顶"/>
+                            </StackPanel>
+                        </ToggleButton>
+                        <Button Style="{StaticResource HeaderButton}" Click="OnExpand" AutomationProperties.Name="工作台">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="工作台" Margin="0,0,5,0"/>
+                                <Path Style="{StaticResource HeaderIcon}" Data="M5,11 L11,5 M5,5 H11 V11"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource HeaderButton}" Click="OnClose" ToolTip="关闭 (Esc)" AutomationProperties.Name="关闭">
+                            <Path Style="{StaticResource HeaderIcon}" Data="M4,4 L12,12 M12,4 L4,12"/>
+                        </Button>
+                    </StackPanel>
+                    <TextBlock Text="翻译" Foreground="{StaticResource WarmInk}" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                </DockPanel>
+            </Border>
             <ContentControl x:Name="EditorHost"/>
         </DockPanel>
     </Border>

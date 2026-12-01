@@ -24,6 +24,10 @@ public partial class TranslationInstallWindow : Window
 
     private void RefreshRows()
     {
+        var ink = (Brush)FindResource("WarmInk");
+        var muted = (Brush)FindResource("WarmMuted");
+        var line = (Brush)FindResource("WarmBorder");
+        var paper = (Brush)FindResource("WarmSurface");
         Rows.Children.Clear();
         foreach (var component in Components)
         {
@@ -31,23 +35,23 @@ public partial class TranslationInstallWindow : Window
             var title = ComponentName(component);
             var hasCache = _service.Installer.HasCachedPackage(component);
             var left = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
-            left.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Foreground = Brushes.Black });
+            left.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Foreground = ink, TextWrapping = TextWrapping.Wrap });
             left.Children.Add(new TextBlock { Text = info.Installed ? $"已安装 · {info.Bytes / 1048576d:0.#} MB"
                 : hasCache ? "未安装 · 有下载缓存" : "未安装",
-                Foreground = Brushes.DimGray, Margin = new Thickness(0, 2, 0, 0) });
-            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+                Foreground = muted, Margin = new Thickness(0, 2, 0, 0) });
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             if (!info.Installed) actions.Children.Add(ActionButton("下载", async () => await InstallAsync(component, null)));
             actions.Children.Add(ActionButton("导入…", () => ChooseImport(component)));
             if (info.Installed || hasCache)
                 actions.Children.Add(ActionButton(info.Installed ? "卸载" : "清理缓存",
                     async () => await UninstallAsync(component, info.Installed)));
-            var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+            var row = new DockPanel();
             DockPanel.SetDock(actions, Dock.Right);
             row.Children.Add(actions);
             row.Children.Add(left);
-            Rows.Children.Add(new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(206, 215, 230)),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(8),
-                Background = Brushes.White, Margin = new Thickness(0, 3, 0, 3), Child = row });
+            Rows.Children.Add(new Border { BorderBrush = line,
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 10, 12, 10),
+                Background = paper, Margin = new Thickness(0, 3, 0, 3), Child = row });
         }
         InstallAll.IsEnabled = Components.Any(component => !_service.Installer.GetStatus(component).Installed);
     }
