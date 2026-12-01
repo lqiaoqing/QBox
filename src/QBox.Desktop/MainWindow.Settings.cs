@@ -1,0 +1,327 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace QBox.Desktop;
+
+public partial class MainWindow
+{
+    private enum SettingsCategory { General, Search, Clipboard, Capture, Translation }
+
+    private SettingsCategory _settingsCategory;
+
+    private UIElement BuildSettings()
+    {
+        var page = new DockPanel { Margin = new Thickness(24, 16, 24, 12) };
+        page.Resources[typeof(Button)] = FindResource("WarmSettingsButton");
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var title = Text("设置", 24, (Brush)FindResource("WarmInk"));
+        title.FontWeight = FontWeights.SemiBold;
+        header.Children.Add(title);
+        var tabs = new WrapPanel();
+        header.Children.Add(new Border
+        {
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = tabs
+        });
+        DockPanel.SetDock(header, Dock.Top);
+        page.Children.Add(header);
+        var content = Scroll(new StackPanel());
+        page.Children.Add(content);
+
+        var categories = new (SettingsCategory Category, string Label, Action<Panel> Build)[]
+        {
+            (SettingsCategory.General, "通用", AddGeneralSettings),
+            (SettingsCategory.Search, "搜索", AddSearchSettings),
+            (SettingsCategory.Clipboard, "剪贴板", AddClipboardSettings),
+            (SettingsCategory.Capture, "截图与贴图", AddCaptureSettings),
+            (SettingsCategory.Translation, "翻译", AddTranslationSettings)
+        };
+        // 同一次打开设置时保留已编辑但尚未保存的内容，切换分类只更换显示区域。
+        var sections = new Dictionary<SettingsCategory, Panel>();
+
+        void Select(SettingsCategory category, Action<Panel> build)
+        {
+            if (category != _settingsCategory)
+            {
+                _cancelActiveHotkeyCapture?.Invoke();
+                _cancelActiveHotkeyCapture = null;
+            }
+            _settingsCategory = category;
+            if (!sections.TryGetValue(category, out var section))
+            {
+                section = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+                build(section);
+                sections.Add(category, section);
+            }
+            if (!ReferenceEquals(content.Content, section))
+            {
+                content.Content = section;
+                content.ScrollToTop();
+            }
+        }
+
+        foreach (var (category, label, build) in categories)
+        {
+            var button = new RadioButton { Content = label, Style = (Style)FindResource("WarmSettingsTab") };
+            AutomationProperties.SetName(button, label);
+            button.Checked += (_, _) => Select(category, build);
+            tabs.Children.Add(button);
+            button.IsChecked = category == _settingsCategory;
+        }
+        return page;
+    }
+
+    private StackPanel AddSettingsGroup(Panel page, string heading)
+    {
+        var group = new StackPanel();
+        var title = Text(heading, 15, (Brush)FindResource("WarmInk"));
+        title.FontWeight = FontWeights.SemiBold;
+        title.Background = (Brush)FindResource("WarmShell");
+        title.Padding = new Thickness(14, 9, 14, 9);
+        title.Margin = new Thickness(0);
+        group.Children.Add(title);
+        page.Children.Add(new Border
+        {
+            Child = group,
+            Background = (Brush)FindResource("WarmSurface"),
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+        return group;
+    }
+
+    private void AddSettingsRow(Panel group, string title, FrameworkElement control)
+    {
+        var row = new Grid { MinHeight = 42, Margin = new Thickness(14, 5, 14, 5) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+        row.Children.Add(new TextBlock
+        {
+            Text = title,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)FindResource("WarmInk"),
+            Margin = new Thickness(0, 0, 12, 0)
+        });
+        control.HorizontalAlignment = HorizontalAlignment.Right;
+        control.VerticalAlignment = VerticalAlignment.Center;
+        if (control is Control && string.IsNullOrEmpty(AutomationProperties.GetName(control)))
+            AutomationProperties.SetName(control, title);
+        Grid.SetColumn(control, 1);
+        row.Children.Add(control);
+        group.Children.Add(new Border
+        {
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = row
+        });
+    }
+
+    private TextBlock SettingsValue(string value) => new()
+    {
+        Text = value,
+        TextWrapping = TextWrapping.Wrap,
+        TextAlignment = TextAlignment.Right,
+        Foreground = (Brush)FindResource("WarmMuted")
+    };
+
+    private CheckBox SettingsSwitch(bool value) => new()
+    {
+        IsChecked = value,
+        Style = (Style)FindResource("WarmSettingsSwitch")
+    };
+
+    private void AddGeneralSettings(Panel page)
+    {
+        var p = AddSettingsGroup(page, "通用与数据");
+        AddSettingsRow(p, "应用数据", Button("打开数据目录", (_, _) => OpenDataDirectory()));
+        AddSettingsRow(p, "应用", Button("退出 QBox", (_, _) => Quit()));
+    }
+
+    private void AddSearchSettings(Panel page)
+    {
+        var p = AddSettingsGroup(page, "快捷与交互");
+        var searchPresets = new[]
+        {
+            new KeyValuePair<string, string>("DoubleCtrl", "双击 Ctrl"),
+            new KeyValuePair<string, string>("Ctrl+Alt+Space", "Ctrl + Alt + 空格"),
+            new KeyValuePair<string, string>("Ctrl+Shift+Space", "Ctrl + Shift + 空格"),
+            new KeyValuePair<string, string>("Ctrl+Space", "Ctrl + 空格")
+        };
+        AddSettingsRow(p, "搜索唤起键", BuildHotkeySelector(
+            searchPresets,
+            _hotkey?.Setting ?? _settings.Hotkey,
+            HotkeyRegistration.FormatSearchDisplay,
+            SetSearchHotkey,
+            () => _hotkey?.Setting ?? _settings.Hotkey,
+            () => _hotkey?.Display ?? HotkeyRegistration.FormatSearchDisplay(_settings.Hotkey)));
+
+        var result = SettingsSwitch(_settings.ResultShortcuts);
+        result.Checked += (_, _) => ToggleResultShortcuts();
+        result.Unchecked += (_, _) => ToggleResultShortcuts();
+        AddSettingsRow(p, "启用 Alt+1～9 结果快捷键", result);
+        var realtime = SettingsSwitch(_settings.AutoUpdate);
+        realtime.Checked += (_, _) => ToggleAutoUpdate();
+        realtime.Unchecked += (_, _) => ToggleAutoUpdate();
+        AddSettingsRow(p, "启动时实时更新索引", realtime);
+        p = AddSettingsGroup(page, "索引");
+        AddSettingsRow(p, "当前目录", SettingsValue(_indexDirectory));
+
+        var indexActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        indexActions.Children.Add(Button("选择索引目录…", async (_, _) => { await ChooseIndexDirectoryAsync(); SetPage("Settings"); }));
+        indexActions.Children.Add(Button("更新索引", async (_, _) => { await UpdateAsync(); if (_page == "Settings") SetPage("Settings"); }));
+        var cancelUpdateBtn = Button("取消索引更新", (_, _) => _update?.Cancel());
+        cancelUpdateBtn.IsEnabled = _update != null;
+        indexActions.Children.Add(cancelUpdateBtn);
+        indexActions.Children.Add(Button("重新载入索引 (Ctrl+R)", async (_, _) => await ReloadAsync()));
+        AddSettingsRow(p, "索引管理", indexActions);
+    }
+
+    private void AddClipboardSettings(Panel page)
+    {
+        var p = AddSettingsGroup(page, "快捷键");
+        var clipPresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+Oem3", "Ctrl + `（默认）"),
+            new KeyValuePair<string, string>("Ctrl+Shift+V", "Ctrl + Shift + V"),
+            new KeyValuePair<string, string>("Alt+Oem3", "Alt + `"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        AddSettingsRow(p, "剪贴板唤起键", BuildHotkeySelector(
+            clipPresets,
+            _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetClipboardHotkey,
+            () => _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
+            () => _hotkey?.ClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.ClipboardHotkey)));
+
+        p = AddSettingsGroup(page, "历史保留");
+        var maxCombo = new ComboBox { Width = 110, ItemsSource = new[] { 100, 200, 500, 1000, 2000 }, SelectedItem = _settings.ClipboardMaxEntries };
+        var daysCombo = new ComboBox { Width = 110, ItemsSource = new[] { 7, 14, 30, 90, 365 }, SelectedItem = _settings.ClipboardRetentionDays };
+        maxCombo.SelectionChanged += (_, _) =>
+        {
+            if (maxCombo.SelectedItem is int max)
+            {
+                _settings = _settings with { ClipboardMaxEntries = max };
+                SaveSettings();
+                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays);
+            }
+        };
+        daysCombo.SelectionChanged += (_, _) =>
+        {
+            if (daysCombo.SelectedItem is int days)
+            {
+                _settings = _settings with { ClipboardRetentionDays = days };
+                SaveSettings();
+                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays);
+            }
+        };
+        AddSettingsRow(p, "最大保留条数", maxCombo);
+        AddSettingsRow(p, "保留天数", daysCombo);
+
+        p = AddSettingsGroup(page, "备份与恢复");
+        var backupMessage = Text("单文件 .qboxclip 包含文本、图片与置顶状态；导入将按哈希无损合并，不覆盖已有记录。", 12, Muted);
+        var backupActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        async Task ExportAsync(bool pinnedOnly)
+        {
+            if (_clipboard == null) return;
+            var picker = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = pinnedOnly ? "仅导出已置顶剪贴板数据" : "导出剪贴板数据",
+                Filter = "QBox 剪贴板备份 (*.qboxclip)|*.qboxclip|ZIP 归档 (*.zip)|*.zip",
+                DefaultExt = ".qboxclip",
+                FileName = $"{(pinnedOnly ? "QBox-Clipboard-Pinned" : "QBox-Clipboard")}-{DateTime.Now:yyyyMMdd-HHmm}.qboxclip"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            try
+            {
+                var result = await _clipboard.ExportArchiveAsync(picker.FileName, pinnedOnly);
+                backupMessage.Foreground = Accent;
+                backupMessage.Text = $"已导出 {result.TotalCount} 条记录（含 {result.PinnedCount} 条置顶）到 {System.IO.Path.GetFileName(picker.FileName)}";
+            }
+            catch (Exception error)
+            {
+                _store.Log(error);
+                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                backupMessage.Text = "导出失败：" + error.Message;
+            }
+        }
+        async Task ImportAsync()
+        {
+            if (_clipboard == null) return;
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "导入剪贴板数据（合并到当前历史）",
+                Filter = "QBox 剪贴板备份 (*.qboxclip;*.zip)|*.qboxclip;*.zip"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            try
+            {
+                var result = await _clipboard.ImportArchiveAsync(picker.FileName);
+                backupMessage.Foreground = Accent;
+                backupMessage.Text = $"导入完成：新增 {result.AddedCount} 条，合并 {result.MergedCount} 条（当前共 {result.TotalCount} 条）";
+            }
+            catch (Exception error)
+            {
+                _store.Log(error);
+                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
+                backupMessage.Text = "导入失败：" + error.Message;
+            }
+        }
+        backupActions.Children.Add(Button("导出剪贴板数据…", async (_, _) => await ExportAsync(pinnedOnly: false)));
+        backupActions.Children.Add(Button("仅导出已置顶…", async (_, _) => await ExportAsync(pinnedOnly: true)));
+        backupActions.Children.Add(Button("导入剪贴板数据…", async (_, _) => await ImportAsync()));
+        AddSettingsRow(p, "导入与导出", backupActions);
+        backupMessage.Margin = new Thickness(14, 5, 14, 10);
+        p.Children.Add(backupMessage);
+    }
+
+    private void AddCaptureSettings(Panel page)
+    {
+        var p = AddSettingsGroup(page, "快捷键");
+        var capturePresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+D1", "Ctrl + 1（默认）"),
+            new KeyValuePair<string, string>("F1", "F1"),
+            new KeyValuePair<string, string>("Ctrl+Alt+A", "Ctrl + Alt + A"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        AddSettingsRow(p, "截图唤起键", BuildHotkeySelector(
+            capturePresets,
+            _hotkey?.CaptureSetting ?? _settings.CaptureHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetCaptureHotkey,
+            () => _hotkey?.CaptureSetting ?? _settings.CaptureHotkey,
+            () => _hotkey?.CaptureDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)));
+
+        var pinPresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+Shift+D1", "Ctrl + Shift + 1（默认）"),
+            new KeyValuePair<string, string>("F3", "F3"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        AddSettingsRow(p, "贴图剪贴板图片键", BuildHotkeySelector(
+            pinPresets,
+            _hotkey?.PinClipboardSetting ?? _settings.PinClipboardHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetPinClipboardHotkey,
+            () => _hotkey?.PinClipboardSetting ?? _settings.PinClipboardHotkey,
+            () => _hotkey?.PinClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.PinClipboardHotkey)));
+
+        var defaultSaveDir = string.IsNullOrWhiteSpace(_settings.CaptureSaveDirectory)
+            ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "QBox")
+            : _settings.CaptureSaveDirectory;
+        p = AddSettingsGroup(page, "保存");
+        var saveDirText = SettingsValue(defaultSaveDir);
+        AddSettingsRow(p, "保存目录", saveDirText);
+        AddSettingsRow(p, "更改目录", Button("选择保存目录…", (_, _) => ChooseCaptureSaveDirectory(saveDirText)));
+    }
+}

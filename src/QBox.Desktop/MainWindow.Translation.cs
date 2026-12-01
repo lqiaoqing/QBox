@@ -122,14 +122,9 @@ public partial class MainWindow
     private void ShowTranslationSettings()
     {
         _translationQuick?.HidePanel();
+        _settingsCategory = SettingsCategory.Translation;
         ShowTranslationPage("Settings");
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (_page == "Settings") _translationSettingsHeader?.BringIntoView();
-        });
     }
-
-    private TextBlock? _translationSettingsHeader;
 
     private void ShowTranslationPage(string page)
     {
@@ -181,31 +176,36 @@ public partial class MainWindow
 
     private void AddTranslationSettings(Panel page)
     {
-        _translationSettingsHeader = Text("翻译", 17);
-        page.Children.Add(_translationSettingsHeader);
-        page.Children.Add(Text("翻译唤起键", 14, Muted));
+        var shortcuts = AddSettingsGroup(page, "快捷与交互");
         var presets = new[]
         {
             new KeyValuePair<string, string>(DesktopDefaults.TranslateHotkey, "Ctrl + 2"),
             new KeyValuePair<string, string>("Ctrl+Alt+D2", "Ctrl + Alt + 2"),
             new KeyValuePair<string, string>("", "已禁用")
         };
-        page.Children.Add(BuildHotkeySelector(presets, _hotkey?.TranslateSetting ?? _settings.TranslateHotkey,
+        AddSettingsRow(shortcuts, "翻译唤起键", BuildHotkeySelector(presets, _hotkey?.TranslateSetting ?? _settings.TranslateHotkey,
             HotkeyRegistration.FormatTranslateDisplay, SetTranslateHotkey,
             () => _hotkey?.TranslateSetting ?? _settings.TranslateHotkey,
             () => _hotkey?.TranslateDisplay ?? HotkeyRegistration.FormatTranslateDisplay(_settings.TranslateHotkey)));
-        var grab = new CheckBox { Content = "唤起时自动读取选中文本", IsChecked = _settings.TranslateGrabSelection, Margin = new Thickness(0, 4, 0, 10) };
-        grab.Click += (_, _) => { _settings = _settings with { TranslateGrabSelection = grab.IsChecked == true }; SaveSettings(); };
-        page.Children.Add(grab);
+        var grab = SettingsSwitch(_settings.TranslateGrabSelection);
+        void SaveGrabSelection(object sender, RoutedEventArgs e)
+        {
+            _settings = _settings with { TranslateGrabSelection = grab.IsChecked == true };
+            SaveSettings();
+        }
+        grab.Checked += SaveGrabSelection;
+        grab.Unchecked += SaveGrabSelection;
+        AddSettingsRow(shortcuts, "唤起时读取选中文本", grab);
 
-        var status = Text(TranslationInstalledSummary(), 13, Muted);
+        var offline = AddSettingsGroup(page, "离线翻译");
+        var status = SettingsValue(TranslationInstalledSummary());
         var manage = Button("离线引擎管理…", (_, _) => { ShowTranslationInstaller(false); status.Text = TranslationInstalledSummary(); });
-        page.Children.Add(manage);
-        page.Children.Add(status);
-        page.Children.Add(Text("离线模型闲置释放", 14, Muted));
-        var minutes = new TextBox { Text = _settings.TranslateIdleMinutes.ToString(CultureInfo.InvariantCulture), Width = 75,
-            HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(6, 4, 6, 4) };
-        var idleRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        AddSettingsRow(offline, "离线模型", manage);
+        AddSettingsRow(offline, "安装状态", status);
+        var minutes = new TextBox { Text = _settings.TranslateIdleMinutes.ToString(CultureInfo.InvariantCulture), Width = 54,
+            VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(6, 4, 6, 4) };
+        var idleRow = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        System.Windows.Automation.AutomationProperties.SetName(minutes, "闲置释放分钟数");
         idleRow.Children.Add(minutes);
         idleRow.Children.Add(Button("保存分钟数", (_, _) =>
         {
@@ -216,9 +216,6 @@ public partial class MainWindow
             }
             minutes.Text = _settings.TranslateIdleMinutes.ToString(CultureInfo.InvariantCulture);
         }));
-        page.Children.Add(idleRow);
-
-        page.Children.Add(Text("离线加速后端", 14, Muted));
         var backendOptions = new[]
         {
             new KeyValuePair<string, string>("auto", "自动（优先 Vulkan，失败回退 CPU）"),
@@ -231,9 +228,7 @@ public partial class MainWindow
             DisplayMemberPath = "Value",
             SelectedValuePath = "Key",
             SelectedValue = _settings.TranslateOfflineBackend,
-            MinWidth = 260,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 0, 0, 10)
+            MaxWidth = 320
         };
         backendCombo.SelectionChanged += (_, _) =>
         {
@@ -243,27 +238,29 @@ public partial class MainWindow
             if (_translation != null)
                 _ = _translation.ChangeRuntimeAsync(_ => Task.CompletedTask);
         };
-        page.Children.Add(backendCombo);
+        AddSettingsRow(offline, "加速后端", backendCombo);
+        AddSettingsRow(offline, "闲置释放（分钟）", idleRow);
 
-        var online = new CheckBox { Content = "开启联网翻译", IsChecked = _settings.TranslateAllowOnline, Margin = new Thickness(0, 4, 0, 8) };
-        page.Children.Add(online);
+        var network = AddSettingsGroup(page, "联网翻译");
+        var online = SettingsSwitch(_settings.TranslateAllowOnline);
+        AddSettingsRow(network, "允许联网翻译", online);
         var configuration = new StackPanel { Visibility = _settings.TranslateAllowOnline ? Visibility.Visible : Visibility.Collapsed };
-        page.Children.Add(configuration);
-        configuration.Children.Add(Text("选用在线引擎时，原文会发送到所选服务。必应和 Google 的免 Key 通道为实验功能。", 13, Muted));
+        network.Children.Add(configuration);
+        var disclosure = Text("选用在线引擎时，原文会发送到所选服务。必应和 Google 的免 Key 通道为实验功能。", 13, Muted);
+        disclosure.Margin = new Thickness(14, 6, 14, 10);
+        configuration.Children.Add(disclosure);
         TextBox Field(string title, string value)
         {
-            configuration.Children.Add(Text(title, 13, Muted));
-            var input = new TextBox { Text = value, MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 0, 7) };
-            configuration.Children.Add(input);
+            var input = new TextBox { Text = value, MinWidth = 100, MaxWidth = 320, Padding = new Thickness(6, 4, 6, 4) };
+            AddSettingsRow(configuration, title, input);
+            input.HorizontalAlignment = HorizontalAlignment.Stretch;
             return input;
         }
         PasswordBox Secret(string title, string value)
         {
-            configuration.Children.Add(Text(title, 13, Muted));
-            var input = new PasswordBox { Password = value, MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 0, 7) };
-            configuration.Children.Add(input);
+            var input = new PasswordBox { Password = value, MinWidth = 100, MaxWidth = 320, Padding = new Thickness(6, 4, 6, 4) };
+            AddSettingsRow(configuration, title, input);
+            input.HorizontalAlignment = HorizontalAlignment.Stretch;
             return input;
         }
         var deepL = Secret("DeepL API Key", _settings.TranslateDeepLApiKey);
@@ -285,8 +282,8 @@ public partial class MainWindow
             };
             SaveSettings();
         }
-        configuration.Children.Add(Button("保存在线配置", (_, _) => { SaveProviderSettings(); connectionStatus.Text = "在线配置已保存。"; }));
-        var row = new WrapPanel();
+        AddSettingsRow(configuration, "在线配置", Button("保存在线配置", (_, _) => { SaveProviderSettings(); connectionStatus.Text = "在线配置已保存。"; }));
+        var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         var testEngine = new ComboBox { MinWidth = 150, Margin = new Thickness(0, 4, 8, 8),
             ItemsSource = _translation?.Coordinator.Providers.Where(provider => provider.IsOnline).ToArray(),
             DisplayMemberPath = nameof(ITranslationProvider.DisplayName) };
@@ -315,9 +312,10 @@ public partial class MainWindow
         });
         test.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(IsEnabled)) { Source = testEngine });
         row.Children.Add(test);
-        configuration.Children.Add(row);
+        AddSettingsRow(configuration, "连接测试", row);
+        connectionStatus.Margin = new Thickness(14, 0, 14, 8);
         configuration.Children.Add(connectionStatus);
-        online.Click += (_, _) =>
+        void SetOnlineAvailability(object sender, RoutedEventArgs e)
         {
             var allow = online.IsChecked == true;
             _settings = _settings with { TranslateAllowOnline = allow };
@@ -333,7 +331,9 @@ public partial class MainWindow
             _translationQuick?.RefreshOptions();
             _translationWorkbench?.RefreshOptions();
             SaveSettings();
-        };
+        }
+        online.Checked += SetOnlineAvailability;
+        online.Unchecked += SetOnlineAvailability;
     }
 
     private string TranslationInstalledSummary()

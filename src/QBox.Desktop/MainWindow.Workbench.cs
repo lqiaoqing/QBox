@@ -30,6 +30,8 @@ public partial class MainWindow
 
     private void SetPage(string page)
     {
+        _cancelActiveHotkeyCapture?.Invoke();
+        _cancelActiveHotkeyCapture = null;
         _hotkeyCaptureHandler = null;
         if (_capture != null && _capturePageRefresh != null)
         {
@@ -290,198 +292,6 @@ public partial class MainWindow
         _previewOpen = false;
         ToolHost.Content = BuildToolPage(_page);
         _previewReturn?.Focus();
-    }
-
-    private UIElement BuildSettings()
-    {
-        var p = new StackPanel { Margin = new Thickness(28, 20, 28, 24) };
-        p.Children.Add(Text("设置", 24));
-
-        // 一、文件搜索设置
-        p.Children.Add(Text("文件搜索", 17));
-        p.Children.Add(Text("搜索唤起键", 14, Muted));
-        var searchPresets = new[]
-        {
-            new KeyValuePair<string, string>("DoubleCtrl", "双击 Ctrl"),
-            new KeyValuePair<string, string>("Ctrl+Alt+Space", "Ctrl + Alt + 空格"),
-            new KeyValuePair<string, string>("Ctrl+Shift+Space", "Ctrl + Shift + 空格"),
-            new KeyValuePair<string, string>("Ctrl+Space", "Ctrl + 空格")
-        };
-        p.Children.Add(BuildHotkeySelector(
-            searchPresets,
-            _hotkey?.Setting ?? _settings.Hotkey,
-            HotkeyRegistration.FormatSearchDisplay,
-            SetSearchHotkey,
-            () => _hotkey?.Setting ?? _settings.Hotkey,
-            () => _hotkey?.Display ?? HotkeyRegistration.FormatSearchDisplay(_settings.Hotkey)));
-
-        var result = new CheckBox { Content = "启用 Alt+1～9 结果快捷键", IsChecked = _settings.ResultShortcuts, Margin = new Thickness(0, 4, 0, 10) };
-        result.Click += (_, _) => ToggleResultShortcuts(); p.Children.Add(result);
-        var realtime = new CheckBox { Content = "启动时实时更新索引", IsChecked = _settings.AutoUpdate, Margin = new Thickness(0, 0, 0, 10) };
-        realtime.Click += (_, _) => ToggleAutoUpdate(); p.Children.Add(realtime);
-        p.Children.Add(Text("索引目录：" + _indexDirectory, 13, Muted));
-
-        var indexActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
-        indexActions.Children.Add(Button("选择索引目录…", async (_, _) => { await ChooseIndexDirectoryAsync(); SetPage("Settings"); }));
-        indexActions.Children.Add(Button("更新索引", async (_, _) => { await UpdateAsync(); if (_page == "Settings") SetPage("Settings"); }));
-        var cancelUpdateBtn = Button("取消索引更新", (_, _) => _update?.Cancel());
-        cancelUpdateBtn.IsEnabled = _update != null;
-        indexActions.Children.Add(cancelUpdateBtn);
-        indexActions.Children.Add(Button("重新载入索引 (Ctrl+R)", async (_, _) => await ReloadAsync()));
-        p.Children.Add(indexActions);
-
-        // 二、剪贴板设置
-        p.Children.Add(Text("剪贴板", 17));
-        p.Children.Add(Text("剪贴板唤起键", 14, Muted));
-        var clipPresets = new[]
-        {
-            new KeyValuePair<string, string>("Ctrl+Oem3", "Ctrl + `（默认）"),
-            new KeyValuePair<string, string>("Ctrl+Shift+V", "Ctrl + Shift + V"),
-            new KeyValuePair<string, string>("Alt+Oem3", "Alt + `"),
-            new KeyValuePair<string, string>("", "已禁用")
-        };
-        p.Children.Add(BuildHotkeySelector(
-            clipPresets,
-            _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
-            HotkeyRegistration.FormatClipboardDisplay,
-            SetClipboardHotkey,
-            () => _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
-            () => _hotkey?.ClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.ClipboardHotkey)));
-
-        var retentionPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 18) };
-        var maxCombo = new ComboBox { Width = 110, Margin = new Thickness(0, 0, 12, 0), ItemsSource = new[] { 100, 200, 500, 1000, 2000 }, SelectedItem = _settings.ClipboardMaxEntries };
-        var daysCombo = new ComboBox { Width = 110, ItemsSource = new[] { 7, 14, 30, 90, 365 }, SelectedItem = _settings.ClipboardRetentionDays };
-        maxCombo.SelectionChanged += (_, _) =>
-        {
-            if (maxCombo.SelectedItem is int max)
-            {
-                _settings = _settings with { ClipboardMaxEntries = max };
-                SaveSettings();
-                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays);
-            }
-        };
-        daysCombo.SelectionChanged += (_, _) =>
-        {
-            if (daysCombo.SelectedItem is int days)
-            {
-                _settings = _settings with { ClipboardRetentionDays = days };
-                SaveSettings();
-                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays);
-            }
-        };
-        retentionPanel.Children.Add(new TextBlock { Text = "最大保留条数：", VerticalAlignment = VerticalAlignment.Center, Foreground = Muted });
-        retentionPanel.Children.Add(maxCombo);
-        retentionPanel.Children.Add(new TextBlock { Text = "保留天数：", VerticalAlignment = VerticalAlignment.Center, Foreground = Muted, Margin = new Thickness(8, 0, 0, 0) });
-        retentionPanel.Children.Add(daysCombo);
-        retentionPanel.Margin = new Thickness(0, 4, 0, 10);
-        p.Children.Add(retentionPanel);
-
-        var backupMessage = Text("单文件 .qboxclip 包含文本、图片与置顶状态；导入将按哈希无损合并，不覆盖已有记录。", 12, Muted);
-        var backupActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-        async Task ExportAsync(bool pinnedOnly)
-        {
-            if (_clipboard == null) return;
-            var picker = new Microsoft.Win32.SaveFileDialog
-            {
-                Title = pinnedOnly ? "仅导出已置顶剪贴板数据" : "导出剪贴板数据",
-                Filter = "QBox 剪贴板备份 (*.qboxclip)|*.qboxclip|ZIP 归档 (*.zip)|*.zip",
-                DefaultExt = ".qboxclip",
-                FileName = $"{(pinnedOnly ? "QBox-Clipboard-Pinned" : "QBox-Clipboard")}-{DateTime.Now:yyyyMMdd-HHmm}.qboxclip"
-            };
-            if (picker.ShowDialog(this) != true) return;
-            try
-            {
-                var result = await _clipboard.ExportArchiveAsync(picker.FileName, pinnedOnly);
-                backupMessage.Foreground = Accent;
-                backupMessage.Text = $"已导出 {result.TotalCount} 条记录（含 {result.PinnedCount} 条置顶）到 {System.IO.Path.GetFileName(picker.FileName)}";
-            }
-            catch (Exception error)
-            {
-                _store.Log(error);
-                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
-                backupMessage.Text = "导出失败：" + error.Message;
-            }
-        }
-        async Task ImportAsync()
-        {
-            if (_clipboard == null) return;
-            var picker = new Microsoft.Win32.OpenFileDialog
-            {
-                Title = "导入剪贴板数据（合并到当前历史）",
-                Filter = "QBox 剪贴板备份 (*.qboxclip;*.zip)|*.qboxclip;*.zip"
-            };
-            if (picker.ShowDialog(this) != true) return;
-            try
-            {
-                var result = await _clipboard.ImportArchiveAsync(picker.FileName);
-                backupMessage.Foreground = Accent;
-                backupMessage.Text = $"导入完成：新增 {result.AddedCount} 条，合并 {result.MergedCount} 条（当前共 {result.TotalCount} 条）";
-            }
-            catch (Exception error)
-            {
-                _store.Log(error);
-                backupMessage.Foreground = new SolidColorBrush(Color.FromRgb(184, 66, 66));
-                backupMessage.Text = "导入失败：" + error.Message;
-            }
-        }
-        backupActions.Children.Add(Button("导出剪贴板数据…", async (_, _) => await ExportAsync(pinnedOnly: false)));
-        backupActions.Children.Add(Button("仅导出已置顶…", async (_, _) => await ExportAsync(pinnedOnly: true)));
-        backupActions.Children.Add(Button("导入剪贴板数据…", async (_, _) => await ImportAsync()));
-        p.Children.Add(backupActions);
-        backupMessage.Margin = new Thickness(0, 0, 0, 18);
-        p.Children.Add(backupMessage);
-
-        // 三、截图与贴图设置
-        p.Children.Add(Text("截图与贴图", 17));
-        p.Children.Add(Text("截图唤起键", 14, Muted));
-        var capturePresets = new[]
-        {
-            new KeyValuePair<string, string>("Ctrl+D1", "Ctrl + 1（默认）"),
-            new KeyValuePair<string, string>("F1", "F1"),
-            new KeyValuePair<string, string>("Ctrl+Alt+A", "Ctrl + Alt + A"),
-            new KeyValuePair<string, string>("", "已禁用")
-        };
-        p.Children.Add(BuildHotkeySelector(
-            capturePresets,
-            _hotkey?.CaptureSetting ?? _settings.CaptureHotkey,
-            HotkeyRegistration.FormatClipboardDisplay,
-            SetCaptureHotkey,
-            () => _hotkey?.CaptureSetting ?? _settings.CaptureHotkey,
-            () => _hotkey?.CaptureDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.CaptureHotkey)));
-
-        p.Children.Add(Text("贴图剪贴板图片键", 14, Muted));
-        var pinPresets = new[]
-        {
-            new KeyValuePair<string, string>("Ctrl+Shift+D1", "Ctrl + Shift + 1（默认）"),
-            new KeyValuePair<string, string>("F3", "F3"),
-            new KeyValuePair<string, string>("", "已禁用")
-        };
-        p.Children.Add(BuildHotkeySelector(
-            pinPresets,
-            _hotkey?.PinClipboardSetting ?? _settings.PinClipboardHotkey,
-            HotkeyRegistration.FormatClipboardDisplay,
-            SetPinClipboardHotkey,
-            () => _hotkey?.PinClipboardSetting ?? _settings.PinClipboardHotkey,
-            () => _hotkey?.PinClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.PinClipboardHotkey)));
-
-        var defaultSaveDir = string.IsNullOrWhiteSpace(_settings.CaptureSaveDirectory)
-            ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "QBox")
-            : _settings.CaptureSaveDirectory;
-        var saveDirText = Text("默认保存目录：" + defaultSaveDir, 13, Muted);
-        p.Children.Add(saveDirText);
-        var saveDirActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
-        saveDirActions.Children.Add(Button("选择保存目录…", (_, _) => ChooseCaptureSaveDirectory(saveDirText)));
-        p.Children.Add(saveDirActions);
-
-        // 四、通用与数据
-        p.Children.Add(Text("通用与数据", 17));
-        var generalActions = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
-        generalActions.Children.Add(Button("打开数据目录", (_, _) => OpenDataDirectory()));
-        generalActions.Children.Add(Button("退出 QBox", (_, _) => Quit()));
-        p.Children.Add(generalActions);
-
-        AddTranslationSettings(p);
-        return Scroll(p);
     }
 
     private UIElement BuildRealCapturePage()
@@ -925,10 +735,10 @@ public partial class MainWindow
         if (picker.ShowDialog(this) != true) return;
         _settings = _settings with { CaptureSaveDirectory = picker.FolderName };
         SaveSettings();
-        targetLabel.Text = "默认保存目录：" + picker.FolderName;
+        targetLabel.Text = picker.FolderName;
     }
 
-    private UIElement BuildHotkeySelector(
+    private FrameworkElement BuildHotkeySelector(
         KeyValuePair<string, string>[] presets,
         string initialSetting,
         Func<string, string> formatDisplay,
@@ -936,12 +746,13 @@ public partial class MainWindow
         Func<string> getCurrentSetting,
         Func<string> getCurrentDisplay)
     {
-        var container = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-        var combo = new ComboBox { DisplayMemberPath = "Value", SelectedValuePath = "Key", Width = 200, VerticalContentAlignment = VerticalAlignment.Center };
-        var captureBtn = new Button { Content = "录入自定义…", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(10, 0, 0, 0), Cursor = Cursors.Hand };
+        var container = new StackPanel();
+        var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 0, 4) };
+        var combo = new ComboBox { DisplayMemberPath = "Value", SelectedValuePath = "Key", Width = 156, VerticalContentAlignment = VerticalAlignment.Center };
+        var captureBtn = new Button { Content = "录入自定义…", Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(4, 0, 0, 0), Cursor = Cursors.Hand, Focusable = true };
         var message = Text("当前：" + getCurrentDisplay(), 12, Muted);
         message.Margin = new Thickness(0);
+        message.TextAlignment = TextAlignment.Right;
 
         var updating = false;
         void RebuildItems(string selected)
@@ -1035,8 +846,8 @@ public partial class MainWindow
             capturing = true;
             InputMethod.SetIsInputMethodEnabled(captureBtn, false);
             captureBtn.Content = "请按组合键 (Esc 取消)…";
-            captureBtn.Background = new SolidColorBrush(Color.FromRgb(221, 233, 253));
-            captureBtn.Foreground = Accent;
+            captureBtn.Background = (Brush)FindResource("WarmSelected");
+            captureBtn.Foreground = (Brush)FindResource("WarmSelectedText");
             message.Foreground = Accent;
             message.Text = "请按下带修饰键的组合（如 Ctrl+Alt+Q 或 F9）";
             captureBtn.Focus();
