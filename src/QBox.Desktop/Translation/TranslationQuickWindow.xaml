@@ -4,20 +4,20 @@
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Width="480" Height="410" MinWidth="380" MinHeight="320" WindowStyle="None" ResizeMode="CanResizeWithGrip"
         ShowInTaskbar="False" Topmost="True" Title="QBox 翻译" FontFamily="Microsoft YaHei UI"
-        WindowStartupLocation="Manual" Background="#F9FBFE"
+        WindowStartupLocation="Manual" Background="{StaticResource WarmCanvas}"
         PreviewKeyDown="OnKeyDown" Deactivated="OnDeactivated" Closing="OnClosing">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
-    <Border BorderBrush="#CED7E6" BorderThickness="1">
+    <Border BorderBrush="{StaticResource WarmBorder}" BorderThickness="1">
         <DockPanel>
-            <DockPanel DockPanel.Dock="Top" Height="36" Background="#F2F5FA" MouseLeftButtonDown="OnDragBar">
+            <DockPanel DockPanel.Dock="Top" Height="36" Background="{StaticResource WarmShell}" MouseLeftButtonDown="OnDragBar">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,4,6,4">
                     <ToggleButton x:Name="Pin" Padding="8,2" Margin="0,0,4,0" Content="置顶" ToolTip="保持面板可见"/>
                     <Button Padding="8,2" Margin="0,0,4,0" Content="工作台 ↗" Click="OnExpand"/>
                     <Button Padding="8,2" Content="×" Click="OnClose" AutomationProperties.Name="关闭"/>
                 </StackPanel>
-                <TextBlock Text="翻译" Foreground="#253147" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                <TextBlock Text="翻译" Foreground="{StaticResource WarmInk}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0"/>
             </DockPanel>
             <ContentControl x:Name="EditorHost"/>
         </DockPanel>

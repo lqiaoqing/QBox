@@ -65,7 +65,6 @@ public partial class TranslationEditor : UserControl
         _updating = false;
         RefreshOptions();
         SetupCards();
-        UpdateLayoutMode(ActualWidth);
     }
 
     internal void RefreshOptions()
@@ -250,7 +249,7 @@ public partial class TranslationEditor : UserControl
             grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
             var label = new TextBlock { Text = "译文", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
             var header = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-            var output = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true,
+            var output = new TextBox { Background = (Brush)FindResource("WarmResult"), IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             System.Windows.Automation.AutomationProperties.SetName(output, index == 0 ? "主引擎译文" : "副引擎译文");
             var copy = new Button { Content = "复制", IsEnabled = false };
@@ -263,14 +262,13 @@ public partial class TranslationEditor : UserControl
             grid.Children.Add(header);
             grid.Children.Add(output);
             grid.Children.Add(pills);
-            var border = new Border { Background = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(206, 215, 230)),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 0, 4), Child = grid };
+            var border = new Border { Background = (Brush)FindResource("WarmResult"), BorderBrush = (Brush)FindResource("WarmBorder"),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 4), Child = grid };
             OutputCards.Children.Add(border);
             var card = new ResultCard(label, output, pills, copy);
             copy.Click += (_, _) => Copy(card.CopyText);
             _cards.Add(card);
         }
-        UpdateLayoutMode(ActualWidth);
     }
 
     private void ShowResult(ResultCard card, TranslationResult result, string sourceText)
@@ -296,7 +294,7 @@ public partial class TranslationEditor : UserControl
         {
             Text = "变量命名：",
             FontSize = 11,
-            Foreground = new SolidColorBrush(Color.FromRgb(83, 98, 122)),
+            Foreground = (Brush)FindResource("WarmMuted"),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 4, 4)
         });
@@ -312,17 +310,6 @@ public partial class TranslationEditor : UserControl
             pill.Click += (_, _) => Copy(pair.Value, $"已复制 {pair.Key}：{pair.Value}");
             card.Pills.Children.Add(pill);
         }
-    }
-
-    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => UpdateLayoutMode(e.NewSize.Width);
-
-    private void UpdateLayoutMode(double width)
-    {
-        if (EditorColumns == null) return;
-        var split = !_quick && width >= 780;
-        EditorColumns.Columns = split ? 2 : 1;
-        OutputCards.Columns = _cards.Count == 2 && width >= 1040 ? 2 : 1;
-        InputCard.Margin = split ? new Thickness(0, 0, 9, 4) : new Thickness(0, 0, 0, 6);
     }
 
     private void ScheduleAutoTranslate()

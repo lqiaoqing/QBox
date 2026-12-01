@@ -38,6 +38,12 @@ internal static class Program
             throw new InvalidDataException("标准版默认设置发生变化");
 #endif
         var app = new ProbeApp();
+        // 只加载窗口依赖的主题资源，不进入正式 App 的启动流程。
+        var desktopAssembly = typeof(MainWindow).Assembly.GetName().Name;
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri($"pack://application:,,,/{desktopAssembly};component/WarmTheme.xaml")
+        });
         var icon = new System.Windows.Media.DrawingImage(new System.Windows.Media.GeometryDrawing(
             System.Windows.Media.Brushes.Blue, null, new System.Windows.Media.RectangleGeometry(new Rect(0, 0, 32, 32))));
         icon.Freeze();

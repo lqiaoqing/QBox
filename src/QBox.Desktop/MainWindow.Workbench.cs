@@ -130,11 +130,9 @@ public partial class MainWindow
         foreach (var button in new[] { SettingsNav }.Concat(((StackPanel)((DockPanel)Navigation.Child).Children[1]).Children.OfType<Button>()))
         {
             var page = (string)button.Tag;
-            var label = page switch { "Search" => "⌕  搜索", "Clipboard" => "▤  剪贴板", "Capture" => "▣  截图与贴图", "Desktop" => "▦  桌面整理", "Translate" => "文  翻译", _ => "⚙  设置" };
-            button.Content = compact ? label[..1] : label;
-            button.ToolTip = label[3..];
-            button.Background = page == _page ? new SolidColorBrush(Color.FromRgb(221, 233, 253)) : Brushes.Transparent;
-            button.Foreground = page == _page ? Accent : new SolidColorBrush(Color.FromRgb(70, 85, 107));
+            button.Content = compact ? string.Empty : button.ToolTip;
+            button.Background = page == _page ? (Brush)FindResource("WarmSelected") : Brushes.Transparent;
+            button.Foreground = (Brush)FindResource(page == _page ? "WarmSelectedText" : "WarmInk");
             button.FontWeight = page == _page ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }

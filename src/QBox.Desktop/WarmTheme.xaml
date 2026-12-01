@@ -1,0 +1,14 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 主窗口和翻译控件共用暖白配色，搜索结果的原有颜色独立保留。 -->
+  <SolidColorBrush x:Key="WarmCanvas" Color="#F9F6F3"/>
+  <SolidColorBrush x:Key="WarmShell" Color="#F1ECE8"/>
+  <SolidColorBrush x:Key="WarmSurface" Color="#FCFAF8"/>
+  <SolidColorBrush x:Key="WarmResult" Color="#F8EFEB"/>
+  <SolidColorBrush x:Key="WarmBorder" Color="#E1D9D3"/>
+  <SolidColorBrush x:Key="WarmInk" Color="#2B2623"/>
+  <SolidColorBrush x:Key="WarmMuted" Color="#675E58"/>
+  <SolidColorBrush x:Key="WarmAccent" Color="#A94F34"/>
+  <SolidColorBrush x:Key="WarmSelected" Color="#F0DDD3"/>
+  <SolidColorBrush x:Key="WarmSelectedText" Color="#88412B"/>
+</ResourceDictionary>
