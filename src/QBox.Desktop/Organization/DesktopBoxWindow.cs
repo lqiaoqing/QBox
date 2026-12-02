@@ -34,7 +34,8 @@ internal sealed class DesktopBoxWindow : Window
     private bool _closed;
 
     internal DesktopBoxWindow(DesktopBox box, Func<Guid, DesktopGroup?> group, Action<DesktopBox> save,
-        Action<Guid> remove, Action<Guid, string[]> drop, Action<DesktopReference> open, Action<string> reveal)
+        Action<Guid> remove, Action<Guid, string[]> drop, Action<DesktopReference> open, Action<string> reveal,
+        Action<Guid, string[]>? storageDrop = null, Action? restore = null, Action? rename = null)
     {
         _box = box;
         _folder = box.Folder;
@@ -74,7 +75,13 @@ internal sealed class DesktopBoxWindow : Window
         var view = Add("列表视图", () => Change(_box with { ListView = !_box.ListView }));
         var locked = Add("锁定位置", () => Change(_box with { Locked = !_box.Locked }));
         Add("刷新", () => { StopWatching(); _ = RefreshAsync(); });
-        Add("移除桌面格子", () => _remove(_box.Id));
+        if (restore == null) Add("移除桌面格子", () => _remove(_box.Id));
+        else
+        {
+            Add("打开收纳目录", () => _reveal(_box.Folder!));
+            Add("重命名格子", () => rename?.Invoke());
+            Add("解散并恢复到桌面", restore);
+        }
         menu.Opened += (_, _) => { locked.IsChecked = _box.Locked; view.IsChecked = _box.ListView; };
         var collapse = new Button { Content = "−", ToolTip = "折叠或展开", Padding = new Thickness(7, 1, 7, 1) };
         collapse.Click += (_, _) => Change(_box with { Collapsed = !_box.Collapsed });
@@ -106,7 +113,7 @@ internal sealed class DesktopBoxWindow : Window
         var frame = new Border { BorderThickness = new Thickness(1), Child = body };
         frame.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         Content = frame;
-        AllowDrop = box.GroupId != null;
+        AllowDrop = box.GroupId != null || storageDrop != null;
         DragOver += (_, e) =>
         {
             e.Effects = AllowDrop && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Link : DragDropEffects.None;
@@ -114,7 +121,9 @@ internal sealed class DesktopBoxWindow : Window
         };
         Drop += (_, e) =>
         {
-            if (_box.GroupId is { } id && e.Data.GetData(DataFormats.FileDrop) is string[] paths) _drop(id, paths);
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
+            if (storageDrop != null) storageDrop(_box.Id, paths);
+            else if (_box.GroupId is { } id) _drop(id, paths);
         };
         _positionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _positionTimer.Tick += (_, _) => { _positionTimer.Stop(); SavePlacement(); };

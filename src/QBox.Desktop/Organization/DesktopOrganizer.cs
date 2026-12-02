@@ -32,6 +32,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private TextBlock? _message;
     private ContentControl? _body;
     private int _tab;
+    private readonly List<RadioButton> _tabButtons = [];
     private Guid? _selectedGroup;
     private string _filter = "";
     private string _status = "";
@@ -54,6 +55,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         if (_state.Enabled && !_setHotkey(_state.Hotkey)) Report("桌面整理快捷键不可用，可从托盘开启格子。");
         SyncWindows();
+        _storageStartup = RefreshStorageAsync(recover: true);
     }
 
     private void ReadState()
@@ -120,12 +122,19 @@ internal sealed partial class DesktopOrganizer : IDisposable
         header.Children.Add(title);
         var tabs = new WrapPanel();
         var names = new[] { "格子", "项目分组", "归档" };
+        _tabButtons.Clear();
         for (var index = 0; index < names.Length; index++)
         {
             var tab = index;
             var choice = new RadioButton { Content = names[index], GroupName = "DesktopOrganizationTabs",
                 Style = (Style)_owner.FindResource("WarmSettingsTab"), IsChecked = _tab == index };
-            choice.Checked += (_, _) => { _tab = tab; RefreshPage(); };
+            choice.Checked += (_, _) =>
+            {
+                if (_tab == tab) return;
+                _tab = tab;
+                RefreshPage();
+            };
+            _tabButtons.Add(choice);
             tabs.Children.Add(choice);
         }
         header.Children.Add(tabs);
@@ -147,6 +156,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private void RefreshPage()
     {
         if (_disposed || _body == null) return;
+        if (_tabButtons.Count > _tab) _tabButtons[_tab].IsChecked = true;
         _body.Content = _tab switch { 1 => BuildGroups(), 2 => BuildArchive(), _ => BuildBoxes() };
     }
 
@@ -154,6 +164,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         var page = new StackPanel();
         var actions = new WrapPanel();
+        actions.Children.Add(Button("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize)));
+        actions.Children.Add(Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore)));
         actions.Children.Add(Button(_state.Enabled ? "关闭桌面格子" : "启用桌面格子", () => Enable(!_state.Enabled)));
         actions.Children.Add(Button(_hidden ? "恢复显示" : "收起全部", Toggle));
         actions.Children.Add(Button("新建普通格子", () => CreateGroup(show: true)));
@@ -182,6 +194,15 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 if (current != null) UpdateBox(current with { Locked = !current.Locked });
             }));
             row.Children.Add(Button("移除格子", () => RemoveBox(box.Id)));
+            page.Children.Add(row);
+        }
+        foreach (var box in _storageBoxes)
+        {
+            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
+            row.Children.Add(Label(box.Name + " · 收纳格子"));
+            row.Children.Add(Button("打开收纳目录", () => _reveal(box.Folder!)));
+            row.Children.Add(Button("重命名", () => RenameStorageBox(box.Id)));
+            row.Children.Add(Button("解散并恢复到桌面", () => _ = RunCommandAsync(DesktopAction.Restore, box.Folder)));
             page.Children.Add(row);
         }
         return Scroll(page);

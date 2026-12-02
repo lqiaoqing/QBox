@@ -11,7 +11,7 @@ namespace QBox.Windows;
 public sealed record ArchiveTransfer(string? StagingPath, ArchiveIdentity Identity, bool Published);
 
 [SupportedOSPlatform("windows")]
-public sealed class DesktopArchiveFileSystem
+public sealed partial class DesktopArchiveFileSystem
 {
     public static string CurrentDesktop => Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
     public static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
@@ -153,13 +153,13 @@ public sealed class DesktopArchiveFileSystem
         return (DateTime.FromFileTimeUtc(creation), DateTime.FromFileTimeUtc(lastWrite));
     }
 
-    private static void ValidateOrdinaryFile(string path)
+    private static void ValidateOrdinaryFile(string path, bool allowShortcut = false)
     {
         var attributes = File.GetAttributes(path);
         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Offline |
             FileAttributes.System | FileAttributes.Hidden | FileAttributes.Encrypted | FileAttributes.ReadOnly |
             FileAttributes.SparseFile | FileAttributes.Compressed)) != 0 ||
-            Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
+            (!allowShortcut && Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)) ||
             Path.GetExtension(path).Equals(".url", StringComparison.OrdinalIgnoreCase))
             throw new IOException("目录、快捷方式或特殊文件已跳过");
         var stream = FindFirstStream(path, 0, out _, 0);
@@ -173,11 +173,11 @@ public sealed class DesktopArchiveFileSystem
         finally { FindClose(stream); }
     }
 
-    private static SafeFileHandle Open(string path, uint access, uint share)
+    private static SafeFileHandle Open(string path, uint access, uint share, bool directory = false)
     {
         for (var retry = 0; ; retry++)
         {
-            var handle = CreateFile(Extended(path), access, share, 0, 3, 0x00200000, 0);
+            var handle = CreateFile(Extended(path), access, share, 0, 3, directory ? 0x02200000u : 0x00200000u, 0);
             if (!handle.IsInvalid) return handle;
             var error = Marshal.GetLastPInvokeError();
             handle.Dispose();

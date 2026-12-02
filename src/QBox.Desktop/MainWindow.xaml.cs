@@ -175,6 +175,8 @@ public partial class MainWindow : Window
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
         menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.Toggle()));
+        foreach (var command in QBox.Core.Organization.DesktopActions.Commands)
+            menu.Items.Add(command.Label, null, (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action)));
         menu.Items.Add("更新索引", null, (_, _) => Dispatcher.BeginInvoke(async () => await UpdateAsync()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("退出 QBox", null, (_, _) => Dispatcher.BeginInvoke(Quit));

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using QBox.Core.Clipboard;
+using QBox.Core.Organization;
 using QBox.Core.Translation;
 
 namespace QBox.Desktop;
@@ -61,29 +62,37 @@ public sealed record DesktopSettings(
     string Appearance = QBoxTheme.Light);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
-    bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine)
+    bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
 {
     public static DesktopOptions Parse(string[] args)
     {
         var state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DesktopDefaults.StateFolder);
         string? indexes = null, workerJob = null;
         var hidden = false; var watch = false; var engine = DesktopDefaults.SearchEngine;
+        DesktopAction? organizerAction = null;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--start-hidden") { hidden = true; continue; }
             if (args[i] == "--watch-worker") { watch = true; continue; }
             var key = args[i];
-            if (key is not ("--state-directory" or "--index-directory" or "--sync-worker" or "--search-engine") || ++i == args.Length)
+            if (key is not ("--state-directory" or "--index-directory" or "--sync-worker" or "--search-engine" or "--desktop-action") || ++i == args.Length)
                 throw new ArgumentException($"无效的启动参数：{key}");
             if (key == "--state-directory") state = args[i];
             else if (key == "--index-directory") indexes = args[i];
             else if (key == "--search-engine") engine = args[i];
+            else if (key == "--desktop-action")
+            {
+                var command = DesktopActions.Commands.FirstOrDefault(item => item.Argument == args[i]);
+                if (command.Argument == null || organizerAction != null) throw new ArgumentException("无效的桌面整理命令");
+                organizerAction = command.Action;
+            }
             else workerJob = args[i];
         }
         if (engine is not ("csharp" or "rust"))
             throw new ArgumentException("--search-engine 只能是 csharp 或 rust");
+        if (organizerAction != null && (workerJob != null || watch)) throw new ArgumentException("索引进程不能执行桌面整理命令");
         return new(Path.GetFullPath(state), indexes == null ? null : Path.GetFullPath(indexes), hidden,
-            workerJob == null ? null : Path.GetFullPath(workerJob), watch, engine);
+            workerJob == null ? null : Path.GetFullPath(workerJob), watch, engine, organizerAction);
     }
 }
 

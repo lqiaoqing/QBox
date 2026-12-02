@@ -22,7 +22,8 @@ public sealed record DesktopBox(Guid Id, string Name, Guid? GroupId, string? Fol
 
 public sealed record DesktopOrganization(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     DesktopGroup[] Groups, DesktopBox[] Boxes, Dictionary<string, string> Destinations,
-    DesktopLayout[]? Layouts = null, ArchiveNameRule[]? NameRules = null)
+    DesktopLayout[]? Layouts = null, ArchiveNameRule[]? NameRules = null, string? StorageRoot = null,
+    DesktopBox[]? StorageLayout = null, bool DesktopContextMenu = false)
 {
     public static DesktopOrganization Empty => new(1, false, false, "", [], [], []);
 }
@@ -32,13 +33,25 @@ public sealed record DesktopLayoutExport(int Version, DesktopGroup[] Groups, Des
 public sealed record ArchiveNameRule(string Pattern, string Category);
 
 public sealed record ArchiveIdentity(string Id, long Length, long LastWriteUtc);
-public sealed record ArchiveSource(string Path, ArchiveIdentity? Identity, string? SkipReason = null);
+public enum ArchiveItemKind { File, Shortcut, Directory }
+public sealed record ArchiveSource(string Path, ArchiveIdentity? Identity, string? SkipReason = null, ArchiveItemKind Kind = ArchiveItemKind.File);
 public sealed record ArchivePlanItem(ArchiveSource Source, string Category, string? Destination, bool Selected, string? SkipReason);
 public enum ArchiveStatus { Pending, Copied, Moved, Skipped, RetainedBoth, Restored, Review }
 public sealed record ArchiveEntry(ArchiveSource Source, string Destination, ArchiveStatus Status,
     ArchiveIdentity? DestinationIdentity = null, string? Detail = null, string? StagingPath = null,
-    ArchiveIdentity? RestoreIdentity = null, bool Restoring = false);
-public sealed record ArchiveBatch(Guid Id, DateTimeOffset Created, ArchiveEntry[] Entries);
+    ArchiveIdentity? RestoreIdentity = null, bool Restoring = false, string? StorageFolderIdentity = null);
+public sealed record ArchiveBatch(Guid Id, DateTimeOffset Created, ArchiveEntry[] Entries,
+    string? StorageRoot = null, string? DesktopIdentity = null);
+public sealed record StorageFolder(string Category, string Path);
+public sealed record StorageRestoreItem(Guid BatchId, int Index, string Source, string Destination, string? SkipReason);
+public enum DesktopAction { Organize, NewBox, Restore }
+
+public static class DesktopActions
+{
+    public static readonly (DesktopAction Action, string Argument, string Label)[] Commands =
+        [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建格子"),
+         (DesktopAction.Restore, "restore", "恢复桌面")];
+}
 
 public static class DesktopArchivePlanner
 {
@@ -46,18 +59,26 @@ public static class DesktopArchivePlanner
     public const string Documents = "文档";
     public const string Packages = "压缩包";
     public const string Other = "其他";
+    public const string Shortcuts = "应用快捷方式";
+    public const string Folders = "文件夹";
     public static IReadOnlyList<string> Categories { get; } = [Images, Documents, Packages, Other];
+    public static IReadOnlyList<string> StorageCategories { get; } = [Shortcuts, Folders, Documents, Images, Packages, Other];
 
     public static ArchivePlanItem[] Plan(IEnumerable<ArchiveSource> sources, IReadOnlyDictionary<string, string> destinations,
-        Func<string, bool> exists, IReadOnlyList<ArchiveNameRule>? rules = null)
+        Func<string, bool> exists, IReadOnlyList<ArchiveNameRule>? rules = null, string? targetCategory = null)
     {
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var output = new List<ArchivePlanItem>();
         foreach (var source in sources.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
         {
             var name = Path.GetFileName(source.Path);
-            var category = rules?.FirstOrDefault(rule => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
-                rule.Pattern, name, ignoreCase: true))?.Category ?? Classify(source.Path);
+            var category = targetCategory ?? (source.Kind switch
+            {
+                ArchiveItemKind.Shortcut => Shortcuts,
+                ArchiveItemKind.Directory => Folders,
+                _ => rules?.FirstOrDefault(rule => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
+                    rule.Pattern, name, ignoreCase: true))?.Category ?? Classify(source.Path)
+            });
             if (source.SkipReason != null || source.Identity == null)
             {
                 output.Add(new(source, category, null, false, source.SkipReason ?? "无法核对源文件"));
@@ -70,9 +91,10 @@ public static class DesktopArchivePlanner
                 output.Add(new(source, category, null, false, "目标与源文件相同"));
                 continue;
             }
+            var extension = source.Kind == ArchiveItemKind.Directory ? "" : Path.GetExtension(name);
             for (var suffix = 2; exists(path) || !reserved.Add(path); suffix++)
-                path = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(name)} ({suffix}){Path.GetExtension(name)}");
-            output.Add(new(source, category, path, category != Other, null));
+                path = Path.Combine(folder, $"{name[..(name.Length - extension.Length)]} ({suffix}){extension}");
+            output.Add(new(source, category, path, category != Other && source.Kind != ArchiveItemKind.Directory, null));
         }
         return [.. output];
     }

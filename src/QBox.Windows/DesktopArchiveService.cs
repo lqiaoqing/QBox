@@ -5,7 +5,7 @@ using QBox.Core.Organization;
 namespace QBox.Windows;
 
 [SupportedOSPlatform("windows")]
-public sealed class DesktopArchiveService(string desktop, string stateDirectory)
+public sealed partial class DesktopArchiveService(string desktop, string stateDirectory)
 {
     private readonly DesktopArchiveFileSystem _files = new();
     private readonly string _history = Path.Combine(stateDirectory, "archive");
@@ -33,18 +33,22 @@ public sealed class DesktopArchiveService(string desktop, string stateDirectory)
             .OrderByDescending(batch => batch.Created).ToArray();
     }
 
-    public ArchiveBatch Apply(IEnumerable<ArchivePlanItem> plan, CancellationToken token) => Run(() =>
+    public ArchiveBatch Apply(IEnumerable<ArchivePlanItem> plan, CancellationToken token) =>
+        Run(() => ApplyCore(plan, token));
+
+    private ArchiveBatch ApplyCore(IEnumerable<ArchivePlanItem> plan, CancellationToken token,
+        string? storageRoot = null, string? desktopIdentity = null)
     {
         var entries = plan.Where(item => item is { Selected: true, Destination: not null, SkipReason: null })
             .Select(item =>
             {
-                if (item.Source.Identity == null || !string.Equals(Path.GetDirectoryName(item.Source.Path),
-                        Path.TrimEndingDirectorySeparator(Path.GetFullPath(desktop)), StringComparison.OrdinalIgnoreCase))
+                if (item.Source.Identity == null || !IsDesktopChild(item.Source.Path) ||
+                    (storageRoot == null && item.Source.Kind != ArchiveItemKind.File))
                     throw new IOException("源文件不在当前桌面的直接子项中");
                 return new ArchiveEntry(item.Source, item.Destination!, ArchiveStatus.Pending);
             }).ToArray();
         if (entries.Length == 0) throw new InvalidOperationException("请先勾选要归档的文件");
-        var batch = new ArchiveBatch(Guid.NewGuid(), DateTimeOffset.Now, entries);
+        var batch = new ArchiveBatch(Guid.NewGuid(), DateTimeOffset.Now, entries, storageRoot, desktopIdentity);
         Save(batch);
         for (var index = 0; index < entries.Length; index++)
         {
@@ -58,11 +62,12 @@ public sealed class DesktopArchiveService(string desktop, string stateDirectory)
             Transfer(batch, index, restore: false, token);
         }
         return batch;
-    });
+    }
 
     public ArchiveBatch Undo(Guid id, CancellationToken token) => Run(() =>
     {
         var batch = Read(id);
+        if (batch.StorageRoot != null) throw new InvalidOperationException("请通过「恢复桌面」预览并恢复收纳项目");
         for (var index = batch.Entries.Length - 1; index >= 0 && !token.IsCancellationRequested; index--)
             if (batch.Entries[index].Status == ArchiveStatus.Moved)
                 Transfer(batch, index, restore: true, token);
@@ -76,7 +81,7 @@ public sealed class DesktopArchiveService(string desktop, string stateDirectory)
         {
             var entry = batch.Entries[index];
             if (entry.Status is not (ArchiveStatus.Pending or ArchiveStatus.Copied or ArchiveStatus.Review or ArchiveStatus.RetainedBoth)) continue;
-            batch.Entries[index] = Observe(entry, "已核对中断后的文件状态");
+            batch.Entries[index] = Observe(entry, "已核对中断后的文件状态", batch.StorageRoot != null);
         }
         Save(batch);
         return batch;
@@ -93,18 +98,28 @@ public sealed class DesktopArchiveService(string desktop, string stateDirectory)
         Save(batch);
         try
         {
-            var moved = _files.Move(source, identity, destination, progress =>
+            void Checkpoint(ArchiveTransfer progress)
             {
                 entry = entry with
                 {
                     StagingPath = progress.StagingPath,
                     DestinationIdentity = restore ? entry.DestinationIdentity : progress.Identity,
                     RestoreIdentity = restore ? progress.Identity : null,
+                    StorageFolderIdentity = batch.StorageRoot != null && !restore
+                        ? DesktopArchiveFileSystem.DirectoryIdentity(Path.GetDirectoryName(destination)!).Id
+                        : entry.StorageFolderIdentity,
                     Status = progress.Published ? ArchiveStatus.Copied : ArchiveStatus.Pending
                 };
                 batch.Entries[index] = entry;
                 Save(batch);
-            }, token);
+            }
+            ArchiveIdentity moved;
+            if (batch.StorageRoot != null)
+            {
+                var volume = ValidateStorageBatch(batch, original);
+                moved = _files.MoveStorage(source, original.Source.Kind, identity, destination, Checkpoint, restore, volume, token);
+            }
+            else moved = _files.Move(source, identity, destination, Checkpoint, token);
             batch.Entries[index] = entry with
             {
                 Status = restore ? ArchiveStatus.Restored : ArchiveStatus.Moved,
@@ -113,21 +128,22 @@ public sealed class DesktopArchiveService(string desktop, string stateDirectory)
                 StagingPath = null
             };
         }
-        catch (Exception error) when (DesktopArchiveFileSystem.IsFileError(error) || error is OperationCanceledException)
+        catch (Exception error) when (DesktopArchiveFileSystem.IsFileError(error) ||
+                                      error is OperationCanceledException or System.Runtime.InteropServices.COMException)
         {
-            batch.Entries[index] = Observe(entry, error is OperationCanceledException ? "已取消" : error.Message);
+            batch.Entries[index] = Observe(entry, error is OperationCanceledException ? "已取消" : error.Message, batch.StorageRoot != null);
         }
         Save(batch);
     }
 
-    private ArchiveEntry Observe(ArchiveEntry entry, string detail)
+    private ArchiveEntry Observe(ArchiveEntry entry, string detail, bool storage)
     {
         var from = entry.Restoring ? entry.Destination : entry.Source.Path;
         var to = entry.Restoring ? entry.Source.Path : entry.Destination;
         var fromIdentity = entry.Restoring ? entry.DestinationIdentity : entry.Source.Identity;
         var toIdentity = entry.Restoring ? entry.RestoreIdentity : entry.DestinationIdentity;
-        var source = _files.Inspect(from);
-        var destination = _files.Inspect(to);
+        var source = storage ? _files.InspectStorage(from, CancellationToken.None, entry.Source.Kind, restoring: true) : _files.Inspect(from);
+        var destination = storage ? _files.InspectStorage(to, CancellationToken.None, entry.Source.Kind, restoring: true) : _files.Inspect(to);
         if (entry.StagingPath != null && toIdentity != null && fromIdentity != null && source.Identity == fromIdentity &&
             string.Equals(Path.GetDirectoryName(entry.StagingPath), Path.GetDirectoryName(to), StringComparison.OrdinalIgnoreCase))
             DesktopArchiveFileSystem.DiscardStaging(entry.StagingPath, toIdentity.Id);

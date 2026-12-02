@@ -19,6 +19,8 @@ internal sealed partial class DesktopOrganizer
         var header = new StackPanel();
         header.Children.Add(Label("先预览文件去向，再确认归档。", 14, "WarmMuted"));
         var actions = new WrapPanel();
+        actions.Children.Add(Button("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize)));
+        actions.Children.Add(Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore)));
         var choose = Button("设置分类目录…", EditDestinations);
         choose.IsEnabled = _archiving == null;
         actions.Children.Add(choose);
@@ -34,11 +36,11 @@ internal sealed partial class DesktopOrganizer
         if (_archiving != null) actions.Children.Add(Button("取消任务", () => _archiving?.Cancel()));
         if (_previewReady)
         {
-            var run = Button("确认并归档", () => _ = ApplyAsync());
+            var run = Button(_storagePreviewRoot == null ? "确认并归档" : "确认并收纳", () => _ = ApplyAsync());
             run.IsEnabled = _archiving == null && _preview.Any(row => row.CanSelect);
             actions.Children.Add(run);
         }
-        if (_batch != null)
+        if (_batch is { StorageRoot: null })
         {
             var batch = _batch;
             var undo = Button("撤销本批", () => _ = RunBatchAsync(token => _archive.Undo(batch.Id, token)));
@@ -52,6 +54,19 @@ internal sealed partial class DesktopOrganizer
             }
         }
         header.Children.Add(actions);
+        if (_previewReady && _storagePreviewRoot != null)
+        {
+            var refresh = Button("重新预览桌面", () =>
+            {
+                _previewReady = false;
+                _ = RunCommandAsync(DesktopAction.Organize);
+            });
+            refresh.IsEnabled = _archiving == null;
+            actions.Children.Add(refresh);
+            header.Children.Add(Label(_storagePreviewRoot, 13, "WarmMuted"));
+            header.Children.Add(Label(string.Join(" · ", DesktopArchivePlanner.StorageCategories.Select(category =>
+                $"{category} {_preview.Count(row => row.Category == category && row.CanSelect)} 项")), 13, "WarmMuted"));
+        }
         DockPanel.SetDock(header, Dock.Top);
         page.Children.Add(header);
 
@@ -199,6 +214,7 @@ internal sealed partial class DesktopOrganizer
             var rows = await Task.Run(() => _archive.Preview(destinations, rules), token);
             token.ThrowIfCancellationRequested();
             _preview = rows.Select(item => new ArchiveRow(item)).ToArray();
+            _storagePreviewRoot = null;
             _previewReady = true;
             _batch = null;
             Report($"找到 {_preview.Count(row => row.CanSelect)} 个可归档文件。");
@@ -246,6 +262,11 @@ internal sealed partial class DesktopOrganizer
     {
         var selected = _preview.Where(row => row.Selected && row.CanSelect).Select(row => row.Item with { Selected = true }).ToArray();
         if (selected.Length == 0) { Report("请先勾选要归档的文件。"); return; }
+        if (_storagePreviewRoot is { } root)
+        {
+            await ApplyStorageAsync(root, selected);
+            return;
+        }
         if (MessageBox.Show(_owner, $"按预览路径移动已勾选的 {selected.Length} 个文件？", "确认归档", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await RunBatchAsync(token => _archive.Apply(selected, token));
@@ -267,7 +288,7 @@ internal sealed partial class DesktopOrganizer
         _archiving = cancellation;
         Report("正在处理…");
         RefreshPage();
-        try { await run(cancellation.Token); }
+        try { await _storageStartup; await run(cancellation.Token); }
         catch (OperationCanceledException) { Report("已取消。"); }
         catch (Exception error) when (DesktopArchiveFileSystem.IsFileError(error) || error is InvalidOperationException or System.Text.Json.JsonException)
         {
@@ -285,7 +306,7 @@ internal sealed partial class DesktopOrganizer
     {
         try
         {
-            var history = _archive.History();
+            var history = _archive.History().Where(batch => batch.StorageRoot == null).ToArray();
             if (history.Length == 0) { Report("暂无归档历史。"); return; }
             var panel = new DockPanel { Margin = new Thickness(12) };
             var filter = new TextBox { ToolTip = "按文件名、路径或日期筛选历史", Margin = new Thickness(0, 0, 0, 8) };

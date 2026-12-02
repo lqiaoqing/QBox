@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using QBox.Core.Clipboard;
+using QBox.Core.Organization;
 using QBox.Desktop.Capture;
 using QBox.Desktop.Organization;
 
@@ -22,6 +23,23 @@ public partial class MainWindow
     private DesktopOrganizer? _desktopOrganizer;
     private DesktopOrganizer DesktopOrganization => _desktopOrganizer ??=
         new(this, _options.StateDirectory, _store.Log, RevealResultInExplorer, setting => _hotkey?.SetDesktopBoxes(setting) == true);
+
+    internal void DispatchDesktopAction(DesktopAction action)
+    {
+        if (_quitting || DesktopOrganization.IsCommandOpen) return;
+        _ = DesktopOrganization.RunCommandAsync(action);
+    }
+
+    internal void ShowDesktopOrganizerPage()
+    {
+        if (IsVisible && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full && _page == "Desktop")
+        {
+            ActivateWindow();
+            return;
+        }
+        ShowWorkbench();
+        if (_page != "Desktop") SetPage("Desktop");
+    }
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
     private readonly string[] _clipboardItems = ["项目会议纪要 · 明天上午 10 点", "图片 · 产品草图.png", "文件 · 工作计划.docx", "已置顶 · 常用地址"];

@@ -3,6 +3,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Windows;
 using Microsoft.Win32;
+using QBox.Core.Organization;
 
 namespace QBox.Desktop;
 
@@ -10,6 +11,8 @@ public partial class App : System.Windows.Application
 {
     private Mutex? _instance;
     private EventWaitHandle? _show;
+    private readonly List<EventWaitHandle> _desktopActions = [];
+    private Task? _eventLoop;
     private CancellationTokenSource? _watch;
     private bool _ownsMutex;
     private DesktopStore? _store;
@@ -34,8 +37,16 @@ public partial class App : System.Windows.Application
             var identity = WindowsIdentity.GetCurrent().User?.Value + options.StateDirectory.ToUpperInvariant();
             var suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..24];
             _show = new(false, EventResetMode.AutoReset, @"Local\QBox.Show." + suffix);
+            foreach (var command in DesktopActions.Commands)
+                _desktopActions.Add(new(false, EventResetMode.AutoReset, @"Local\QBox.Organizer." + command.Argument + "." + suffix));
             _instance = new(true, @"Local\QBox.Desktop." + suffix, out _ownsMutex);
-            if (!_ownsMutex) { _show.Set(); Shutdown(); return; }
+            if (!_ownsMutex)
+            {
+                if (options.OrganizerAction is { } action) _desktopActions[(int)action].Set();
+                else _show.Set();
+                Shutdown();
+                return;
+            }
             var settings = _store.Load();
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler((sender, _) => QBoxTheme.Current.UpdateNativeFrame((Window)sender)));
@@ -47,12 +58,23 @@ public partial class App : System.Windows.Application
             window.Show();
             _watch = new();
             var token = _watch.Token;
-            _ = Task.Run(() =>
+            _eventLoop = Task.Run(() =>
             {
-                var handles = new[] { _show, token.WaitHandle };
-                while (WaitHandle.WaitAny(handles) == 0)
-                    Dispatcher.BeginInvoke(window.ShowWorkbench);
+                WaitHandle[] handles = [token.WaitHandle, _show!, .. _desktopActions];
+                while (!token.IsCancellationRequested)
+                {
+                    var index = WaitHandle.WaitAny(handles);
+                    if (index == 0 || token.IsCancellationRequested) break;
+                    if (index == 1) Dispatcher.BeginInvoke(window.ShowWorkbench);
+                    else
+                    {
+                        var action = DesktopActions.Commands[index - 2].Action;
+                        Dispatcher.BeginInvoke(() => window.DispatchDesktopAction(action));
+                    }
+                }
             }, token);
+            if (options.OrganizerAction is { } initial)
+                _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => window.DispatchDesktopAction(initial));
         }
         catch (Exception error)
         {
@@ -67,7 +89,10 @@ public partial class App : System.Windows.Application
     {
         if (_watchingAppearance) SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _watch?.Cancel();
-        _show?.Set();
+        _eventLoop?.GetAwaiter().GetResult();
+        _show?.Dispose();
+        foreach (var action in _desktopActions) action.Dispose();
+        _watch?.Dispose();
         if (_ownsMutex) _instance?.ReleaseMutex();
         _instance?.Dispose();
         base.OnExit(e);

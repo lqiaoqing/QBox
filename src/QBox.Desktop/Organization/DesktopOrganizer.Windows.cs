@@ -61,12 +61,13 @@ internal sealed partial class DesktopOrganizer
     private void SyncWindows()
     {
         if (_disposed) return;
-        foreach (var id in _windows.Keys.Where(id => !_state.Enabled || !_state.Boxes.Any(box => box.Id == id)).ToArray())
+        var boxes = _state.Boxes.Concat(_storageBoxes).ToArray();
+        foreach (var id in _windows.Keys.Where(id => !_state.Enabled || !boxes.Any(box => box.Id == id)).ToArray())
         {
             _windows[id].Close();
             _windows.Remove(id);
         }
-        if (!_state.Enabled || _hidden || _state.Boxes.Length == 0)
+        if (!_state.Enabled || _hidden || boxes.Length == 0)
         {
             foreach (var window in _windows.Values) window.Hide();
             StopLayer();
@@ -79,11 +80,15 @@ internal sealed partial class DesktopOrganizer
             _layerTimer.Start();
         }
         _boxIcons ??= new();
-        foreach (var box in _state.Boxes)
+        foreach (var box in boxes)
         {
             if (!_windows.TryGetValue(box.Id, out var window))
             {
-                window = new(box, FindGroup, SaveBoxPlacement, RemoveBox, AddPaths, OpenReference, _reveal);
+                var storage = _storageBoxes.Any(item => item.Id == box.Id);
+                window = new(box, FindGroup, SaveBoxPlacement, RemoveBox, AddPaths, OpenReference, _reveal,
+                    storage ? (id, paths) => DropForStorage(id, paths) : null,
+                    storage ? () => _ = RunCommandAsync(DesktopAction.Restore, box.Folder) : null,
+                    storage ? () => RenameStorageBox(box.Id) : null);
                 _windows.Add(box.Id, window);
             }
             window.IconLoader = _boxIcons;
@@ -97,10 +102,16 @@ internal sealed partial class DesktopOrganizer
         Arrange();
     }
 
-    private void SaveBoxPlacement(DesktopBox box) => Save(_state with
+    private void SaveBoxPlacement(DesktopBox box)
     {
-        Boxes = _state.Boxes.Select(item => item.Id == box.Id ? box : item).ToArray()
-    });
+        if (_storageBoxes.Any(item => item.Id == box.Id))
+        {
+            var saved = _state.StorageLayout ?? [];
+            if (!Save(_state with { StorageLayout = [.. saved.Where(item => item.Id != box.Id), box] })) return;
+            _storageBoxes = _storageBoxes.Select(item => item.Id == box.Id ? box : item).ToArray();
+        }
+        else Save(_state with { Boxes = _state.Boxes.Select(item => item.Id == box.Id ? box : item).ToArray() });
+    }
 
     private void UpdateBox(DesktopBox box)
     {

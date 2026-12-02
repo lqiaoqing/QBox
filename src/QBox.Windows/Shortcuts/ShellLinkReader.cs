@@ -35,11 +35,16 @@ internal static class ShellLinkReader
         using var pinned = NativeFileIdentity.Pin(candidate.Target, new(
             ulong.Parse(fields[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture),
             new(ulong.Parse(fields[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture))));
+        return ReadPath(candidate.Target, buffers);
+    }
+
+    internal static ShortcutAction? ReadPath(string shortcut, Buffers? buffers = null, bool requireAbsolute = false)
+    {
         var instance = Activator.CreateInstance(Type.GetTypeFromCLSID(new("00021401-0000-0000-C000-000000000046"), true)!)!;
         try
         {
             // 只读 Load 和读取已保存字段；不调用 Resolve，避免修改快捷方式或搜索丢失目标。
-            ((IPersistFile)instance).Load(candidate.Target, 0);
+            ((IPersistFile)instance).Load(shortcut, 0);
             var link = (IShellLinkW)instance;
             buffers ??= new Buffers();
             buffers.Clear();
@@ -52,7 +57,9 @@ internal static class ShellLinkReader
             // GetPath 的接口文档仍限定 MAX_PATH；疑似截断、虚拟目标和不明确字段均不参与合并。
             if (target.Length == 0 || target.Length >= 259 || arguments.Length >= arguments.Capacity - 1 || working.Length >= working.Capacity - 1)
                 return null;
-            var path = Environment.ExpandEnvironmentVariables(target.ToString());
+            var raw = target.ToString();
+            if (requireAbsolute && !Path.IsPathFullyQualified(raw)) return null;
+            var path = Environment.ExpandEnvironmentVariables(raw);
             if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
                 !(File.Exists(path) || Directory.Exists(path))) return null;
             return new(Path.GetFullPath(path), arguments.ToString(), Environment.ExpandEnvironmentVariables(working.ToString()), show, flags);
