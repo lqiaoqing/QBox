@@ -1,9 +1,12 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using QBox.Core.Organization;
+using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
 
@@ -11,16 +14,19 @@ internal sealed class DesktopLooseIconsWindow : Window
 {
     internal const string IconDragFormat = "QBox.DesktopIcon.Reference";
     private static readonly Brush HitSurface = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-    private readonly WrapPanel _icons = new() { Orientation = Orientation.Vertical };
+    private readonly Canvas _icons = new() { ClipToBounds = true };
+    private Screen _screen;
+    private double _scale = 1;
     private readonly Action<DesktopReference> _open;
-    private readonly Action<string> _release;
+    private readonly Action<string, Point> _release;
     private readonly Action _organize;
     private readonly Action _restore;
     private readonly Action<string> _reveal;
 
-    internal DesktopLooseIconsWindow(Action<DesktopReference> open, Action<string> release, Action organize,
+    internal DesktopLooseIconsWindow(Screen screen, Action<DesktopReference> open, Action<string, Point> release, Action organize,
         Action restore, Action<string> reveal)
     {
+        _screen = screen;
         _open = open;
         _release = release;
         _organize = organize;
@@ -34,8 +40,7 @@ internal sealed class DesktopLooseIconsWindow : Window
         ShowInTaskbar = false;
         ResizeMode = ResizeMode.NoResize;
         AllowDrop = true;
-        Content = new ScrollViewer { Content = _icons, Padding = new Thickness(6, 8, 6, 8),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = _icons;
         DragOver += (_, e) =>
         {
             e.Effects = e.Data.GetDataPresent(IconDragFormat) ? DragDropEffects.Link : DragDropEffects.None;
@@ -43,22 +48,26 @@ internal sealed class DesktopLooseIconsWindow : Window
         };
         Drop += (_, e) =>
         {
-            if (e.Data.GetData(IconDragFormat) is string target) _release(target);
+            if (e.Data.GetData(IconDragFormat) is string target)
+                _release(target, _icons.PointToScreen(e.GetPosition(_icons)));
             e.Handled = true;
         };
     }
 
     internal nint Handle => new WindowInteropHelper(this).Handle;
 
-    internal void Place()
+    internal void Place(Screen screen)
     {
-        var work = SystemParameters.WorkArea;
-        Left = work.Left;
-        Top = work.Top;
-        Width = work.Width;
-        Height = work.Height;
-        _icons.Height = Math.Max(80, work.Height - 26);
+        _screen = screen;
+        var hwnd = new WindowInteropHelper(this).EnsureHandle();
+        var work = screen.WorkingArea;
+        if (!SetWindowPos(hwnd, 0, work.Left, work.Top, work.Width, work.Height, 0x0014))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        _scale = GetDpiForWindow(hwnd) is > 0 and var dpi ? dpi / 96.0 : 1;
     }
+
+    internal bool Contains(DesktopIconPosition position) =>
+        _screen.Bounds.Contains(position.X + position.CellWidth / 2, position.Y + position.IconSize / 2);
 
     internal void ForDrop(bool active) => Background = active ? HitSurface : Brushes.Transparent;
 
@@ -67,27 +76,36 @@ internal sealed class DesktopLooseIconsWindow : Window
         _icons.Children.Clear();
         foreach (var icon in icons)
         {
+            if (icon.Position is not { } position || !Contains(position)) continue;
             var item = new DesktopReference(icon.Name, icon.Target);
-            var image = new Image { Width = 30, Height = 30, Margin = new Thickness(0, 0, 0, 3) };
+            var size = position.IconSize / _scale;
+            var image = new Image { Width = size, Height = size, Margin = new Thickness(0, 0, 0, 3) };
             if (iconLoader != null)
             {
-                if (iconLoader.TryGetCached(item.Target, out var cached)) image.Source = cached;
+                if (iconLoader.TryGetCached(item.Target, out var cached, position.IconSize)) image.Source = cached;
                 else iconLoader.Load(item.Target, source => Dispatcher.BeginInvoke(() =>
                 {
                     if (image.IsLoaded) image.Source = source;
-                }));
+                }), position.IconSize);
             }
             var label = new TextBlock
             {
                 Text = icon.Name, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 31, Foreground = Brushes.White,
+                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 32, Foreground = Brushes.White,
+                FontSize = SystemFonts.IconFontSize,
                 Effect = new System.Windows.Media.Effects.DropShadowEffect { ShadowDepth = 1, BlurRadius = 4 }
             };
-            var cells = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var cells = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
             cells.Children.Add(image);
             cells.Children.Add(label);
-            var card = new ListBoxItem { Content = cells, Width = 81, Height = 70, Background = HitSurface, ToolTip = icon.Name,
+            var card = new ListBoxItem { Content = cells, Width = position.CellWidth / _scale, Height = position.CellHeight / _scale,
+                Background = HitSurface, ToolTip = icon.Name, Padding = new Thickness(0),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+            var work = _screen.WorkingArea;
+            // Explorer 的横坐标是图标锚点，卡片自身会居中绘制图像。
+            var centeredInset = (position.CellWidth - position.IconSize) / 2.0;
+            Canvas.SetLeft(card, (position.X - centeredInset - work.Left) / _scale);
+            Canvas.SetTop(card, (position.Y - work.Top) / _scale + 4);
             System.Windows.Automation.AutomationProperties.SetName(card, icon.Name);
             card.MouseDoubleClick += (_, e) => { e.Handled = true; _open(item); };
             card.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; _open(item); } };
@@ -118,4 +136,8 @@ internal sealed class DesktopLooseIconsWindow : Window
         item.Click += (_, _) => callback();
         menu.Items.Add(item);
     }
+
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
 }

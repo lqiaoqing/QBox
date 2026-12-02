@@ -94,8 +94,8 @@ internal sealed partial class DesktopOrganizer
                     storage ? (id, paths) => DropForStorage(id, paths) : null,
                     storage ? () => _ = RunStorageCommandAsync(restore: true, box.Folder) : null,
                     storage ? () => RenameStorageBox(box.Id) : icons ? () => RenameIconBox(box.Id) : null,
-                    icons ? GetIconItems : null, icons ? PlaceIconsInBox : null, icons ? ReleaseIcon : null,
-                    icons ? active => _looseIcons?.ForDrop(active) : null);
+                    icons ? GetIconItems : null, icons ? (id, paths) => _ = PlaceIconsInBoxAsync(id, paths) : null,
+                    icons ? target => ReleaseIcon(target) : null, icons ? SetLooseDropSurface : null);
                 _windows.Add(box.Id, window);
             }
             window.IconLoader = _boxIcons;
@@ -148,7 +148,8 @@ internal sealed partial class DesktopOrganizer
     {
         if (_layer == null || _hidden || _disposed) return;
         var handles = _windows.Values.Select(window => window.Handle)
-            .Append(_looseIcons?.Handle ?? 0).Where(handle => handle != 0).ToArray();
+            .Concat(_looseIcons.Values.Where(window => window.IsVisible).Select(window => window.Handle))
+            .Where(handle => handle != 0).ToArray();
         if (handles.Length == 0) return;
         if (!_layer.Arrange(handles))
         {
@@ -172,7 +173,7 @@ internal sealed partial class DesktopOrganizer
     {
         if (_disposed || _hidden) return;
         foreach (var window in _windows.Values.Where(window => window.IsVisible)) window.Place();
-        _looseIcons?.Place();
+        if (_iconVisibility != null) SyncLooseIcons();
         Arrange();
     });
 

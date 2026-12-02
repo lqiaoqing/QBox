@@ -9,10 +9,10 @@ namespace QBox.Desktop;
 
 internal sealed class ShellIconLoader : IDisposable
 {
-    private readonly BlockingCollection<(string Path, Action<ImageSource?> Done, long Version)> _pending = new();
+    private readonly BlockingCollection<(IconKey Key, Action<ImageSource?> Done, long Version)> _pending = new();
     private readonly object _gate = new();
     private long _version;
-    private readonly Dictionary<string, ImageSource?> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<IconKey, ImageSource?> _cache = new();
     private const int MaxCacheEntries = 2048;
     public ShellIconLoader()
     {
@@ -20,14 +20,14 @@ internal sealed class ShellIconLoader : IDisposable
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
     }
-    public bool TryGetCached(string path, out ImageSource? image)
+    public bool TryGetCached(string path, out ImageSource? image, int size = 0)
     {
-        lock (_gate) return _cache.TryGetValue(path, out image);
+        lock (_gate) return _cache.TryGetValue(new(path, size), out image);
     }
-    public void Load(string path, Action<ImageSource?> done)
+    public void Load(string path, Action<ImageSource?> done, int size = 0)
     {
         lock (_gate)
-            if (!_pending.IsAddingCompleted) _pending.Add((path, done, _version));
+            if (!_pending.IsAddingCompleted) _pending.Add((new(path, size), done, _version));
     }
     public void CancelPending()
     {
@@ -57,22 +57,41 @@ internal sealed class ShellIconLoader : IDisposable
                 if (request.Version != Volatile.Read(ref _version)) continue;
                 ImageSource? image;
                 var cached = false;
-                lock (_gate) cached = _cache.TryGetValue(request.Path, out image);
+                lock (_gate) cached = _cache.TryGetValue(request.Key, out image);
                 if (cached)
                 {
                     if (request.Version == Volatile.Read(ref _version)) request.Done(image);
                     continue;
                 }
-                image = Read(request.Path);
+                image = (request.Key.Size > 0 ? ReadAtSize(request.Key) : null) ?? Read(request.Key.Path);
                 lock (_gate)
                 {
                     if (_cache.Count >= MaxCacheEntries) _cache.Clear();
-                    _cache[request.Path] = image;
+                    _cache[request.Key] = image;
                 }
                 if (request.Version == Volatile.Read(ref _version)) request.Done(image);
             }
         }
         finally { if (initialized) CoUninitialize(); }
+    }
+    private static ImageSource? ReadAtSize(IconKey key)
+    {
+        var iid = typeof(IShellItemImageFactory).GUID;
+        if (SHCreateItemFromParsingName(key.Path, 0, in iid, out var factory) < 0 || factory == null) return null;
+        try
+        {
+            // 原生桌面图标用实际像素尺寸请求，避免放大搜索列表用的缩略图。
+            if (factory.GetImage(new(key.Size, key.Size), 0x0004, out var bitmap) < 0 || bitmap == 0) return null;
+            try
+            {
+                var source = Imaging.CreateBitmapSourceFromHBitmap(bitmap, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                source.Freeze();
+                return source;
+            }
+            finally { DeleteObject(bitmap); }
+        }
+        catch (Exception error) when (error is ArgumentException or COMException) { return null; }
+        finally { Marshal.ReleaseComObject(factory); }
     }
     private static ImageSource? Read(string path)
     {
@@ -104,6 +123,13 @@ internal sealed class ShellIconLoader : IDisposable
     {
         lock (_gate) { CancelPending(); _pending.CompleteAdding(); }
     }
+    private readonly record struct IconKey(string Path, int Size);
+    [StructLayout(LayoutKind.Sequential)] private readonly record struct BitmapSize(int Width, int Height);
+    [ComImport, Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemImageFactory
+    {
+        [PreserveSig] int GetImage(BitmapSize size, uint flags, out nint bitmap);
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct ShellFileInfo
     {
@@ -119,6 +145,9 @@ internal sealed class ShellIconLoader : IDisposable
     private static extern nint SHGetFileInfoItem(nint item, uint attributes, ref ShellFileInfo info, uint size, uint flags);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHParseDisplayName(string name, nint context, out nint item, uint attributesIn, out uint attributesOut);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHCreateItemFromParsingName(string path, nint context, in Guid iid, out IShellItemImageFactory? factory);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
     [DllImport("ole32.dll")] private static extern int CoInitializeEx(nint reserved, uint flags);
     [DllImport("ole32.dll")] private static extern void CoUninitialize();
     [DllImport("user32.dll")]

@@ -252,7 +252,7 @@ internal sealed partial class DesktopOrganizer
         }
     }
 
-    private static DesktopBox CreateStorageBox(StorageFolder folder, Guid id, List<DesktopBox> occupied)
+    private static DesktopBox CreateStorageBox(StorageFolder folder, Guid id, List<DesktopBox> occupied, IReadOnlyList<Rect>? reserved = null)
     {
         var screen = System.Windows.Forms.Screen.PrimaryScreen?.DeviceName;
         var work = SystemParameters.WorkArea;
@@ -261,7 +261,7 @@ internal sealed partial class DesktopOrganizer
             for (var left = 12.0; left + box.Width <= work.Width; left += box.Width + 12)
             {
                 var slot = new Rect(left, top, box.Width, box.Height);
-                if (!occupied.Any(item => (item.Monitor == null || item.Monitor == screen) &&
+                if (reserved?.Any(slot.IntersectsWith) != true && !occupied.Any(item => (item.Monitor == null || item.Monitor == screen) &&
                     slot.IntersectsWith(new Rect(item.Left, item.Top, item.Width, item.Collapsed ? 36 : item.Height))))
                     return box with { Left = left, Top = top };
             }

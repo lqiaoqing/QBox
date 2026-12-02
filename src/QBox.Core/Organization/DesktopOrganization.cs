@@ -46,7 +46,9 @@ public sealed record ArchiveBatch(Guid Id, DateTimeOffset Created, ArchiveEntry[
 public sealed record StorageFolder(string Category, string Path);
 public sealed record StorageRestoreItem(Guid BatchId, int Index, string Source, string Destination, string? SkipReason);
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
-public sealed record DesktopIcon(string Name, string Target, bool IsDirectory = false, bool IsShellItem = false);
+public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);
+public sealed record DesktopIcon(string Name, string Target, bool IsDirectory = false, bool IsShellItem = false,
+    DesktopIconPosition? Position = null);
 
 public static class DesktopIconOrganization
 {
