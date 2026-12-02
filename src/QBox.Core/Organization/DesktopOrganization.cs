@@ -18,7 +18,11 @@ public sealed record DesktopGroup(Guid Id, string Name, DesktopReference[] Items
 
 public sealed record DesktopBox(Guid Id, string Name, Guid? GroupId, string? Folder, string? Monitor,
     double Left = 24, double Top = 40, double Width = 280, double Height = 260,
-    bool Collapsed = false, bool Locked = false, bool ListView = false);
+    bool Collapsed = false, bool Locked = false, bool ListView = false,
+    DesktopBoxSort Sort = DesktopBoxSort.DesktopOrder, DesktopBoxSurface Surface = DesktopBoxSurface.Translucent);
+
+public enum DesktopBoxSort { DesktopOrder, NameAscending, NameDescending, Type }
+public enum DesktopBoxSurface { Translucent, Darker }
 
 public sealed record DesktopOrganization(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     DesktopGroup[] Groups, DesktopBox[] Boxes, Dictionary<string, string> Destinations,
@@ -55,6 +59,21 @@ public static class DesktopIconOrganization
     public static string Classify(DesktopIcon icon) => icon.IsShellItem ? "系统图标" : icon.IsDirectory ? "文件夹" :
         Path.GetExtension(icon.Target).ToLowerInvariant() is ".lnk" or ".url" or ".exe" ? "应用快捷方式" :
         DesktopArchivePlanner.Classify(icon.Target);
+
+    public static IEnumerable<DesktopIcon> OrderItems(IEnumerable<DesktopIcon> icons, DesktopBoxSort sort)
+    {
+        var names = StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
+            System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.NumericOrdering);
+        return sort switch
+        {
+            DesktopBoxSort.NameAscending => icons.OrderBy(item => item.Name, names),
+            DesktopBoxSort.NameDescending => icons.OrderByDescending(item => item.Name, names),
+            DesktopBoxSort.Type => icons.OrderBy(item => item.IsShellItem ? 0 : item.IsDirectory ? 1 : 2)
+                .ThenBy(item => Path.GetExtension(item.Target), StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.Name, names),
+            _ => icons
+        };
+    }
 
     public static DesktopIconAssignment[] Assign(IEnumerable<DesktopIconAssignment> current, string target, Guid? box) =>
         [.. current.Where(item => !string.Equals(item.Target, target, StringComparison.OrdinalIgnoreCase)),

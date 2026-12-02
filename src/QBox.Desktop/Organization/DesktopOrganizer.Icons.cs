@@ -36,7 +36,7 @@ internal sealed partial class DesktopOrganizer
             if (box == null)
             {
                 box = CreateStorageBox(new(category.Key, ""), Guid.NewGuid(), _state.Boxes.Concat(_storageBoxes).Concat(layout).ToList())
-                    with { Folder = null };
+                    with { Folder = null, ListView = true };
                 layout.Add(box);
             }
             foreach (var item in category) assignments[item.Target] = box.Id;
@@ -50,9 +50,9 @@ internal sealed partial class DesktopOrganizer
         if (_iconVisibility != null) Report($"已整理 {entries.Length} 个桌面图标，文件仍在原位置。");
     }
 
-    private async Task NewIconBoxAsync()
+    private async Task NewIconBoxAsync(Window? source)
     {
-        var name = Prompt("新建桌面格子", "");
+        var name = Prompt("新建桌面格子", "", source);
         if (name == null) return;
         var entries = _iconVisibility != null ? _desktopIcons : await ReadIconCatalogAsync();
         if (_disposed) return;
@@ -73,7 +73,7 @@ internal sealed partial class DesktopOrganizer
             }
         }
         var box = CreateStorageBox(new(name, ""), Guid.NewGuid(), _state.Boxes.Concat(_storageBoxes).Concat(IconLayout).ToList(), reserved)
-            with { Folder = null };
+            with { Folder = null, ListView = true };
         _hidden = false;
         // 空格子直接叠在系统桌面上，重新开始整理时也不会带回上一次已恢复的分组。
         Update(_state with { Enabled = true, IconOrganizationEnabled = true, IconLayout = [.. IconLayout, box],
@@ -235,12 +235,13 @@ internal sealed partial class DesktopOrganizer
         foreach (var window in _looseIcons.Values) window.ShowIcons(loose, _boxIcons);
     }
 
-    private DesktopReference[] GetIconItems(Guid id)
+    private DesktopReference[] GetIconItems(DesktopBox box)
     {
         if (_iconVisibility == null) return [];
-        var assigned = IconAssignments.Where(item => item.BoxId == id).Select(item => item.Target)
+        var assigned = IconAssignments.Where(item => item.BoxId == box.Id).Select(item => item.Target)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return _desktopIcons.Where(item => assigned.Contains(item.Target)).Select(item => new DesktopReference(item.Name, item.Target)).ToArray();
+        var entries = _desktopIcons.Where(item => assigned.Contains(item.Target));
+        return DesktopIconOrganization.OrderItems(entries, box.Sort).Select(item => new DesktopReference(item.Name, item.Target)).ToArray();
     }
 
     private async Task PlaceIconsInBoxAsync(Guid id, string[] paths)

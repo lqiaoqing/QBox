@@ -40,6 +40,23 @@ internal static class DesktopOrganizationChecks
             group = group.Add(new("备用", @"C:\Tools\serial.exe", "--two"));
             Equal(2, group.Items.Length);
         });
+        checks.Run("桌面格子单独保存排序并兼容旧配置", () =>
+        {
+            var oldBox = System.Text.Json.JsonSerializer.Deserialize<DesktopBox>("""
+                {"Name":"旧格子","ListView":false,"Left":82,"Top":31}
+                """)!;
+            Equal(false, oldBox.ListView);
+            Equal(DesktopBoxSort.DesktopOrder, oldBox.Sort);
+            Equal(DesktopBoxSurface.Translucent, oldBox.Surface);
+            var box = oldBox with { Sort = DesktopBoxSort.NameAscending, Surface = DesktopBoxSurface.Darker };
+            Equal(box, System.Text.Json.JsonSerializer.Deserialize<DesktopBox>(System.Text.Json.JsonSerializer.Serialize(box))!);
+            DesktopIcon[] icons = [new("报表10", "report10.txt"), new("报表2", "report2.txt"),
+                new("目录", "folder", IsDirectory: true), new("回收站", "::{sample}", IsShellItem: true)];
+            True(DesktopIconOrganization.OrderItems(icons, oldBox.Sort).SequenceEqual(icons));
+            True(DesktopIconOrganization.OrderItems(icons[..2], box.Sort).SequenceEqual(icons[..2].Reverse()));
+            True(DesktopIconOrganization.OrderItems(icons[..2], DesktopBoxSort.NameDescending).SequenceEqual(icons[..2]));
+            True(DesktopIconOrganization.OrderItems(icons, DesktopBoxSort.Type).SequenceEqual([icons[3], icons[2], icons[1], icons[0]]));
+        });
         checks.Run("桌面归档文件名规则优先于扩展名，同批文件名避免冲突", () =>
         {
             var sample = Path.GetFullPath(Path.Combine("desktop", "Capture.LOG"));

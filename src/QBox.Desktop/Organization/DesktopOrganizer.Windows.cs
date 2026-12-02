@@ -95,7 +95,8 @@ internal sealed partial class DesktopOrganizer
                     storage ? () => _ = RunStorageCommandAsync(restore: true, box.Folder) : null,
                     storage ? () => RenameStorageBox(box.Id) : icons ? () => RenameIconBox(box.Id) : null,
                     icons ? GetIconItems : null, icons ? (id, paths) => _ = PlaceIconsInBoxAsync(id, paths) : null,
-                    icons ? target => ReleaseIcon(target) : null, icons ? SetLooseDropSurface : null);
+                    icons ? target => ReleaseIcon(target) : null, icons ? SetLooseDropSurface : null,
+                    icons ? (action, window) => _ = RunCommandAsync(action, window) : null);
                 _windows.Add(box.Id, window);
             }
             window.IconLoader = _boxIcons;

@@ -466,17 +466,18 @@ internal sealed partial class DesktopOrganizer : IDisposable
         return picker.ShowDialog(_owner) == true ? picker.FolderName : null;
     }
 
-    private string? Prompt(string title, string initial)
+    private string? Prompt(string title, string initial, Window? source = null)
     {
         var panel = new StackPanel { Margin = new Thickness(14) };
         panel.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
         panel.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
         var input = new TextBox { Text = initial, MaxLength = 80, MinWidth = 280, Margin = new Thickness(0, 0, 0, 10) };
         panel.Children.Add(input);
+        var owner = source?.IsVisible == true ? source : _owner.IsVisible ? _owner : null;
         var dialog = new Window
         {
-            Owner = _owner.IsVisible ? _owner : null, Title = title, Content = panel, SizeToContent = SizeToContent.WidthAndHeight,
-            WindowStartupLocation = _owner.IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+            Owner = owner, Title = title, Content = panel, SizeToContent = SizeToContent.WidthAndHeight,
+            WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
             ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false
         };
         dialog.SetResourceReference(Control.BackgroundProperty, "WarmSurface");

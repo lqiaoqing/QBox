@@ -18,13 +18,13 @@ internal sealed partial class DesktopOrganizer
     internal bool IsCommandOpen => _commandOpen;
     internal bool ContextMenuEnabled => _state.DesktopContextMenu;
 
-    internal async Task RunCommandAsync(DesktopAction action)
+    internal async Task RunCommandAsync(DesktopAction action, Window? source = null)
     {
         if (_commandOpen || _archiving != null || _disposed) return;
         _commandOpen = true;
         try
         {
-            _owner.ShowDesktopOrganizerPage();
+            if (source == null) _owner.ShowDesktopOrganizerPage();
             await _storageStartup;
             if (_disposed) return;
             switch (action)
@@ -37,7 +37,7 @@ internal sealed partial class DesktopOrganizer
                 case DesktopAction.NewBox:
                     _tab = 0;
                     RefreshPage();
-                    await NewIconBoxAsync();
+                    await NewIconBoxAsync(source);
                     break;
                 case DesktopAction.Restore:
                     if (_state.IconOrganizationEnabled) ExitIconOrganization();

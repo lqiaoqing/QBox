@@ -12,7 +12,7 @@ using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
 
-internal sealed class DesktopBoxWindow : Window
+internal sealed partial class DesktopBoxWindow : Window
 {
     private readonly Action<DesktopBox> _save;
     private readonly Action<Guid> _remove;
@@ -20,7 +20,7 @@ internal sealed class DesktopBoxWindow : Window
     private readonly Action<DesktopReference> _open;
     private readonly Action<string> _reveal;
     private readonly Func<Guid, DesktopGroup?> _group;
-    private readonly Func<Guid, DesktopReference[]>? _organizedIcons;
+    private readonly Func<DesktopBox, DesktopReference[]>? _organizedIcons;
     private readonly Action<Guid, string[]>? _organizeDrop;
     private (Point Position, DesktopReference Item)? _dragStart;
     private readonly ListBox _items = new();
@@ -39,8 +39,8 @@ internal sealed class DesktopBoxWindow : Window
     internal DesktopBoxWindow(DesktopBox box, Func<Guid, DesktopGroup?> group, Action<DesktopBox> save,
         Action<Guid> remove, Action<Guid, string[]> drop, Action<DesktopReference> open, Action<string> reveal,
         Action<Guid, string[]>? storageDrop = null, Action? restore = null, Action? rename = null,
-        Func<Guid, DesktopReference[]>? organizedIcons = null, Action<Guid, string[]>? organizeDrop = null,
-        Action<string>? releaseIcon = null, Action<bool>? desktopDrag = null)
+        Func<DesktopBox, DesktopReference[]>? organizedIcons = null, Action<Guid, string[]>? organizeDrop = null,
+        Action<string>? releaseIcon = null, Action<bool>? desktopDrag = null, Action<DesktopAction, Window>? desktopAction = null)
     {
         _box = box;
         _folder = box.Folder;
@@ -81,6 +81,7 @@ internal sealed class DesktopBoxWindow : Window
         menu.Items.Add(new Separator());
         var view = Add("列表视图", () => Change(_box with { ListView = !_box.ListView }));
         var locked = Add("锁定位置", () => Change(_box with { Locked = !_box.Locked }));
+        menu.Opened += (_, _) => { locked.IsChecked = _box.Locked; view.IsChecked = _box.ListView; };
         Add("刷新", () => { StopWatching(); _ = RefreshAsync(); });
         if (organizedIcons != null)
         {
@@ -116,26 +117,22 @@ internal sealed class DesktopBoxWindow : Window
             Add("重命名格子", () => rename?.Invoke());
             Add("解散并恢复到桌面", restore);
         }
-        menu.Opened += (_, _) => { locked.IsChecked = _box.Locked; view.IsChecked = _box.ListView; };
-        var collapse = new Button { Content = "−", ToolTip = "折叠或展开", Padding = new Thickness(7, 1, 7, 1) };
-        collapse.Click += (_, _) => Change(_box with { Collapsed = !_box.Collapsed });
-        var more = new Button { Content = "⋯", ToolTip = "格子操作", Padding = new Thickness(7, 1, 7, 1), ContextMenu = menu };
-        more.Click += (_, _) => { menu.PlacementTarget = more; menu.IsOpen = true; };
-        var header = new DockPanel { Margin = new Thickness(8, 5, 6, 5) };
-        DockPanel.SetDock(more, Dock.Right);
-        DockPanel.SetDock(collapse, Dock.Right);
-        DockPanel.SetDock(_back, Dock.Left);
-        header.Children.Add(more);
-        header.Children.Add(collapse);
-        header.Children.Add(_back);
-        header.Children.Add(_caption);
         _back.Click += (_, _) =>
         {
             if (_folder != null && _folder != _box.Folder && Path.GetDirectoryName(_folder) is { } parent) Navigate(parent);
         };
+        FrameworkElement header = desktopAction != null
+            ? BuildIconHeader(menu, view, locked, action => desktopAction(action, this)) : BuildStandardHeader(menu);
         _caption.MouseLeftButtonDown += (_, e) =>
         {
-            if (_box.Locked || e.ButtonState != MouseButtonState.Pressed) return;
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+            if (_organizedIcons != null && e.ClickCount == 2)
+            {
+                ToggleCollapsed();
+                e.Handled = true;
+                return;
+            }
+            if (_box.Locked) return;
             DragMove();
         };
         var body = new DockPanel();
@@ -145,7 +142,8 @@ internal sealed class DesktopBoxWindow : Window
         body.Children.Add(_status);
         body.Children.Add(_items);
         var frame = new Border { BorderThickness = new Thickness(1), Child = body };
-        frame.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        if (desktopAction != null) InitializeIconSurface(frame);
+        else frame.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         Content = frame;
         AllowDrop = box.GroupId != null || storageDrop != null || organizeDrop != null;
         DragOver += (_, e) =>
@@ -222,10 +220,12 @@ internal sealed class DesktopBoxWindow : Window
     private void Change(DesktopBox box)
     {
         SavePlacement();
-        _box = _box with { Locked = box.Locked, ListView = box.ListView, Collapsed = box.Collapsed };
+        var resize = _box.Collapsed != box.Collapsed;
+        _box = _box with { Locked = box.Locked, ListView = box.ListView, Collapsed = box.Collapsed,
+            Sort = box.Sort, Surface = box.Surface };
         _save(_box);
         ApplyPresentation();
-        Place();
+        if (resize) Place();
         _ = RefreshAsync();
     }
 
@@ -235,18 +235,27 @@ internal sealed class DesktopBoxWindow : Window
         _caption.Text = _folder == _box.Folder || _folder == null ? _box.Name : Path.GetFileName(_folder);
         _caption.TextTrimming = TextTrimming.CharacterEllipsis;
         _caption.Cursor = _box.Locked ? Cursors.Arrow : Cursors.SizeAll;
-        MinHeight = _box.Collapsed ? 36 : 114;
+        MinHeight = _box.Collapsed ? CollapsedHeight : 114;
         ResizeMode = _box.Locked || _box.Collapsed ? ResizeMode.NoResize : ResizeMode.CanResizeWithGrip;
         _items.Visibility = _box.Collapsed ? Visibility.Collapsed : Visibility.Visible;
         _status.Visibility = Visibility.Collapsed;
+        ApplyIconSurface();
         ItemsPanelTemplate panel;
         if (_box.ListView)
         {
             panel = new(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
-            var text = new FrameworkElementFactory(typeof(TextBlock));
-            text.SetBinding(TextBlock.TextProperty, new Binding("Reference.Name"));
-            text.SetBinding(FrameworkElement.ToolTipProperty, new Binding("Reference.Target"));
-            _items.ItemTemplate = new DataTemplate { VisualTree = text };
+            var text = CreateItemCaption();
+            if (_organizedIcons == null) _items.ItemTemplate = new DataTemplate { VisualTree = text };
+            else
+            {
+                var row = new FrameworkElementFactory(typeof(DockPanel));
+                row.SetValue(FrameworkElement.HeightProperty, 27.0);
+                var image = CreateItemIcon(16);
+                image.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 8, 0));
+                row.AppendChild(image);
+                row.AppendChild(text);
+                _items.ItemTemplate = new DataTemplate { VisualTree = row };
+            }
         }
         else
         {
@@ -254,16 +263,9 @@ internal sealed class DesktopBoxWindow : Window
             var tile = new FrameworkElementFactory(typeof(StackPanel));
             tile.SetValue(FrameworkElement.WidthProperty, 75.0);
             tile.SetValue(FrameworkElement.MarginProperty, new Thickness(1, 3, 1, 3));
-            var image = new FrameworkElementFactory(typeof(Image));
-            image.SetValue(FrameworkElement.WidthProperty, 27.0);
-            image.SetValue(FrameworkElement.HeightProperty, 27.0);
-            image.AddHandler(LoadedEvent, new RoutedEventHandler(LoadIcon));
-            tile.AppendChild(image);
-            var caption = new FrameworkElementFactory(typeof(TextBlock));
+            tile.AppendChild(CreateItemIcon(27));
+            var caption = CreateItemCaption();
             caption.SetValue(TextBlock.TextAlignmentProperty, TextAlignment.Center);
-            caption.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-            caption.SetBinding(TextBlock.TextProperty, new Binding("Reference.Name"));
-            caption.SetBinding(FrameworkElement.ToolTipProperty, new Binding("Reference.Target"));
             tile.AppendChild(caption);
             _items.ItemTemplate = new DataTemplate { VisualTree = tile };
         }
@@ -276,7 +278,7 @@ internal sealed class DesktopBoxWindow : Window
         if (_closed || !IsVisible) return;
         if (_organizedIcons != null)
         {
-            SetItems(_organizedIcons(_box.Id), "可将桌面图标拖入格子");
+            SetItems(_organizedIcons(_box), "拖入桌面图标");
             return;
         }
         if (_box.GroupId is { } group)
@@ -334,11 +336,13 @@ internal sealed class DesktopBoxWindow : Window
     private void LoadIcon(object sender, RoutedEventArgs e)
     {
         if (sender is not Image image || image.DataContext is not BoxItem item || IconLoader is not { } loader) return;
-        if (loader.TryGetCached(item.Reference.Target, out var icon)) { image.Source = icon; return; }
+        var size = _organizedIcons == null ? 0 : (int)Math.Round(image.Width * VisualTreeHelper.GetDpi(image).DpiScaleX);
+        if (loader.TryGetCached(item.Reference.Target, out var icon, size)) { image.Source = icon; return; }
+        image.Source = null;
         loader.Load(item.Reference.Target, result => Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             if (!_closed && IsVisible && ReferenceEquals(image.DataContext, item)) image.Source = result;
-        }));
+        }), size);
     }
 
     private void StartWatching(string folder)
@@ -391,7 +395,7 @@ internal sealed class DesktopBoxWindow : Window
         void SetBounds()
         {
             var width = Math.Min(work.Width, (int)Math.Round(_box.Width * scale));
-            var height = Math.Min(work.Height, (int)Math.Round((_box.Collapsed ? 36 : _box.Height) * scale));
+            var height = Math.Min(work.Height, (int)Math.Round((_box.Collapsed ? CollapsedHeight : _box.Height) * scale));
             var left = Math.Clamp(work.Left + (int)Math.Round(_box.Left * scale), work.Left, work.Right - width);
             var top = Math.Clamp(work.Top + (int)Math.Round(_box.Top * scale), work.Top, work.Bottom - height);
             SetWindowPos(Handle, 0, left, top, width, height, 0x0014);
