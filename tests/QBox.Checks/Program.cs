@@ -40,6 +40,7 @@ ClipboardChecks.Run(checks);
 TranslationChecks.Run(checks);
 await TranslationChecks.RunCoordinatorAsync(checks);
 CaptureChecks.Run(checks);
+DesktopOrganizationChecks.Run(checks);
 LauncherOrderingChecks.Run(checks);
 ShortcutChecks.Run(checks);
 await ApplicationChecks.Run(checks);

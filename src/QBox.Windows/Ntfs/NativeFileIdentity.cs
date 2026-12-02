@@ -40,7 +40,7 @@ public static class NativeFileIdentity
         throw new Win32Exception(error, $"无法核对目标身份（Windows 错误 {error}）");
     }
 
-    private static NtfsPathIdentity Read(SafeFileHandle handle)
+    internal static NtfsPathIdentity Read(SafeFileHandle handle)
     {
         var bytes = new byte[24];
         if (!GetFileInformationByHandleEx(handle, 18, bytes, (uint)bytes.Length))

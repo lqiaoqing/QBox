@@ -136,7 +136,8 @@ public partial class MainWindow : Window
                 _idleReclaim.Start();
             }
         });
-        _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation);
+        _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
+            () => DesktopOrganization.Toggle());
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
@@ -152,6 +153,7 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
+        DesktopOrganization.Start();
         if (_options.StartHidden) Hide(); else ShowWorkbench();
         await ReloadAsync();
         _ = MonitorIndexesAsync();
@@ -172,6 +174,7 @@ public partial class MainWindow : Window
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
+        menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.Toggle()));
         menu.Items.Add("更新索引", null, (_, _) => Dispatcher.BeginInvoke(async () => await UpdateAsync()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("退出 QBox", null, (_, _) => Dispatcher.BeginInvoke(Quit));
@@ -910,6 +913,7 @@ public partial class MainWindow : Window
 
         AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
+        if (isApp || isExistingFile || isExistingDir) menu.Items.Add(DesktopOrganization.BuildAddToGroupMenu(candidate));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
         if (ext is ".exe" or ".lnk" or ".bat" or ".cmd" or ".ps1")
@@ -1436,6 +1440,7 @@ public partial class MainWindow : Window
         _rustEngine = null;
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
         ShutdownTranslation();
+        _desktopOrganizer?.Dispose();
         _capture?.Dispose();
         _clipboardQuick?.ShutdownClose();
         _clipboard?.Dispose();

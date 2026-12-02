@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using QBox.Core.Clipboard;
 using QBox.Desktop.Capture;
+using QBox.Desktop.Organization;
 
 namespace QBox.Desktop;
 
@@ -18,6 +19,9 @@ public partial class MainWindow
     private static Brush Accent => (Brush)Application.Current.FindResource("WarmSelectedText");
     private static Brush Muted => (Brush)Application.Current.FindResource("WarmMuted");
     private Action? _cancelActiveHotkeyCapture;
+    private DesktopOrganizer? _desktopOrganizer;
+    private DesktopOrganizer DesktopOrganization => _desktopOrganizer ??=
+        new(this, _options.StateDirectory, _store.Log, RevealResultInExplorer, setting => _hotkey?.SetDesktopBoxes(setting) == true);
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
     private readonly string[] _clipboardItems = ["项目会议纪要 · 明天上午 10 点", "图片 · 产品草图.png", "文件 · 工作计划.docx", "已置顶 · 常用地址"];
@@ -146,6 +150,7 @@ public partial class MainWindow
 
     private UIElement BuildToolPage(string page)
     {
+        if (page == "Desktop") return DesktopOrganization.Build();
         if (page == "Clipboard" && _clipboard != null)
         {
             return new ClipboardWorkbenchView(
@@ -167,7 +172,7 @@ public partial class MainWindow
             return BuildRealCapturePage();
         if (page == "Translate" && _translation != null)
             return GetTranslationWorkbench();
-        var p = Page(page switch { "Clipboard" => "剪贴板", "Capture" => "截图与贴图", "Desktop" => "桌面整理", _ => "翻译" });
+        var p = Page(page switch { "Clipboard" => "剪贴板", "Capture" => "截图与贴图", _ => "翻译" });
         if (page == "Clipboard")
         {
             p.Children.Add(Text("浏览最近复制的内容，选择后查看详情。", 14, Muted));
@@ -179,15 +184,6 @@ public partial class MainWindow
             p.Children.Add(Text("选择区域后可使用标注、保存、贴图和文字识别。这里仅展示示例流程。", 14, Muted));
             var open = Button("查看截图流程", (_, _) => OpenPreview("Capture")); _previewReturn = open; p.Children.Add(open);
             p.Children.Add(Text("截图  →  选择区域  →  标注或识别文字", 18, Accent));
-        }
-        else if (page == "Desktop")
-        {
-            p.Children.Add(Text("规则与整理结果仅作用于以下样例，不会读取或移动桌面文件。", 14, Muted));
-            p.Children.Add(Text("整理规则", 17));
-            p.Children.Add(Text("文档 → 文档文件夹    图片 → 图片文件夹    其他 → 待分类", 14, Muted));
-            var result = Text("整理前：报告.docx    草图.png    备忘.txt", 14);
-            p.Children.Add(result);
-            p.Children.Add(Button("预览样例整理", (_, _) => result.Text = "整理后：文档 / 报告.docx、备忘.txt    图片 / 草图.png"));
         }
         return Scroll(p);
     }

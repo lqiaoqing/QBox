@@ -1,0 +1,87 @@
+namespace QBox.Core.Organization;
+
+public sealed record DesktopReference(string Name, string Target, string? Arguments = null, string? AppId = null,
+    string? IndexedId = null)
+{
+    public bool Matches(DesktopReference other) =>
+        AppId != null || other.AppId != null
+            ? string.Equals(AppId, other.AppId, StringComparison.OrdinalIgnoreCase)
+            : string.Equals(Target, other.Target, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Arguments ?? "", other.Arguments ?? "", StringComparison.Ordinal);
+}
+
+public sealed record DesktopGroup(Guid Id, string Name, DesktopReference[] Items)
+{
+    public DesktopGroup Add(DesktopReference item) =>
+        Items.Any(existing => existing.Matches(item)) ? this : this with { Items = [.. Items, item] };
+}
+
+public sealed record DesktopBox(Guid Id, string Name, Guid? GroupId, string? Folder, string? Monitor,
+    double Left = 24, double Top = 40, double Width = 280, double Height = 260,
+    bool Collapsed = false, bool Locked = false, bool ListView = false);
+
+public sealed record DesktopOrganization(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
+    DesktopGroup[] Groups, DesktopBox[] Boxes, Dictionary<string, string> Destinations,
+    DesktopLayout[]? Layouts = null, ArchiveNameRule[]? NameRules = null)
+{
+    public static DesktopOrganization Empty => new(1, false, false, "", [], [], []);
+}
+
+public sealed record DesktopLayout(string Name, DesktopBox[] Boxes);
+public sealed record DesktopLayoutExport(int Version, DesktopGroup[] Groups, DesktopBox[] Boxes, DesktopLayout[] Layouts);
+public sealed record ArchiveNameRule(string Pattern, string Category);
+
+public sealed record ArchiveIdentity(string Id, long Length, long LastWriteUtc);
+public sealed record ArchiveSource(string Path, ArchiveIdentity? Identity, string? SkipReason = null);
+public sealed record ArchivePlanItem(ArchiveSource Source, string Category, string? Destination, bool Selected, string? SkipReason);
+public enum ArchiveStatus { Pending, Copied, Moved, Skipped, RetainedBoth, Restored, Review }
+public sealed record ArchiveEntry(ArchiveSource Source, string Destination, ArchiveStatus Status,
+    ArchiveIdentity? DestinationIdentity = null, string? Detail = null, string? StagingPath = null,
+    ArchiveIdentity? RestoreIdentity = null, bool Restoring = false);
+public sealed record ArchiveBatch(Guid Id, DateTimeOffset Created, ArchiveEntry[] Entries);
+
+public static class DesktopArchivePlanner
+{
+    public const string Images = "图片";
+    public const string Documents = "文档";
+    public const string Packages = "压缩包";
+    public const string Other = "其他";
+    public static IReadOnlyList<string> Categories { get; } = [Images, Documents, Packages, Other];
+
+    public static ArchivePlanItem[] Plan(IEnumerable<ArchiveSource> sources, IReadOnlyDictionary<string, string> destinations,
+        Func<string, bool> exists, IReadOnlyList<ArchiveNameRule>? rules = null)
+    {
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var output = new List<ArchivePlanItem>();
+        foreach (var source in sources.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
+        {
+            var name = Path.GetFileName(source.Path);
+            var category = rules?.FirstOrDefault(rule => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
+                rule.Pattern, name, ignoreCase: true))?.Category ?? Classify(source.Path);
+            if (source.SkipReason != null || source.Identity == null)
+            {
+                output.Add(new(source, category, null, false, source.SkipReason ?? "无法核对源文件"));
+                continue;
+            }
+            var folder = destinations[category];
+            var path = Path.Combine(folder, name);
+            if (string.Equals(path, source.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                output.Add(new(source, category, null, false, "目标与源文件相同"));
+                continue;
+            }
+            for (var suffix = 2; exists(path) || !reserved.Add(path); suffix++)
+                path = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(name)} ({suffix}){Path.GetExtension(name)}");
+            output.Add(new(source, category, path, category != Other, null));
+        }
+        return [.. output];
+    }
+
+    public static string Classify(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".svg" => Images,
+        ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".pdf" or ".txt" or ".md" or ".csv" => Documents,
+        ".zip" or ".7z" or ".rar" or ".gz" or ".tar" => Packages,
+        _ => Other
+    };
+}

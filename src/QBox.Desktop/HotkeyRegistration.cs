@@ -15,7 +15,8 @@ internal sealed class HotkeyRegistration : IDisposable
     private readonly Action? _captureTrigger;
     private readonly Action? _pinClipboardTrigger;
     private readonly Action? _translateTrigger;
-    private int _id, _clipboardId, _captureId, _pinClipboardId, _translateId;
+    private readonly Action? _desktopBoxesToggle;
+    private int _id, _clipboardId, _captureId, _pinClipboardId, _translateId, _desktopBoxesId;
     private int _nextId = 0x5140;
     private nint _keyboardHook;
     private DoubleControlDetector _doubleControl = new();
@@ -30,6 +31,7 @@ internal sealed class HotkeyRegistration : IDisposable
     public string PinClipboardSetting { get; private set; } = "";
     public string TranslateDisplay { get; private set; } = "未启用";
     public string TranslateSetting { get; private set; } = "";
+    public string DesktopBoxesSetting { get; private set; } = "";
     public ushort TranslateVirtualKey => TryParseHotkey(TranslateSetting, out _, out var key, out _) ? (ushort)key : (ushort)0;
     public int LastError { get; private set; }
 
@@ -39,7 +41,8 @@ internal sealed class HotkeyRegistration : IDisposable
         Action? clipboardToggle = null,
         Action? captureTrigger = null,
         Action? pinClipboardTrigger = null,
-        Action? translateTrigger = null)
+        Action? translateTrigger = null,
+        Action? desktopBoxesToggle = null)
     {
         _handle = new WindowInteropHelper(window).Handle;
         _source = HwndSource.FromHwnd(_handle)!;
@@ -48,6 +51,7 @@ internal sealed class HotkeyRegistration : IDisposable
         _captureTrigger = captureTrigger;
         _pinClipboardTrigger = pinClipboardTrigger;
         _translateTrigger = translateTrigger;
+        _desktopBoxesToggle = desktopBoxesToggle;
         _keyboardCallback = OnKeyboard;
         _source.AddHook(Hook);
     }
@@ -114,6 +118,9 @@ internal sealed class HotkeyRegistration : IDisposable
     public bool SetTranslate(string setting) =>
         SetAuxSlot(ref _translateId, value => TranslateSetting = value, value => TranslateDisplay = value, TranslateSetting, setting, 4);
 
+    public bool SetDesktopBoxes(string setting) =>
+        SetAuxSlot(ref _desktopBoxesId, value => DesktopBoxesSetting = value, _ => { }, DesktopBoxesSetting, setting, 5);
+
     public static string FormatTranslateDisplay(string setting) => FormatClipboardDisplay(setting);
 
     public static bool IsValidTranslateSetting([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? setting) =>
@@ -164,7 +171,8 @@ internal sealed class HotkeyRegistration : IDisposable
                (excludeSlot != 1 && Same(ClipboardSetting)) ||
                (excludeSlot != 2 && Same(CaptureSetting)) ||
                (excludeSlot != 3 && Same(PinClipboardSetting)) ||
-               (excludeSlot != 4 && Same(TranslateSetting));
+               (excludeSlot != 4 && Same(TranslateSetting)) ||
+               (excludeSlot != 5 && Same(DesktopBoxesSetting));
     }
 
     public static string FormatSearchDisplay(string setting) =>
@@ -341,6 +349,7 @@ internal sealed class HotkeyRegistration : IDisposable
             else if (wParam == _captureId) { handled = true; _captureTrigger?.Invoke(); }
             else if (wParam == _pinClipboardId) { handled = true; _pinClipboardTrigger?.Invoke(); }
             else if (wParam == _translateId) { handled = true; _translateTrigger?.Invoke(); }
+            else if (wParam == _desktopBoxesId) { handled = true; _desktopBoxesToggle?.Invoke(); }
         }
         return 0;
     }
@@ -353,6 +362,7 @@ internal sealed class HotkeyRegistration : IDisposable
         if (_pinClipboardId != 0) { UnregisterHotKey(_handle, _pinClipboardId); _pinClipboardId = 0; }
         if (_keyboardHook != 0) { UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
         if (_translateId != 0) { UnregisterHotKey(_handle, _translateId); _translateId = 0; }
+        if (_desktopBoxesId != 0) { UnregisterHotKey(_handle, _desktopBoxesId); _desktopBoxesId = 0; }
         _source.RemoveHook(Hook);
     }
 
