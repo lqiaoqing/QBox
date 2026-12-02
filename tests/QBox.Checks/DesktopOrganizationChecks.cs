@@ -8,6 +8,29 @@ internal static class DesktopOrganizationChecks
 {
     internal static void Run(CheckSuite checks)
     {
+        checks.Run("桌面图标拖入、换格及释放始终保留原始文件", () =>
+        {
+            var sandbox = Directory.CreateTempSubdirectory("qbox-icon-organization-").FullName;
+            try
+            {
+                var path = Path.Combine(sandbox, "document.txt");
+                File.WriteAllText(path, "only synthetic data");
+                var icon = new DesktopIcon(Path.GetFileName(path), path);
+                Equal(DesktopArchivePlanner.Documents, DesktopIconOrganization.Classify(icon));
+                Equal("系统图标", DesktopIconOrganization.Classify(new("本机", "::{sample}", IsShellItem: true)));
+                var first = Guid.NewGuid();
+                var second = Guid.NewGuid();
+                var assignments = DesktopIconOrganization.Assign([], icon.Target, first);
+                Equal(new DesktopIconAssignment(path, first), assignments.Single());
+                assignments = DesktopIconOrganization.Assign(assignments, path.ToUpperInvariant(), second);
+                Equal(second, assignments.Single().BoxId);
+                assignments = DesktopIconOrganization.Assign(assignments, path, null);
+                Equal(0, assignments.Length);
+                Equal("only synthetic data", File.ReadAllText(path));
+                Equal(1, Directory.EnumerateFileSystemEntries(sandbox).Count());
+            }
+            finally { Directory.Delete(sandbox, recursive: true); }
+        });
         checks.Run("桌面项目组按实际入口去重，保留不同启动参数", () =>
         {
             var group = new DesktopGroup(Guid.NewGuid(), "调试", []);

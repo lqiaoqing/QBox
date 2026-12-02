@@ -26,14 +26,18 @@ internal sealed partial class DesktopOrganizer
     {
         if (!_state.Enabled) { Enable(true); return; }
         _hidden = !_hidden;
+        if (_hidden) StopIconView();
         SyncWindows();
+        if (!_hidden) _ = EnsureIconViewAsync();
         RefreshPage();
     }
 
     private void Enable(bool enabled)
     {
         _hidden = false;
+        if (!enabled) StopIconView();
         Update(_state with { Enabled = enabled });
+        if (enabled) _ = EnsureIconViewAsync();
     }
 
     private void SaveHotkey(string value)
@@ -61,13 +65,13 @@ internal sealed partial class DesktopOrganizer
     private void SyncWindows()
     {
         if (_disposed) return;
-        var boxes = _state.Boxes.Concat(_storageBoxes).ToArray();
+        var boxes = _state.Boxes.Concat(_storageBoxes).Concat(ShowIconBoxes ? IconLayout : []).ToArray();
         foreach (var id in _windows.Keys.Where(id => !_state.Enabled || !boxes.Any(box => box.Id == id)).ToArray())
         {
             _windows[id].Close();
             _windows.Remove(id);
         }
-        if (!_state.Enabled || _hidden || boxes.Length == 0)
+        if (!_state.Enabled || _hidden || (boxes.Length == 0 && !ShowIconBoxes))
         {
             foreach (var window in _windows.Values) window.Hide();
             StopLayer();
@@ -85,10 +89,13 @@ internal sealed partial class DesktopOrganizer
             if (!_windows.TryGetValue(box.Id, out var window))
             {
                 var storage = _storageBoxes.Any(item => item.Id == box.Id);
-                window = new(box, FindGroup, SaveBoxPlacement, RemoveBox, AddPaths, OpenReference, _reveal,
+                var icons = IconLayout.Any(item => item.Id == box.Id);
+                window = new(box, FindGroup, SaveBoxPlacement, icons ? DissolveIconBox : RemoveBox, AddPaths, OpenReference, _reveal,
                     storage ? (id, paths) => DropForStorage(id, paths) : null,
-                    storage ? () => _ = RunCommandAsync(DesktopAction.Restore, box.Folder) : null,
-                    storage ? () => RenameStorageBox(box.Id) : null);
+                    storage ? () => _ = RunStorageCommandAsync(restore: true, box.Folder) : null,
+                    storage ? () => RenameStorageBox(box.Id) : icons ? () => RenameIconBox(box.Id) : null,
+                    icons ? GetIconItems : null, icons ? PlaceIconsInBox : null, icons ? ReleaseIcon : null,
+                    icons ? active => _looseIcons?.ForDrop(active) : null);
                 _windows.Add(box.Id, window);
             }
             window.IconLoader = _boxIcons;
@@ -99,12 +106,15 @@ internal sealed partial class DesktopOrganizer
             }
             else _ = window.RefreshAsync();
         }
+        SyncLooseIcons();
         Arrange();
     }
 
     private void SaveBoxPlacement(DesktopBox box)
     {
-        if (_storageBoxes.Any(item => item.Id == box.Id))
+        if (IconLayout.Any(item => item.Id == box.Id))
+            Save(_state with { IconLayout = IconLayout.Select(item => item.Id == box.Id ? box : item).ToArray() });
+        else if (_storageBoxes.Any(item => item.Id == box.Id))
         {
             var saved = _state.StorageLayout ?? [];
             if (!Save(_state with { StorageLayout = [.. saved.Where(item => item.Id != box.Id), box] })) return;
@@ -137,11 +147,13 @@ internal sealed partial class DesktopOrganizer
     private void Arrange()
     {
         if (_layer == null || _hidden || _disposed) return;
-        var handles = _windows.Values.Select(window => window.Handle).Where(handle => handle != 0).ToArray();
+        var handles = _windows.Values.Select(window => window.Handle)
+            .Append(_looseIcons?.Handle ?? 0).Where(handle => handle != 0).ToArray();
         if (handles.Length == 0) return;
         if (!_layer.Arrange(handles))
         {
             foreach (var window in _windows.Values) window.Hide();
+            StopIconView();
             if (!_shellUnavailable)
             {
                 _shellUnavailable = true;
@@ -160,11 +172,13 @@ internal sealed partial class DesktopOrganizer
     {
         if (_disposed || _hidden) return;
         foreach (var window in _windows.Values.Where(window => window.IsVisible)) window.Place();
+        _looseIcons?.Place();
         Arrange();
     });
 
     private void StopLayer()
     {
+        StopIconView();
         _boxIcons?.Dispose();
         _boxIcons = null;
         if (_layer == null) return;

@@ -56,6 +56,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (_state.Enabled && !_setHotkey(_state.Hotkey)) Report("桌面整理快捷键不可用，可从托盘开启格子。");
         SyncWindows();
         _storageStartup = RefreshStorageAsync(recover: true);
+        _ = EnsureIconViewAsync();
     }
 
     private void ReadState()
@@ -66,6 +67,14 @@ internal sealed partial class DesktopOrganizer : IDisposable
             var state = JsonSerializer.Deserialize<DesktopOrganization>(File.ReadAllBytes(_statePath), Json);
             if (state is not { Version: 1, Groups: not null, Boxes: not null, Destinations: not null, Hotkey: not null } ||
                 !ValidLayout(state.Groups, state.Boxes, state.Layouts ?? []) ||
+                (state.IconLayout ?? []).Any(box => box is not { Name.Length: > 0, GroupId: null, Folder: null } ||
+                    !double.IsFinite(box.Left) || !double.IsFinite(box.Top) || !double.IsFinite(box.Width) ||
+                    !double.IsFinite(box.Height) || box.Width < 190 || box.Height < 114) ||
+                (state.IconLayout ?? []).Select(box => box.Id).Distinct().Count() != (state.IconLayout?.Length ?? 0) ||
+                (state.IconAssignments ?? []).Any(item => item is not { Target.Length: > 0 } ||
+                    !(state.IconLayout ?? []).Any(box => box.Id == item.BoxId)) ||
+                (state.IconAssignments ?? []).Select(item => item.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                    (state.IconAssignments?.Length ?? 0) ||
                 (state.NameRules ?? []).Any(rule => rule is not { Pattern.Length: > 0 }
                     || !DesktopArchivePlanner.Categories.Contains(rule.Category)))
                 throw new InvalidDataException("桌面整理配置格式无效");
@@ -166,11 +175,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
         var actions = new WrapPanel();
         actions.Children.Add(Button("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize)));
         actions.Children.Add(Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore)));
+        actions.Children.Add(Button("新建桌面格子", () => _ = RunCommandAsync(DesktopAction.NewBox)));
         actions.Children.Add(Button(_state.Enabled ? "关闭桌面格子" : "启用桌面格子", () => Enable(!_state.Enabled)));
         actions.Children.Add(Button(_hidden ? "恢复显示" : "收起全部", Toggle));
-        actions.Children.Add(Button("新建普通格子", () => CreateGroup(show: true)));
+        actions.Children.Add(Button("新建引用格子", () => CreateGroup(show: true)));
         actions.Children.Add(Button("映射文件夹", AddFolderBox));
-        actions.Children.Add(Button("重试显示", () => { _hidden = false; SyncWindows(); RefreshPage(); }));
+        actions.Children.Add(Button("重试显示", () => { _hidden = false; SyncWindows(); _ = EnsureIconViewAsync(); RefreshPage(); }));
         page.Children.Add(actions);
         AddLayoutControls(page);
 
@@ -202,7 +212,15 @@ internal sealed partial class DesktopOrganizer : IDisposable
             row.Children.Add(Label(box.Name + " · 收纳格子"));
             row.Children.Add(Button("打开收纳目录", () => _reveal(box.Folder!)));
             row.Children.Add(Button("重命名", () => RenameStorageBox(box.Id)));
-            row.Children.Add(Button("解散并恢复到桌面", () => _ = RunCommandAsync(DesktopAction.Restore, box.Folder)));
+            row.Children.Add(Button("解散并恢复文件", () => _ = RunStorageCommandAsync(restore: true, box.Folder)));
+            page.Children.Add(row);
+        }
+        foreach (var box in IconLayout)
+        {
+            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
+            row.Children.Add(Label(box.Name + " · 桌面图标"));
+            row.Children.Add(Button("重命名", () => RenameIconBox(box.Id)));
+            row.Children.Add(Button("解散格子", () => DissolveIconBox(box.Id)));
             page.Children.Add(row);
         }
         return Scroll(page);
@@ -415,6 +433,11 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         try
         {
+            if (item.Target.StartsWith("::{", StringComparison.Ordinal))
+            {
+                using var shell = Process.Start(new ProcessStartInfo("explorer.exe", "shell:" + item.Target) { UseShellExecute = true });
+                return;
+            }
             if (item.IndexedId != null)
             {
                 var kind = item.AppId != null ? SearchItemKind.Application : SearchItemKind.File;

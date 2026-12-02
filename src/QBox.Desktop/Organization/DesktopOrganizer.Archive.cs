@@ -19,8 +19,8 @@ internal sealed partial class DesktopOrganizer
         var header = new StackPanel();
         header.Children.Add(Label("先预览文件去向，再确认归档。", 14, "WarmMuted"));
         var actions = new WrapPanel();
-        actions.Children.Add(Button("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize)));
-        actions.Children.Add(Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore)));
+        actions.Children.Add(Button("移动文件到收纳目录…", () => _ = RunStorageCommandAsync(restore: false)));
+        actions.Children.Add(Button("恢复已收纳文件…", () => _ = RunStorageCommandAsync(restore: true)));
         var choose = Button("设置分类目录…", EditDestinations);
         choose.IsEnabled = _archiving == null;
         actions.Children.Add(choose);
@@ -59,7 +59,7 @@ internal sealed partial class DesktopOrganizer
             var refresh = Button("重新预览桌面", () =>
             {
                 _previewReady = false;
-                _ = RunCommandAsync(DesktopAction.Organize);
+                _ = RunStorageCommandAsync(restore: false);
             });
             refresh.IsEnabled = _archiving == null;
             actions.Children.Add(refresh);

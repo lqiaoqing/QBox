@@ -20,6 +20,9 @@ internal sealed class DesktopBoxWindow : Window
     private readonly Action<DesktopReference> _open;
     private readonly Action<string> _reveal;
     private readonly Func<Guid, DesktopGroup?> _group;
+    private readonly Func<Guid, DesktopReference[]>? _organizedIcons;
+    private readonly Action<Guid, string[]>? _organizeDrop;
+    private (Point Position, DesktopReference Item)? _dragStart;
     private readonly ListBox _items = new();
     private readonly TextBlock _caption = new() { FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4, 8, 4) };
@@ -35,7 +38,9 @@ internal sealed class DesktopBoxWindow : Window
 
     internal DesktopBoxWindow(DesktopBox box, Func<Guid, DesktopGroup?> group, Action<DesktopBox> save,
         Action<Guid> remove, Action<Guid, string[]> drop, Action<DesktopReference> open, Action<string> reveal,
-        Action<Guid, string[]>? storageDrop = null, Action? restore = null, Action? rename = null)
+        Action<Guid, string[]>? storageDrop = null, Action? restore = null, Action? rename = null,
+        Func<Guid, DesktopReference[]>? organizedIcons = null, Action<Guid, string[]>? organizeDrop = null,
+        Action<string>? releaseIcon = null, Action<bool>? desktopDrag = null)
     {
         _box = box;
         _folder = box.Folder;
@@ -45,6 +50,8 @@ internal sealed class DesktopBoxWindow : Window
         _drop = drop;
         _open = open;
         _reveal = reveal;
+        _organizedIcons = organizedIcons;
+        _organizeDrop = organizeDrop;
         WindowStyle = WindowStyle.None;
         ShowInTaskbar = false;
         ShowActivated = false;
@@ -75,7 +82,34 @@ internal sealed class DesktopBoxWindow : Window
         var view = Add("列表视图", () => Change(_box with { ListView = !_box.ListView }));
         var locked = Add("锁定位置", () => Change(_box with { Locked = !_box.Locked }));
         Add("刷新", () => { StopWatching(); _ = RefreshAsync(); });
-        if (restore == null) Add("移除桌面格子", () => _remove(_box.Id));
+        if (organizedIcons != null)
+        {
+            Add("放回桌面", () => { if (Selected is { } item) releaseIcon?.Invoke(item.Target); });
+            Add("重命名格子", () => rename?.Invoke());
+            Add("解散格子", () => _remove(_box.Id));
+            _items.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                var row = ItemsControl.ContainerFromElement(_items, e.OriginalSource as DependencyObject);
+                _dragStart = row is ListBoxItem { Content: BoxItem item } ? (e.GetPosition(_items), item.Reference) : null;
+            };
+            _items.PreviewMouseMove += (_, e) =>
+            {
+                if (e.LeftButton != MouseButtonState.Pressed || _dragStart is not { } start) return;
+                var now = e.GetPosition(_items);
+                if (Math.Abs(now.X - start.Position.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                    Math.Abs(now.Y - start.Position.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+                _dragStart = null;
+                desktopDrag?.Invoke(true);
+                try
+                {
+                    DragDrop.DoDragDrop(_items, new DataObject(DesktopLooseIconsWindow.IconDragFormat, start.Item.Target),
+                        DragDropEffects.Link);
+                }
+                finally { desktopDrag?.Invoke(false); }
+                e.Handled = true;
+            };
+        }
+        else if (restore == null) Add("移除桌面格子", () => _remove(_box.Id));
         else
         {
             Add("打开收纳目录", () => _reveal(_box.Folder!));
@@ -113,16 +147,24 @@ internal sealed class DesktopBoxWindow : Window
         var frame = new Border { BorderThickness = new Thickness(1), Child = body };
         frame.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         Content = frame;
-        AllowDrop = box.GroupId != null || storageDrop != null;
+        AllowDrop = box.GroupId != null || storageDrop != null || organizeDrop != null;
         DragOver += (_, e) =>
         {
-            e.Effects = AllowDrop && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Link : DragDropEffects.None;
+            var desktopIcon = _organizeDrop != null && e.Data.GetDataPresent(DesktopLooseIconsWindow.IconDragFormat);
+            e.Effects = AllowDrop && (desktopIcon || e.Data.GetDataPresent(DataFormats.FileDrop))
+                ? DragDropEffects.Link : DragDropEffects.None;
             e.Handled = true;
         };
         Drop += (_, e) =>
         {
+            if (_organizeDrop != null && e.Data.GetData(DesktopLooseIconsWindow.IconDragFormat) is string icon)
+            {
+                _organizeDrop(_box.Id, [icon]);
+                return;
+            }
             if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
-            if (storageDrop != null) storageDrop(_box.Id, paths);
+            if (_organizeDrop != null) _organizeDrop(_box.Id, paths);
+            else if (storageDrop != null) storageDrop(_box.Id, paths);
             else if (_box.GroupId is { } id) _drop(id, paths);
         };
         _positionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
@@ -232,6 +274,11 @@ internal sealed class DesktopBoxWindow : Window
     internal async Task RefreshAsync()
     {
         if (_closed || !IsVisible) return;
+        if (_organizedIcons != null)
+        {
+            SetItems(_organizedIcons(_box.Id), "可将桌面图标拖入格子");
+            return;
+        }
         if (_box.GroupId is { } group)
         {
             var source = _group(group);

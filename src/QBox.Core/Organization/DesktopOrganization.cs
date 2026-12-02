@@ -23,7 +23,8 @@ public sealed record DesktopBox(Guid Id, string Name, Guid? GroupId, string? Fol
 public sealed record DesktopOrganization(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     DesktopGroup[] Groups, DesktopBox[] Boxes, Dictionary<string, string> Destinations,
     DesktopLayout[]? Layouts = null, ArchiveNameRule[]? NameRules = null, string? StorageRoot = null,
-    DesktopBox[]? StorageLayout = null, bool DesktopContextMenu = false)
+    DesktopBox[]? StorageLayout = null, bool DesktopContextMenu = false,
+    bool IconOrganizationEnabled = false, DesktopBox[]? IconLayout = null, DesktopIconAssignment[]? IconAssignments = null)
 {
     public static DesktopOrganization Empty => new(1, false, false, "", [], [], []);
 }
@@ -44,6 +45,19 @@ public sealed record ArchiveBatch(Guid Id, DateTimeOffset Created, ArchiveEntry[
     string? StorageRoot = null, string? DesktopIdentity = null);
 public sealed record StorageFolder(string Category, string Path);
 public sealed record StorageRestoreItem(Guid BatchId, int Index, string Source, string Destination, string? SkipReason);
+public sealed record DesktopIconAssignment(string Target, Guid BoxId);
+public sealed record DesktopIcon(string Name, string Target, bool IsDirectory = false, bool IsShellItem = false);
+
+public static class DesktopIconOrganization
+{
+    public static string Classify(DesktopIcon icon) => icon.IsShellItem ? "系统图标" : icon.IsDirectory ? "文件夹" :
+        Path.GetExtension(icon.Target).ToLowerInvariant() is ".lnk" or ".url" or ".exe" ? "应用快捷方式" :
+        DesktopArchivePlanner.Classify(icon.Target);
+
+    public static DesktopIconAssignment[] Assign(IEnumerable<DesktopIconAssignment> current, string target, Guid? box) =>
+        [.. current.Where(item => !string.Equals(item.Target, target, StringComparison.OrdinalIgnoreCase)),
+         .. (box is { } id ? new[] { new DesktopIconAssignment(target, id) } : [])];
+}
 public enum DesktopAction { Organize, NewBox, Restore }
 
 public static class DesktopActions

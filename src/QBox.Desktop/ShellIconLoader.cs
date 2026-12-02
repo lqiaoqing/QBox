@@ -81,7 +81,7 @@ internal sealed class ShellIconLoader : IDisposable
         try
         {
             nint result;
-            if (path.StartsWith(@"shell:AppsFolder\", StringComparison.Ordinal))
+            if (path.StartsWith(@"shell:AppsFolder\", StringComparison.Ordinal) || path.StartsWith("::{", StringComparison.Ordinal))
             {
                 // 注册应用属于 Shell 虚拟目录，图标通过其 PIDL 获取，不能当作普通文件路径。
                 if (SHParseDisplayName(path, 0, out item, 0, out _) < 0 || item == 0) return null;

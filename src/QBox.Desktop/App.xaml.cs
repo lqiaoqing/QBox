@@ -23,6 +23,11 @@ public partial class App : System.Windows.Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.FirstOrDefault() == "--desktop-icon-guard")
+        {
+            Shutdown(await Task.Run(() => QBox.Windows.DesktopIconVisibility.RunGuard(e.Args)));
+            return;
+        }
         try
         {
             var options = DesktopOptions.Parse(e.Args);

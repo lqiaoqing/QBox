@@ -18,7 +18,7 @@ internal sealed partial class DesktopOrganizer
     internal bool IsCommandOpen => _commandOpen;
     internal bool ContextMenuEnabled => _state.DesktopContextMenu;
 
-    internal async Task RunCommandAsync(DesktopAction action, string? folder = null, string[]? subset = null)
+    internal async Task RunCommandAsync(DesktopAction action)
     {
         if (_commandOpen || _archiving != null || _disposed) return;
         _commandOpen = true;
@@ -30,20 +30,43 @@ internal sealed partial class DesktopOrganizer
             switch (action)
             {
                 case DesktopAction.Organize:
-                    _tab = 2;
+                    _tab = 0;
                     RefreshPage();
-                    if (subset == null && _previewReady && _storagePreviewRoot != null) return;
-                    await PreviewStorageAsync(folder, subset);
+                    await OrganizeIconsAsync();
                     break;
                 case DesktopAction.NewBox:
                     _tab = 0;
                     RefreshPage();
-                    CreateGroup(show: true);
+                    await NewIconBoxAsync();
                     break;
                 case DesktopAction.Restore:
-                    await ReviewRestoreAsync(folder);
+                    if (_state.IconOrganizationEnabled) ExitIconOrganization();
+                    else await ReviewRestoreAsync(null);
                     break;
             }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (DesktopArchiveFileSystem.IsFileError(error) ||
+                                      error is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            _log(error);
+            Report(error.Message);
+        }
+        finally { _commandOpen = false; }
+    }
+
+    private async Task RunStorageCommandAsync(bool restore, string? folder = null, string[]? subset = null)
+    {
+        if (_commandOpen || _archiving != null || _disposed) return;
+        _commandOpen = true;
+        try
+        {
+            _owner.ShowDesktopOrganizerPage();
+            await _storageStartup;
+            _tab = 2;
+            RefreshPage();
+            if (restore) await ReviewRestoreAsync(folder);
+            else await PreviewStorageAsync(folder, subset);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) when (DesktopArchiveFileSystem.IsFileError(error) ||
@@ -189,7 +212,7 @@ internal sealed partial class DesktopOrganizer
     private void DropForStorage(Guid id, string[] paths)
     {
         var box = _storageBoxes.FirstOrDefault(item => item.Id == id);
-        if (box?.Folder != null) _ = RunCommandAsync(DesktopAction.Organize, box.Folder, paths);
+        if (box?.Folder != null) _ = RunStorageCommandAsync(restore: false, box.Folder, paths);
     }
 
     private async Task RefreshStorageAsync(bool recover)
