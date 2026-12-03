@@ -117,7 +117,16 @@ public partial class MainWindow : Window
         _rustRequested = options.SearchEngine == "rust";
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
+    private void OnLoaded(object sender, RoutedEventArgs e) => InitializeSession();
+
+    internal void InitializeHidden()
+    {
+        // 静默命令仍需 HWND 注册热键和接收消息，但无需显示主窗口来触发 Loaded。
+        new WindowInteropHelper(this).EnsureHandle();
+        InitializeSession();
+    }
+
+    private async void InitializeSession()
     {
         if (_loaded) return;
         _loaded = true;
@@ -153,7 +162,7 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
-        DesktopOrganization.Start();
+        DesktopOrganization.Start(_options.OrganizerAction == null);
         if (_options.StartHidden) Hide(); else ShowWorkbench();
         await ReloadAsync();
         _ = MonitorIndexesAsync();
@@ -175,8 +184,17 @@ public partial class MainWindow : Window
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
         menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.Toggle()));
-        foreach (var command in QBox.Core.Organization.DesktopActions.Commands)
+        foreach (var command in QBox.Core.Organization.DesktopActions.ArrangementCommands)
             menu.Items.Add(command.Label, null, (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action)));
+        var widgets = new System.Windows.Forms.ToolStripMenuItem("桌面小组件");
+        foreach (var command in QBox.Core.Organization.DesktopActions.WidgetCommands)
+        {
+            var entry = new System.Windows.Forms.ToolStripMenuItem(command.Label);
+            widgets.DropDownOpening += (_, _) => entry.Checked = DesktopOrganization.IsWidgetEnabled(command.Widget);
+            entry.Click += (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action));
+            widgets.DropDownItems.Add(entry);
+        }
+        menu.Items.Add(widgets);
         menu.Items.Add("更新索引", null, (_, _) => Dispatcher.BeginInvoke(async () => await UpdateAsync()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("退出 QBox", null, (_, _) => Dispatcher.BeginInvoke(Quit));
@@ -208,6 +226,13 @@ public partial class MainWindow : Window
         if (!wasVisible) PlaceWindow(true);
         WindowState = WindowState.Normal;
         ActivateWindow();
+    }
+    internal void ShowSearchWithQuery(string query)
+    {
+        ShowSearch();
+        if (query.Length == 0) return;
+        QueryBox.Text = query;
+        QueryBox.CaretIndex = QueryBox.Text.Length;
     }
     private void ToggleSearch()
     {
@@ -915,7 +940,6 @@ public partial class MainWindow : Window
 
         AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
-        if (isApp || isExistingFile || isExistingDir) menu.Items.Add(DesktopOrganization.BuildAddToGroupMenu(candidate));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
         if (ext is ".exe" or ".lnk" or ".bat" or ".cmd" or ".ps1")

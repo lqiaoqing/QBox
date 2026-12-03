@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.0.9**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.1.0**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,17 +43,22 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/1.0.9/QBox.exe`](releases/1.0.9/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
+运行 [`releases/1.1.0/QBox.exe`](releases/1.1.0/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
 
-在「桌面整理」可创建项目分组、映射文件夹，并按预览确认归档。桌面格子需手动启用。拖入项目分组只添加引用，归档操作可在历史中撤销。
+### 桌面整理
 
-首次使用时，新建桌面格子并拖入想整理的图标。「恢复桌面」显示 Windows 原始图标，「一键整理桌面」重新应用上次保存的格子位置和图标归属。散放和新出现的图标由 Windows 显示，文件保持原路径。格子可解散，图标可拖回桌面。真实文件移动和旧收纳记录的恢复在「桌面整理 → 归档」。Windows 桌面右键入口可在「设置 → 通用」开启。
+- 「一键整理桌面」首次把普通文件和文件夹放进「最近」格，快捷方式留在桌面。再次使用时恢复已保存的格子、图标归属和散放位置。「恢复桌面」切回 Windows 桌面并保留整理布局。
+- 「整理图标到格子」把符合条件的散放文件放入「最近」格。「新建空白格子」新增自定义格。「恢复初始格子」重新执行初始分类。托盘与启用后的 Windows 桌面右键入口可就地执行这些操作。
+- 「最近」格可按全部、文件夹、文档和压缩文件筛选，按最近三天、最近一周、最近一月和超过一月分组。桌面新增的普通文件和文件夹自动入格，快捷方式继续散放。整理时文件和文件夹保持原路径。
+- 格子可调整大小、与相邻格子及屏幕边缘吸附，支持大、中、小图标和紧凑列表。可框选或按 `Ctrl`、`Shift` 多选后拖入、跨格移动或拖出到鼠标所在的空网格。格内和散放图标支持 Windows 文件右键、`F2` 改名、`Delete` 移入回收站及 `Ctrl+C/X/V/A`。可在桌面整理设置里启用双击空白隐藏或恢复图标和格子。
+- 从旧版首次读取 v1 整理配置时，QBox 将原文备份为 `desktop-organization.json.v1.bak`，再把已有图标格子、归属、快捷键、启动和桌面菜单设置迁移到 v2。
 
-新建的桌面图标格子默认显示紧凑列表。鼠标移入格子后，标题栏可收起、锁定或新建格子。「格子操作」可单独设置图标视图、排序和底色深浅。
+### 桌面小组件
 
-右击格内文件可打开 Windows 文件菜单。恢复普通桌面后，工作台把未显示的桌面图标格子放到「已保存的桌面图标格子」中。
+- 桌面助手、时钟天气、便签和待办可独立开关。桌面助手直达全盘搜索、截图、剪贴板和翻译，并提供整理、锁屏、计算器、新建便签和待办入口。
+- 时钟、日期和农历可离线显示。天气可单独启用，按填写的城市查询，无需 API Key。便签与待办内容保存在本机。
 
-散放图标始终沿用 Explorer 的原生显示。拖出格子时，图标回到原来的 Explorer 位置。
+### 搜索与索引
 
 另有可选的 [0.2.3-global.1 全局名称共享试用版](releases/0.2.3-global.1/README.md)，使用独立程序和数据目录，用于比较内存与查询体验。
 
@@ -70,14 +75,12 @@ pwsh -File scripts/dev.ps1
 ```powershell
 pwsh -File scripts/check-repository.ps1
 pwsh -File scripts/verify.ps1
-pwsh -File scripts/publish.ps1 -OutputRoot work/package
+.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.1.0
 ```
 
-普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。`QBox.Checks` 是控制台检查程序，不是 `dotnet test` 项目；务必使用 `verify.ps1`。当前源码验证为 685 组匹配检查、2,977 项行为检查，真实 UI/卷操作另有验收记录。
+普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、2,998 项行为检查。
 
-桌面程序使用 `pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/0.2.38 -SkipRust` 生成。随包提供的 OCR 自适应程序及其许可按[开发说明](DEVELOPING.md#ocr-自适应检测试用版)添加。
-
-发布脚本可以从没有 `obj` 的干净仓库直接执行，自动 restore；输出含 CLI、桌面程序及项目/第三方许可。运行窗口中的 EXE 可能被占用，开发时建议输出到 `work/package`，不要覆盖正在运行的正式目录。
+桌面发布脚本会还原构建依赖，并输出桌面程序、守护进程、搜索引擎 DLL 及项目和第三方许可。正式包、预览包和测试包均输出到 `releases/` 下各自的目录。可按开发说明添加 OCR 自适应程序及其许可。 [OCR 自适应检测试用版](DEVELOPING.md#ocr-自适应检测试用版)
 
 [Windows CI](.github/workflows/windows.yml) 从干净 checkout 发布，再运行仓库材料检查、构建/行为检查和隔离样例查询。CI 不采集真实磁盘索引、不启动 GUI，也不代替实机验收。
 

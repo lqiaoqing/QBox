@@ -4,6 +4,7 @@
     <Project Path="src/QBox.Cli/QBox.Cli.csproj" />
     <Project Path="src/QBox.Windows/QBox.Windows.csproj" />
     <Project Path="src/QBox.Desktop/QBox.Desktop.csproj" />
+    <Project Path="src/QBox.DesktopGuard/QBox.DesktopGuard.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/QBox.Checks/QBox.Checks.csproj" />

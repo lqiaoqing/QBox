@@ -22,24 +22,14 @@ public partial class MainWindow
     private Action? _cancelActiveHotkeyCapture;
     private DesktopOrganizer? _desktopOrganizer;
     private DesktopOrganizer DesktopOrganization => _desktopOrganizer ??=
-        new(this, _options.StateDirectory, _store.Log, RevealResultInExplorer, setting => _hotkey?.SetDesktopBoxes(setting) == true);
+        new(this, _options.StateDirectory, _store.Log, setting => _hotkey?.SetDesktopBoxes(setting) == true);
 
     internal void DispatchDesktopAction(DesktopAction action)
     {
-        if (_quitting || DesktopOrganization.IsCommandOpen) return;
+        if (_quitting) return;
         _ = DesktopOrganization.RunCommandAsync(action);
     }
 
-    internal void ShowDesktopOrganizerPage()
-    {
-        if (IsVisible && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full && _page == "Desktop")
-        {
-            ActivateWindow();
-            return;
-        }
-        ShowWorkbench();
-        if (_page != "Desktop") SetPage("Desktop");
-    }
     private string _clipboardFilter = "全部";
     private string _clipboardSearch = "", _clipboardSelected = "";
     private readonly string[] _clipboardItems = ["项目会议纪要 · 明天上午 10 点", "图片 · 产品草图.png", "文件 · 工作计划.docx", "已置顶 · 常用地址"];
@@ -77,7 +67,7 @@ public partial class MainWindow
         if (page == "Search" && IsVisible) FocusQueryBox();
     }
 
-    private void ToggleClipboard()
+    internal void ToggleClipboard()
     {
         if (_quitting || _clipboard == null) return;
         _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, OpenTranslateWithText);
@@ -110,7 +100,7 @@ public partial class MainWindow
         ActivateWindow();
     }
 
-    private void StartCapture()
+    internal void StartCapture()
     {
         if (_quitting || _capture == null) return;
         _capture.StartCapture();

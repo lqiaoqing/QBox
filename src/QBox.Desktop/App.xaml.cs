@@ -23,11 +23,6 @@ public partial class App : System.Windows.Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        if (e.Args.FirstOrDefault() == "--desktop-icon-guard")
-        {
-            Shutdown(await Task.Run(() => QBox.Windows.DesktopIconVisibility.RunGuard(e.Args)));
-            return;
-        }
         try
         {
             var options = DesktopOptions.Parse(e.Args);
@@ -48,7 +43,8 @@ public partial class App : System.Windows.Application
             if (!_ownsMutex)
             {
                 if (options.OrganizerAction is { } action) _desktopActions[(int)action].Set();
-                else _show.Set();
+                // Windows 可能延后启动登录项，此时交给已运行的 QBox，避免把主窗口唤出。
+                else if (!options.StartHidden) _show.Set();
                 Shutdown();
                 return;
             }
@@ -60,7 +56,8 @@ public partial class App : System.Windows.Application
             _watchingAppearance = true;
             var window = new MainWindow(options, _store, settings);
             MainWindow = window;
-            window.Show();
+            if (options.StartHidden) window.InitializeHidden();
+            else window.Show();
             _watch = new();
             var token = _watch.Token;
             _eventLoop = Task.Run(() =>

@@ -1,210 +1,244 @@
+using System.Text;
+using System.Text.Json;
 using QBox.Core.Organization;
-using QBox.Windows;
 using static QBox.Checks.CheckSuite;
 
 namespace QBox.Checks;
 
 internal static class DesktopOrganizationChecks
 {
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
     internal static void Run(CheckSuite checks)
     {
-        checks.Run("桌面收纳仅剪裁入格图标，区域重叠或缺少坐标时保留原生桌面", () =>
+        checks.Run("v1 升级先原样备份并保留图标格子、归属及系统开关", () =>
         {
-            var selected = new DesktopIcon("A", "a.txt", Bounds: new(0, 0, 90, 90));
-            var loose = new DesktopIcon("B", "b.txt", Bounds: new(90, 0, 180, 90));
-            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "A.TXT" };
-            Equal(selected.Bounds!.Value, DesktopIconOrganization.PlanMask([selected, loose], targets)!.Single());
-            True(DesktopIconOrganization.PlanMask([selected, loose with { Bounds = new(89, 0, 180, 90) }], targets) == null);
-            True(DesktopIconOrganization.PlanMask([selected, loose with { Bounds = null }], targets) == null);
-        });
-        checks.Run("桌面图标拖入、换格及释放始终保留原始文件", () =>
-        {
-            var sandbox = Directory.CreateTempSubdirectory("qbox-icon-organization-").FullName;
+            var directory = Directory.CreateTempSubdirectory("qbox-desktop-v1-");
             try
             {
-                var path = Path.Combine(sandbox, "document.txt");
-                File.WriteAllText(path, "only synthetic data");
-                var icon = new DesktopIcon(Path.GetFileName(path), path);
-                var first = Guid.NewGuid();
-                var second = Guid.NewGuid();
-                var assignments = DesktopIconOrganization.Assign([], icon.Target, first);
-                Equal(new DesktopIconAssignment(path, first), assignments.Single());
-                assignments = DesktopIconOrganization.Assign(assignments, path.ToUpperInvariant(), second);
-                Equal(second, assignments.Single().BoxId);
-                assignments = DesktopIconOrganization.Assign(assignments, path, null);
-                Equal(0, assignments.Length);
-                Equal("only synthetic data", File.ReadAllText(path));
-                Equal(1, Directory.EnumerateFileSystemEntries(sandbox).Count());
-            }
-            finally { Directory.Delete(sandbox, recursive: true); }
-        });
-        checks.Run("恢复普通桌面再一键整理时保留手动格子和入格记录", () =>
-        {
-            var empty = DesktopOrganization.Empty;
-            Equal(empty, empty.SetIconLayoutActive(true));
-            var project = new DesktopBox(Guid.NewGuid(), "Project", null, null, null, Left: 430, Top: 64);
-            var tools = new DesktopBox(Guid.NewGuid(), "快捷", null, null, null, Left: 430, Top: 336);
-            var state = empty with { IconLayout = [project, tools],
-                IconAssignments = [new("project.txt", project.Id), new("tool.txt", tools.Id)] };
-            var organized = state.SetIconLayoutActive(true);
-            var restored = organized.SetIconLayoutActive(false).SetIconLayoutActive(false);
-            True(organized.IconOrganizationEnabled && !restored.IconOrganizationEnabled);
-            var saved = System.Text.Json.JsonSerializer.Serialize(restored);
-            var reopened = System.Text.Json.JsonSerializer.Deserialize<DesktopOrganization>(saved)!.SetIconLayoutActive(true);
-            True(reopened.IconOrganizationEnabled && reopened.IconLayout!.SequenceEqual([project, tools]));
-            True(reopened.IconAssignments!.SequenceEqual(organized.IconAssignments!));
-            var masks = DesktopIconOrganization.PlanMask([
-                new("project", "project.txt", Bounds: new(0, 0, 80, 80)),
-                new("tool", "tool.txt", Bounds: new(80, 0, 160, 80)),
-                new("散放", "loose.txt", Bounds: new(160, 0, 240, 80))],
-                reopened.IconAssignments!.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase));
-            True(masks!.SequenceEqual([new(0, 0, 80, 80), new(80, 0, 160, 80)]));
-        });
-        checks.Run("桌面项目组按实际入口去重，保留不同启动参数", () =>
-        {
-            var group = new DesktopGroup(Guid.NewGuid(), "调试", []);
-            group = group.Add(new("串口", @"C:\Tools\serial.exe", "--one"));
-            group = group.Add(new("别名", @"c:\tools\SERIAL.exe", "--one"));
-            Equal(1, group.Items.Length);
-            group = group.Add(new("备用", @"C:\Tools\serial.exe", "--two"));
-            Equal(2, group.Items.Length);
-        });
-        checks.Run("桌面格子单独保存排序并兼容旧配置", () =>
-        {
-            var oldBox = System.Text.Json.JsonSerializer.Deserialize<DesktopBox>("""
-                {"Name":"旧格子","ListView":false,"Left":82,"Top":31}
-                """)!;
-            Equal(false, oldBox.ListView);
-            Equal(DesktopBoxSort.DesktopOrder, oldBox.Sort);
-            Equal(DesktopBoxSurface.Translucent, oldBox.Surface);
-            var box = oldBox with { Sort = DesktopBoxSort.NameAscending, Surface = DesktopBoxSurface.Darker };
-            Equal(box, System.Text.Json.JsonSerializer.Deserialize<DesktopBox>(System.Text.Json.JsonSerializer.Serialize(box))!);
-            DesktopIcon[] icons = [new("报表10", "report10.txt"), new("报表2", "report2.txt"),
-                new("目录", "folder", IsDirectory: true), new("回收站", "::{sample}", IsShellItem: true)];
-            True(DesktopIconOrganization.OrderItems(icons, oldBox.Sort).SequenceEqual(icons));
-            True(DesktopIconOrganization.OrderItems(icons[..2], box.Sort).SequenceEqual(icons[..2].Reverse()));
-            True(DesktopIconOrganization.OrderItems(icons[..2], DesktopBoxSort.NameDescending).SequenceEqual(icons[..2]));
-            True(DesktopIconOrganization.OrderItems(icons, DesktopBoxSort.Type).SequenceEqual([icons[3], icons[2], icons[1], icons[0]]));
-        });
-        checks.Run("桌面归档文件名规则优先于扩展名，同批文件名避免冲突", () =>
-        {
-            var sample = Path.GetFullPath(Path.Combine("desktop", "Capture.LOG"));
-            var destinations = DesktopArchivePlanner.Categories.ToDictionary(category => category,
-                category => Path.GetFullPath(Path.Combine("archive", category)));
-            var expected = Path.Combine(destinations[DesktopArchivePlanner.Documents], "Capture (2).LOG");
-            var plan = DesktopArchivePlanner.Plan([new(sample, new("fixture", 0, 1))], destinations,
-                path => path.EndsWith("Capture.LOG", StringComparison.Ordinal),
-                [new("capture.*", DesktopArchivePlanner.Documents), new("*.log", DesktopArchivePlanner.Other)]);
-            Equal(expected, plan.Single().Destination);
-            True(plan.Single().Selected);
-        });
-
-        if (!OperatingSystem.IsWindows()) return;
-        checks.Run("隔离桌面归档预览无写入，同盘改名、冲突和撤销", () =>
-        {
-            if (!OperatingSystem.IsWindows()) return;
-            var sandbox = Directory.CreateTempSubdirectory("qbox-archive-check-").FullName;
-            try
-            {
-                var desktop = Directory.CreateDirectory(Path.Combine(sandbox, "desktop")).FullName;
-                var target = Directory.CreateDirectory(Path.Combine(sandbox, "target")).FullName;
-                var state = Path.Combine(sandbox, "state");
-                var sample = Path.Combine(desktop, "report.txt");
-                var other = Path.Combine(desktop, "manual.bin");
-                var shortcut = Path.Combine(desktop, "shortcut.lnk");
-                var existing = Path.Combine(target, "report.txt");
-                File.WriteAllText(sample, "sample");
-                File.WriteAllText(other, "leave");
-                File.WriteAllText(shortcut, "skip");
-                File.WriteAllText(existing, "existing");
-                var service = new DesktopArchiveService(desktop, state);
-                var destinations = DesktopArchivePlanner.Categories.ToDictionary(category => category, _ => target);
-                var preview = service.Preview(destinations);
-                True(File.Exists(sample) && !Directory.Exists(state));
-                Equal("report (2).txt", Path.GetFileName(preview.Single(item => item.Selected).Destination));
-                True(preview.Single(item => item.Source.Path == shortcut).SkipReason != null);
-
-                using var canceled = new CancellationTokenSource();
-                canceled.Cancel();
-                var stopped = service.Apply(preview, canceled.Token);
-                Equal(ArchiveStatus.Skipped, stopped.Entries.Single().Status);
-                True(File.Exists(sample));
-
-                var result = service.Apply(preview, CancellationToken.None);
-                var entry = result.Entries.Single();
-                Equal(ArchiveStatus.Moved, entry.Status);
-                True(!File.Exists(sample) && File.Exists(other));
-                Equal("existing", File.ReadAllText(existing));
-                Equal("sample", File.ReadAllText(entry.Destination));
-
-                File.WriteAllText(sample, "new");
-                var conflict = service.Undo(result.Id, CancellationToken.None);
-                Equal(ArchiveStatus.Moved, conflict.Entries.Single().Status);
-                Equal("new", File.ReadAllText(sample));
-                File.Move(sample, Path.Combine(sandbox, "new-report.txt"));
-                var restored = service.Undo(result.Id, CancellationToken.None).Entries.Single();
-                if (restored.Status != ArchiveStatus.Restored) throw new IOException(restored.Detail ?? "撤销未完成");
-                Equal("sample", File.ReadAllText(sample));
-                True(!File.Exists(entry.Destination));
-
-                var stale = service.Preview(destinations);
-                File.WriteAllText(sample, "changed length");
-                var skipped = service.Apply(stale, CancellationToken.None);
-                True(skipped.Entries.Single().Status != ArchiveStatus.Moved);
-                Equal("changed length", File.ReadAllText(sample));
-
-                var empty = Path.Combine(desktop, "empty.txt");
-                File.WriteAllBytes(empty, []);
-                True(service.Preview(destinations).Single(item => item.Source.Path == empty).Selected);
-                var fresh = service.Preview(destinations).Where(item => item.Source.Path == sample).ToArray();
-                File.WriteAllText(fresh.Single().Destination!, "new target");
-                var occupied = service.Apply(fresh, CancellationToken.None);
-                Equal(ArchiveStatus.Skipped, occupied.Entries.Single().Status);
-                Equal("new target", File.ReadAllText(fresh.Single().Destination!));
-            }
-            finally { Directory.Delete(sandbox, recursive: true); }
-        });
-        if (Environment.GetEnvironmentVariable("QBOX_ARCHIVE_SECOND_TEST_ROOT") is not { Length: > 0 } work) return;
-        checks.Run("隔离跨盘归档、跨盘撤销和发布后中断保护", () =>
-        {
-            if (!OperatingSystem.IsWindows()) return;
-            var sandbox = Directory.CreateTempSubdirectory("qbox-archive-cross-").FullName;
-            var target = Directory.CreateDirectory(Path.Combine(work, "qbox-archive-" + Guid.NewGuid().ToString("N"))).FullName;
-            try
-            {
-                var desktop = Directory.CreateDirectory(Path.Combine(sandbox, "desktop")).FullName;
-                var sample = Path.Combine(desktop, "cross.txt");
-                File.WriteAllText(sample, "测试文本");
-                True(QBox.Windows.Ntfs.NativeFileIdentity.Read(desktop).VolumeSerial != QBox.Windows.Ntfs.NativeFileIdentity.Read(target).VolumeSerial);
-                var service = new DesktopArchiveService(desktop, Path.Combine(sandbox, "state"));
-                var destinations = DesktopArchivePlanner.Categories.ToDictionary(category => category, _ => target);
-                var result = service.Apply(service.Preview(destinations), CancellationToken.None);
-                var entry = result.Entries.Single();
-                if (entry.Status != ArchiveStatus.Moved) throw new IOException(entry.Detail);
-                True(!File.Exists(sample));
-                Equal("测试文本", File.ReadAllText(entry.Destination));
-                Equal(ArchiveStatus.Restored, service.Undo(result.Id, CancellationToken.None).Entries.Single().Status);
-                Equal("测试文本", File.ReadAllText(sample));
-                True(!File.Exists(entry.Destination));
-
-                var files = new DesktopArchiveFileSystem();
-                try
+                var path = Path.Combine(directory.FullName, "desktop-organization.json");
+                var original = Encoding.UTF8.GetBytes("""
+                    {"version":1,"enabled":true,"iconOrganizationEnabled":false,"startWithWindows":true,
+                     "desktopContextMenu":true,"hotkey":"Ctrl+Shift+D","groups":[{"name":"旧项目"}],
+                     "boxes":[{"folder":"Z:/removed-portal"}],"storageRoot":"Z:/removed-storage",
+                     "iconLayout":[{"id":"ff8b9bdb-1906-4b03-b13f-038aed1b387d","name":"已保存的格子",
+                         "monitor":"DISPLAY2","left":456,"top":32,"width":240,"height":160,"collapsed":true,
+                         "locked":true,"listView":true,"sort":2,"surface":1}],
+                     "iconAssignments":[{"target":"Z:/desktop/text.txt","boxId":"ff8b9bdb-1906-4b03-b13f-038aed1b387d"}]}
+                    """);
+                File.WriteAllBytes(path, original);
+                var migrated = DesktopOrganizerStateFile.Read(path, (location, state) =>
                 {
-                    files.Move(sample, files.Inspect(sample).Identity!, entry.Destination, progress =>
-                    {
-                        if (progress.Published) throw new OperationCanceledException();
-                    }, CancellationToken.None);
-                    throw new InvalidOperationException("预期在发布后中断");
-                }
-                catch (OperationCanceledException) { }
-                Equal("测试文本", File.ReadAllText(sample));
-                Equal("测试文本", File.ReadAllText(entry.Destination));
+                    True(File.ReadAllBytes(path + ".v1.bak").SequenceEqual(original));
+                    File.WriteAllText(location, JsonSerializer.Serialize(state, Json));
+                });
+                Equal(2, migrated.Version);
+                True(!migrated.Enabled && migrated.HasLayout && migrated.StartWithWindows && migrated.DesktopContextMenu);
+                Equal("Ctrl+Shift+D", migrated.Hotkey);
+                var fence = migrated.Fences.Single();
+                Equal("DISPLAY2", fence.Monitor);
+                Equal(456.0, fence.Left);
+                True(fence.Locked && fence.Collapsed);
+                Equal(DesktopFenceViewMode.CompactList, fence.ViewMode);
+                Equal(DesktopFenceSortMode.NameDescending, fence.SortMode);
+                Equal(DesktopFenceSurface.GlassDark, fence.Surface);
+                Equal(fence.Id, migrated.Assignments.Single().BoxId);
+                var reopened = DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException("v2 无需再写回"));
+                True(reopened.Fences.SequenceEqual(migrated.Fences));
+                True(reopened.Assignments.SequenceEqual(migrated.Assignments));
             }
             finally
             {
-                Directory.Delete(sandbox, recursive: true);
-                Directory.Delete(target, recursive: true);
+                foreach (var file in directory.EnumerateFiles()) file.Delete();
+                directory.Delete();
             }
+        });
+
+        checks.Run("跨格和恢复原生桌面保留原文件、归属与散放位置", () =>
+        {
+            var directory = Directory.CreateTempSubdirectory("qbox-desktop-layout-");
+            var path = Path.Combine(directory.FullName, "synthetic.txt");
+            try
+            {
+                File.WriteAllText(path, "fixture");
+                var first = new DesktopFence(Guid.NewGuid(), "第一个格子");
+                var second = new DesktopFence(Guid.NewGuid(), "第二个格子");
+                var position = new DesktopLoosePosition(path, "DISPLAY1", 2, 4, 144, 320);
+                var initial = DesktopOrganizerState.Empty with
+                    { Enabled = true, HasLayout = true, Fences = [first, second], LooseLayout = [position] };
+                var assigned = initial.Assign([path], first.Id).Assign([path.ToUpperInvariant()], second.Id);
+                var native = assigned with { Enabled = false };
+                var organized = JsonSerializer.Deserialize<DesktopOrganizerState>(JsonSerializer.Serialize(native, Json), Json)!
+                    with { Enabled = true };
+                Equal(second.Id, organized.Assignments.Single().BoxId);
+                Equal(position, organized.LooseLayout.Single());
+                True(organized.Assign([path], null).Assignments.Length == 0);
+                Equal("fixture", File.ReadAllText(path));
+                Equal(path, directory.EnumerateFiles().Single().FullName);
+            }
+            finally { File.Delete(path); directory.Delete(); }
+        });
+
+        checks.Run("桌面格子可按自然名称、大小、类型、创建、修改和手动顺序排序", () =>
+        {
+            var day = new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero);
+            DesktopIcon[] icons =
+            [
+                new("报表10", "report10.txt", false, false, new(0, 0, 78, 98, 48), 100, day.AddDays(-1), day),
+                new("报表2", "report2.txt", false, false, new(0, 0, 78, 98, 48), 2, day, day.AddDays(-1)),
+                new("文件夹", "folder", true, false, new(0, 0, 78, 98, 48), 0, day.AddDays(-2), day.AddDays(-2))
+            ];
+            var fence = new DesktopFence(Guid.NewGuid(), "格子", ManualOrder: ["folder", "report2.txt", "report10.txt"]);
+            DesktopIcon Head(DesktopFenceSortMode sort) => DesktopItemOrganizer.Sort(icons, fence with { SortMode = sort })[0];
+            True(DesktopItemOrganizer.Sort(icons[..2], fence with { SortMode = DesktopFenceSortMode.NameAscending })
+                .SequenceEqual([icons[1], icons[0]]));
+            Equal(icons[2], Head(DesktopFenceSortMode.Manual));
+            Equal(icons[2], Head(DesktopFenceSortMode.SizeAscending));
+            Equal(icons[0], Head(DesktopFenceSortMode.SizeDescending));
+            Equal(icons[2], Head(DesktopFenceSortMode.Type));
+            Equal(icons[1], Head(DesktopFenceSortMode.CreatedTime));
+            Equal(icons[0], Head(DesktopFenceSortMode.ModifiedTime));
+            Equal(icons[0], Head(DesktopFenceSortMode.TimeGrouped));
+        });
+
+        checks.Run("重命名同步更新当前与已保存布局中的归属、散放和手动排序", () =>
+        {
+            var fence = new DesktopFence(Guid.NewGuid(), "格子", ManualOrder: ["old.txt", "other.txt"]);
+            var point = new DesktopLoosePosition("old.txt", "screen1", 4, 3, 312, 294);
+            var initial = DesktopOrganizerState.Empty with
+            {
+                Fences = [fence], Assignments = [new("old.txt", fence.Id)], LooseLayout = [point],
+                SavedLayouts = [new("布局", [fence], [new("old.txt", fence.Id)], [point])]
+            };
+            var renamed = DesktopItemOrganizer.RenameTarget(initial, "OLD.txt", "new.txt");
+            Equal("new.txt", renamed.Assignments.Single().Target);
+            Equal(point with { Target = "new.txt" }, renamed.LooseLayout.Single());
+            True(renamed.Fences[0].ManualOrder!.SequenceEqual(["new.txt", "other.txt"]));
+            Equal("new.txt", renamed.SavedLayouts.Single().Assignments.Single().Target);
+        });
+
+        checks.Run("拖动和四边八角缩放按物理像素吸附，固定边与最小尺寸稳定", () =>
+        {
+            var area = new FenceBounds(-1920, 0, 0, 1040);
+            var neighbor = new FenceBounds(-1000, 100, -700, 450);
+            var box = new FenceBounds(-697, 104, -390, 454);
+            var moved = FenceSnapEngine.Snap(box, area, [neighbor], FenceEdges.None, 8, 190, 114);
+            Equal(new FenceBounds(-700, 100, -393, 450), moved);
+            var resized = FenceSnapEngine.Snap(new(-703, 103, -193, 400), area, [neighbor],
+                FenceEdges.Left | FenceEdges.Top, 8, 190, 114);
+            Equal(new FenceBounds(-700, 100, -193, 400), resized);
+            var right = FenceSnapEngine.Snap(new(-400, 51, -3, 740), area, [neighbor], FenceEdges.Right, 8, 190, 114);
+            Equal(0, right.Right);
+            Equal(-400, right.Left);
+        });
+
+        checks.Run("最近格自动收纳普通文件和目录，按类别及时间段划分", () =>
+        {
+            var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+            DesktopIcon Icon(string name, DateTimeOffset time, bool folder = false, bool system = false) =>
+                new(name, name, folder, system, new(0, 0, 78, 98, 48), ModifiedUtc: time);
+            var doc = Icon("report.DOCX", now.AddDays(-3));
+            var zip = Icon("sample.7z", now.AddDays(-7));
+            var folder = Icon("Folder.zip", now.AddMonths(-1), folder: true);
+            var shortcut = Icon("app.lnk", now);
+            var system = Icon("::{bin}", now, system: true);
+            var old = Icon("old.txt", now.AddMonths(-1).AddTicks(-1));
+            var recent = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles);
+            var custom = new DesktopFence(Guid.NewGuid(), "手动");
+            var state = DesktopOrganizerState.Empty with { Fences = [recent, custom], Assignments = [new(old.Target, custom.Id)] };
+            var updated = DesktopItemOrganizer.AutoCollect(state, [doc, zip, folder, shortcut, system, old]);
+            Equal(4, updated.Assignments.Length);
+            Equal(custom.Id, updated.Assignments.Single(item => item.Target == old.Target).BoxId);
+            Equal(3, updated.Assignments.Count(item => item.BoxId == recent.Id));
+            Equal(state, DesktopItemOrganizer.AutoCollect(state with { AutoCollectNewFilesToRecent = false }, [doc])
+                with { AutoCollectNewFilesToRecent = true });
+            True(DesktopItemOrganizer.Matches(doc, DesktopRecentCategoryFilter.Documents));
+            True(DesktopItemOrganizer.Matches(zip, DesktopRecentCategoryFilter.Archives));
+            True(DesktopItemOrganizer.Matches(folder, DesktopRecentCategoryFilter.Folders));
+            True(!DesktopItemOrganizer.Matches(folder, DesktopRecentCategoryFilter.Archives));
+            Equal(DesktopTimeBand.ThreeDays, DesktopItemOrganizer.TimeBand(doc, now));
+            Equal(DesktopTimeBand.Week, DesktopItemOrganizer.TimeBand(zip, now));
+            Equal(DesktopTimeBand.Month, DesktopItemOrganizer.TimeBand(folder, now));
+            Equal(DesktopTimeBand.Older, DesktopItemOrganizer.TimeBand(old, now));
+        });
+
+        checks.Run("v2 导出导入完整格子、图标归属、散放坐标及命名快照", () =>
+        {
+            var directory = Directory.CreateTempSubdirectory("qbox-desktop-export-");
+            var path = Path.Combine(directory.FullName, "layout.json");
+            try
+            {
+                var recent = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles,
+                    CategoryFilter: DesktopRecentCategoryFilter.Archives, SortMode: DesktopFenceSortMode.TimeGrouped);
+                var original = DesktopOrganizerState.Empty with { Enabled = true, StartWithWindows = true,
+                    Fences = [recent], Assignments = [new("z:/test.zip", recent.Id)],
+                    LooseLayout = [new("z:/app.lnk", "screen", 4, 0, 327, 2)] };
+                var current = original.CaptureLayout("当前");
+                var prior = original.CaptureLayout("保存布局");
+                File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, current, [prior]), Json));
+                var loaded = DesktopOrganizerStateFile.ReadExport(path);
+                var restored = DesktopOrganizerState.Empty.WithLayout(loaded.Current);
+                True(!restored.Enabled && !restored.StartWithWindows);
+                True(restored.Fences.SequenceEqual(original.Fences));
+                True(restored.Assignments.SequenceEqual(original.Assignments));
+                True(restored.LooseLayout.SequenceEqual(original.LooseLayout));
+                True(loaded.SavedLayouts.Single().Assignments.SequenceEqual(prior.Assignments));
+                True(loaded.SavedLayouts.Single().LooseLayout.SequenceEqual(prior.LooseLayout));
+            }
+            finally { File.Delete(path); directory.Delete(); }
+        });
+
+        checks.Run("离线农历处理春节、闰月和日期范围", () =>
+        {
+            Equal("正月初一", DesktopLunarDate.Format(new DateTime(2024, 2, 10)));
+            Equal("闰二月初一", DesktopLunarDate.Format(new DateTime(2023, 3, 22)));
+            Equal("", DesktopLunarDate.Format(new DateTime(1900, 1, 1)));
+        });
+
+        checks.Run("小组件独立开关并完整保存便签和待办", () =>
+        {
+            var time = new DateTimeOffset(2026, 12, 3, 13, 0, 0, TimeSpan.Zero);
+            var placement = new DesktopWidgetPlacement("screen-2", 210, 90, 240, 185, Locked: true);
+            var note = new DesktopStickyNote(Guid.NewGuid(), "短标题", "测试\n第二行", NoteColor.Sky, placement, time);
+            var item = new DesktopTodoItem(Guid.NewGuid(), "已完成", true, time, time.AddMinutes(2));
+            var todo = new DesktopTodoList(Guid.NewGuid(), "待办", [item], placement with { Collapsed = true }, false, false);
+            var original = DesktopWidgetsConfig.Empty with { ShowNotes = true, ShowClockWeather = true,
+                WeatherEnabled = false, AssistantPlacement = placement, Notes = [note], Todos = [todo] };
+            var state = DesktopOrganizerState.Empty with { Widgets = original };
+            var loaded = JsonSerializer.Deserialize<DesktopOrganizerState>(JsonSerializer.Serialize(state, Json), Json)!.Widgets!;
+            True(!loaded.ShowAssistant && loaded.ShowClockWeather && !loaded.WeatherEnabled && loaded.ShowNotes && !loaded.ShowTodo);
+            Equal(note, loaded.Notes.Single());
+            Equal(placement, loaded.AssistantPlacement);
+            True(loaded.Todos.Single().Placement.Collapsed && !loaded.Todos.Single().Visible);
+            Equal(item, loaded.Todos.Single().Items.Single());
+        });
+
+        checks.Run("桌面落点跨 DPI 与负屏幕原点换算，拔屏回退后可恢复原锚点", () =>
+        {
+            var primary = new DesktopMonitorGeometry("primary", new(0, 0, 1920, 1040), 1);
+            var left = new DesktopMonitorGeometry("left", new(-1920, -120, 0, 960), 1.5);
+            var saved = DesktopPlacement.Capture("note.lnk", left, 2, 4, -1770, 180);
+            Equal(new DesktopAnchor("left", 100, 200), saved.Anchor);
+            var moved = left with { WorkArea = new(1920, 32, 3520, 932), Scale = 1.25 };
+            var projected = DesktopPlacement.Project(saved, [primary, moved], primary, 60, 124);
+            Equal(2045, projected.X);
+            Equal(282, projected.Y);
+            var fallback = DesktopPlacement.Project(saved, [primary], primary, 48, 98);
+            Equal("primary", fallback.Monitor);
+            Equal(100, fallback.X);
+            Equal(200, fallback.Y);
+            Equal(saved.Anchor, fallback.Anchor);
+            Equal(saved, DesktopPlacement.Project(fallback, [primary, left], primary, 72, 147));
+            var atEdge = DesktopPlacement.Capture("edge", primary, 20, 11, 1890, 990);
+            var smaller = primary with { WorkArea = new(0, 0, 1024, 720), Scale = 1.5 };
+            var clamped = DesktopPlacement.Project(atEdge, [smaller], smaller, 72, 147);
+            Equal(952, clamped.X);
+            Equal(573, clamped.Y);
+            var legacy = new DesktopLoosePosition("legacy", "unknown", 0, 0, -9000, -9000);
+            var recovered = DesktopPlacement.Project(legacy, [primary], primary, 48, 98);
+            Equal("primary", recovered.Monitor);
+            Equal(0, recovered.X);
+            Equal(0, recovered.Y);
         });
     }
 }

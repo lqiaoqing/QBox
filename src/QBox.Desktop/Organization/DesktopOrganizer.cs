@@ -1,524 +1,752 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using QBox.Core.Organization;
-using QBox.Core.Search;
 using QBox.Windows;
+using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
 
 internal sealed partial class DesktopOrganizer : IDisposable
 {
     private readonly MainWindow _owner;
-    private readonly DesktopArchiveService _archive;
     private readonly string _statePath;
     private readonly Action<Exception> _log;
-    private readonly Action<string> _reveal;
     private readonly Func<string, bool> _setHotkey;
+    private readonly DesktopWindowLayer _layer;
+    private readonly ShellIconLoader _icons = new();
+    private readonly DesktopItemCommands _fileCommands;
+    private readonly DispatcherTimer _desktopDebounce;
+    private readonly DispatcherTimer _hostDebounce;
+    private readonly List<(string Old, string New)> _renames = [];
+    private DesktopFileWatcher? _watcher;
+    private int _refreshRetries;
+    private readonly Dictionary<string, DesktopCanvasWindow> _canvases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, DesktopBoxWindow> _windows = [];
-    private readonly DispatcherTimer _layerTimer;
     private readonly CancellationTokenSource _lifetime = new();
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private DesktopOrganization _state = DesktopOrganization.Empty;
-    private DesktopWindowLayer? _layer;
-    private bool _hidden;
-    private bool _disposed;
-    private bool _arrangeQueued;
-    private string? _loadFailure;
+    private readonly int _taskbarCreated = DesktopWindowLayer.TaskbarCreatedMessage;
+    private HwndSource? _source;
+    private DesktopOrganizerState _state = DesktopOrganizerState.Empty;
+    private NativeDesktopGuard? _guard;
+    private DesktopIconSnapshot? _snapshot;
+    private Dictionary<string, ImageSource?> _images = new(StringComparer.OrdinalIgnoreCase);
+    private StackPanel? _boxControls;
     private TextBlock? _message;
-    private ContentControl? _body;
-    private int _tab;
-    private readonly List<RadioButton> _tabButtons = [];
-    private Guid? _selectedGroup;
-    private string _filter = "";
+    private string? _loadFailure;
     private string _status = "";
+    private bool _hidden, _busy, _queued, _disposed;
+    private bool _hostInterrupted, _replaceHost;
+    private int _hostRetries;
+    private DesktopAction? _queuedAction;
 
-    internal DesktopOrganizer(MainWindow owner, string directory, Action<Exception> log,
-        Action<string> reveal, Func<string, bool> setHotkey)
+    internal DesktopOrganizer(MainWindow owner, string directory, Action<Exception> log, Func<string, bool> setHotkey)
     {
         _owner = owner;
-        _log = log;
-        _reveal = reveal;
-        _setHotkey = setHotkey;
         _statePath = Path.Combine(directory, "desktop-organization.json");
-        _archive = new(DesktopArchiveFileSystem.CurrentDesktop, directory);
-        ReadState();
-        _layerTimer = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(650) };
-        _layerTimer.Tick += (_, _) => Arrange();
-    }
-
-    internal void Start()
-    {
-        if (_state.Enabled && !_setHotkey(_state.Hotkey)) Report("桌面整理快捷键不可用，可从托盘开启格子。");
-        SyncWindows();
-        _storageStartup = RefreshStorageAsync(recover: true);
-        _ = EnsureIconViewAsync();
-    }
-
-    private void ReadState()
-    {
-        if (!File.Exists(_statePath)) return;
-        try
-        {
-            var state = JsonSerializer.Deserialize<DesktopOrganization>(File.ReadAllBytes(_statePath), Json);
-            if (state is not { Version: 1, Groups: not null, Boxes: not null, Destinations: not null, Hotkey: not null } ||
-                !ValidLayout(state.Groups, state.Boxes, state.Layouts ?? []) ||
-                (state.IconLayout ?? []).Any(box => box is not { Name.Length: > 0, GroupId: null, Folder: null } ||
-                    !double.IsFinite(box.Left) || !double.IsFinite(box.Top) || !double.IsFinite(box.Width) ||
-                    !double.IsFinite(box.Height) || box.Width < 190 || box.Height < 114) ||
-                (state.IconLayout ?? []).Select(box => box.Id).Distinct().Count() != (state.IconLayout?.Length ?? 0) ||
-                (state.IconAssignments ?? []).Any(item => item is not { Target.Length: > 0 } ||
-                    !(state.IconLayout ?? []).Any(box => box.Id == item.BoxId)) ||
-                (state.IconAssignments ?? []).Select(item => item.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
-                    (state.IconAssignments?.Length ?? 0) ||
-                (state.NameRules ?? []).Any(rule => rule is not { Pattern.Length: > 0 }
-                    || !DesktopArchivePlanner.Categories.Contains(rule.Category)))
-                throw new InvalidDataException("桌面整理配置格式无效");
-            _state = state;
-        }
-        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
-        {
-            _loadFailure = "桌面整理配置读取失败。可保留原文件并重建。";
-            _log(error);
-        }
-    }
-
-    private bool Save(DesktopOrganization next)
-    {
-        if (_loadFailure != null)
-        {
-            Report(_loadFailure);
-            return false;
-        }
-        try
-        {
-            DesktopStore.WriteJson(_statePath, next);
-            _state = next;
-            return true;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        _log = log;
+        _setHotkey = setHotkey;
+        _fileCommands = new(Open, RenameDesktopIcon, QueueIconUpdate, Report, PlaceCutIcons);
+        _desktopDebounce = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(220) };
+        _desktopDebounce.Tick += (_, _) => _ = RefreshIconCatalogAsync();
+        _hostDebounce = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(360) };
+        _hostDebounce.Tick += (_, _) => _ = RecoverDesktopHostAsync();
+        try { _state = DesktopOrganizerStateFile.Read(_statePath, DesktopStore.WriteJson); }
+        catch (Exception error) when (IsFileError(error) || error is JsonException or InvalidOperationException or FormatException)
         {
             _log(error);
-            Report("无法保存桌面整理配置，请检查数据目录。");
-            return false;
+            _loadFailure = "桌面整理配置无法读取，原文件已保留。";
+        }
+        _layer = new(QueueArrange);
+    }
+
+    internal void Start(bool restoreOnLaunch)
+    {
+        _source = PresentationSource.FromVisual(_owner) as HwndSource
+            ?? HwndSource.FromHwnd(new WindowInteropHelper(_owner).Handle);
+        _source?.AddHook(HandleHostMessage);
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        if (!_setHotkey(_state.Hotkey)) Report("桌面整理快捷键不可用。");
+        if (IsRegularState && _state.DesktopContextMenu && Environment.ProcessPath is { } path)
+        {
+            try { DesktopOrganizerMenu.SetEnabled(true, path); }
+            catch (Exception error) when (IsFileError(error) || error is ArgumentException) { _log(error); }
+        }
+        SyncWidgets();
+        if (restoreOnLaunch && _state.Enabled) _ = RunCommandAsync(DesktopAction.Organize);
+    }
+
+    internal bool ContextMenuEnabled => _state.DesktopContextMenu;
+
+    internal void SetContextMenu(bool enabled)
+    {
+        if (!IsRegularState) { Report("独立测试配置不写入系统右键菜单。"); return; }
+        var exe = Environment.ProcessPath ?? "";
+        try
+        {
+            DesktopOrganizerMenu.SetEnabled(enabled, exe);
+            if (!Save(_state with { DesktopContextMenu = enabled }))
+                DesktopOrganizerMenu.SetEnabled(_state.DesktopContextMenu, exe);
+        }
+        catch (Exception error) when (IsFileError(error) || error is ArgumentException)
+        {
+            _log(error);
+            Report(error.Message);
         }
     }
 
-    private void RebuildState()
+    internal void Toggle()
+    {
+        if (_guard == null) { _ = RunCommandAsync(DesktopAction.Organize); return; }
+        _hidden = !_hidden;
+        Present();
+    }
+
+    internal async Task RunCommandAsync(DesktopAction action, bool hostRecovery = false)
+    {
+        if (_disposed || _loadFailure != null) return;
+        if (_busy) { _queuedAction = action; return; }
+        var widgetAction = DesktopActions.WidgetCommands.FirstOrDefault(command => command.Action == action);
+        if (widgetAction.Argument != null) { ToggleWidget(widgetAction.Widget); return; }
+        _busy = true;
+        try
+        {
+            if (action == DesktopAction.Restore)
+            {
+                if (!Save(_state with { Enabled = false })) return;
+                _hostInterrupted = false;
+                Detach();
+                SyncWidgets();
+                Report("已恢复 Windows 桌面，整理布局已保存。");
+                return;
+            }
+
+            var next = _state;
+            var snapshot = _snapshot ?? await Task.Run(DesktopIconCatalog.Read, _lifetime.Token);
+            if (_disposed) return;
+            var screen = Screen.PrimaryScreen!;
+            if (action == DesktopAction.ResetInitial || (!next.HasLayout && action is DesktopAction.Organize or DesktopAction.CollectLoose))
+                next = InitialLayout(next, snapshot, screen);
+            else if (_snapshot == null && next.HasLayout && next.LooseLayout.Length != 0)
+                next = CollectNewItems(next, snapshot.Icons);
+            if (action == DesktopAction.NewBox)
+            {
+                var offset = next.Fences.Length % 7 * 32;
+                var fence = new DesktopFence(Guid.NewGuid(), "新建空白格子", Monitor: screen.DeviceName,
+                    Left: Math.Max(0, screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - 310 - offset), Top: 32 + offset);
+                next = next with { Fences = [.. next.Fences, fence] };
+            }
+            if (action == DesktopAction.CollectLoose)
+            {
+                var fence = next.Fences.FirstOrDefault(item => item.Kind == DesktopFenceKind.RecentFiles);
+                if (fence == null)
+                {
+                    fence = NewRecent(screen);
+                    next = next with { Fences = [.. next.Fences, fence] };
+                }
+                var assigned = next.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                next = next.Assign(snapshot.Icons.Where(item => DesktopItemOrganizer.IsRecentFile(item) &&
+                    !assigned.Contains(item.Target)).Select(item => item.Target), fence.Id);
+            }
+            next = next with { Enabled = true, HasLayout = true, LooseLayout = CompleteLooseLayout(next, snapshot) };
+            if (!hostRecovery) _hidden = false;
+            if (_guard == null)
+            {
+                _images = await LoadImagesAsync(snapshot.Icons);
+                if (_disposed) return;
+                _snapshot = snapshot;
+                CreateCanvases();
+                if (!Arrange())
+                {
+                    throw new IOException("无法将画布挂到 Explorer 桌面层。");
+                }
+                _guard = NativeDesktopGuard.Start(snapshot.NativeView);
+                _watcher = new((before, after) => _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (_disposed || _guard == null) return;
+                    if (before != null && after != null) _renames.Add((before, after));
+                    QueueIconUpdate();
+                }));
+            }
+            if (!Save(next)) { Detach(resetVisibility: !hostRecovery); return; }
+            Present();
+            _hostInterrupted = false;
+            Report($"已整理桌面 · {_state.Fences.Length} 个格子");
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception error) when (IsFileError(error) || error is COMException or InvalidOperationException or Win32Exception or TimeoutException)
+        {
+            _log(error);
+            Detach(resetVisibility: !hostRecovery);
+            Report(error.Message);
+        }
+        finally { FinishActivity(); }
+    }
+
+    private static DesktopOrganizerState InitialLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot, Screen screen)
+    {
+        var recent = NewRecent(screen);
+        var loose = snapshot.Icons.Where(item => !DesktopItemOrganizer.IsRecentFile(item)).ToArray();
+        var next = state with { Fences = [recent], Assignments = snapshot.Icons.Except(loose)
+            .Select(item => new DesktopIconAssignment(item.Target, recent.Id)).ToArray(), LooseLayout = [] };
+        // 只在首次分类和显式重置时压紧空列；恢复历史布局直接使用保存的落位。
+        var layout = loose.GroupBy(item => Screen.FromPoint(new(item.Position.X, item.Position.Y)).DeviceName)
+            .SelectMany(group =>
+            {
+                var monitor = Screen.AllScreens.Single(item => item.DeviceName == group.Key);
+                var metrics = snapshot.Metrics;
+                var native = snapshot.Icons.Where(item => monitor.Bounds.Contains(item.Position.X, item.Position.Y)).ToArray();
+                var originX = native.Min(item => item.Position.X);
+                var originY = native.Min(item => item.Position.Y);
+                var rows = Math.Max(1, (monitor.WorkingArea.Bottom - originY) / metrics.CellHeight);
+                var geometry = DesktopDisplay.Geometry(monitor);
+                return group.OrderBy(item => item.Position.X).ThenBy(item => item.Position.Y).Select((item, index) =>
+                    DesktopPlacement.Capture(item.Target, geometry, index / rows, index % rows,
+                        originX + index / rows * metrics.CellWidth, originY + index % rows * metrics.CellHeight));
+            }).ToArray();
+        return next with { LooseLayout = layout };
+    }
+
+    private static DesktopFence NewRecent(Screen screen) => new(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles,
+        screen.DeviceName, Left: Math.Max(0, screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - 358), Top: 40,
+        Width: 330, Height: 420, SortMode: DesktopFenceSortMode.TimeGrouped);
+
+    private static DesktopOrganizerState CollectNewItems(DesktopOrganizerState state, DesktopIcon[] icons)
+    {
+        var known = state.Assignments.Select(item => item.Target).Concat(state.LooseLayout.Select(item => item.Target))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var incoming = icons.Where(item => !known.Contains(item.Target)).ToArray();
+        if (state.AutoCollectNewFilesToRecent && incoming.Any(DesktopItemOrganizer.IsRecentFile) &&
+            !state.Fences.Any(fence => fence.Kind == DesktopFenceKind.RecentFiles))
+            state = state with { Fences = [.. state.Fences, NewRecent(Screen.PrimaryScreen!)] };
+        return DesktopItemOrganizer.AutoCollect(state, incoming);
+    }
+
+    private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot)
+    {
+        var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var layout = state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
+        var monitors = Screen.AllScreens.Select(DesktopDisplay.Geometry).ToArray();
+        var live = snapshot.Icons.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var recentExists = state.Fences.Any(fence => fence.Kind == DesktopFenceKind.RecentFiles);
+        var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
+        var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in loose.Where(icon => layout.ContainsKey(icon.Target)))
+        {
+            var p = item.Position;
+            var screen = Screen.FromPoint(new(p.X, p.Y));
+            var saved = layout[item.Target];
+            var found = DesktopPlacement.Project(saved, monitors, DesktopDisplay.Geometry(screen), p.IconSize, p.CellHeight);
+            if (accepted.Any(target => layout[target].Monitor == found.Monitor &&
+                OverlapsIconCell(layout[target].X, layout[target].Y, found.X, found.Y, snapshot.Metrics)))
+            {
+                var monitor = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == found.Monitor) ?? screen;
+                var spot = FindLooseSlots(monitor, snapshot, accepted.Select(target => layout[target]), new(found.X, found.Y)).FirstOrDefault();
+                if (spot != default) found = found with { GridCol = spot.Column, GridRow = spot.Row, X = spot.X, Y = spot.Y };
+            }
+            layout[item.Target] = found;
+            accepted.Add(item.Target);
+        }
+        foreach (var item in loose.Where(icon => !accepted.Contains(icon.Target)))
+        {
+            var p = item.Position;
+            var screen = Screen.FromPoint(new(p.X, p.Y));
+            layout[item.Target] = DesktopPlacement.Capture(item.Target, DesktopDisplay.Geometry(screen), 0, 0, p.X, p.Y);
+            if (item.HasNativePosition && (!recentExists || !item.IsShortcut)) continue;
+            var primary = Screen.PrimaryScreen!;
+            var occupied = layout.Values.Where(entry => entry.Target != item.Target && live.Contains(entry.Target) &&
+                !assigned.Contains(entry.Target));
+            var slot = FindLooseSlots(primary, snapshot, occupied, null).FirstOrDefault();
+            if (slot != default) layout[item.Target] = DesktopPlacement.Capture(item.Target, DesktopDisplay.Geometry(primary),
+                slot.Column, slot.Row, slot.X, slot.Y);
+        }
+        return [.. layout.Values];
+    }
+
+    private async Task<Dictionary<string, ImageSource?>> LoadImagesAsync(DesktopIcon[] items)
+    {
+        var pending = items.Select(item =>
+        {
+            var loaded = new TaskCompletionSource<ImageSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _icons.Load(item.Target, image => loaded.TrySetResult(image), item.Position.IconSize, desktop: true);
+            return (item.Target, loaded.Task);
+        }).ToArray();
+        await Task.WhenAll(pending.Select(item => item.Task)).WaitAsync(TimeSpan.FromSeconds(12), _lifetime.Token);
+        return pending.ToDictionary(item => item.Target, item => item.Task.Result, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void CreateCanvases()
+    {
+        foreach (var screen in Screen.AllScreens)
+        {
+            var window = new DesktopCanvasWindow(screen, DropOnCanvas, action => _ = RunCommandAsync(action), Open,
+                _fileCommands, QueueIconUpdate, () => { if (_state.DoubleClickHideDesktop) Toggle(); }, IsWidgetEnabled);
+            _canvases.Add(screen.DeviceName, window);
+            window.Show();
+        }
+    }
+
+    private void Present()
+    {
+        if (_guard == null || _snapshot == null) { SyncWidgets(); return; }
+        var assigned = _state.Assignments.ToDictionary(item => item.Target, item => item.BoxId, StringComparer.OrdinalIgnoreCase);
+        var loose = _state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
+        var items = _snapshot.Icons;
+        foreach (var (monitor, canvas) in _canvases)
+            canvas.Present(items.Where(item => !assigned.ContainsKey(item.Target) && loose.ContainsKey(item.Target))
+                .Select(item => (item, loose[item.Target])).Where(entry => entry.Item2.Monitor == monitor), _snapshot.Metrics, _images, _hidden);
+        var active = _hidden ? [] : _state.Fences;
+        foreach (var id in _windows.Keys.Where(id => !active.Any(fence => fence.Id == id)).ToArray())
+        {
+            _windows[id].Close();
+            _windows.Remove(id);
+        }
+        foreach (var fence in active)
+        {
+            if (!_windows.TryGetValue(fence.Id, out var window))
+            {
+                window = new(fence, SaveFence, DropOnFence, Open, ReleaseFromFence, Dissolve, _fileCommands,
+                    id => _windows.Where(entry => entry.Key != id).Select(entry => DesktopDisplay.Bounds(entry.Value.Handle))
+                        .Concat(_widgetWindows.Values.Select(item => DesktopDisplay.Bounds(item.Handle))).ToArray(),
+                    action => _ = RunCommandAsync(action), AddNote, AddTodo);
+                _windows.Add(fence.Id, window);
+                window.Show();
+            }
+            window.Present(fence, DesktopItemOrganizer.Sort(items.Where(item =>
+                assigned.TryGetValue(item.Target, out var id) && id == fence.Id), fence), _images);
+        }
+        SyncWidgets();
+        UpdateBoxControls();
+    }
+
+    private void SaveFence(DesktopFence fence)
+    {
+        if (Save(_state with { Fences = _state.Fences.Select(item => item.Id == fence.Id ? fence : item).ToArray() })) Present();
+    }
+
+    private string[] AvailableTargets(string[] targets)
+    {
+        var available = _snapshot?.Icons.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return targets.Where(target => available?.Contains(target) == true).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private void DropOnFence(Guid fence, string[] targets)
+    {
+        var accepted = AvailableTargets(targets);
+        if (accepted.Length == 0) return;
+        var next = _state.Assign(accepted, fence);
+        next = next with { Fences = next.Fences.Select(item => item.Id == fence
+            ? item with { ManualOrder = (item.ManualOrder ?? []).Concat(accepted).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() }
+            : item).ToArray() };
+        if (Save(next)) Present();
+    }
+
+    private void ReleaseFromFence(Guid fence, string[] targets)
+    {
+        var screen = _windows.TryGetValue(fence, out var window) ? Screen.FromHandle(window.Handle) : Screen.PrimaryScreen!;
+        DropOnCanvas(targets, new(screen.WorkingArea.Left, screen.WorkingArea.Top));
+    }
+
+    private bool PlaceCutIcons(Window window, string[] paths)
+    {
+        if (AvailableTargets(paths).Length != paths.Distinct(StringComparer.OrdinalIgnoreCase).Count()) return false;
+        if (window is DesktopBoxWindow fence) DropOnFence(fence.FenceId, paths);
+        else DropOnCanvas(paths, window.PointToScreen(Mouse.GetPosition(window)));
+        return true;
+    }
+
+    private void Dissolve(Guid id)
+    {
+        var next = _state with { Fences = _state.Fences.Where(item => item.Id != id).ToArray(),
+            Assignments = _state.Assignments.Where(item => item.BoxId != id).ToArray() };
+        if (_snapshot != null) next = next with { LooseLayout = CompleteLooseLayout(next, _snapshot) };
+        if (!Save(next)) return;
+        Present();
+        UpdateBoxControls();
+    }
+
+    private void RenameDesktopIcon(string before, string after)
+    {
+        _renames.Add((before, after));
+        QueueIconUpdate();
+    }
+
+    private void QueueIconUpdate()
+    {
+        if (_disposed || _guard == null) return;
+        _refreshRetries = 0;
+        _desktopDebounce.Stop();
+        _desktopDebounce.Start();
+    }
+
+    private async Task RefreshIconCatalogAsync()
+    {
+        _desktopDebounce.Stop();
+        if (_disposed || _guard == null || _snapshot == null) return;
+        if (_busy) { _desktopDebounce.Start(); return; }
+        var guard = _guard;
+        _busy = true;
+        try
+        {
+            var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
+            if (_guard != guard || _disposed || current.NativeView != guard.Target) return;
+            var renames = _renames.ToArray();
+            if (renames.Any(rename => File.Exists(rename.New) || Directory.Exists(rename.New)) &&
+                renames.Any(rename => current.Icons.Any(item => item.Target.Equals(rename.Old, StringComparison.Ordinal)) &&
+                    !current.Icons.Any(item => item.Target.Equals(rename.New, StringComparison.Ordinal))))
+                throw new IOException("Explorer 尚未应用桌面重命名通知。");
+            var images = await LoadImagesAsync(current.Icons);
+            if (_guard != guard || _disposed) return;
+            // 图标读取期间用户仍可拖放和改尺寸，合并事件时以最新布局为准。
+            var next = _state;
+            foreach (var (before, after) in renames) next = DesktopItemOrganizer.RenameTarget(next, before, after);
+            next = CollectNewItems(next, current.Icons);
+            next = next with { LooseLayout = CompleteLooseLayout(next, current) };
+            if (Save(next)) _renames.RemoveRange(0, renames.Length);
+            _snapshot = current;
+            _images = images;
+            Present();
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
+        {
+            // Explorer 和文件监听器没有固定的派发先后，仅对本次事件做有限重试。
+            if (!_disposed && _guard == guard && ++_refreshRetries <= 3) _desktopDebounce.Start();
+            else _log(error);
+        }
+        finally { FinishActivity(); }
+    }
+
+    private void FinishActivity()
+    {
+        _busy = false;
+        if (_disposed || _queuedAction is not { } action) return;
+        _queuedAction = null;
+        _ = RunCommandAsync(action);
+    }
+
+    private void DropOnCanvas(string[] targets, Point point)
+    {
+        if (_snapshot == null) return;
+        var accepted = AvailableTargets(targets);
+        if (accepted.Length == 0) return;
+        var screen = Screen.FromPoint(new((int)point.X, (int)point.Y));
+        var next = _state.Assign(accepted, null);
+        var assigned = next.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var currentlyVisible = _snapshot.Icons.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var changed = accepted.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var layout = next.LooseLayout.Where(item => !changed.Contains(item.Target)).ToList();
+        var occupied = layout.Where(item => currentlyVisible.Contains(item.Target) && !assigned.Contains(item.Target));
+        var placements = FindLooseSlots(screen, _snapshot, occupied, point).Take(accepted.Length).ToArray();
+        if (placements.Length != accepted.Length) { Report("当前屏幕可用位置不足。"); return; }
+        layout.AddRange(accepted.Zip(placements, (target, slot) =>
+            DesktopPlacement.Capture(target, DesktopDisplay.Geometry(screen), slot.Column, slot.Row, slot.X, slot.Y)));
+        if (Save(next with { LooseLayout = [.. layout] })) Present();
+    }
+
+    private static IEnumerable<(int Column, int Row, int X, int Y)> FindLooseSlots(Screen screen, DesktopIconSnapshot snapshot,
+        IEnumerable<DesktopLoosePosition> occupied, Point? preferred)
+    {
+        var area = screen.WorkingArea;
+        var metrics = snapshot.Metrics;
+        var anchors = snapshot.Icons.Where(icon => icon.HasNativePosition && area.Contains(icon.Position.X, icon.Position.Y)).ToArray();
+        var originX = anchors.Length == 0 ? area.Left + 15 : anchors.Min(icon => icon.Position.X);
+        var originY = anchors.Length == 0 ? area.Top + 2 : anchors.Min(icon => icon.Position.Y);
+        var used = occupied.Where(item => item.Monitor == screen.DeviceName).Select(item => (item.X, item.Y)).ToArray();
+        var columns = Math.Max(1, (area.Right - originX - metrics.IconSize) / metrics.CellWidth + 1);
+        var rows = Math.Max(1, (area.Bottom - originY - metrics.CellHeight) / metrics.CellHeight + 1);
+        var slots = from column in Enumerable.Range(0, columns)
+                    from row in Enumerable.Range(0, rows)
+                    let x = originX + column * metrics.CellWidth
+                    let y = originY + row * metrics.CellHeight
+                    where !used.Any(item => OverlapsIconCell(item.X, item.Y, x, y, metrics))
+                    select (column, row, x, y);
+        // 自动排列逐列填空；明确拖出时优先选取最接近鼠标的空位。
+        return preferred is not { } point ? slots : slots.OrderBy(slot =>
+            Math.Pow(point.X - (slot.x + metrics.IconSize / 2.0), 2) + Math.Pow(point.Y - (slot.y + metrics.IconSize / 2.0), 2));
+    }
+
+    // 缩放切换后旧间距可能比新网格小，判重需覆盖图标和两行标题的整个区域。
+    private static bool OverlapsIconCell(int firstX, int firstY, int secondX, int secondY, DesktopIconMetrics metrics) =>
+        Math.Abs(firstX - secondX) < metrics.CellWidth && Math.Abs(firstY - secondY) < metrics.CellHeight;
+
+    private void Open(DesktopIcon icon)
     {
         try
         {
-            File.Move(_statePath, _statePath + "." + Guid.NewGuid().ToString("N") + ".bak");
-            _loadFailure = null;
-            Report("旧配置已保存为备份。");
-            if (_owner.FindName("ToolHost") is ContentControl host) host.Content = Build();
+            using var process = Process.Start(icon.IsShellItem
+                ? new ProcessStartInfo("explorer.exe", "shell:" + icon.Target) { UseShellExecute = true }
+                : new ProcessStartInfo(icon.Target) { UseShellExecute = true });
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Report(error.Message); }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException) { _log(error); Report(error.Message); }
+    }
+
+    private bool Arrange() => (_canvases.Count == 0 && _widgetWindows.Count == 0) || _layer.Arrange(
+        _widgetWindows.Values.Select(window => window.Handle).Concat(_windows.Values.Select(window => window.Handle))
+            .Concat(_canvases.Values.Select(window => window.Handle)).ToArray());
+
+    private void QueueArrange()
+    {
+        if (_disposed || _queued) return;
+        _queued = true;
+        _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            _queued = false;
+            if (_disposed || _busy) return;
+            if (_guard == null)
+            {
+                if (_hostInterrupted) ScheduleHostRefresh();
+                else Arrange();
+                return;
+            }
+            if (_guard.Alive && _guard.Target == NativeDesktopGuard.FindIconList()) { Arrange(); return; }
+            _hostInterrupted = _state.Enabled;
+            Detach(resetVisibility: false);
+            ScheduleHostRefresh();
+        });
+    }
+
+    private nint HandleHostMessage(nint window, int message, nint wp, nint lp, ref bool handled)
+    {
+        if (message == _taskbarCreated) ScheduleHostRefresh(replace: true);
+        else if (message is 0x007E or 0x02E0) ScheduleHostRefresh(replace: true);
+        return 0;
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs args) =>
+        _owner.Dispatcher.BeginInvoke(() => ScheduleHostRefresh(replace: true));
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs args)
+    {
+        if (args.Reason == SessionSwitchReason.SessionUnlock) _owner.Dispatcher.BeginInvoke(() => ScheduleHostRefresh());
+    }
+
+    private void ScheduleHostRefresh(bool replace = false)
+    {
+        if (_disposed) return;
+        _replaceHost |= replace;
+        if (!_hostDebounce.IsEnabled)
+        {
+            _hostRetries = 0;
+            _hostDebounce.Start();
+        }
+    }
+
+    private async Task RecoverDesktopHostAsync()
+    {
+        _hostDebounce.Stop();
+        if (_disposed) return;
+        if (_busy) { _hostDebounce.Start(); return; }
+        var replace = _replaceHost;
+        _replaceHost = false;
+        var target = NativeDesktopGuard.FindIconList();
+        if (_guard != null && (replace || !_guard.Alive || _guard.Target != target))
+        {
+            _hostInterrupted = _state.Enabled;
+            Detach(resetVisibility: false);
+        }
+        if (replace)
+            foreach (var widget in _widgetWindows.Values) widget.PresentPlacement();
+        if (_state.Enabled && _guard == null && (_hostInterrupted || replace))
+        {
+            // Explorer 重启后广播可能早于图标视图就绪，只对当前宿主变更做有限重试。
+            _hostInterrupted = true;
+            if (target != 0) await RunCommandAsync(DesktopAction.Organize, hostRecovery: true);
+            if (_hostInterrupted && ++_hostRetries < 8 && !_disposed) _hostDebounce.Start();
+        }
+        else Arrange();
+    }
+
+    private void Detach(bool resetVisibility = true)
+    {
+        _desktopDebounce.Stop();
+        _watcher?.Dispose();
+        _watcher = null;
+        _renames.Clear();
+        foreach (var canvas in _canvases.Values) canvas.Close();
+        foreach (var window in _windows.Values) window.Close();
+        _canvases.Clear();
+        _windows.Clear();
+        _guard?.Dispose();
+        _guard = null;
+        _snapshot = null;
+        _images.Clear();
+        if (resetVisibility) _hidden = false;
     }
 
     internal FrameworkElement Build()
     {
-        var shell = new DockPanel { Margin = new Thickness(24, 16, 24, 12) };
-        shell.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
-        shell.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
-        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var title = Label("桌面整理", 24);
-        title.FontWeight = FontWeights.SemiBold;
-        header.Children.Add(title);
-        var tabs = new WrapPanel();
-        var names = new[] { "格子", "项目分组", "归档" };
-        _tabButtons.Clear();
-        for (var index = 0; index < names.Length; index++)
-        {
-            var tab = index;
-            var choice = new RadioButton { Content = names[index], GroupName = "DesktopOrganizationTabs",
-                Style = (Style)_owner.FindResource("WarmSettingsTab"), IsChecked = _tab == index };
-            choice.Checked += (_, _) =>
-            {
-                if (_tab == tab) return;
-                _tab = tab;
-                RefreshPage();
-            };
-            _tabButtons.Add(choice);
-            tabs.Children.Add(choice);
-        }
-        header.Children.Add(tabs);
-        _message = Label(_status, 13, "WarmMuted");
-        header.Children.Add(_message);
-        if (_loadFailure != null)
-        {
-            header.Children.Add(Label(_loadFailure));
-            header.Children.Add(Button("保留备份并重建", RebuildState));
-        }
-        DockPanel.SetDock(header, Dock.Top);
-        shell.Children.Add(header);
-        _body = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
-        shell.Children.Add(_body);
-        RefreshPage();
-        return shell;
-    }
-
-    private void RefreshPage()
-    {
-        if (_disposed || _body == null) return;
-        if (_tabButtons.Count > _tab) _tabButtons[_tab].IsChecked = true;
-        _body.Content = _tab switch { 1 => BuildGroups(), 2 => BuildArchive(), _ => BuildBoxes() };
-    }
-
-    private FrameworkElement BuildBoxes()
-    {
-        var page = new StackPanel();
-        var actions = new WrapPanel();
-        actions.Children.Add(Button("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize)));
-        actions.Children.Add(Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore)));
-        actions.Children.Add(Button("新建桌面格子", () => _ = RunCommandAsync(DesktopAction.NewBox)));
-        actions.Children.Add(Button(_state.Enabled ? "关闭桌面格子" : "启用桌面格子", () => Enable(!_state.Enabled)));
-        actions.Children.Add(Button(_hidden ? "恢复显示" : "收起全部", Toggle));
-        actions.Children.Add(Button("新建引用格子", () => CreateGroup(show: true)));
-        actions.Children.Add(Button("映射文件夹", AddFolderBox));
-        actions.Children.Add(Button("重试显示", () => { _hidden = false; SyncWindows(); _ = EnsureIconViewAsync(); RefreshPage(); }));
-        page.Children.Add(actions);
-        AddLayoutControls(page);
-
-        var options = new WrapPanel();
-        var startup = new CheckBox { Content = "登录 Windows 时启动 QBox", IsChecked = _state.StartWithWindows, Margin = new Thickness(2, 8, 14, 8) };
+        var page = new StackPanel { Margin = new Thickness(24, 16, 24, 12) };
+        page.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
+        page.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
+        page.Children.Add(new TextBlock { Text = "桌面整理", FontSize = 24, Margin = new Thickness(0, 0, 0, 12) });
+        _message = new TextBlock { Text = _loadFailure ?? _status, TextWrapping = TextWrapping.Wrap };
+        page.Children.Add(_message);
+        var commands = new WrapPanel();
+        foreach (var (action, _, label) in DesktopActions.ArrangementCommands)
+            commands.Children.Add(Button(label, () => _ = RunCommandAsync(action)));
+        page.Children.Add(commands);
+        var settings = new WrapPanel();
+        var startup = new CheckBox { Content = "登录 Windows 时启动 QBox", IsChecked = _state.StartWithWindows,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         startup.Click += (_, _) => { SetStartup(startup.IsChecked == true); startup.IsChecked = _state.StartWithWindows; };
-        options.Children.Add(startup);
-        var hotkey = new TextBox { Text = _state.Hotkey, Width = 150, ToolTip = "例如 Ctrl+Shift+D，留空禁用", Margin = new Thickness(0, 1, 6, 6) };
-        options.Children.Add(hotkey);
-        options.Children.Add(Button("保存收起快捷键", () => SaveHotkey(hotkey.Text)));
-        page.Children.Add(options);
-        var iconBoxesVisible = _state.Enabled && ShowIconBoxes && !_hidden && !_shellUnavailable;
-        if (_state.Boxes.Length == 0 && _storageBoxes.Length == 0 && (IconLayout.Length == 0 || !iconBoxesVisible))
-            page.Children.Add(Label("创建普通格子，或选择一个现有文件夹显示到桌面。", 14, "WarmMuted"));
-        foreach (var box in _state.Boxes)
+        settings.Children.Add(startup);
+        var key = new TextBox { Text = _state.Hotkey, MinWidth = 150, ToolTip = "例如 Ctrl+Shift+D，留空禁用" };
+        settings.Children.Add(key);
+        settings.Children.Add(Button("保存整理快捷键", () =>
         {
-            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
-            row.Children.Add(Label(box.GroupId is { } groupId ? FindGroup(groupId)?.Name ?? box.Name : box.Name));
-            if (box.Folder != null) row.Children.Add(Label(box.Folder, 13, "WarmMuted"));
-            row.Children.Add(Button(box.Locked ? "解锁" : "锁定", () =>
+            var old = _state.Hotkey;
+            var value = key.Text.Trim();
+            if (!HotkeyRegistration.IsValidTranslateSetting(value) || !_setHotkey(value)) Report("快捷键不可用。");
+            else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
+        }));
+        page.Children.Add(settings);
+        var automatic = new CheckBox { Content = "新文件和文件夹自动进入「最近」", IsChecked = _state.AutoCollectNewFilesToRecent,
+            Margin = new Thickness(0, 5, 0, 10) };
+        automatic.Click += (_, _) =>
+        {
+            if (!Save(_state with { AutoCollectNewFilesToRecent = automatic.IsChecked == true }))
+                automatic.IsChecked = _state.AutoCollectNewFilesToRecent;
+        };
+        page.Children.Add(automatic);
+        var doubleClick = new CheckBox { Content = "双击桌面空白处隐藏或恢复图标、格子和小组件",
+            IsChecked = _state.DoubleClickHideDesktop, Margin = new(0, 0, 0, 8) };
+        doubleClick.Click += (_, _) =>
+        {
+            if (!Save(_state with { DoubleClickHideDesktop = doubleClick.IsChecked == true }))
+                doubleClick.IsChecked = _state.DoubleClickHideDesktop;
+        };
+        page.Children.Add(doubleClick);
+        _boxControls = new StackPanel();
+        page.Children.Add(_boxControls);
+        page.Children.Add(BuildWidgetControls());
+        page.Children.Add(BuildLayoutControls());
+        UpdateBoxControls();
+        return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private void UpdateBoxControls()
+    {
+        if (_boxControls == null) return;
+        _boxControls.Children.Clear();
+        foreach (var fence in _state.Fences)
+        {
+            var row = new WrapPanel();
+            var title = new TextBox { Text = fence.Name, MinWidth = 150, MaxLength = 80 };
+            row.Children.Add(title);
+            row.Children.Add(Button("改名", () =>
             {
-                var current = _state.Boxes.FirstOrDefault(item => item.Id == box.Id);
-                if (current != null) UpdateBox(current with { Locked = !current.Locked });
+                var current = _state.Fences.FirstOrDefault(item => item.Id == fence.Id);
+                if (current != null && title.Text.Trim() is { Length: > 0 } name) SaveFence(current with { Name = name });
             }));
-            row.Children.Add(Button("移除格子", () => RemoveBox(box.Id)));
-            page.Children.Add(row);
-        }
-        foreach (var box in _storageBoxes)
-        {
-            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
-            row.Children.Add(Label(box.Name + " · 收纳格子"));
-            row.Children.Add(Button("打开收纳目录", () => _reveal(box.Folder!)));
-            row.Children.Add(Button("重命名", () => RenameStorageBox(box.Id)));
-            row.Children.Add(Button("解散并恢复文件", () => _ = RunStorageCommandAsync(restore: true, box.Folder)));
-            page.Children.Add(row);
-        }
-        var iconRows = page;
-        if (!iconBoxesVisible && IconLayout.Length > 0)
-        {
-            iconRows = new StackPanel();
-            page.Children.Add(new Expander { Header = $"已保存的桌面图标格子（{IconLayout.Length} 个，未显示）",
-                Content = iconRows, Margin = new Thickness(0, 10, 0, 0) });
-        }
-        foreach (var box in IconLayout)
-        {
-            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
-            row.Children.Add(Label(box.Name + " · 桌面图标"));
-            row.Children.Add(Button("重命名", () => RenameIconBox(box.Id)));
-            row.Children.Add(Button("解散格子", () => DissolveIconBox(box.Id)));
-            iconRows.Children.Add(row);
-        }
-        return Scroll(page);
-    }
-
-    private FrameworkElement BuildGroups()
-    {
-        var page = new DockPanel();
-        var actions = new WrapPanel();
-        actions.Children.Add(Button("新建分组", () => CreateGroup(show: false)));
-        DockPanel.SetDock(actions, Dock.Top);
-        page.Children.Add(actions);
-        var groups = new ComboBox
-        {
-            ItemsSource = _state.Groups, DisplayMemberPath = nameof(DesktopGroup.Name), SelectedValuePath = nameof(DesktopGroup.Id),
-            MinWidth = 160, Margin = new Thickness(0, 4, 8, 5)
-        };
-        groups.SelectedValue = _selectedGroup;
-        if (groups.SelectedIndex < 0 && _state.Groups.Length != 0) groups.SelectedIndex = 0;
-        actions.Children.Add(groups);
-        var detail = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        page.Children.Add(detail);
-        void ShowGroup()
-        {
-            _selectedGroup = (groups.SelectedItem as DesktopGroup)?.Id;
-            detail.Content = groups.SelectedItem is DesktopGroup group ? BuildGroup(group) : Label("从搜索结果加入分组，或先新建一个分组。");
-        }
-        groups.SelectionChanged += (_, _) => ShowGroup();
-        ShowGroup();
-        return page;
-    }
-
-    private FrameworkElement BuildGroup(DesktopGroup group)
-    {
-        var panel = new DockPanel { AllowDrop = true };
-        panel.DragOver += (_, e) =>
-        {
-            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Link : DragDropEffects.None;
-            e.Handled = true;
-        };
-        panel.Drop += (_, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] paths) AddPaths(group.Id, paths); };
-        var tools = new WrapPanel();
-        var filter = new TextBox { Text = _filter, Width = 170, ToolTip = "搜索组内项目", Margin = new Thickness(0, 0, 8, 6) };
-        tools.Children.Add(filter);
-        tools.Children.Add(Button("添加文件…", () => AddGroupFiles(group)));
-        tools.Children.Add(Button("添加文件夹…", () => { if (PickFolder() is { } folder) AddPaths(group.Id, [folder]); }));
-        tools.Children.Add(Button("显示到桌面", () => ShowGroupBox(group)));
-        tools.Children.Add(Button("重命名", () =>
-        {
-            if (Prompt("重命名分组", group.Name) is { } name) ReplaceGroup(group with { Name = name });
-        }));
-        tools.Children.Add(Button("分组上移", () => MoveGroup(group, -1)));
-        tools.Children.Add(Button("分组下移", () => MoveGroup(group, 1)));
-        tools.Children.Add(Button("移除分组", () =>
-        {
-            if (MessageBox.Show(_owner, "移除分组和它的桌面格子？原文件会保留。", "桌面整理", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            Update(_state with { Groups = _state.Groups.Where(item => item.Id != group.Id).ToArray(),
-                Boxes = _state.Boxes.Where(box => box.GroupId != group.Id).ToArray(),
-                Layouts = (_state.Layouts ?? []).Select(layout => layout with
-                {
-                    Boxes = layout.Boxes.Where(box => box.GroupId != group.Id).ToArray()
-                }).ToArray() });
-        }));
-        DockPanel.SetDock(tools, Dock.Top);
-        panel.Children.Add(tools);
-        var list = new ListBox { DisplayMemberPath = nameof(DesktopReference.Name) };
-        list.SetResourceReference(Control.BackgroundProperty, "WarmSurface");
-        list.SetResourceReference(Control.ForegroundProperty, "WarmInk");
-        list.MouseDoubleClick += (_, _) => { if (list.SelectedItem is DesktopReference item) OpenReference(item); };
-        list.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter && list.SelectedItem is DesktopReference item) OpenReference(item); };
-        var menu = new ContextMenu();
-        void ItemAction(string title, Action<DesktopReference> action)
-        {
-            var item = new MenuItem { Header = title };
-            item.Click += (_, _) => { if (list.SelectedItem is DesktopReference reference) action(reference); };
-            menu.Items.Add(item);
-        }
-        ItemAction("打开", OpenReference);
-        ItemAction("在资源管理器中定位", item => { if (item.AppId == null) _reveal(item.Target); });
-        ItemAction("重新定位文件…", item =>
-        {
-            var open = new OpenFileDialog();
-            if (open.ShowDialog(_owner) == true) Relocate(group, item, open.FileName);
-        });
-        ItemAction("重新定位文件夹…", item => { if (PickFolder() is { } folder) Relocate(group, item, folder); });
-        ItemAction("上移", item => MoveItem(group, item, -1));
-        ItemAction("下移", item => MoveItem(group, item, 1));
-        ItemAction("移出分组", item => ReplaceGroup(group with { Items = group.Items.Where(candidate => !candidate.Matches(item)).ToArray() }));
-        list.ContextMenu = menu;
-        void Filter() => list.ItemsSource = group.Items.Where(item => item.Name.Contains(_filter, StringComparison.CurrentCultureIgnoreCase)
-            || item.Target.Contains(_filter, StringComparison.OrdinalIgnoreCase))
-            .Select(item => item.AppId == null && !File.Exists(item.Target) && !Directory.Exists(item.Target)
-                ? item with { Name = item.Name + "（路径失效）" } : item).ToArray();
-        filter.TextChanged += (_, _) => { _filter = filter.Text; Filter(); };
-        Filter();
-        panel.Children.Add(list);
-        return panel;
-    }
-
-    internal MenuItem BuildAddToGroupMenu(SearchCandidate candidate)
-    {
-        var root = new MenuItem { Header = "加入桌面项目分组" };
-        var reference = new DesktopReference(candidate.Name, candidate.Target, candidate.Arguments, candidate.AppUserModelId,
-            candidate.AppUserModelId != null || candidate.Id.StartsWith("ntfs:", StringComparison.Ordinal) ? candidate.Id : null);
-        foreach (var group in _state.Groups)
-        {
-            var add = new MenuItem { Header = group.Name };
-            add.Click += (_, _) => AddReferences(group.Id, [reference]);
-            root.Items.Add(add);
-        }
-        var create = new MenuItem { Header = "新建分组…" };
-        create.Click += (_, _) => CreateGroup(show: false, reference);
-        root.Items.Add(create);
-        return root;
-    }
-
-    private void CreateGroup(bool show, DesktopReference? initial = null)
-    {
-        var name = Prompt(show ? "新建普通格子" : "新建项目分组", "");
-        if (name == null) return;
-        var group = new DesktopGroup(Guid.NewGuid(), name, initial == null ? [] : [initial]);
-        _selectedGroup = group.Id;
-        if (show)
-        {
-            _hidden = false;
-            Update(_state with { Enabled = true, Groups = [.. _state.Groups, group],
-                Boxes = [.. _state.Boxes, NewBox(name, group.Id, null)] });
-        }
-        else Update(_state with { Groups = [.. _state.Groups, group] });
-        Report($"已创建「{name}」。");
-    }
-
-    private void ShowGroupBox(DesktopGroup group)
-    {
-        _hidden = false;
-        var boxes = _state.Boxes.Any(box => box.GroupId == group.Id)
-            ? _state.Boxes : [.. _state.Boxes, NewBox(group.Name, group.Id, null)];
-        Update(_state with { Enabled = true, Boxes = boxes });
-    }
-
-    private void AddFolderBox()
-    {
-        var folder = PickFolder();
-        if (folder == null) return;
-        var name = Prompt("文件夹格子名称", ReferenceName(folder));
-        if (name == null) return;
-        _hidden = false;
-        Update(_state with { Enabled = true, Boxes = [.. _state.Boxes, NewBox(name, null, folder)] });
-    }
-
-    private DesktopBox NewBox(string name, Guid? group, string? folder) =>
-        new(Guid.NewGuid(), name, group, folder, null, Left: 24 + _state.Boxes.Length % 7 * 32, Top: 40 + _state.Boxes.Length % 7 * 28);
-
-    private void AddGroupFiles(DesktopGroup group)
-    {
-        var picker = new OpenFileDialog { Multiselect = true };
-        if (picker.ShowDialog(_owner) == true) AddPaths(group.Id, picker.FileNames);
-    }
-
-    private void AddPaths(Guid group, string[] paths) => AddReferences(group,
-        paths.Where(path => File.Exists(path) || Directory.Exists(path)).Select(path =>
-            new DesktopReference(ReferenceName(path), Path.TrimEndingDirectorySeparator(path))));
-
-    private static string ReferenceName(string path) =>
-        Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
-
-    private void AddReferences(Guid id, IEnumerable<DesktopReference> references)
-    {
-        if (FindGroup(id) is not { } group) return;
-        var next = references.Aggregate(group, (current, reference) => current.Add(reference));
-        if (next != group && ReplaceGroup(next)) Report($"已加入「{group.Name}」。");
-    }
-
-    private DesktopGroup? FindGroup(Guid id) => _state.Groups.FirstOrDefault(group => group.Id == id);
-    private bool ReplaceGroup(DesktopGroup group) => Update(_state with
-    {
-        Groups = _state.Groups.Select(item => item.Id == group.Id ? group : item).ToArray()
-    });
-
-    private void MoveGroup(DesktopGroup group, int step)
-    {
-        var rows = _state.Groups.ToArray();
-        var index = Array.IndexOf(rows, group);
-        if (index < 0 || (uint)(index + step) >= (uint)rows.Length) return;
-        (rows[index], rows[index + step]) = (rows[index + step], rows[index]);
-        Update(_state with { Groups = rows });
-    }
-
-    private void MoveItem(DesktopGroup group, DesktopReference item, int step)
-    {
-        var rows = group.Items.ToArray();
-        var index = Array.FindIndex(rows, reference => reference.Matches(item));
-        if (index < 0 || (uint)(index + step) >= (uint)rows.Length) return;
-        (rows[index], rows[index + step]) = (rows[index + step], rows[index]);
-        ReplaceGroup(group with { Items = rows });
-    }
-
-    private void Relocate(DesktopGroup group, DesktopReference item, string path)
-    {
-        var replacement = new DesktopReference(ReferenceName(path), path);
-        if (group.Items.Any(candidate => !candidate.Matches(item) && candidate.Matches(replacement)))
-        {
-            Report("目标已在该分组中。");
-            return;
-        }
-        ReplaceGroup(group with { Items = group.Items.Select(candidate => candidate.Matches(item) ? replacement : candidate).ToArray() });
-    }
-
-    private async void OpenReference(DesktopReference item)
-    {
-        try
-        {
-            if (item.Target.StartsWith("::{", StringComparison.Ordinal))
-            {
-                using var shell = Process.Start(new ProcessStartInfo("explorer.exe", "shell:" + item.Target) { UseShellExecute = true });
-                return;
-            }
-            if (item.IndexedId != null)
-            {
-                var kind = item.AppId != null ? SearchItemKind.Application : SearchItemKind.File;
-                var candidate = new SearchCandidate(item.IndexedId, item.Name, item.Target, kind, item.Arguments, AppUserModelId: item.AppId);
-                await Task.Run(() => ShellTargetLauncher.OpenIndexed(candidate, _lifetime.Token));
-            }
-            else
-            {
-                if (!Path.IsPathFullyQualified(item.Target) || (!File.Exists(item.Target) && !Directory.Exists(item.Target)))
-                    throw new IOException("目标已移动或暂不可用，请在分组中重新定位。");
-                using var process = Process.Start(new ProcessStartInfo(item.Target) { UseShellExecute = true, Arguments = item.Arguments ?? "" });
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error) when (DesktopArchiveFileSystem.IsFileError(error) || error is InvalidOperationException)
-        {
-            _log(error);
-            Report(error.Message);
-            if (!_owner.IsVisible) MessageBox.Show(error.Message, "QBox 桌面整理", MessageBoxButton.OK, MessageBoxImage.Information);
+            row.Children.Add(Button("解散", () => Dissolve(fence.Id)));
+            _boxControls.Children.Add(row);
         }
     }
 
-    private string? PickFolder()
+    private static Button Button(string label, Action action)
     {
-        var picker = new OpenFolderDialog { Title = "选择文件夹" };
-        return picker.ShowDialog(_owner) == true ? picker.FolderName : null;
-    }
-
-    private string? Prompt(string title, string initial, Window? source = null)
-    {
-        var panel = new StackPanel { Margin = new Thickness(14) };
-        panel.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
-        panel.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
-        var input = new TextBox { Text = initial, MaxLength = 80, MinWidth = 280, Margin = new Thickness(0, 0, 0, 10) };
-        panel.Children.Add(input);
-        var owner = source?.IsVisible == true ? source : _owner.IsVisible ? _owner : null;
-        var dialog = new Window
-        {
-            Owner = owner, Title = title, Content = panel, SizeToContent = SizeToContent.WidthAndHeight,
-            WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
-            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false
-        };
-        dialog.SetResourceReference(Control.BackgroundProperty, "WarmSurface");
-        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var save = Button("确定", () => { if (input.Text.Trim().Length != 0) dialog.DialogResult = true; });
-        save.IsDefault = true;
-        actions.Children.Add(save);
-        var cancel = new Button { Content = "取消", IsCancel = true };
-        actions.Children.Add(cancel);
-        panel.Children.Add(actions);
-        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
-        return dialog.ShowDialog() == true ? input.Text.Trim() : null;
-    }
-
-    private static Button Button(string text, Action action)
-    {
-        var button = new Button { Content = text, Margin = new Thickness(0, 0, 7, 6), Padding = new Thickness(10, 4, 10, 4) };
+        var button = new Button { Content = label, Margin = new Thickness(0, 5, 8, 5), Padding = new Thickness(10, 4, 10, 4) };
         button.Click += (_, _) => action();
         return button;
     }
 
-    private TextBlock Label(string text, double font = 14, string brush = "WarmInk") => new()
+    private bool Save(DesktopOrganizerState state)
     {
-        Text = text, FontSize = font, Foreground = (Brush)_owner.FindResource(brush), Margin = new Thickness(0, 3, 10, 7),
-        TextWrapping = TextWrapping.Wrap
-    };
+        if (_loadFailure != null) return false;
+        try
+        {
+            DesktopStore.WriteJson(_statePath, state);
+            _state = state;
+            return true;
+        }
+        catch (Exception error) when (IsFileError(error))
+        {
+            _log(error);
+            Report("无法保存桌面整理配置。");
+            return false;
+        }
+    }
 
-    private static ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private bool IsRegularState => string.Equals(Path.GetDirectoryName(_statePath),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DesktopDefaults.StateFolder),
+        StringComparison.OrdinalIgnoreCase);
+
+    private void SetStartup(bool enabled)
+    {
+        if (!IsRegularState) { Report("独立测试配置不写入 Windows 启动项。"); return; }
+        var before = _state.StartWithWindows;
+        try
+        {
+            WriteStartup(enabled);
+            if (!Save(_state with { StartWithWindows = enabled })) WriteStartup(before);
+        }
+        catch (Exception error) when (IsFileError(error) || error is COMException)
+        {
+            _log(error);
+            Report(error.Message);
+        }
+    }
+
+    private static void WriteStartup(bool enabled)
+    {
+        const string description = "QBox 桌面整理启动项";
+        var folder = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        if (string.IsNullOrEmpty(folder)) throw new IOException("找不到 Windows 启动目录");
+        var path = Path.Combine(folder, DesktopDefaults.StateFolder + ".Organizer.Startup.lnk");
+        if (!enabled && !File.Exists(path)) return;
+        var executable = Environment.ProcessPath ?? throw new IOException("无法定位 QBox.exe");
+        var type = Type.GetTypeFromProgID("WScript.Shell") ?? throw new IOException("Windows 快捷方式服务不可用");
+        dynamic shell = Activator.CreateInstance(type)!;
+        dynamic? link = null;
+        try
+        {
+            link = shell.CreateShortcut(path);
+            if (File.Exists(path) && (string)link.Description != description) throw new IOException("同名启动快捷方式已存在");
+            if (!enabled) { File.Delete(path); return; }
+            link.Description = description;
+            link.TargetPath = executable;
+            link.Arguments = "--start-hidden";
+            link.WorkingDirectory = Path.GetDirectoryName(executable);
+            link.Save();
+        }
+        finally
+        {
+            if (link != null) Marshal.FinalReleaseComObject((object)link);
+            Marshal.FinalReleaseComObject((object)shell);
+        }
+    }
+
+    private static bool IsFileError(Exception error) => error is IOException or UnauthorizedAccessException or System.Security.SecurityException;
 
     private void Report(string message)
     {
         _status = message;
         if (_message != null) _message.Text = message;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _lifetime.Cancel();
+        _hostDebounce.Stop();
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        _source?.RemoveHook(HandleHostMessage);
+        _layer.Dispose();
+        Detach();
+        foreach (var widget in _widgetWindows.Values) widget.Close();
+        _widgetWindows.Clear();
+        _icons.Dispose();
+        _lifetime.Dispose();
     }
 }

@@ -22,6 +22,12 @@ try {
         -p:EnableSingleFileAnalyzer=false -p:DebugType=embedded `
         -m:1 -nodeReuse:false -p:UseSharedCompilation=false --nologo @modeArguments
     if ($LASTEXITCODE -ne 0) { throw '窗口版发布失败' }
+    # 守护进程与主程序共用已安装的 .NET 运行时，在清空 NuGet 源的环境发布时也无需下载运行时包。
+    dotnet publish src\QBox.DesktopGuard -c Release -r win-x64 --self-contained false -o $OutputDirectory `
+        -p:PublishSingleFile=true -p:PublishSelfContained=false -p:SelfContained=false -p:EnableRuntimePackDownload=false `
+        -p:EnableSingleFileAnalyzer=false -p:DebugType=embedded `
+        -m:1 -nodeReuse:false -p:UseSharedCompilation=false --nologo @modeArguments
+    if ($LASTEXITCODE -ne 0) { throw '桌面图标守护进程发布失败' }
     if (!$SkipRust) {
         Push-Location (Join-Path $workspace 'rust\qbox-engine')
         try {

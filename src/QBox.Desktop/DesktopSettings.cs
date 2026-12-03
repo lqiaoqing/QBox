@@ -91,7 +91,7 @@ public sealed record DesktopOptions(string StateDirectory, string? IndexDirector
         if (engine is not ("csharp" or "rust"))
             throw new ArgumentException("--search-engine 只能是 csharp 或 rust");
         if (organizerAction != null && (workerJob != null || watch)) throw new ArgumentException("索引进程不能执行桌面整理命令");
-        return new(Path.GetFullPath(state), indexes == null ? null : Path.GetFullPath(indexes), hidden,
+        return new(Path.GetFullPath(state), indexes == null ? null : Path.GetFullPath(indexes), hidden || organizerAction != null,
             workerJob == null ? null : Path.GetFullPath(workerJob), watch, engine, organizerAction);
     }
 }

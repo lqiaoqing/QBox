@@ -27,7 +27,7 @@ public partial class MainWindow
                 _settings.TranslateOpenAiModel, _settings.TranslateOpenAiPrompt), _store.Log);
     }
 
-    private async void ToggleTranslation()
+    internal async void ToggleTranslation()
     {
         if (_quitting || _clipboard == null || _translation == null || _translationHotkeyActive) return;
         if (_translationQuick is { IsVisible: true, IsActive: true })

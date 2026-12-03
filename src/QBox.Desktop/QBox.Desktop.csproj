@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>QBox</AssemblyName>
-    <Version>1.0.9</Version>
+    <Version>1.1.0</Version>
     <Product>QBox</Product>
     <Description>Windows 文件与应用搜索</Description>
     <ApplicationIcon>Assets\QBox.ico</ApplicationIcon>
@@ -22,5 +22,18 @@
     <Resource Include="Assets\QBox.ico" />
     <ProjectReference Include="../QBox.Core/QBox.Core.csproj" />
     <ProjectReference Include="../QBox.Windows/QBox.Windows.csproj" />
+    <ProjectReference Include="../QBox.DesktopGuard/QBox.DesktopGuard.csproj" ReferenceOutputAssembly="false"
+                      Condition="'$(RuntimeIdentifier)' == ''" />
   </ItemGroup>
+  <Target Name="CopyDesktopGuardForLocalRun" AfterTargets="Build" Condition="'$(RuntimeIdentifier)' == ''">
+    <!-- 本地启动也使用独立守护进程；正式打包由发布脚本生成独立单文件。 -->
+    <MSBuild Projects="../QBox.DesktopGuard/QBox.DesktopGuard.csproj" Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration);TargetFramework=net10.0-windows">
+      <Output TaskParameter="TargetOutputs" ItemName="_DesktopGuardTarget" />
+    </MSBuild>
+    <ItemGroup>
+      <_DesktopGuardLocal Include="%(_DesktopGuardTarget.RootDir)%(_DesktopGuardTarget.Directory)QBox.DesktopGuard.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_DesktopGuardLocal)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

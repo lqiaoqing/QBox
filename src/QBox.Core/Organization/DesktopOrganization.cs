@@ -1,161 +1,188 @@
+using System.Text.Json;
+
 namespace QBox.Core.Organization;
 
-public sealed record DesktopReference(string Name, string Target, string? Arguments = null, string? AppId = null,
-    string? IndexedId = null)
-{
-    public bool Matches(DesktopReference other) =>
-        AppId != null || other.AppId != null
-            ? string.Equals(AppId, other.AppId, StringComparison.OrdinalIgnoreCase)
-            : string.Equals(Target, other.Target, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(Arguments ?? "", other.Arguments ?? "", StringComparison.Ordinal);
-}
+public enum DesktopFenceKind { Custom, RecentFiles }
+public enum DesktopFenceViewMode { LargeIcons, MediumIcons, SmallIcons, CompactList }
+public enum DesktopFenceSortMode { TimeGrouped, Manual, NameAscending, NameDescending, SizeAscending, SizeDescending, Type, CreatedTime, ModifiedTime }
+public enum DesktopRecentCategoryFilter { All, Folders, Documents, Archives }
+public enum DesktopFenceSurface { GlassLight, GlassDark, FrostedSlate }
 
-public sealed record DesktopGroup(Guid Id, string Name, DesktopReference[] Items)
-{
-    public DesktopGroup Add(DesktopReference item) =>
-        Items.Any(existing => existing.Matches(item)) ? this : this with { Items = [.. Items, item] };
-}
+public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = DesktopFenceKind.Custom,
+    string? Monitor = null, double Left = 24, double Top = 40, double Width = 280, double Height = 260,
+    bool Collapsed = false, bool Locked = false, DesktopFenceViewMode ViewMode = DesktopFenceViewMode.MediumIcons,
+    DesktopFenceSortMode SortMode = DesktopFenceSortMode.Manual, bool ShowCategoryTabs = true,
+    DesktopRecentCategoryFilter CategoryFilter = DesktopRecentCategoryFilter.All, DesktopFenceSurface Surface = DesktopFenceSurface.GlassLight,
+    double Opacity = .78, string[]? ManualOrder = null, bool AutoCollectNewFiles = true);
 
-public sealed record DesktopBox(Guid Id, string Name, Guid? GroupId, string? Folder, string? Monitor,
-    double Left = 24, double Top = 40, double Width = 280, double Height = 260,
-    bool Collapsed = false, bool Locked = false, bool ListView = false,
-    DesktopBoxSort Sort = DesktopBoxSort.DesktopOrder, DesktopBoxSurface Surface = DesktopBoxSurface.Translucent);
-
-public enum DesktopBoxSort { DesktopOrder, NameAscending, NameDescending, Type }
-public enum DesktopBoxSurface { Translucent, Darker }
-
-public sealed record DesktopOrganization(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
-    DesktopGroup[] Groups, DesktopBox[] Boxes, Dictionary<string, string> Destinations,
-    DesktopLayout[]? Layouts = null, ArchiveNameRule[]? NameRules = null, string? StorageRoot = null,
-    DesktopBox[]? StorageLayout = null, bool DesktopContextMenu = false,
-    bool IconOrganizationEnabled = false, DesktopBox[]? IconLayout = null, DesktopIconAssignment[]? IconAssignments = null)
-{
-    public static DesktopOrganization Empty => new(1, false, false, "", [], [], []);
-
-    // 切回普通桌面时保留格子与图标归属，供下一次一键整理使用。
-    public DesktopOrganization SetIconLayoutActive(bool active)
-    {
-        if (!active) return this with { IconOrganizationEnabled = false };
-        return IconLayout is { Length: > 0 } ? this with { Enabled = true, IconOrganizationEnabled = true } : this;
-    }
-}
-
-public sealed record DesktopLayout(string Name, DesktopBox[] Boxes);
-public sealed record DesktopLayoutExport(int Version, DesktopGroup[] Groups, DesktopBox[] Boxes, DesktopLayout[] Layouts);
-public sealed record ArchiveNameRule(string Pattern, string Category);
-
-public sealed record ArchiveIdentity(string Id, long Length, long LastWriteUtc);
-public enum ArchiveItemKind { File, Shortcut, Directory }
-public sealed record ArchiveSource(string Path, ArchiveIdentity? Identity, string? SkipReason = null, ArchiveItemKind Kind = ArchiveItemKind.File);
-public sealed record ArchivePlanItem(ArchiveSource Source, string Category, string? Destination, bool Selected, string? SkipReason);
-public enum ArchiveStatus { Pending, Copied, Moved, Skipped, RetainedBoth, Restored, Review }
-public sealed record ArchiveEntry(ArchiveSource Source, string Destination, ArchiveStatus Status,
-    ArchiveIdentity? DestinationIdentity = null, string? Detail = null, string? StagingPath = null,
-    ArchiveIdentity? RestoreIdentity = null, bool Restoring = false, string? StorageFolderIdentity = null);
-public sealed record ArchiveBatch(Guid Id, DateTimeOffset Created, ArchiveEntry[] Entries,
-    string? StorageRoot = null, string? DesktopIdentity = null);
-public sealed record StorageFolder(string Category, string Path);
-public sealed record StorageRestoreItem(Guid BatchId, int Index, string Source, string Destination, string? SkipReason);
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);
-public readonly record struct DesktopIconBounds(int Left, int Top, int Right, int Bottom)
+public sealed record DesktopLoosePosition(string Target, string Monitor, int GridCol, int GridRow, int X, int Y, DesktopAnchor? Anchor = null);
+public sealed record DesktopIcon(string Name, string Target, bool IsDirectory, bool IsShellItem, DesktopIconPosition Position,
+    long Length = 0, DateTimeOffset? CreatedUtc = null, DateTimeOffset? ModifiedUtc = null, bool HasNativePosition = true)
 {
-    public bool Intersects(DesktopIconBounds other) =>
-        Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
+    public string Extension => Path.GetExtension(Target);
+    public bool IsShortcut => !IsDirectory && (Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)
+        || Extension.Equals(".url", StringComparison.OrdinalIgnoreCase));
 }
-public sealed record DesktopIcon(string Name, string Target, bool IsDirectory = false, bool IsShellItem = false,
-    DesktopIconPosition? Position = null, DesktopIconBounds? Bounds = null);
 
-public static class DesktopIconOrganization
+public sealed record DesktopSavedSnapshot(string Name, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
+    DesktopLoosePosition[] LooseLayout);
+
+public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Current, DesktopSavedSnapshot[] SavedLayouts);
+
+public sealed record DesktopOrganizerState(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
+    bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
+    DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts, bool DoubleClickHideDesktop = true,
+    bool AutoCollectNewFilesToRecent = true, DesktopWidgetsConfig? Widgets = null)
 {
-    public static DesktopIconBounds[]? PlanMask(DesktopIcon[] icons, IReadOnlySet<string> assigned)
-    {
-        if (icons.Any(icon => icon.Bounds == null)) return null;
-        var cuts = icons.Where(icon => assigned.Contains(icon.Target)).Select(icon => icon.Bounds!.Value).Distinct().ToArray();
-        if (cuts.Length == 0 || icons.Any(icon => !assigned.Contains(icon.Target) &&
-                cuts.Any(cut => cut.Intersects(icon.Bounds!.Value)))) return null;
-        return cuts;
-    }
+    public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], []);
 
-    public static IEnumerable<DesktopIcon> OrderItems(IEnumerable<DesktopIcon> icons, DesktopBoxSort sort)
+    public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout);
+
+    public DesktopOrganizerState WithLayout(DesktopSavedSnapshot layout) =>
+        this with { HasLayout = true, Fences = layout.Fences, Assignments = layout.Assignments, LooseLayout = layout.LooseLayout };
+
+    public DesktopOrganizerState Assign(IEnumerable<string> targets, Guid? fence)
     {
-        var names = StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
-            System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.NumericOrdering);
-        return sort switch
+        var changed = targets.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return this with
         {
-            DesktopBoxSort.NameAscending => icons.OrderBy(item => item.Name, names),
-            DesktopBoxSort.NameDescending => icons.OrderByDescending(item => item.Name, names),
-            DesktopBoxSort.Type => icons.OrderBy(item => item.IsShellItem ? 0 : item.IsDirectory ? 1 : 2)
-                .ThenBy(item => Path.GetExtension(item.Target), StringComparer.OrdinalIgnoreCase)
-                .ThenBy(item => item.Name, names),
-            _ => icons
+            Assignments = [.. Assignments.Where(item => !changed.Contains(item.Target)),
+                .. fence is { } id ? changed.Select(target => new DesktopIconAssignment(target, id)) : []]
         };
     }
-
-    public static DesktopIconAssignment[] Assign(IEnumerable<DesktopIconAssignment> current, string target, Guid? box) =>
-        [.. current.Where(item => !string.Equals(item.Target, target, StringComparison.OrdinalIgnoreCase)),
-         .. (box is { } id ? new[] { new DesktopIconAssignment(target, id) } : [])];
 }
-public enum DesktopAction { Organize, NewBox, Restore }
+
+public static class DesktopOrganizerStateFile
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static DesktopOrganizerState Read(string path, Action<string, DesktopOrganizerState> save)
+    {
+        if (!File.Exists(path)) return DesktopOrganizerState.Empty;
+        var original = File.ReadAllBytes(path);
+        using var document = JsonDocument.Parse(original);
+        var root = document.RootElement;
+        var version = root.EnumerateObject().FirstOrDefault(property =>
+            property.Name.Equals("version", StringComparison.OrdinalIgnoreCase)).Value;
+        if (version.ValueKind != JsonValueKind.Number) throw new InvalidDataException("缺少桌面整理配置版本");
+        if (version.GetInt32() == 2)
+        {
+            var state = root.Deserialize<DesktopOrganizerState>(Json);
+            if (state is not { Fences: not null, Assignments: not null, LooseLayout: not null, SavedLayouts: not null, Hotkey: not null })
+                throw new InvalidDataException("桌面整理配置不完整");
+            Validate(state.Fences, state.Assignments);
+            ValidatePositions(state.LooseLayout);
+            ValidateSnapshots(state.SavedLayouts);
+            if (state.Widgets is { } widgets && (widgets.Notes == null || widgets.Todos == null || widgets.WeatherCity == null ||
+                widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
+                widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
+                throw new InvalidDataException("桌面小组件配置不完整。");
+            return state;
+        }
+        if (version.GetInt32() != 1) throw new InvalidDataException("未知的桌面整理配置版本");
+        var old = root.Deserialize<IconSettingsV1>(Json) ?? throw new InvalidDataException("无效的桌面整理配置");
+        var fences = (old.IconLayout ?? []).Select(fence => new DesktopFence(fence.Id, fence.Name,
+            Monitor: fence.Monitor, Left: fence.Left, Top: fence.Top, Width: fence.Width, Height: fence.Height,
+            Collapsed: fence.Collapsed, Locked: fence.Locked,
+            ViewMode: fence.ListView ? DesktopFenceViewMode.CompactList : DesktopFenceViewMode.MediumIcons,
+            SortMode: fence.Sort switch { 1 => DesktopFenceSortMode.NameAscending, 2 => DesktopFenceSortMode.NameDescending,
+                3 => DesktopFenceSortMode.Type, _ => DesktopFenceSortMode.Manual },
+            Surface: fence.Surface == 1 ? DesktopFenceSurface.GlassDark : DesktopFenceSurface.GlassLight)).ToArray();
+        var assignments = old.IconAssignments ?? [];
+        Validate(fences, assignments);
+        var next = new DesktopOrganizerState(2, old.Enabled && old.IconOrganizationEnabled, old.StartWithWindows,
+            old.Hotkey ?? "", old.DesktopContextMenu, fences.Length > 0, fences, assignments, [], []);
+
+        // 原样备份包含已淘汰的配置字段；重试时只接受与当前源文件一致的备份。
+        var backup = path + ".v1.bak";
+        if (File.Exists(backup))
+        {
+            if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(original))
+                throw new IOException("已有不同内容的 v1 备份，暂缓升级");
+        }
+        else
+        {
+            var temporary = backup + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temporary, original);
+                File.Move(temporary, backup);
+            }
+            finally { File.Delete(temporary); }
+        }
+        save(path, next);
+        return next;
+    }
+
+    public static DesktopLayoutExport ReadExport(string path)
+    {
+        if (new FileInfo(path).Length > 16 * 1024 * 1024) throw new InvalidDataException("布局文件过大。");
+        using var stream = File.OpenRead(path);
+        var layout = JsonSerializer.Deserialize<DesktopLayoutExport>(stream, Json);
+        if (layout is not { Version: 2, Current: not null, SavedLayouts: not null })
+            throw new InvalidDataException("无法识别此 QBox 布局。");
+        ValidateSnapshots(layout.SavedLayouts);
+        ValidateSnapshots([layout.Current]);
+        return layout;
+    }
+
+    private static void ValidatePositions(DesktopLoosePosition[] positions)
+    {
+        if (positions.Any(position => position is not { Target.Length: > 0, Monitor.Length: > 0 } ||
+                (position.Anchor is { } anchor && (string.IsNullOrWhiteSpace(anchor.Monitor) ||
+                    !double.IsFinite(anchor.OffsetX) || !double.IsFinite(anchor.OffsetY)))) ||
+            positions.Select(position => position.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != positions.Length)
+            throw new InvalidDataException("散放坐标中存在无效或重复的图标。");
+    }
+
+    private static void ValidateSnapshots(DesktopSavedSnapshot[] layouts)
+    {
+        foreach (var layout in layouts)
+        {
+            if (layout is not { Name.Length: > 0, Fences: not null, Assignments: not null, LooseLayout: not null })
+                throw new InvalidDataException("布局快照不完整。");
+            Validate(layout.Fences, layout.Assignments);
+            ValidatePositions(layout.LooseLayout);
+        }
+        if (layouts.Select(layout => layout.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != layouts.Length)
+            throw new InvalidDataException("布局快照名称重复。");
+    }
+
+    internal static void Validate(DesktopFence[] fences, DesktopIconAssignment[] assignments)
+    {
+        if (fences.Any(fence => fence is not { Name.Length: > 0 } || !double.IsFinite(fence.Left) ||
+            !double.IsFinite(fence.Top) || !double.IsFinite(fence.Width) || !double.IsFinite(fence.Height) ||
+            fence.Width < 190 || fence.Height < 114 || !double.IsFinite(fence.Opacity) || fence.Opacity is < .35 or > .95) ||
+            fences.Select(fence => fence.Id).Distinct().Count() != fences.Length ||
+            assignments.Any(item => item is not { Target.Length: > 0 } || !fences.Any(fence => fence.Id == item.BoxId)) ||
+            assignments.Select(item => item.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != assignments.Length)
+            throw new InvalidDataException("桌面格子或图标归属无效");
+    }
+
+    private sealed record IconSettingsV1(bool Enabled, bool IconOrganizationEnabled, bool StartWithWindows,
+        string? Hotkey, bool DesktopContextMenu, FenceV1[]? IconLayout, DesktopIconAssignment[]? IconAssignments);
+    private sealed record FenceV1(Guid Id, string Name, string? Monitor, double Left = 24, double Top = 40,
+        double Width = 280, double Height = 260, bool Collapsed = false, bool Locked = false,
+        bool ListView = false, int Sort = 0, int Surface = 0);
+}
+
+public enum DesktopAction { Organize, NewBox, Restore, CollectLoose, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo }
 
 public static class DesktopActions
 {
+    public static readonly (DesktopAction Action, string Argument, string Label)[] ArrangementCommands =
+        [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建空白格子"),
+         (DesktopAction.Restore, "restore", "恢复桌面"), (DesktopAction.CollectLoose, "collect-loose", "整理图标到格子"),
+         (DesktopAction.ResetInitial, "reset-initial", "恢复初始格子")];
+
+    public static readonly (DesktopWidgetKind Widget, DesktopAction Action, string Argument, string Label)[] WidgetCommands =
+        [(DesktopWidgetKind.Assistant, DesktopAction.ToggleAssistant, "toggle-assistant", "桌面助手"),
+         (DesktopWidgetKind.ClockWeather, DesktopAction.ToggleClockWeather, "toggle-clock-weather", "时钟天气"),
+         (DesktopWidgetKind.Notes, DesktopAction.ToggleNotes, "toggle-notes", "桌面便签"),
+         (DesktopWidgetKind.Todo, DesktopAction.ToggleTodo, "toggle-todo", "桌面待办")];
+
     public static readonly (DesktopAction Action, string Argument, string Label)[] Commands =
-        [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建格子"),
-         (DesktopAction.Restore, "restore", "恢复桌面")];
-}
-
-public static class DesktopArchivePlanner
-{
-    public const string Images = "图片";
-    public const string Documents = "文档";
-    public const string Packages = "压缩包";
-    public const string Other = "其他";
-    public const string Shortcuts = "应用快捷方式";
-    public const string Folders = "文件夹";
-    public static IReadOnlyList<string> Categories { get; } = [Images, Documents, Packages, Other];
-    public static IReadOnlyList<string> StorageCategories { get; } = [Shortcuts, Folders, Documents, Images, Packages, Other];
-
-    public static ArchivePlanItem[] Plan(IEnumerable<ArchiveSource> sources, IReadOnlyDictionary<string, string> destinations,
-        Func<string, bool> exists, IReadOnlyList<ArchiveNameRule>? rules = null, string? targetCategory = null)
-    {
-        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var output = new List<ArchivePlanItem>();
-        foreach (var source in sources.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
-        {
-            var name = Path.GetFileName(source.Path);
-            var category = targetCategory ?? (source.Kind switch
-            {
-                ArchiveItemKind.Shortcut => Shortcuts,
-                ArchiveItemKind.Directory => Folders,
-                _ => rules?.FirstOrDefault(rule => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
-                    rule.Pattern, name, ignoreCase: true))?.Category ?? Classify(source.Path)
-            });
-            if (source.SkipReason != null || source.Identity == null)
-            {
-                output.Add(new(source, category, null, false, source.SkipReason ?? "无法核对源文件"));
-                continue;
-            }
-            var folder = destinations[category];
-            var path = Path.Combine(folder, name);
-            if (string.Equals(path, source.Path, StringComparison.OrdinalIgnoreCase))
-            {
-                output.Add(new(source, category, null, false, "目标与源文件相同"));
-                continue;
-            }
-            var extension = source.Kind == ArchiveItemKind.Directory ? "" : Path.GetExtension(name);
-            for (var suffix = 2; exists(path) || !reserved.Add(path); suffix++)
-                path = Path.Combine(folder, $"{name[..(name.Length - extension.Length)]} ({suffix}){extension}");
-            output.Add(new(source, category, path, category != Other && source.Kind != ArchiveItemKind.Directory, null));
-        }
-        return [.. output];
-    }
-
-    public static string Classify(string path) => Path.GetExtension(path).ToLowerInvariant() switch
-    {
-        ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".svg" => Images,
-        ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".pdf" or ".txt" or ".md" or ".csv" => Documents,
-        ".zip" or ".7z" or ".rar" or ".gz" or ".tar" => Packages,
-        _ => Other
-    };
+        [.. ArrangementCommands, .. WidgetCommands.Select(item => (item.Action, item.Argument, "开关" + item.Label))];
 }

@@ -1,9 +1,14 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Win32;
 using QBox.Core.Organization;
 using QBox.Windows.Applications;
 
 namespace QBox.Windows;
+
+public sealed record DesktopIconMetrics(string FontFamily, double FontSize, int FontWeight, bool Italic, bool Wrap,
+    int CellWidth, int CellHeight, int IconSize, int OriginX, int OriginY);
+public sealed record DesktopIconSnapshot(nint NativeView, DesktopIconMetrics Metrics, DesktopIcon[] Icons);
 
 [SupportedOSPlatform("windows")]
 public static class DesktopIconCatalog
@@ -16,11 +21,13 @@ public static class DesktopIconCatalog
     private const uint ParsingName = 0x80028000;
     private const uint FileSystemPath = 0x80058000;
 
-    public static DesktopIcon[] Read(IReadOnlySet<string>? deselect = null) => ShellApartment.Run(() => ReadView(deselect));
+    private const string ExplorerSettings = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    public static DesktopIconSnapshot Read() => ShellApartment.Run(() => ReadView(false));
+    public static DesktopIconSnapshot ReadWithPendingFiles() => ShellApartment.Run(() => ReadView(true));
 
-    private static DesktopIcon[] ReadView(IReadOnlySet<string>? deselect)
+    private static DesktopIconSnapshot ReadView(bool includePendingFiles)
     {
-        var iconList = DesktopIconVisibility.FindIconList();
+        var iconList = NativeDesktopGuard.FindIconList();
         var origin = new Point();
         if (iconList == 0 || !ClientToScreen(iconList, ref origin)) throw new IOException("无法找到 Explorer 桌面视图");
         var type = Type.GetTypeFromCLSID(ShellWindowsClass) ?? throw new IOException("无法访问 Explorer 桌面");
@@ -44,14 +51,15 @@ public static class DesktopIconCatalog
             var folder = (IFolderView)view!;
             Marshal.ThrowExceptionForHR(folder.ItemCount(AllItems, out var count));
             Marshal.ThrowExceptionForHR(folder.GetSpacing(out var spacing));
-            var size = ReadIconSize(view!);
-            if (count < 0 || spacing.X <= 0 || spacing.Y <= 0 || size <= 0)
+            var logicalSize = ReadIconSize(view!);
+            if (count < 0 || spacing.X <= 0 || spacing.Y <= 0 || logicalSize <= 0)
                 throw new IOException("Explorer 未返回有效的桌面图标布局");
+            // IFolderView2 返回 96 DPI 的图标尺寸，IFolderView 的落点和间距已经是物理像素。
+            var dpi = GetDpiForWindow(iconList);
+            var size = (int)Math.Round(logicalSize * (dpi == 0 ? 96 : dpi) / 96.0, MidpointRounding.AwayFromZero);
             Marshal.ThrowExceptionForHR(SHGetSpecialFolderLocation(0, 0, out desktop));
             var results = new List<DesktopIcon>(count);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using var geometry = DesktopListViewGeometry.Open(iconList, origin.X, origin.Y);
-            var focused = deselect is { Count: > 0 } && folder.GetFocusedItem(out var focusedIndex) >= 0 ? focusedIndex : -1;
             for (var index = 0; index < count; index++)
             {
                 Marshal.ThrowExceptionForHR(folder.Item(index, out var child));
@@ -67,20 +75,18 @@ public static class DesktopIconCatalog
                         Marshal.ThrowExceptionForHR(SHGetNameFromIDList(full, DisplayName, out var name));
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(target) || !paths.Add(target))
                             throw new IOException("Explorer 返回了无法唯一识别的桌面图标");
-                        // 拖放完成后收起所拖项目展开的文件名，避免把邻近图标算入裁剪区域。
-                        var clearSelection = deselect?.Contains(target) == true;
-                        if (clearSelection) Marshal.ThrowExceptionForHR(folder.SelectItem(index, 0));
                         var position = new DesktopIconPosition(point.X + origin.X, point.Y + origin.Y, spacing.X, spacing.Y, size);
-                        results.Add(new(name, target, physical && Directory.Exists(target), !physical, position,
-                            geometry?.Read(index, position.X, position.Y, size, clearSelection && index == focused)));
+                        results.Add(ReadIcon(name, target, physical, position));
                     }
                     finally { Marshal.FreeCoTaskMem(full); }
                 }
                 finally { Marshal.FreeCoTaskMem(child); }
             }
-            if (DesktopIconVisibility.FindIconList() != iconList || DesktopIconVisibility.ReadIconCount(iconList) != count)
+            if (NativeDesktopGuard.FindIconList() != iconList || NativeDesktopGuard.ReadIconCount(iconList) != count)
                 throw new IOException("读取期间 Explorer 桌面视图发生了变化");
-            return [.. results];
+            var metrics = ReadSystemIconMetrics(spacing, size, origin);
+            if (includePendingFiles) MergePendingFiles(results, paths, metrics);
+            return new(iconList, metrics, [.. results]);
         }
         finally
         {
@@ -90,6 +96,68 @@ public static class DesktopIconCatalog
             if (dispatch != null) Marshal.ReleaseComObject(dispatch);
             Marshal.ReleaseComObject(windows);
         }
+    }
+
+    private static void MergePendingFiles(List<DesktopIcon> items, HashSet<string> known, DesktopIconMetrics metrics)
+    {
+        // 隐藏 SysListView32 后，Explorer 可能延迟列出普通新文件；文件事件以桌面目录为准，虚拟项仍从 Shell 视图读取。
+        items.RemoveAll(item =>
+        {
+            if (item.IsShellItem) return false;
+            try { _ = File.GetAttributes(item.Target); return false; }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return true; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        });
+        var hidden = Equals(Registry.GetValue(ExplorerSettings, "Hidden", 2), 1);
+        var system = Equals(Registry.GetValue(ExplorerSettings, "ShowSuperHidden", 0), 1);
+        var desktops = new[] { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory) };
+        var position = new DesktopIconPosition(metrics.OriginX, metrics.OriginY, metrics.CellWidth, metrics.CellHeight, metrics.IconSize);
+        var options = new EnumerationOptions { AttributesToSkip = (hidden ? 0 : FileAttributes.Hidden) |
+            (system ? 0 : FileAttributes.System), IgnoreInaccessible = true };
+        foreach (var path in desktops.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase)
+                     .SelectMany(directory => Directory.EnumerateFileSystemEntries(directory, "*", options)))
+        {
+            if (!known.Add(path) || Path.GetFileName(path).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+            var name = Path.GetFileName(path);
+            if (SHParseDisplayName(path, 0, out var pidl, 0, out _) >= 0 && pidl != 0)
+            {
+                try
+                {
+                    if (SHGetNameFromIDList(pidl, DisplayName, out var title) >= 0 && title.Length != 0) name = title;
+                }
+                finally { Marshal.FreeCoTaskMem(pidl); }
+            }
+            items.Add(ReadIcon(name, path, true, position) with { HasNativePosition = false });
+        }
+    }
+
+    private static DesktopIcon ReadIcon(string name, string path, bool physical, DesktopIconPosition position)
+    {
+        if (!physical) return new(name, path, false, true, position);
+        try
+        {
+            var directory = File.GetAttributes(path).HasFlag(FileAttributes.Directory);
+            FileSystemInfo info = directory ? new DirectoryInfo(path) : new FileInfo(path);
+            return new(name, path, directory, false, position, info is FileInfo file ? file.Length : 0,
+                info.CreationTimeUtc, info.LastWriteTimeUtc);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return new(name, path, Directory.Exists(path), false, position);
+        }
+    }
+
+    private static DesktopIconMetrics ReadSystemIconMetrics(Point spacing, int size, Point origin)
+    {
+        if (!ReadIconTitleFont(0x001F, (uint)Marshal.SizeOf<LogFont>(), out var font, 0) || string.IsNullOrEmpty(font.FaceName))
+            throw new IOException("无法读取系统桌面图标字体");
+        var dpi = GetDpiForSystem();
+        // LOGFONT 以系统 DPI 表示，画布使用 DIP 再由所在屏幕转换为像素。
+        var fontSize = Math.Abs(font.Height) * 96.0 / Math.Max(dpi, 96);
+        return new(font.FaceName, fontSize, font.Weight, font.Italic != 0,
+            !ReadIconTitleWrap(0x0019, 0, out var wrap, 0) || wrap != 0,
+            spacing.X, spacing.Y, size, origin.X, origin.Y);
     }
 
     private static int ReadIconSize(object view)
@@ -160,8 +228,23 @@ public static class DesktopIconCatalog
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct LogFont
+    {
+        public int Height, Width, Escapement, Orientation, Weight;
+        public byte Italic, Underline, StrikeOut, CharacterSet, OutPrecision, ClipPrecision, Quality, PitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FaceName;
+    }
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool ReadIconTitleFont(uint action, uint size, out LogFont font, uint flags);
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool ReadIconTitleWrap(uint action, uint size, out int wrap, uint flags);
+    [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref Point point);
     [DllImport("shell32.dll")] private static extern int SHGetSpecialFolderLocation(nint window, int folder, out nint pidl);
     [DllImport("shell32.dll")] private static extern nint ILCombine(nint parent, nint child);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHParseDisplayName(string name, nint bindContext, out nint pidl, uint requested, out uint attributes);
     [DllImport("shell32.dll")] private static extern int SHGetNameFromIDList(nint pidl, uint style, [MarshalAs(UnmanagedType.LPWStr)] out string name);
 }

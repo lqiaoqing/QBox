@@ -9,9 +9,10 @@ internal static class DesktopFileContextMenu
     private const uint LastShellCommand = 0x6FFF;
     private const uint ReleaseCommand = 0x7000;
 
-    internal static bool Show(HwndSource source, string target, int x, int y, Action? release)
+    internal static bool Show(HwndSource source, IReadOnlyList<string> targets, int x, int y, Action? release)
     {
-        nint item = 0;
+        if (targets.Count == 0) return false;
+        var items = new nint[targets.Count];
         nint popup = 0;
         IShellFolder? parent = null;
         IContextMenu? shell = null;
@@ -19,9 +20,19 @@ internal static class DesktopFileContextMenu
         {
             var folderId = typeof(IShellFolder).GUID;
             var menuId = typeof(IContextMenu).GUID;
-            if (SHParseDisplayName(target, 0, out item, 0, out _) < 0 || item == 0 ||
-                SHBindToParent(item, in folderId, out parent, out var child) < 0 || parent == null || child == 0 ||
-                parent.GetUIObjectOf(source.Handle, 1, [child], in menuId, 0, out shell) < 0 || shell == null) return false;
+            for (var index = 0; index < items.Length; index++)
+                if (SHParseDisplayName(targets[index], 0, out items[index], 0, out _) < 0 || items[index] == 0) return false;
+            var children = items;
+            if (targets.Count == 1 || (targets.All(Path.IsPathFullyQualified) &&
+                targets.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1))
+            {
+                if (SHBindToParent(items[0], in folderId, out parent, out _) < 0 || parent == null) return false;
+                children = items.Select(ILFindLastID).ToArray();
+            }
+            // 用户桌面和公共桌面的混合选区统一交给桌面命名空间处理。
+            else if (SHGetDesktopFolder(out parent) < 0 || parent == null) return false;
+            if (parent.GetUIObjectOf(source.Handle, (uint)children.Length, children, in menuId, 0, out shell) < 0 ||
+                shell == null) return false;
             popup = CreatePopupMenu();
             if (popup == 0) return false;
             var result = shell.QueryContextMenu(popup, 0, FirstShellCommand, LastShellCommand, 0);
@@ -70,7 +81,8 @@ internal static class DesktopFileContextMenu
             if (popup != 0) DestroyMenu(popup);
             if (shell != null) Marshal.ReleaseComObject(shell);
             if (parent != null) Marshal.ReleaseComObject(parent);
-            if (item != 0) Marshal.FreeCoTaskMem(item);
+            foreach (var item in items)
+                if (item != 0) Marshal.FreeCoTaskMem(item);
         }
     }
 
@@ -131,6 +143,9 @@ internal static class DesktopFileContextMenu
     private static extern int SHParseDisplayName(string name, nint binding, out nint pidl, uint requested, out uint attributes);
     [DllImport("shell32.dll")]
     private static extern int SHBindToParent(nint pidl, in Guid iid, [MarshalAs(UnmanagedType.Interface)] out IShellFolder? parent, out nint child);
+    [DllImport("shell32.dll")] private static extern nint ILFindLastID(nint pidl);
+    [DllImport("shell32.dll")]
+    private static extern int SHGetDesktopFolder([MarshalAs(UnmanagedType.Interface)] out IShellFolder? folder);
     [DllImport("user32.dll")] private static extern nint CreatePopupMenu();
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
