@@ -51,6 +51,7 @@ public static class DesktopIconCatalog
             var results = new List<DesktopIcon>(count);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var geometry = DesktopListViewGeometry.Open(iconList, origin.X, origin.Y);
+            var focused = deselect is { Count: > 0 } && folder.GetFocusedItem(out var focusedIndex) >= 0 ? focusedIndex : -1;
             for (var index = 0; index < count; index++)
             {
                 Marshal.ThrowExceptionForHR(folder.Item(index, out var child));
@@ -67,10 +68,11 @@ public static class DesktopIconCatalog
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(target) || !paths.Add(target))
                             throw new IOException("Explorer 返回了无法唯一识别的桌面图标");
                         // 拖放完成后收起所拖项目展开的文件名，避免把邻近图标算入裁剪区域。
-                        if (deselect?.Contains(target) == true) Marshal.ThrowExceptionForHR(folder.SelectItem(index, 0));
+                        var clearSelection = deselect?.Contains(target) == true;
+                        if (clearSelection) Marshal.ThrowExceptionForHR(folder.SelectItem(index, 0));
                         var position = new DesktopIconPosition(point.X + origin.X, point.Y + origin.Y, spacing.X, spacing.Y, size);
                         results.Add(new(name, target, physical && Directory.Exists(target), !physical, position,
-                            geometry?.Read(index, position.X, position.Y, size)));
+                            geometry?.Read(index, position.X, position.Y, size, clearSelection && index == focused)));
                     }
                     finally { Marshal.FreeCoTaskMem(full); }
                 }

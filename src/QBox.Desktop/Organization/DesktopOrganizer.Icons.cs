@@ -26,33 +26,31 @@ internal sealed partial class DesktopOrganizer
 
     private async Task OrganizeIconsAsync()
     {
-        var entries = _iconVisibility != null ? _desktopIcons : await ReadIconCatalogAsync();
-        if (entries == null || _disposed) return;
-        var layout = IconLayout.ToList();
-        var assignments = IconAssignments.ToDictionary(item => item.Target, item => item.BoxId, StringComparer.OrdinalIgnoreCase);
-        foreach (var category in entries.Where(item => !assignments.ContainsKey(item.Target)).GroupBy(DesktopIconOrganization.Classify))
+        // 冷启动时会先恢复启用中的布局，右键菜单同时唤起的一键整理共用这次恢复。
+        if (_iconAttaching && _state.Enabled && ShowIconBoxes && !_hidden) return;
+        if (IconLayout.Length == 0)
         {
-            var box = layout.FirstOrDefault(item => item.Name == category.Key);
-            if (box == null)
-            {
-                box = CreateStorageBox(new(category.Key, ""), Guid.NewGuid(), _state.Boxes.Concat(_storageBoxes).Concat(layout).ToList())
-                    with { Folder = null, ListView = true };
-                layout.Add(box);
-            }
-            foreach (var item in category) assignments[item.Target] = box.Id;
+            Report("还没有整理布局。请先新建桌面格子，再将想整理的图标拖入格子。");
+            return;
         }
-        if (entries.Length == 0) { Report("系统桌面没有可整理的图标。"); return; }
-        _desktopIcons = entries;
-        _hidden = false;
+
+        var assigned = AssignedTargets();
+        var entries = _iconVisibility != null ? _desktopIcons :
+            assigned.Count == 0 ? [] : await ReadIconCatalogAsync(assigned);
+        if (entries == null || _disposed) return;
         var previous = _state;
-        var next = _state with { Enabled = true, IconOrganizationEnabled = true, IconLayout = [.. layout],
-            IconAssignments = assignments.Select(item => new DesktopIconAssignment(item.Key, item.Value)).ToArray() };
-        if (!Update(next)) return;
-        if (await EnsureIconViewAsync(entries)) Report($"已整理 {entries.Length} 个桌面图标，文件仍在原位置。");
+        var next = _state.SetIconLayoutActive(true);
+        var wasHidden = _hidden;
+        _hidden = false;
+        if (!Update(next)) { _hidden = wasHidden; return; }
+        // 新增或缺失的桌面项不改变上次保存的归属，只对当前仍存在的图标应用遮罩。
+        if (!entries.Any(item => assigned.Contains(item.Target)) || await EnsureIconViewAsync(entries))
+            Report("已显示上次的整理布局。");
         else if (ReferenceEquals(_state, next))
         {
+            _hidden = wasHidden;
             Update(previous);
-            Report("无法独立隐藏这批桌面图标，已保持原桌面。");
+            Report("暂时无法显示上次的整理布局，桌面和保存的布局均已保留。");
         }
     }
 
@@ -80,9 +78,9 @@ internal sealed partial class DesktopOrganizer
         var box = CreateStorageBox(new(name, ""), Guid.NewGuid(), _state.Boxes.Concat(_storageBoxes).Concat(IconLayout).ToList(), reserved)
             with { Folder = null, ListView = true };
         _hidden = false;
-        // 空格子直接叠在系统桌面上，重新开始整理时也不会带回上一次已恢复的分组。
-        Update(_state with { Enabled = true, IconOrganizationEnabled = true, IconLayout = [.. IconLayout, box],
-            IconAssignments = ShowIconBoxes ? IconAssignments : [] });
+        if (Update((_state with { IconLayout = [.. IconLayout, box] }).SetIconLayoutActive(true)) &&
+            _iconVisibility == null && IconAssignments.Length != 0)
+            await EnsureIconViewAsync();
     }
 
     private async Task<DesktopIcon[]?> ReadIconCatalogAsync(IReadOnlySet<string>? deselect = null)
@@ -107,7 +105,7 @@ internal sealed partial class DesktopOrganizer
         var sequence = ++_iconGeneration;
         try
         {
-            var entries = captured ?? await ReadIconCatalogAsync();
+            var entries = captured ?? await ReadIconCatalogAsync(AssignedTargets());
             if (entries == null || sequence != _iconGeneration || _disposed ||
                 !entries.Any(item => IconAssignments.Any(a => a.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)))) return false;
             _desktopIcons = entries;
@@ -186,7 +184,7 @@ internal sealed partial class DesktopOrganizer
         var generation = _iconGeneration;
         try
         {
-            var current = await ReadIconCatalogAsync();
+            var current = await ReadIconCatalogAsync(AssignedTargets());
             if (current != null && generation == _iconGeneration && !_desktopIcons.SequenceEqual(current))
             {
                 _desktopIcons = current;
@@ -288,11 +286,11 @@ internal sealed partial class DesktopOrganizer
 
     private void ExitIconOrganization()
     {
-        if (!Save(_state with { IconOrganizationEnabled = false, IconAssignments = [] })) return;
+        if (!Save(_state.SetIconLayoutActive(false))) return;
         StopIconView();
         SyncWindows();
         RefreshPage();
-        Report("已恢复普通桌面。");
+        Report("已恢复普通桌面。点击「一键整理桌面」可回到上次的整理布局。");
     }
 
     private void StopIconView()

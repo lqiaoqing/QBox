@@ -40,7 +40,7 @@ internal sealed partial class DesktopOrganizer
                     await NewIconBoxAsync(source);
                     break;
                 case DesktopAction.Restore:
-                    if (_state.IconOrganizationEnabled) ExitIconOrganization();
+                    if (ShowIconBoxes || IconLayout.Length != 0) ExitIconOrganization();
                     else await ReviewRestoreAsync(null);
                     break;
             }

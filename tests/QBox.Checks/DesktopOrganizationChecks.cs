@@ -25,8 +25,6 @@ internal static class DesktopOrganizationChecks
                 var path = Path.Combine(sandbox, "document.txt");
                 File.WriteAllText(path, "only synthetic data");
                 var icon = new DesktopIcon(Path.GetFileName(path), path);
-                Equal(DesktopArchivePlanner.Documents, DesktopIconOrganization.Classify(icon));
-                Equal("系统图标", DesktopIconOrganization.Classify(new("本机", "::{sample}", IsShellItem: true)));
                 var first = Guid.NewGuid();
                 var second = Guid.NewGuid();
                 var assignments = DesktopIconOrganization.Assign([], icon.Target, first);
@@ -39,6 +37,28 @@ internal static class DesktopOrganizationChecks
                 Equal(1, Directory.EnumerateFileSystemEntries(sandbox).Count());
             }
             finally { Directory.Delete(sandbox, recursive: true); }
+        });
+        checks.Run("恢复普通桌面再一键整理时保留手动格子和入格记录", () =>
+        {
+            var empty = DesktopOrganization.Empty;
+            Equal(empty, empty.SetIconLayoutActive(true));
+            var project = new DesktopBox(Guid.NewGuid(), "Project", null, null, null, Left: 430, Top: 64);
+            var tools = new DesktopBox(Guid.NewGuid(), "快捷", null, null, null, Left: 430, Top: 336);
+            var state = empty with { IconLayout = [project, tools],
+                IconAssignments = [new("project.txt", project.Id), new("tool.txt", tools.Id)] };
+            var organized = state.SetIconLayoutActive(true);
+            var restored = organized.SetIconLayoutActive(false).SetIconLayoutActive(false);
+            True(organized.IconOrganizationEnabled && !restored.IconOrganizationEnabled);
+            var saved = System.Text.Json.JsonSerializer.Serialize(restored);
+            var reopened = System.Text.Json.JsonSerializer.Deserialize<DesktopOrganization>(saved)!.SetIconLayoutActive(true);
+            True(reopened.IconOrganizationEnabled && reopened.IconLayout!.SequenceEqual([project, tools]));
+            True(reopened.IconAssignments!.SequenceEqual(organized.IconAssignments!));
+            var masks = DesktopIconOrganization.PlanMask([
+                new("project", "project.txt", Bounds: new(0, 0, 80, 80)),
+                new("tool", "tool.txt", Bounds: new(80, 0, 160, 80)),
+                new("散放", "loose.txt", Bounds: new(160, 0, 240, 80))],
+                reopened.IconAssignments!.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            True(masks!.SequenceEqual([new(0, 0, 80, 80), new(80, 0, 160, 80)]));
         });
         checks.Run("桌面项目组按实际入口去重，保留不同启动参数", () =>
         {

@@ -31,6 +31,13 @@ public sealed record DesktopOrganization(int Version, bool Enabled, bool StartWi
     bool IconOrganizationEnabled = false, DesktopBox[]? IconLayout = null, DesktopIconAssignment[]? IconAssignments = null)
 {
     public static DesktopOrganization Empty => new(1, false, false, "", [], [], []);
+
+    // 切回普通桌面时保留格子与图标归属，供下一次一键整理使用。
+    public DesktopOrganization SetIconLayoutActive(bool active)
+    {
+        if (!active) return this with { IconOrganizationEnabled = false };
+        return IconLayout is { Length: > 0 } ? this with { Enabled = true, IconOrganizationEnabled = true } : this;
+    }
 }
 
 public sealed record DesktopLayout(string Name, DesktopBox[] Boxes);
@@ -69,10 +76,6 @@ public static class DesktopIconOrganization
                 cuts.Any(cut => cut.Intersects(icon.Bounds!.Value)))) return null;
         return cuts;
     }
-
-    public static string Classify(DesktopIcon icon) => icon.IsShellItem ? "系统图标" : icon.IsDirectory ? "文件夹" :
-        Path.GetExtension(icon.Target).ToLowerInvariant() is ".lnk" or ".url" or ".exe" ? "应用快捷方式" :
-        DesktopArchivePlanner.Classify(icon.Target);
 
     public static IEnumerable<DesktopIcon> OrderItems(IEnumerable<DesktopIcon> icons, DesktopBoxSort sort)
     {
