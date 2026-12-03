@@ -192,7 +192,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
         options.Children.Add(hotkey);
         options.Children.Add(Button("保存收起快捷键", () => SaveHotkey(hotkey.Text)));
         page.Children.Add(options);
-        if (_state.Boxes.Length == 0) page.Children.Add(Label("创建普通格子，或选择一个现有文件夹显示到桌面。", 14, "WarmMuted"));
+        var iconBoxesVisible = _state.Enabled && ShowIconBoxes && !_hidden && !_shellUnavailable;
+        if (_state.Boxes.Length == 0 && _storageBoxes.Length == 0 && (IconLayout.Length == 0 || !iconBoxesVisible))
+            page.Children.Add(Label("创建普通格子，或选择一个现有文件夹显示到桌面。", 14, "WarmMuted"));
         foreach (var box in _state.Boxes)
         {
             var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
@@ -215,13 +217,20 @@ internal sealed partial class DesktopOrganizer : IDisposable
             row.Children.Add(Button("解散并恢复文件", () => _ = RunStorageCommandAsync(restore: true, box.Folder)));
             page.Children.Add(row);
         }
+        var iconRows = page;
+        if (!iconBoxesVisible && IconLayout.Length > 0)
+        {
+            iconRows = new StackPanel();
+            page.Children.Add(new Expander { Header = $"已保存的桌面图标格子（{IconLayout.Length} 个，未显示）",
+                Content = iconRows, Margin = new Thickness(0, 10, 0, 0) });
+        }
         foreach (var box in IconLayout)
         {
             var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
             row.Children.Add(Label(box.Name + " · 桌面图标"));
             row.Children.Add(Button("重命名", () => RenameIconBox(box.Id)));
             row.Children.Add(Button("解散格子", () => DissolveIconBox(box.Id)));
-            page.Children.Add(row);
+            iconRows.Children.Add(row);
         }
         return Scroll(page);
     }

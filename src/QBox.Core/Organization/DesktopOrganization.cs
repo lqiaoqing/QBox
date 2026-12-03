@@ -56,6 +56,13 @@ public sealed record DesktopIcon(string Name, string Target, bool IsDirectory = 
 
 public static class DesktopIconOrganization
 {
+    public static DesktopIcon[] KeepDisplayedPositions(IEnumerable<DesktopIcon> displayed, IEnumerable<DesktopIcon> current)
+    {
+        var positions = displayed.ToDictionary(item => item.Target, item => item.Position, StringComparer.OrdinalIgnoreCase);
+        return current.Select(item => positions.TryGetValue(item.Target, out var position) && position != null
+            ? item with { Position = position } : item).ToArray();
+    }
+
     public static string Classify(DesktopIcon icon) => icon.IsShellItem ? "系统图标" : icon.IsDirectory ? "文件夹" :
         Path.GetExtension(icon.Target).ToLowerInvariant() is ".lnk" or ".url" or ".exe" ? "应用快捷方式" :
         DesktopArchivePlanner.Classify(icon.Target);

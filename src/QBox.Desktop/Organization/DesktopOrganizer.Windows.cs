@@ -174,7 +174,11 @@ internal sealed partial class DesktopOrganizer
     {
         if (_disposed || _hidden) return;
         foreach (var window in _windows.Values.Where(window => window.IsVisible)) window.Place();
-        if (_iconVisibility != null) SyncLooseIcons();
+        if (_iconVisibility != null)
+        {
+            StopIconView();
+            _ = EnsureIconViewAsync();
+        }
         Arrange();
     });
 

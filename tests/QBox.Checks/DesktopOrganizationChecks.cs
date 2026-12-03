@@ -8,6 +8,15 @@ internal static class DesktopOrganizationChecks
 {
     internal static void Run(CheckSuite checks)
     {
+        checks.Run("隐藏后的桌面刷新保留原坐标并接收新增项目", () =>
+        {
+            var shown = new DesktopIcon("A", "a.txt", Position: new(80, 180, 80, 96, 48));
+            var removed = new DesktopIcon("Removed", "removed.txt", Position: new(160, 180, 80, 96, 48));
+            var refreshed = new DesktopIcon("Renamed label", "A.TXT", Position: new(0, 0, 80, 96, 48));
+            var added = new DesktopIcon("Added", "added.txt", Position: new(240, 180, 80, 96, 48));
+            var merged = DesktopIconOrganization.KeepDisplayedPositions([shown, removed], [refreshed, added]);
+            True(merged.SequenceEqual([refreshed with { Position = shown.Position }, added]));
+        });
         checks.Run("桌面图标拖入、换格及释放始终保留原始文件", () =>
         {
             var sandbox = Directory.CreateTempSubdirectory("qbox-icon-organization-").FullName;

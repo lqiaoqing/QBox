@@ -66,7 +66,25 @@ internal sealed partial class DesktopBoxWindow : Window
         _items.SetResourceReference(ForegroundProperty, "WarmInk");
         _items.BorderThickness = new Thickness(0);
         _items.MouseDoubleClick += (_, _) => OpenSelected();
-        _items.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; OpenSelected(); } };
+        _items.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) { e.Handled = true; OpenSelected(); }
+            else if ((e.Key == Key.Apps || (e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift)) && Selected is { } item)
+            {
+                var row = _items.ItemContainerGenerator.ContainerFromItem(_items.SelectedItem) as FrameworkElement ?? _items;
+                e.Handled = true;
+                ShowFileMenu(item, row, new Point(12, Math.Min(24, row.ActualHeight)), releaseIcon);
+            }
+        };
+        _items.PreviewMouseRightButtonUp += (_, e) =>
+        {
+            if (ItemsControl.ContainerFromElement(_items, e.OriginalSource as DependencyObject) is not ListBoxItem { Content: BoxItem item } row)
+                return;
+            row.IsSelected = true;
+            row.Focus();
+            e.Handled = true;
+            ShowFileMenu(item.Reference, row, e.GetPosition(row), releaseIcon);
+        };
         VirtualizingPanel.SetIsVirtualizing(_items, true);
         var menu = new ContextMenu();
         MenuItem Add(string title, Action action)
@@ -188,6 +206,28 @@ internal sealed partial class DesktopBoxWindow : Window
     internal nint Handle => new WindowInteropHelper(this).Handle;
     internal ShellIconLoader? IconLoader { private get; set; }
     private DesktopReference? Selected => (_items.SelectedItem as BoxItem)?.Reference;
+
+    private void ShowFileMenu(DesktopReference item, FrameworkElement anchor, Point point, Action<string>? releaseIcon)
+    {
+        Action? release = releaseIcon == null ? null : () => releaseIcon(item.Target);
+        var at = anchor.PointToScreen(point);
+        if (item.AppId == null && PresentationSource.FromVisual(this) is HwndSource source &&
+            DesktopFileContextMenu.Show(source, item.Target, (int)at.X, (int)at.Y, release)) return;
+
+        var menu = new ContextMenu { PlacementTarget = anchor };
+        Add("打开", () => _open(item));
+        if (item.AppId == null && !item.Target.StartsWith("::{", StringComparison.Ordinal))
+            Add("在资源管理器中定位", () => _reveal(item.Target));
+        if (release != null) Add("放回桌面", release);
+        menu.IsOpen = true;
+
+        void Add(string title, Action invoke)
+        {
+            var entry = new MenuItem { Header = title };
+            entry.Click += (_, _) => invoke();
+            menu.Items.Add(entry);
+        }
+    }
 
     private void OpenSelected()
     {

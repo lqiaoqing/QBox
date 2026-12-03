@@ -67,7 +67,7 @@ internal sealed class DesktopLooseIconsWindow : Window
     }
 
     internal bool Contains(DesktopIconPosition position) =>
-        _screen.Bounds.Contains(position.X + position.CellWidth / 2, position.Y + position.IconSize / 2);
+        _screen.WorkingArea.Contains(position.X + position.IconSize / 2, position.Y + position.IconSize / 2);
 
     internal void ForDrop(bool active) => Background = active ? HitSurface : Brushes.Transparent;
 
@@ -82,15 +82,20 @@ internal sealed class DesktopLooseIconsWindow : Window
             var image = new Image { Width = size, Height = size, Margin = new Thickness(0, 0, 0, 3) };
             if (iconLoader != null)
             {
-                if (iconLoader.TryGetCached(item.Target, out var cached, position.IconSize)) image.Source = cached;
+                var extension = Path.GetExtension(item.Target);
+                var shortcut = extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) || extension.Equals(".url", StringComparison.OrdinalIgnoreCase);
+                if (iconLoader.TryGetCached(item.Target, out var cached, position.IconSize, shortcut)) image.Source = cached;
                 else iconLoader.Load(item.Target, source => Dispatcher.BeginInvoke(() =>
                 {
                     if (image.IsLoaded) image.Source = source;
-                }), position.IconSize);
+                }), position.IconSize, shortcut);
             }
             var label = new TextBlock
             {
-                Text = icon.Name, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
+                Text = icon.Name, TextAlignment = TextAlignment.Center,
+                // 长的英文文件名在普通桌面上单行省略。多词和中日韩名称仍可按桌面单元换行。
+                TextWrapping = icon.Name.Any(character => char.IsWhiteSpace(character) || character >= '\u2E80')
+                    ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 32, Foreground = Brushes.White,
                 FontSize = SystemFonts.IconFontSize,
                 Effect = new System.Windows.Media.Effects.DropShadowEffect { ShadowDepth = 1, BlurRadius = 4 }

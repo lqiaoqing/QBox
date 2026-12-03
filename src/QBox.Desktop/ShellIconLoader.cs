@@ -20,14 +20,14 @@ internal sealed class ShellIconLoader : IDisposable
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
     }
-    public bool TryGetCached(string path, out ImageSource? image, int size = 0)
+    public bool TryGetCached(string path, out ImageSource? image, int size = 0, bool shortcutOverlay = false)
     {
-        lock (_gate) return _cache.TryGetValue(new(path, size), out image);
+        lock (_gate) return _cache.TryGetValue(new(path, size, shortcutOverlay), out image);
     }
-    public void Load(string path, Action<ImageSource?> done, int size = 0)
+    public void Load(string path, Action<ImageSource?> done, int size = 0, bool shortcutOverlay = false)
     {
         lock (_gate)
-            if (!_pending.IsAddingCompleted) _pending.Add((new(path, size), done, _version));
+            if (!_pending.IsAddingCompleted) _pending.Add((new(path, size, shortcutOverlay), done, _version));
     }
     public void CancelPending()
     {
@@ -63,7 +63,9 @@ internal sealed class ShellIconLoader : IDisposable
                     if (request.Version == Volatile.Read(ref _version)) request.Done(image);
                     continue;
                 }
-                image = (request.Key.Size > 0 ? ReadAtSize(request.Key) : null) ?? Read(request.Key.Path);
+                var key = request.Key;
+                image = (key.ShortcutOverlay ? Read(key.Path, key.Size, shortcutOverlay: true) : null)
+                    ?? (key.Size > 0 ? ReadAtSize(key) : null) ?? Read(key.Path);
                 lock (_gate)
                 {
                     if (_cache.Count >= MaxCacheEntries) _cache.Clear();
@@ -93,7 +95,7 @@ internal sealed class ShellIconLoader : IDisposable
         catch (Exception error) when (error is ArgumentException or COMException) { return null; }
         finally { Marshal.ReleaseComObject(factory); }
     }
-    private static ImageSource? Read(string path)
+    private static ImageSource? Read(string path, int size = 32, bool shortcutOverlay = false)
     {
         var info = new ShellFileInfo();
         nint item = 0;
@@ -106,9 +108,14 @@ internal sealed class ShellIconLoader : IDisposable
                 if (SHParseDisplayName(path, 0, out item, 0, out _) < 0 || item == 0) return null;
                 result = SHGetFileInfoItem(item, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), 0x109);
             }
-            else result = SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), 0x101);
+            else
+            {
+                // SHGFI_LINKOVERLAY 让 Shell 绘制快捷方式徽标，避免接管后散放项变成普通图标。
+                var flags = shortcutOverlay ? 0x8100u : 0x101u;
+                result = SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), flags);
+            }
             if (result == 0 || info.Icon == 0) return null;
-            var source = Imaging.CreateBitmapSourceFromHIcon(info.Icon, Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(32, 32));
+            var source = Imaging.CreateBitmapSourceFromHIcon(info.Icon, Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(size, size));
             source.Freeze();
             return source;
         }
@@ -123,7 +130,7 @@ internal sealed class ShellIconLoader : IDisposable
     {
         lock (_gate) { CancelPending(); _pending.CompleteAdding(); }
     }
-    private readonly record struct IconKey(string Path, int Size);
+    private readonly record struct IconKey(string Path, int Size, bool ShortcutOverlay);
     [StructLayout(LayoutKind.Sequential)] private readonly record struct BitmapSize(int Width, int Height);
     [ComImport, Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IShellItemImageFactory
