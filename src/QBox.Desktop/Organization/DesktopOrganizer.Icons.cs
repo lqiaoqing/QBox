@@ -13,7 +13,6 @@ internal sealed partial class DesktopOrganizer
     private DesktopIcon[] _desktopIcons = [];
     private DesktopIconVisibility? _iconVisibility;
     private readonly Dictionary<string, DesktopLooseIconsWindow> _looseIcons = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, DesktopIconPosition> _loosePositions = new(StringComparer.OrdinalIgnoreCase);
     private DispatcherTimer? _iconRefresh;
     private bool _iconAttaching;
     private bool _catalogReading;
@@ -23,6 +22,7 @@ internal sealed partial class DesktopOrganizer
     private DesktopBox[] IconLayout => _state.IconLayout ?? [];
     private DesktopIconAssignment[] IconAssignments => _state.IconAssignments ?? [];
     private bool ShowIconBoxes => _state.IconOrganizationEnabled;
+    private HashSet<string> AssignedTargets() => IconAssignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private async Task OrganizeIconsAsync()
     {
@@ -44,10 +44,16 @@ internal sealed partial class DesktopOrganizer
         if (entries.Length == 0) { Report("系统桌面没有可整理的图标。"); return; }
         _desktopIcons = entries;
         _hidden = false;
-        if (!Update(_state with { Enabled = true, IconOrganizationEnabled = true, IconLayout = [.. layout],
-                 IconAssignments = assignments.Select(item => new DesktopIconAssignment(item.Key, item.Value)).ToArray() })) return;
-        await EnsureIconViewAsync(entries);
-        if (_iconVisibility != null) Report($"已整理 {entries.Length} 个桌面图标，文件仍在原位置。");
+        var previous = _state;
+        var next = _state with { Enabled = true, IconOrganizationEnabled = true, IconLayout = [.. layout],
+            IconAssignments = assignments.Select(item => new DesktopIconAssignment(item.Key, item.Value)).ToArray() };
+        if (!Update(next)) return;
+        if (await EnsureIconViewAsync(entries)) Report($"已整理 {entries.Length} 个桌面图标，文件仍在原位置。");
+        else if (ReferenceEquals(_state, next))
+        {
+            Update(previous);
+            Report("无法独立隐藏这批桌面图标，已保持原桌面。");
+        }
     }
 
     private async Task NewIconBoxAsync(Window? source)
@@ -67,8 +73,7 @@ internal sealed partial class DesktopOrganizer
             foreach (var item in entries ?? [])
             {
                 if (assigned.Contains(item.Target)) continue;
-                var position = _loosePositions.TryGetValue(item.Target, out var overridden) ? overridden : item.Position;
-                if (position is not { } p || !work.Contains(p.X + p.CellWidth / 2, p.Y + p.IconSize / 2)) continue;
+                if (item.Position is not { } p || !work.Contains(p.X + p.CellWidth / 2, p.Y + p.IconSize / 2)) continue;
                 reserved.Add(new((p.X - work.Left) / scale, (p.Y - work.Top) / scale, p.CellWidth / scale, p.CellHeight / scale));
             }
         }
@@ -80,9 +85,9 @@ internal sealed partial class DesktopOrganizer
             IconAssignments = ShowIconBoxes ? IconAssignments : [] });
     }
 
-    private async Task<DesktopIcon[]?> ReadIconCatalogAsync()
+    private async Task<DesktopIcon[]?> ReadIconCatalogAsync(IReadOnlySet<string>? deselect = null)
     {
-        try { return await Task.Run(DesktopIconCatalog.Read, _lifetime.Token); }
+        try { return await Task.Run(() => DesktopIconCatalog.Read(deselect), _lifetime.Token); }
         catch (OperationCanceledException) { return null; }
         catch (Exception error) when (error is IOException or COMException or UnauthorizedAccessException
                                        or InvalidOperationException or InvalidCastException or RuntimeBinderException)
@@ -93,44 +98,45 @@ internal sealed partial class DesktopOrganizer
         }
     }
 
-    private async Task EnsureIconViewAsync(DesktopIcon[]? captured = null)
+    private async Task<bool> EnsureIconViewAsync(DesktopIcon[]? captured = null)
     {
         if (_disposed || _hidden || !_state.Enabled || !ShowIconBoxes || IconAssignments.Length == 0 ||
-            _iconAttaching || _iconVisibility != null) return;
+            _iconAttaching) return false;
+        if (_iconVisibility != null) return _iconVisibility.ApplyMask(captured ?? _desktopIcons, AssignedTargets());
         _iconAttaching = true;
         var sequence = ++_iconGeneration;
         try
         {
             var entries = captured ?? await ReadIconCatalogAsync();
             if (entries == null || sequence != _iconGeneration || _disposed ||
-                !entries.Any(item => IconAssignments.Any(a => a.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)))) return;
+                !entries.Any(item => IconAssignments.Any(a => a.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)))) return false;
             _desktopIcons = entries;
             SyncWindows();
-            if (_shellUnavailable || _looseIcons.Count == 0 || entries.Any(item => item.Position is not { } p ||
-                    !_looseIcons.Values.Any(window => window.Contains(p)))) return;
+            if (_shellUnavailable || entries.Any(item => item.Bounds == null)) return false;
             var target = DesktopIconVisibility.FindIconList();
             var executable = Environment.ProcessPath;
             if (target == 0 || executable == null)
             {
                 Report("系统桌面图标视图不可用。");
-                return;
+                return false;
             }
             var nativeCount = DesktopIconVisibility.ReadIconCount(target);
             if (nativeCount != _desktopIcons.Length)
             {
                 Report("未能读全 Windows 桌面图标，已保留系统桌面。");
-                return;
+                return false;
             }
             var guard = await Task.Run(() => DesktopIconVisibility.Start(target, executable));
             if (sequence != _iconGeneration || _disposed || _hidden || !_state.IconOrganizationEnabled)
             {
                 guard?.Dispose();
-                return;
+                return false;
             }
-            if (guard == null)
+            if (guard == null || !guard.ApplyMask(entries, AssignedTargets()))
             {
-                Report("无法接管桌面图标。若其他整理工具正在使用桌面图标，请先退出该工具。");
-                return;
+                guard?.Dispose();
+                Report("无法独立隐藏该桌面图标，已保持原桌面。");
+                return false;
             }
             _iconVisibility = guard;
             _iconRefresh ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -138,6 +144,7 @@ internal sealed partial class DesktopOrganizer
             _iconRefresh.Tick += RefreshDesktopIcons;
             _iconRefresh.Start();
             SyncWindows();
+            return true;
         }
         catch (Exception error) when (error is IOException or COMException or UnauthorizedAccessException
                                        or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -145,6 +152,7 @@ internal sealed partial class DesktopOrganizer
             _log(error);
             StopIconView();
             Report("无法显示整理后的桌面图标。");
+            return false;
         }
         finally
         {
@@ -166,7 +174,7 @@ internal sealed partial class DesktopOrganizer
             await EnsureIconViewAsync();
             return;
         }
-        if (DesktopIconVisibility.IsNativeVisible(_iconVisibility.Target))
+        if (!DesktopIconVisibility.IsNativeVisible(_iconVisibility.Target))
         {
             StopIconView();
             SyncWindows();
@@ -181,42 +189,12 @@ internal sealed partial class DesktopOrganizer
             var current = await ReadIconCatalogAsync();
             if (current != null && generation == _iconGeneration && !_desktopIcons.SequenceEqual(current))
             {
-                // Explorer 的图标列表隐藏后仍可能重新排列。已显示的散放图标沿用接管前坐标。
-                var stable = DesktopIconOrganization.KeepDisplayedPositions(_desktopIcons, current);
-                if (_desktopIcons.SequenceEqual(stable)) return;
-                _desktopIcons = stable;
-                if (!HasVisibleIconAssignments()) StopIconView();
+                _desktopIcons = current;
+                if (!_iconVisibility.ApplyMask(current, AssignedTargets())) StopIconView();
                 RefreshIconMembership();
             }
         }
         finally { _catalogReading = false; }
-    }
-
-    private void SyncLooseIcons()
-    {
-        if (!ShowIconBoxes || _hidden || !_state.Enabled || (!_iconAttaching && _iconVisibility == null))
-        {
-            CloseLooseIcons();
-            return;
-        }
-        var screens = Screen.AllScreens;
-        foreach (var device in _looseIcons.Keys.Where(device => !screens.Any(screen => screen.DeviceName == device)).ToArray())
-        {
-            _looseIcons[device].Close();
-            _looseIcons.Remove(device);
-        }
-        foreach (var screen in screens)
-        {
-            if (!_looseIcons.TryGetValue(screen.DeviceName, out var window))
-            {
-                window = new(screen, OpenReference, (target, at) => ReleaseIcon(target, at),
-                    () => _ = RunCommandAsync(DesktopAction.Organize), ExitIconOrganization, _reveal);
-                _looseIcons.Add(screen.DeviceName, window);
-            }
-            if (_iconVisibility != null && !window.IsVisible) window.Show();
-            window.Place(screen);
-        }
-        ShowLooseIcons();
     }
 
     private void CloseLooseIcons()
@@ -227,16 +205,14 @@ internal sealed partial class DesktopOrganizer
 
     private void SetLooseDropSurface(bool active)
     {
-        foreach (var window in _looseIcons.Values) window.ForDrop(active);
-    }
-
-    private void ShowLooseIcons()
-    {
-        if (_looseIcons.Count == 0) return;
-        var assigned = IconAssignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var loose = _desktopIcons.Where(item => !assigned.Contains(item.Target))
-            .Select(item => _loosePositions.TryGetValue(item.Target, out var position) ? item with { Position = position } : item).ToArray();
-        foreach (var window in _looseIcons.Values) window.ShowIcons(loose, _boxIcons);
+        if (!active) { CloseLooseIcons(); return; }
+        foreach (var screen in Screen.AllScreens)
+        {
+            var window = new DesktopLooseIconsWindow(screen, ReleaseIcon);
+            _looseIcons.Add(screen.DeviceName, window);
+            window.Show();
+        }
+        Arrange();
     }
 
     private DesktopReference[] GetIconItems(DesktopBox box)
@@ -255,7 +231,8 @@ internal sealed partial class DesktopOrganizer
         try
         {
             var generation = _iconGeneration;
-            var entries = _iconVisibility != null ? _desktopIcons : await ReadIconCatalogAsync();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var entries = await ReadIconCatalogAsync(paths.ToHashSet(StringComparer.OrdinalIgnoreCase));
             if (entries == null || _disposed || generation != _iconGeneration || !IconLayout.Any(box => box.Id == id)) return;
             var available = entries.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var selected = paths.Where(available.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -263,36 +240,21 @@ internal sealed partial class DesktopOrganizer
             var previous = IconAssignments;
             var next = selected.Aggregate(previous, (current, target) => DesktopIconOrganization.Assign(current, target, id));
             if (!Save(_state with { IconAssignments = next })) return;
-            await EnsureIconViewAsync(entries);
-            if (_iconVisibility == null && ReferenceEquals(IconAssignments, next))
+            if (!await EnsureIconViewAsync(entries) && ReferenceEquals(IconAssignments, next))
+            {
                 Save(_state with { IconAssignments = previous });
+                Report("无法独立隐藏该图标，桌面保持原样。");
+            }
+            else _desktopIcons = entries;
             RefreshIconMembership();
         }
         finally { _iconDropPreparing = false; }
     }
 
-    private void ReleaseIcon(string target, Point? dropPoint = null)
+    private void ReleaseIcon(string target)
     {
         if (!Save(_state with { IconAssignments = DesktopIconOrganization.Assign(IconAssignments, target, null) })) return;
-        if (!HasVisibleIconAssignments())
-        {
-            StopIconView();
-            RefreshIconMembership();
-            return;
-        }
-        if (dropPoint is { } point && _desktopIcons.FirstOrDefault(item =>
-                item.Target.Equals(target, StringComparison.OrdinalIgnoreCase))?.Position is { } position)
-        {
-            var cursor = new System.Drawing.Point((int)point.X, (int)point.Y);
-            var work = Screen.FromPoint(cursor).WorkingArea;
-            var inset = (position.CellWidth - position.IconSize) / 2;
-            var left = work.Left + inset;
-            _loosePositions[target] = position with
-            {
-                X = Math.Clamp(cursor.X - position.IconSize / 2, left, Math.Max(left, work.Right - position.CellWidth + inset)),
-                Y = Math.Clamp(cursor.Y - position.IconSize / 2, work.Top, Math.Max(work.Top, work.Bottom - position.CellHeight))
-            };
-        }
+        if (_iconVisibility?.ApplyMask(_desktopIcons, AssignedTargets()) != true) StopIconView();
         RefreshIconMembership();
     }
 
@@ -300,7 +262,6 @@ internal sealed partial class DesktopOrganizer
     {
         foreach (var box in IconLayout)
             if (_windows.TryGetValue(box.Id, out var window)) _ = window.RefreshAsync();
-        ShowLooseIcons();
         RefreshPage();
     }
 
@@ -308,17 +269,11 @@ internal sealed partial class DesktopOrganizer
     {
         var boxes = IconLayout.Where(item => item.Id != id).ToArray();
         if (Update(_state with { IconLayout = boxes, IconOrganizationEnabled = ShowIconBoxes && boxes.Length != 0,
-                IconAssignments = IconAssignments.Where(item => item.BoxId != id).ToArray() }) && !HasVisibleIconAssignments())
+                IconAssignments = IconAssignments.Where(item => item.BoxId != id).ToArray() }))
         {
-            StopIconView();
+            if (_iconVisibility?.ApplyMask(_desktopIcons, AssignedTargets()) != true) StopIconView();
             RefreshIconMembership();
         }
-    }
-
-    private bool HasVisibleIconAssignments()
-    {
-        var assigned = IconAssignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return _desktopIcons.Any(item => assigned.Contains(item.Target));
     }
 
     private void RenameIconBox(Guid id)
@@ -347,6 +302,5 @@ internal sealed partial class DesktopOrganizer
         _iconVisibility?.Dispose();
         _iconVisibility = null;
         CloseLooseIcons();
-        _loosePositions.Clear();
     }
 }

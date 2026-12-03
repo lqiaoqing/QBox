@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.0.7**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.0.8**；功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,7 +43,7 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/1.0.7/QBox.exe`](releases/1.0.7/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
+运行 [`releases/1.0.8/QBox.exe`](releases/1.0.8/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史、错误日志在 `%LOCALAPPDATA%\QBox`。先从托盘退出旧版，避免再次启动只唤回旧实例。Rust 搜索引擎（`--search-engine rust` / [0.2.6](releases/0.2.6/QBox.exe)）已暂时弃用，不再作为后续验证目标；如需历史对照，0.2.9 仍保留了 `--search-engine rust` 试验入口（同目录需保留 `qbox_engine.dll`）。
 
 在「桌面整理」可创建项目分组、映射文件夹，并按预览确认归档。桌面格子需手动启用。拖入项目分组只添加引用，归档操作可在历史中撤销。
 
@@ -52,6 +52,8 @@ pwsh -File scripts/dev.ps1
 新建的桌面图标格子默认显示紧凑列表。鼠标移入格子后，标题栏可收起、锁定或新建格子。「格子操作」可单独设置图标视图、排序和底色深浅。
 
 右击格内文件可打开 Windows 文件菜单。恢复普通桌面后，工作台把未显示的桌面图标格子放到「已保存的桌面图标格子」中。
+
+散放图标始终沿用 Explorer 的原生显示。拖出格子时，图标回到原来的 Explorer 位置。
 
 另有可选的 [0.2.3-global.1 全局名称共享试用版](releases/0.2.3-global.1/README.md)，使用独立程序和数据目录，用于比较内存与查询体验。
 

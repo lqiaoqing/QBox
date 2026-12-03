@@ -51,16 +51,23 @@ public sealed record StorageFolder(string Category, string Path);
 public sealed record StorageRestoreItem(Guid BatchId, int Index, string Source, string Destination, string? SkipReason);
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);
+public readonly record struct DesktopIconBounds(int Left, int Top, int Right, int Bottom)
+{
+    public bool Intersects(DesktopIconBounds other) =>
+        Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
+}
 public sealed record DesktopIcon(string Name, string Target, bool IsDirectory = false, bool IsShellItem = false,
-    DesktopIconPosition? Position = null);
+    DesktopIconPosition? Position = null, DesktopIconBounds? Bounds = null);
 
 public static class DesktopIconOrganization
 {
-    public static DesktopIcon[] KeepDisplayedPositions(IEnumerable<DesktopIcon> displayed, IEnumerable<DesktopIcon> current)
+    public static DesktopIconBounds[]? PlanMask(DesktopIcon[] icons, IReadOnlySet<string> assigned)
     {
-        var positions = displayed.ToDictionary(item => item.Target, item => item.Position, StringComparer.OrdinalIgnoreCase);
-        return current.Select(item => positions.TryGetValue(item.Target, out var position) && position != null
-            ? item with { Position = position } : item).ToArray();
+        if (icons.Any(icon => icon.Bounds == null)) return null;
+        var cuts = icons.Where(icon => assigned.Contains(icon.Target)).Select(icon => icon.Bounds!.Value).Distinct().ToArray();
+        if (cuts.Length == 0 || icons.Any(icon => !assigned.Contains(icon.Target) &&
+                cuts.Any(cut => cut.Intersects(icon.Bounds!.Value)))) return null;
+        return cuts;
     }
 
     public static string Classify(DesktopIcon icon) => icon.IsShellItem ? "系统图标" : icon.IsDirectory ? "文件夹" :

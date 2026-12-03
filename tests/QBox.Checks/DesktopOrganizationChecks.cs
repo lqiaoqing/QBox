@@ -8,14 +8,14 @@ internal static class DesktopOrganizationChecks
 {
     internal static void Run(CheckSuite checks)
     {
-        checks.Run("隐藏后的桌面刷新保留原坐标并接收新增项目", () =>
+        checks.Run("桌面收纳仅剪裁入格图标，区域重叠或缺少坐标时保留原生桌面", () =>
         {
-            var shown = new DesktopIcon("A", "a.txt", Position: new(80, 180, 80, 96, 48));
-            var removed = new DesktopIcon("Removed", "removed.txt", Position: new(160, 180, 80, 96, 48));
-            var refreshed = new DesktopIcon("Renamed label", "A.TXT", Position: new(0, 0, 80, 96, 48));
-            var added = new DesktopIcon("Added", "added.txt", Position: new(240, 180, 80, 96, 48));
-            var merged = DesktopIconOrganization.KeepDisplayedPositions([shown, removed], [refreshed, added]);
-            True(merged.SequenceEqual([refreshed with { Position = shown.Position }, added]));
+            var selected = new DesktopIcon("A", "a.txt", Bounds: new(0, 0, 90, 90));
+            var loose = new DesktopIcon("B", "b.txt", Bounds: new(90, 0, 180, 90));
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "A.TXT" };
+            Equal(selected.Bounds!.Value, DesktopIconOrganization.PlanMask([selected, loose], targets)!.Single());
+            True(DesktopIconOrganization.PlanMask([selected, loose with { Bounds = new(89, 0, 180, 90) }], targets) == null);
+            True(DesktopIconOrganization.PlanMask([selected, loose with { Bounds = null }], targets) == null);
         });
         checks.Run("桌面图标拖入、换格及释放始终保留原始文件", () =>
         {

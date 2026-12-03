@@ -107,7 +107,6 @@ internal sealed partial class DesktopOrganizer
             }
             else _ = window.RefreshAsync();
         }
-        SyncLooseIcons();
         Arrange();
     }
 

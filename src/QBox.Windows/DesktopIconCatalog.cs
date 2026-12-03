@@ -16,9 +16,9 @@ public static class DesktopIconCatalog
     private const uint ParsingName = 0x80028000;
     private const uint FileSystemPath = 0x80058000;
 
-    public static DesktopIcon[] Read() => ShellApartment.Run(ReadView);
+    public static DesktopIcon[] Read(IReadOnlySet<string>? deselect = null) => ShellApartment.Run(() => ReadView(deselect));
 
-    private static DesktopIcon[] ReadView()
+    private static DesktopIcon[] ReadView(IReadOnlySet<string>? deselect)
     {
         var iconList = DesktopIconVisibility.FindIconList();
         var origin = new Point();
@@ -50,6 +50,7 @@ public static class DesktopIconCatalog
             Marshal.ThrowExceptionForHR(SHGetSpecialFolderLocation(0, 0, out desktop));
             var results = new List<DesktopIcon>(count);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var geometry = DesktopListViewGeometry.Open(iconList, origin.X, origin.Y);
             for (var index = 0; index < count; index++)
             {
                 Marshal.ThrowExceptionForHR(folder.Item(index, out var child));
@@ -65,8 +66,11 @@ public static class DesktopIconCatalog
                         Marshal.ThrowExceptionForHR(SHGetNameFromIDList(full, DisplayName, out var name));
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(target) || !paths.Add(target))
                             throw new IOException("Explorer 返回了无法唯一识别的桌面图标");
-                        results.Add(new(name, target, physical && Directory.Exists(target), !physical,
-                            new(point.X + origin.X, point.Y + origin.Y, spacing.X, spacing.Y, size)));
+                        // 拖放完成后收起所拖项目展开的文件名，避免把邻近图标算入裁剪区域。
+                        if (deselect?.Contains(target) == true) Marshal.ThrowExceptionForHR(folder.SelectItem(index, 0));
+                        var position = new DesktopIconPosition(point.X + origin.X, point.Y + origin.Y, spacing.X, spacing.Y, size);
+                        results.Add(new(name, target, physical && Directory.Exists(target), !physical, position,
+                            geometry?.Read(index, position.X, position.Y, size)));
                     }
                     finally { Marshal.FreeCoTaskMem(full); }
                 }
@@ -148,6 +152,9 @@ public static class DesktopIconCatalog
         [PreserveSig] int GetFocusedItem(out int index);
         [PreserveSig] int GetItemPosition(nint pidl, out Point position);
         [PreserveSig] int GetSpacing(out Point spacing);
+        [PreserveSig] int GetDefaultSpacing(out Point spacing);
+        [PreserveSig] int GetAutoArrange();
+        [PreserveSig] int SelectItem(int index, uint flags);
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
