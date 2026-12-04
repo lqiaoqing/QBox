@@ -76,37 +76,17 @@ internal sealed class DesktopCanvasWindow : Window
             e.Handled = true;
         };
 
-        var menu = new ContextMenu();
-        var nativeActions = new (string Label, Action Action)[]
+        // 右键桌面空白处时直接弹出真实的 Windows 桌面原生 Shell 右键菜单，仅在底部附带 QBox 桌面整理子菜单。
+        _canvas.PreviewMouseRightButtonUp += (_, e) =>
         {
-            ("刷新", refresh),
-            ("新建文件夹", () => files.Create(true)),
-            ("新建文本文档", () => files.Create(false)),
-            ("显示设置", files.DisplaySettings)
+            if (!ReferenceEquals(e.OriginalSource, _canvas)) return;
+            if (PresentationSource.FromVisual(this) is HwndSource source)
+            {
+                var at = PointToScreen(e.GetPosition(this));
+                if (DesktopFileContextMenu.ShowDesktopBackground(source, (int)at.X, (int)at.Y, refresh, command, widgetEnabled))
+                    e.Handled = true;
+            }
         };
-        foreach (var (label, action) in nativeActions)
-        {
-            var item = new MenuItem { Header = label };
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
-        }
-        menu.Items.Add(new Separator());
-        foreach (var (action, _, label) in DesktopActions.ArrangementCommands)
-        {
-            var item = new MenuItem { Header = label };
-            item.Click += (_, _) => command(action);
-            menu.Items.Add(item);
-        }
-        var widgets = new MenuItem { Header = "桌面小组件" };
-        foreach (var (kind, action, _, label) in DesktopActions.WidgetCommands)
-        {
-            var item = new MenuItem { Header = label, IsCheckable = true };
-            widgets.SubmenuOpened += (_, _) => item.IsChecked = widgetEnabled(kind);
-            item.Click += (_, _) => command(action);
-            widgets.Items.Add(item);
-        }
-        menu.Items.Add(widgets);
-        _canvas.ContextMenu = menu;
 
         _canvas.Focusable = true;
         PreviewKeyDown += (_, e) =>
