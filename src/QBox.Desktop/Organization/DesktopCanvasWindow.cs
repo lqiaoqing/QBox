@@ -17,7 +17,12 @@ namespace QBox.Desktop.Organization;
 internal sealed class DesktopCanvasWindow : Window
 {
     internal const string IconDragFormat = "QBox.Desktop.IconTargets";
-    private readonly Canvas _canvas = new() { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
+    private readonly Canvas _canvas = new();
+    private static readonly Brush TileHitSurface = CreateTileHitSurface();
+    private readonly Action<Point> _backgroundMenu;
+    private readonly Action _doubleClick;
+    private readonly Action<string[], Point> _drop;
+    private FenceBounds[] _iconRegions = [];
     private readonly Screen _screen;
     private readonly Action<DesktopIcon> _open;
     private readonly Dictionary<DesktopIcon, StackPanel> _tiles = [];
@@ -44,6 +49,8 @@ internal sealed class DesktopCanvasWindow : Window
     {
         _screen = screen;
         _open = open;
+        _doubleClick = doubleClick;
+        _drop = drop;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -63,6 +70,7 @@ internal sealed class DesktopCanvasWindow : Window
             var exStyle = GetWindowLong(Handle, -20);
             SetWindowLong(Handle, -20, (exStyle | 0x00000080 | 0x08000000) & ~0x00040000);
             DesktopDisplay.Attach(Handle);
+            ApplyRegions(requireSuccess: true);
             PlaceToWorkingArea();
         };
         Closed += (_, _) => DesktopDisplay.Detach(Handle);
@@ -77,18 +85,12 @@ internal sealed class DesktopCanvasWindow : Window
             e.Handled = true;
         };
 
-        // 右键桌面空白处时直接弹出真实的 Windows 桌面原生 Shell 右键菜单，仅在底部附带 QBox 桌面整理子菜单。
-        _canvas.PreviewMouseRightButtonUp += (_, e) =>
+        _backgroundMenu = at =>
         {
-            if (!ReferenceEquals(e.OriginalSource, _canvas)) return;
             if (PresentationSource.FromVisual(this) is HwndSource source)
-            {
-                var at = PointToScreen(e.GetPosition(this));
-                if (DesktopFileContextMenu.ShowDesktopBackground(source, (int)at.X, (int)at.Y, refresh, command, widgetEnabled,
+                DesktopFileContextMenu.ShowDesktopBackground(source, (int)at.X, (int)at.Y, refresh, command, widgetEnabled,
                     sort, resize, toggleIcons, iconsVisible(), iconSize(), () => files.Paste(this),
-                    () => files.Create(true), () => files.Create(false), files.DisplaySettings, files.PersonalizationSettings))
-                    e.Handled = true;
-            }
+                    () => files.Create(true), () => files.Create(false), files.DisplaySettings, files.PersonalizationSettings);
         };
 
         _canvas.Focusable = true;
@@ -98,31 +100,43 @@ internal sealed class DesktopCanvasWindow : Window
             FrameworkElement anchor = selection.Length == 1 && _tiles.TryGetValue(selection[0], out var tile) ? tile : _canvas;
             files.Key(this, e, selection, () => Select(_tiles.Keys), anchor);
         };
-        _canvas.MouseLeftButtonDown += (_, e) =>
-        {
-            if (!ReferenceEquals(e.OriginalSource, _canvas)) return;
-            if (e.ClickCount == 2) { doubleClick(); e.Handled = true; return; }
-            _canvas.Focus();
-            _beforeBox = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? [.. _selected] : [];
-            if (_beforeBox.Length == 0) Select([]);
-            _boxStart = e.GetPosition(_canvas);
-            _canvas.CaptureMouse();
-        };
-        _canvas.MouseMove += (_, e) =>
-        {
-            if (_boxStart is not { } start || e.LeftButton != MouseButtonState.Pressed) return;
-            var bounds = new Rect(start, e.GetPosition(_canvas));
-            if (!_canvas.Children.Contains(_marquee)) _canvas.Children.Add(_marquee);
-            Canvas.SetLeft(_marquee, bounds.Left);
-            Canvas.SetTop(_marquee, bounds.Top);
-            _marquee.Width = bounds.Width;
-            _marquee.Height = bounds.Height;
-            var hit = _tiles.Where(pair => bounds.IntersectsWith(new Rect(pair.Value.TranslatePoint(default, _canvas), pair.Value.RenderSize)));
-            Select(_tiles.Keys.Where(item => _beforeBox.Contains(item.Target, StringComparer.OrdinalIgnoreCase)).Concat(hit.Select(pair => pair.Key)));
-        };
-        _canvas.MouseLeftButtonUp += (_, _) => EndMarquee();
-        _canvas.LostMouseCapture += (_, _) => EndMarquee();
         Files = files;
+    }
+
+    internal void ShowBackgroundMenu(Point position) => _backgroundMenu(position);
+
+    internal void BeginBlankSelection(Point position, bool doubleClick)
+    {
+        if (Handle == 0) return;
+        EndMarquee();
+        if (doubleClick) { _doubleClick(); return; }
+        _beforeBox = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? [.. _selected] : [];
+        if (_beforeBox.Length == 0) Select([]);
+        _boxStart = _canvas.PointFromScreen(position);
+    }
+
+    internal void MoveBlankSelection(Point position)
+    {
+        if (Handle == 0 || _boxStart is not { } start) return;
+        var end = _canvas.PointFromScreen(position);
+        if (!_canvas.Children.Contains(_marquee) && Math.Abs(end.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(end.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        var bounds = Rect.Intersect(new Rect(start, end), new Rect(_canvas.RenderSize));
+        if (bounds.IsEmpty) return;
+        if (!_canvas.Children.Contains(_marquee)) _canvas.Children.Add(_marquee);
+        Canvas.SetLeft(_marquee, bounds.Left);
+        Canvas.SetTop(_marquee, bounds.Top);
+        _marquee.Width = bounds.Width;
+        _marquee.Height = bounds.Height;
+        ApplyRegions(bounds);
+        var hit = _tiles.Where(pair => bounds.IntersectsWith(new Rect(pair.Value.TranslatePoint(default, _canvas), pair.Value.RenderSize)));
+        Select(_tiles.Keys.Where(item => _beforeBox.Contains(item.Target, StringComparer.OrdinalIgnoreCase)).Concat(hit.Select(pair => pair.Key)));
+    }
+
+    internal void EndBlankSelection(Point position)
+    {
+        MoveBlankSelection(position);
+        EndMarquee();
     }
 
     private DesktopItemCommands Files { get; }
@@ -153,8 +167,31 @@ internal sealed class DesktopCanvasWindow : Window
     private void EndMarquee()
     {
         _boxStart = null;
+        if (!_canvas.Children.Contains(_marquee)) return;
         _canvas.Children.Remove(_marquee);
-        if (_canvas.IsMouseCaptured) _canvas.ReleaseMouseCapture();
+        ApplyRegions();
+    }
+
+    private static Brush CreateTileHitSurface()
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+        brush.Freeze();
+        return brush;
+    }
+
+    private FenceBounds ToPixelBounds(Rect bounds)
+    {
+        var scale = VisualTreeHelper.GetDpi(_canvas);
+        return new((int)Math.Floor(bounds.Left * scale.DpiScaleX), (int)Math.Floor(bounds.Top * scale.DpiScaleY),
+            (int)Math.Ceiling(bounds.Right * scale.DpiScaleX), (int)Math.Ceiling(bounds.Bottom * scale.DpiScaleY));
+    }
+
+    private void ApplyRegions(Rect? marquee = null, bool requireSuccess = false)
+    {
+        if (Handle == 0) return;
+        FenceBounds[] regions = marquee is { } bounds ? [.. _iconRegions, ToPixelBounds(bounds)] : _iconRegions;
+        if (!DesktopWindowLayer.RestrictToRegions(Handle, regions) && requireSuccess)
+            throw new IOException("无法裁剪桌面图标窗口，已取消桌面接管。");
     }
 
     private DesktopIcon[] Selected() => _tiles.Keys.Where(item => _selected.Contains(item.Target)).ToArray();
@@ -168,7 +205,7 @@ internal sealed class DesktopCanvasWindow : Window
         {
             tile.Background = _selected.Contains(icon.Target)
                 ? new SolidColorBrush(Color.FromArgb(95, 58, 134, 240))
-                : Brushes.Transparent;
+                : TileHitSurface;
         }
     }
 
@@ -182,6 +219,9 @@ internal sealed class DesktopCanvasWindow : Window
             _tiles.Clear();
             _rendered = [];
             _renderedHidden = true;
+            _boxStart = null;
+            _iconRegions = [];
+            ApplyRegions(requireSuccess: true);
             return;
         }
 
@@ -202,6 +242,8 @@ internal sealed class DesktopCanvasWindow : Window
         _rendered = nextState;
         _canvas.Children.Clear();
         _tiles.Clear();
+        _boxStart = null;
+        var regions = new List<FenceBounds>(ordered.Length);
 
         var area = _screen.WorkingArea;
         foreach (var (item, position) in ordered)
@@ -230,7 +272,7 @@ internal sealed class DesktopCanvasWindow : Window
             var tile = new StackPanel
             {
                 Width = labelWidth,
-                Background = Brushes.Transparent,
+                Background = TileHitSurface,
                 Focusable = true
             };
             tile.Children.Add(icon);
@@ -274,7 +316,7 @@ internal sealed class DesktopCanvasWindow : Window
                     !_selected.Contains(item.Target)) return;
                 down = null;
                 tile.ReleaseMouseCapture();
-                DragDrop.DoDragDrop(tile, new DataObject(IconDragFormat, Selected().Select(icon => icon.Target).ToArray()), DragDropEffects.Link);
+                DragIcons(tile, Selected().Select(icon => icon.Target).ToArray(), _drop);
             };
             tile.PreviewMouseRightButtonUp += (_, e) =>
             {
@@ -288,9 +330,32 @@ internal sealed class DesktopCanvasWindow : Window
             Canvas.SetLeft(tile, (position.X + metrics.IconOffsetX - area.Left) / dpiScale + (iconWidth - labelWidth) / 2);
             Canvas.SetTop(tile, (position.Y + metrics.IconOffsetY - area.Top) / dpiScale);
             _canvas.Children.Add(tile);
+            tile.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var origin = new Point(Canvas.GetLeft(tile), Canvas.GetTop(tile));
+            regions.Add(ToPixelBounds(new Rect(origin, tile.DesiredSize)));
             _tiles.Add(item, tile);
         }
+        _iconRegions = [.. regions];
+        ApplyRegions(requireSuccess: true);
         Select(Selected());
+    }
+
+    internal static void DragIcons(UIElement source, string[] targets, Action<string[], Point> blankDrop)
+    {
+        var released = false;
+        QueryContinueDragEventHandler observe = (_, e) =>
+            released = !e.EscapePressed && (e.KeyStates & DragDropKeyStates.LeftMouseButton) == 0;
+        source.AddHandler(DragDrop.QueryContinueDragEvent, observe, handledEventsToo: true);
+        DragDropEffects effect;
+        try { effect = DragDrop.DoDragDrop(source, new DataObject(IconDragFormat, targets), DragDropEffects.Link); }
+        finally { source.RemoveHandler(DragDrop.QueryContinueDragEvent, observe); }
+
+        // 图标层只占图标区域。松手落在 Explorer 空白处时，由拖动发起方完成 QBox 内部散放。
+        if (effect != DragDropEffects.None || !released) return;
+        var at = System.Windows.Forms.Cursor.Position;
+        if (System.Windows.Forms.Screen.FromPoint(at).WorkingArea.Contains(at) &&
+            DesktopWindowLayer.IsDesktopBackground(at.X, at.Y, NativeDesktopGuard.FindDefView()))
+            blankDrop(targets, new Point(at.X, at.Y));
     }
 
     internal static string[]? DragTargets(IDataObject data) =>

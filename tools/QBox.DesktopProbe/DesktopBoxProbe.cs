@@ -38,7 +38,7 @@ internal static class DesktopBoxProbe
         Action<DesktopFence> save = updated => Present(updated, icons);
         box = (Window)Create("DesktopBoxWindow", fence, save, save, (Action<Guid, string[]>)((_, _) => { }),
             (Action<DesktopIcon>)(_ => { }), (Action<Guid, string[]>)((_, _) => { }), (Action<Guid>)(_ => { }),
-            (Action<Guid>)(_ => deletes++), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
+            (Action<Guid>)(_ => deletes++), (Action<string[], Point>)((_, _) => { }), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
             (Action<DesktopAction>)(_ => { }), (Action)(() => { }), (Action)(() => { }), guide, (Action<Guid, bool>)((_, _) => { }));
         T Field<T>(string name) => (T)ownType.GetField(name, local)!.GetValue(box)!;
         void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }

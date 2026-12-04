@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 
 namespace QBox.Core.Organization;
 
@@ -84,7 +85,11 @@ public static class DesktopOrganizerStateFile
                 throw new InvalidDataException("桌面小组件配置不完整。");
             if (state.UsesFileBoxRules) return state;
             // 先保存旧配置原文，保存失败时下一次读取仍可重试迁移。
-            Backup(path + ".pre-file-box.bak", original);
+            var backup = path + ".pre-file-box.bak";
+            // 回退版本或重测后当前配置可能已有变化，保留原备份并为本次源内容另存一份。
+            if (File.Exists(backup) && !File.ReadAllBytes(backup).AsSpan().SequenceEqual(original))
+                backup += "." + Convert.ToHexString(SHA256.HashData(original));
+            Backup(backup, original);
             var migrated = state.WithLayout(DesktopBoxLayout.MergeLegacy(state.CaptureLayout("当前布局"))) with
             {
                 HasLayout = state.HasLayout,

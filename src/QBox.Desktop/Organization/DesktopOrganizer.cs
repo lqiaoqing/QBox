@@ -37,6 +37,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private HwndSource? _source;
     private DesktopOrganizerState _state = DesktopOrganizerState.Empty;
     private NativeDesktopGuard? _guard;
+    private DesktopBackgroundInput? _backgroundInput;
     private DesktopIconSnapshot? _snapshot;
     private Dictionary<string, ImageSource?> _images = new(StringComparer.OrdinalIgnoreCase);
     private StackPanel? _boxControls;
@@ -126,19 +127,30 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         if (_guard != null) return true;
         if (_snapshot == null) return false;
-        CreateCanvases();
-        if (!Arrange())
+        try
         {
-            foreach (var canvas in _canvases.Values) canvas.Close();
-            _canvases.Clear();
-            return false;
+            CreateCanvases();
+            if (!Arrange())
+            {
+                ReleaseNativeOverlay();
+                return false;
+            }
+            _guard = NativeDesktopGuard.Start(_snapshot.NativeView);
+            _backgroundInput = new(_owner.Dispatcher, point =>
+                _canvases.GetValueOrDefault(Screen.FromPoint(new((int)point.X, (int)point.Y)).DeviceName));
+            return true;
         }
-        _guard = NativeDesktopGuard.Start(_snapshot.NativeView);
-        return true;
+        catch
+        {
+            ReleaseNativeOverlay();
+            throw;
+        }
     }
 
     private void ReleaseNativeOverlay()
     {
+        _backgroundInput?.Dispose();
+        _backgroundInput = null;
         foreach (var canvas in _canvases.Values) canvas.Close();
         _canvases.Clear();
         _guard?.Dispose();
@@ -159,7 +171,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     internal async Task RunCommandAsync(DesktopAction action, bool hostRecovery = false)
     {
-        if (_disposed || _loadFailure != null) return;
+        if (_disposed) return;
+        if (_loadFailure is { } failure)
+        {
+            if (!hostRecovery) _owner.ShowDesktopOrganizerError(failure);
+            return;
+        }
         if (_busy) { _queuedAction = action; return; }
         var widgetAction = DesktopActions.WidgetCommands.FirstOrDefault(command => command.Action == action);
         if (widgetAction.Argument != null) { ToggleWidget(widgetAction.Widget); return; }
@@ -191,12 +208,17 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 ? Screen.FromPoint(System.Windows.Forms.Cursor.Position) : Screen.PrimaryScreen!;
             Guid? newBox = null;
 
-            if (action == DesktopAction.ResetInitial || action == DesktopAction.Organize && !next.HasLayout)
+            if (action == DesktopAction.ResetInitial)
             {
                 next = next with { Fences = [], Assignments = [], LooseLayout = [] };
                 next = CollectFiles(next, snapshot.Icons, screen, createEmpty: true);
             }
-            else if (action == DesktopAction.CollectLoose)
+            else if (action == DesktopAction.Organize && !hostRecovery && (!next.HasLayout || next.Fences.Length == 0))
+            {
+                next = CollectFiles(next, snapshot.Icons, screen, createEmpty: true);
+            }
+            else if (action == DesktopAction.CollectLoose ||
+                action == DesktopAction.Organize && !hostRecovery && _snapshot != null)
             {
                 next = CollectFiles(next, snapshot.Icons, screen);
             }
@@ -257,12 +279,17 @@ internal sealed partial class DesktopOrganizer : IDisposable
             Report($"已整理桌面 · {_state.Fences.Length} 个格子");
         }
         catch (OperationCanceledException) when (_disposed) { }
-        catch (DesktopPlacementException error) { Report(error.Message); }
+        catch (DesktopPlacementException error)
+        {
+            Report(error.Message);
+            if (!hostRecovery) _owner.ShowDesktopOrganizerError(error.Message);
+        }
         catch (Exception error) when (IsFileError(error) || error is COMException or InvalidOperationException or Win32Exception or TimeoutException)
         {
             _log(error);
             Detach(resetVisibility: !hostRecovery);
             Report(error.Message);
+            if (!hostRecovery) _owner.ShowDesktopOrganizerError(error.Message);
         }
         finally { FinishActivity(); }
     }
@@ -417,7 +444,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             if (!_windows.TryGetValue(fence.Id, out var window))
             {
-                window = new(fence, SaveFence, SaveFenceSilent, DropOnFence, Open, ReleaseFromFence, Dissolve, DeleteEmpty, _fileCommands,
+                window = new(fence, SaveFence, SaveFenceSilent, DropOnFence, Open, ReleaseFromFence, Dissolve, DeleteEmpty, DropOnCanvas, _fileCommands,
                     id => _windows.Where(entry => entry.Key != id).Select(entry => DesktopDisplay.Bounds(entry.Value.Handle))
                         .Concat(_widgetWindows.Values.Select(item => DesktopDisplay.Bounds(item.Handle))).ToArray(),
                     action => _ = RunCommandAsync(action), AddNote, AddTodo, _guides, SetInteractingFence);
@@ -748,12 +775,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _watcher?.Dispose();
         _watcher = null;
         _renames.Clear();
-        foreach (var canvas in _canvases.Values) canvas.Close();
+        ReleaseNativeOverlay();
         foreach (var window in _windows.Values) window.Close();
-        _canvases.Clear();
         _windows.Clear();
-        _guard?.Dispose();
-        _guard = null;
         _snapshot = null;
         _images.Clear();
         if (resetVisibility) _hidden = false;

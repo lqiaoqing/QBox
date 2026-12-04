@@ -205,6 +205,9 @@ public partial class MainWindow : Window
         _tray.ContextMenuStrip = menu;
     }
 
+    internal void ShowDesktopOrganizerError(string message) =>
+        _tray?.ShowBalloonTip(5000, "QBox 桌面整理", message, System.Windows.Forms.ToolTipIcon.Warning);
+
     public void ShowSearch()
     {
         if (_quitting) return;

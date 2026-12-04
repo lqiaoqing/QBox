@@ -319,6 +319,17 @@ internal static class DesktopOrganizationChecks
                 Equal(file.Id, migrated.Assignments.Single().BoxId);
                 Equal(source, File.ReadAllText(path + ".pre-file-box.bak"));
                 Equal(file.Id, DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException()).Fences.Single().Id);
+
+                // 回退旧版再保存空布局时，旧备份不能阻止一键整理加载当前配置。
+                var empty = original with { Fences = [], Assignments = [] };
+                Save(path, empty);
+                var replacementSource = File.ReadAllText(path);
+                var replacement = DesktopOrganizerStateFile.Read(path, Save);
+                True(replacement.UsesFileBoxRules && replacement.HasLayout && !replacement.Enabled);
+                Equal(source, File.ReadAllText(path + ".pre-file-box.bak"));
+                var secondBackup = Directory.GetFiles(directory.FullName).Single(filePath =>
+                    filePath.StartsWith(path + ".pre-file-box.bak.", StringComparison.Ordinal));
+                Equal(replacementSource, File.ReadAllText(secondBackup));
             }
             finally { directory.Delete(recursive: true); }
         });

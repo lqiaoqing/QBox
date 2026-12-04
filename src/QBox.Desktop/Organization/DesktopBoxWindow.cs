@@ -89,7 +89,7 @@ internal sealed class DesktopBoxWindow : Window
     private readonly HashSet<string> _collapsedGroups = [];
 
     internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<DesktopFence> saveSilent,
-        Action<Guid, string[]> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty,
+        Action<Guid, string[]> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty, Action<string[], Point> blankDrop,
         DesktopItemCommands files, Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command,
         Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting)
     {
@@ -226,7 +226,7 @@ internal sealed class DesktopBoxWindow : Window
         MouseLeave += (_, _) => DisplayTools(false);
         DisplayTools(false);
 
-        InitializeListInteraction(drop, release);
+        InitializeListInteraction(drop, release, blankDrop);
         ApplyItemContainerStyle();
     }
 
@@ -243,7 +243,7 @@ internal sealed class DesktopBoxWindow : Window
         SavePlacementSilent();
     }
 
-    private void InitializeListInteraction(Action<Guid, string[]> drop, Action<Guid, string[]> release)
+    private void InitializeListInteraction(Action<Guid, string[]> drop, Action<Guid, string[]> release, Action<string[], Point> blankDrop)
     {
         ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_items, ScrollBarVisibility.Auto);
@@ -304,8 +304,7 @@ internal sealed class DesktopBoxWindow : Window
             _selectOnRelease = null;
             var selection = Selection();
             if (selection.Length != 0)
-                DragDrop.DoDragDrop(_items, new DataObject(DesktopCanvasWindow.IconDragFormat, selection.Select(icon => icon.Target).ToArray()),
-                    DragDropEffects.Link);
+                DesktopCanvasWindow.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), blankDrop);
         };
         _items.LostMouseCapture += (_, _) => EndFrameSelection();
         _items.MouseDoubleClick += (_, e) =>
