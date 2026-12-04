@@ -1,136 +1,246 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using QBox.Core.Organization;
+using QBox.Windows;
 using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
 
+/// <summary>
+/// 桌面整理格子窗口：支持元气式半透明磨砂质感、悬停矢量顶栏/底栏、四边八角磁吸缩放、多选与智能时间分组。
+/// </summary>
 internal sealed class DesktopBoxWindow : Window
 {
+    private const double CollapsedTitleHeight = 34;
+
     private DesktopFence _fence;
-    private readonly TextBlock _title = new() { FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center };
-    private readonly ListBox _items = new() { Background = Brushes.Transparent, BorderThickness = new(0),
-        SelectionMode = SelectionMode.Extended };
-    private readonly Border _frame = new() { BorderThickness = new(1), CornerRadius = new(12) };
-    private readonly StackPanel _top = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-    private readonly WrapPanel _footer = new();
-    private readonly WrapPanel _categories = new() { Margin = new Thickness(5, 0, 5, 4) };
+    private readonly TextBlock _title = new()
+    {
+        FontWeight = FontWeights.SemiBold,
+        FontSize = 13,
+        TextAlignment = TextAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly ListBox _items = new()
+    {
+        Background = Brushes.Transparent,
+        BorderThickness = new(0),
+        SelectionMode = SelectionMode.Extended,
+        Padding = new(4, 2, 4, 2)
+    };
+    private readonly Border _frame = new() { BorderThickness = new(1), CornerRadius = new(10) };
+    private readonly Border _captionSeparator = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly Border _footerSeparator = new() { Height = 1, VerticalAlignment = VerticalAlignment.Top };
+    private readonly StackPanel _top = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 0, 5, 0) };
+    private readonly DockPanel _footer = new() { Height = 28, LastChildFill = false, Margin = new(6, 0, 6, 2) };
+    private readonly WrapPanel _categories = new() { Margin = new Thickness(7, 5, 7, 3) };
     private readonly Func<Guid, IReadOnlyList<FenceBounds>> _neighbors;
     private readonly Action<DesktopFence> _save;
+    private readonly Action<DesktopFence> _saveSilent;
+    private readonly Action<Guid, bool> _setInteracting;
+    private readonly SnapGuideWindow _guides;
+    private readonly DesktopItemCommands _files;
+    private readonly Action<DesktopIcon> _open;
+    private readonly Action<DesktopAction> _command;
+    private readonly Action<Guid> _dissolve;
+    private readonly Action _newNote;
+    private readonly Action _newTodo;
+    private readonly Canvas _selectionCanvas = new() { IsHitTestVisible = false };
+    private readonly Border _selectionBorder = new()
+    {
+        Background = new SolidColorBrush(Color.FromArgb(65, 58, 134, 240)),
+        BorderBrush = new SolidColorBrush(Color.FromArgb(190, 74, 148, 255)),
+        BorderThickness = new(1),
+        CornerRadius = new(2)
+    };
+
+    private Button? _collapseButton;
+    private Button? _lockButton;
+    private Grid? _captionGrid;
     private bool _placing;
+    private bool _suppressNextPlace;
     private bool _geometryChanged;
+    private bool _menuOpen;
+    private (Point ScreenCursor, FenceBounds StartRect)? _moveDrag;
     private Vector? _dragStart;
     private string? _selectOnRelease;
     private FrameworkElement? _rowForDrag;
-    private readonly DesktopItemCommands _files;
-    private readonly Action<DesktopIcon> _open;
-    private readonly Canvas _selectionCanvas = new() { IsHitTestVisible = false };
-    private readonly Border _selectionBorder = new() { Background = new SolidColorBrush(Color.FromArgb(65, 36, 113, 238)),
-        BorderBrush = new SolidColorBrush(Color.FromArgb(190, 43, 115, 240)), BorderThickness = new(1) };
     private Point? _frameStart;
     private FenceEntry[] _frameSelection = [];
     private FenceEntry[] _entries = [];
     private bool _grouped;
+    private Brush _foregroundBrush = Brushes.White;
+    private Brush _mutedBrush = new SolidColorBrush(Color.FromArgb(200, 225, 232, 242));
+    private Brush _hoverBrush = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255));
+    private Brush _selectionBrush = new SolidColorBrush(Color.FromArgb(95, 58, 134, 240));
     private readonly HashSet<string> _collapsedGroups = [];
 
-    internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<Guid, string[]> drop,
-        Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, DesktopItemCommands files,
-        Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command, Action newNote, Action newTodo)
+    internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<DesktopFence> saveSilent,
+        Action<Guid, string[]> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve,
+        DesktopItemCommands files, Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command,
+        Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting)
     {
         _fence = fence;
         _files = files;
         _open = open;
         _neighbors = neighbors;
         _save = save;
+        _saveSilent = saveSilent;
+        _command = command;
+        _dissolve = dissolve;
+        _newNote = newNote;
+        _newTodo = newTodo;
+        _guides = guides;
+        _setInteracting = setInteracting;
+
         WindowStyle = WindowStyle.None;
-        // 分层窗口保留逐像素 Alpha，DWM 可在其下合成透明客户区。
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         ShowActivated = false;
         ShowInTaskbar = false;
         ResizeMode = ResizeMode.CanResize;
         WindowStartupLocation = WindowStartupLocation.Manual;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
         MinWidth = 190;
-        MinHeight = 34;
-        var caption = new Grid { Height = 34, Background = Brushes.Transparent };
-        _title.Margin = new Thickness(42, 0, 104, 0);
+        MinHeight = CollapsedTitleHeight;
+
+        _captionGrid = new Grid { Height = CollapsedTitleHeight, Background = Brushes.Transparent };
+        _title.Margin = new Thickness(12, 0, 12, 0);
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         _title.HorizontalAlignment = HorizontalAlignment.Stretch;
-        caption.Children.Add(_title);
-        caption.Children.Add(_top);
-        _top.Children.Add(Button("⌄", "收起或展开", () => _save(_fence with { Collapsed = !_fence.Collapsed })));
-        _top.Children.Add(Button("◇", "锁定位置", () => _save(_fence with { Locked = !_fence.Locked })));
-        _top.Children.Add(MenuButton("+", "新建", [("新建空白格子", () => command(DesktopAction.NewBox)),
-            ("新建便签", newNote), ("新建待办", newTodo)]));
-        _top.Children.Add(MenuButton("⋯", "格子设置",
-        [
-            ("重命名格子", () => EditCaption(caption)),
-            ("浅色玻璃", () => _save(_fence with { Surface = DesktopFenceSurface.GlassLight })),
-            ("深色玻璃", () => _save(_fence with { Surface = DesktopFenceSurface.GlassDark })),
-            ("雾灰磨砂", () => _save(_fence with { Surface = DesktopFenceSurface.FrostedSlate })),
-            ("切换分类导航", () => { if (_fence.Kind == DesktopFenceKind.RecentFiles)
-                _save(_fence with { ShowCategoryTabs = !_fence.ShowCategoryTabs }); }),
-            ("解散格子", () => dissolve(_fence.Id))
-        ]));
-        var root = new DockPanel();
-        DockPanel.SetDock(caption, Dock.Top);
-        root.Children.Add(caption);
-        DockPanel.SetDock(_categories, Dock.Top);
-        root.Children.Add(_categories);
-        DockPanel.SetDock(_footer, Dock.Bottom);
-        _footer.Children.Add(Button("回收站", "将选中项移入回收站", () => _files.Recycle(this, Selection())));
-        _footer.Children.Add(Button("回顶部", "滚动到顶部", () =>
+        _captionGrid.Children.Add(_title);
+        _captionGrid.Children.Add(_top);
+        _captionGrid.Children.Add(_captionSeparator);
+
+        _collapseButton = IconButton(GlyphCollapseDown, "收起或展开", () => _save(_fence with { Collapsed = !_fence.Collapsed }));
+        _lockButton = IconButton(GlyphUnlocked, "锁定或解锁位置", () => _save(_fence with { Locked = !_fence.Locked }));
+        _top.Children.Add(_collapseButton);
+        _top.Children.Add(_lockButton);
+        _top.Children.Add(MenuIconButton(GlyphPlus, "新建", () => BuildNewMenu()));
+        _top.Children.Add(MenuIconButton(GlyphPalette, "更改格子外观与透明度", () => BuildAppearanceMenu()));
+        _top.Children.Add(MenuIconButton(GlyphMore, "格子设置", () => BuildMoreMenu(_captionGrid)));
+        _captionGrid.ContextMenu = BuildMoreMenu(_captionGrid);
+
+        // 底栏左：回收站 / 回顶部；右：排序 / 视图，全程采用无灰底矢量小图标。
+        var footerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        footerLeft.Children.Add(IconButton(GlyphTrash, "将选中项移入回收站", () => _files.Recycle(this, Selection())));
+        footerLeft.Children.Add(IconButton(GlyphTop, "滚动到顶部", () =>
         {
             if (_items.Items.Count > 0) _items.ScrollIntoView(_items.Items[0]);
         }));
-        _footer.Children.Add(MenuButton("排序", "更改排序",
-        [
-            ("按时间分组", () => Sort(DesktopFenceSortMode.TimeGrouped)),
-            ("手动", () => Sort(DesktopFenceSortMode.Manual)),
-            ("名称 ↑", () => Sort(DesktopFenceSortMode.NameAscending)),
-            ("名称 ↓", () => Sort(DesktopFenceSortMode.NameDescending)),
-            ("大小 ↑", () => Sort(DesktopFenceSortMode.SizeAscending)),
-            ("大小 ↓", () => Sort(DesktopFenceSortMode.SizeDescending)),
-            ("类型", () => Sort(DesktopFenceSortMode.Type)),
-            ("创建时间", () => Sort(DesktopFenceSortMode.CreatedTime)),
-            ("修改时间", () => Sort(DesktopFenceSortMode.ModifiedTime))
-        ]));
-        _footer.Children.Add(MenuButton("视图", "更改视图",
-        [
-            ("大图标", () => View(DesktopFenceViewMode.LargeIcons)),
-            ("中图标", () => View(DesktopFenceViewMode.MediumIcons)),
-            ("小图标", () => View(DesktopFenceViewMode.SmallIcons)),
-            ("紧凑列表", () => View(DesktopFenceViewMode.CompactList))
-        ]));
-        root.Children.Add(_footer);
+        var footerRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        footerRight.Children.Add(MenuIconButton(GlyphSort, "排序方式", BuildSortMenu));
+        footerRight.Children.Add(MenuIconButton(GlyphGrid, "查看视图", BuildViewMenu));
+        DockPanel.SetDock(footerLeft, Dock.Left);
+        DockPanel.SetDock(footerRight, Dock.Right);
+        _footer.Children.Add(footerLeft);
+        _footer.Children.Add(footerRight);
+
+        var footerWrap = new Grid();
+        footerWrap.Children.Add(_footerSeparator);
+        footerWrap.Children.Add(_footer);
+
+        var root = new DockPanel();
+        DockPanel.SetDock(_captionGrid, Dock.Top);
+        root.Children.Add(_captionGrid);
+        DockPanel.SetDock(_categories, Dock.Top);
+        root.Children.Add(_categories);
+        DockPanel.SetDock(footerWrap, Dock.Bottom);
+        root.Children.Add(footerWrap);
+
         var body = new Grid();
         body.Children.Add(_items);
         body.Children.Add(_selectionCanvas);
         root.Children.Add(body);
         _frame.Child = root;
         Content = _frame;
+
+        // 标题栏自定义无激活拖拽（彻底避免 DragMove 抢系统焦点触发全桌面闪跳，并支持实时磁吸参考线）。
+        _captionGrid.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ChangedButton != MouseButton.Left) return;
+            if (e.ClickCount == 2)
+            {
+                _save(_fence with { Collapsed = !_fence.Collapsed });
+                e.Handled = true;
+                return;
+            }
+            if (_fence.Locked || !GetCursorPos(out var cursor)) return;
+            _setInteracting(_fence.Id, true);
+            _moveDrag = (new Point(cursor.X, cursor.Y), DesktopDisplay.Bounds(Handle));
+            _captionGrid.CaptureMouse();
+            e.Handled = true;
+        };
+        _captionGrid.MouseMove += (_, e) =>
+        {
+            if (_moveDrag is not { } drag || e.LeftButton != MouseButtonState.Pressed || !GetCursorPos(out var cursor)) return;
+            var dx = cursor.X - (int)drag.ScreenCursor.X;
+            var dy = cursor.Y - (int)drag.ScreenCursor.Y;
+            if (dx == 0 && dy == 0) return;
+            var proposed = new FenceBounds(drag.StartRect.Left + dx, drag.StartRect.Top + dy,
+                drag.StartRect.Right + dx, drag.StartRect.Bottom + dy);
+            var screen = Screen.FromPoint(new(proposed.Left + proposed.Width / 2, proposed.Top + proposed.Height / 2));
+            var dpi = DesktopDisplay.Dpi(screen);
+            var work = screen.WorkingArea;
+            var (snapped, guides) = FenceSnapEngine.SnapWithGuides(proposed, new(work.Left, work.Top, work.Right, work.Bottom),
+                _neighbors(_fence.Id), FenceEdges.None, (int)Math.Round(8 * dpi),
+                (int)Math.Round(190 * dpi), (int)Math.Round(114 * dpi));
+            _placing = true;
+            try { DesktopDisplay.Move(Handle, snapped.Left, snapped.Top, snapped.Width, snapped.Height); }
+            finally { _placing = false; }
+            _guides.ShowGuides(screen, guides);
+        };
+        _captionGrid.MouseLeftButtonUp += (_, _) => EndMoveDrag();
+        _captionGrid.LostMouseCapture += (_, _) => EndMoveDrag();
+
         SourceInitialized += (_, _) =>
         {
             ((HwndSource)PresentationSource.FromVisual(this)).AddHook(WindowMessage);
             DesktopDisplay.UpdateFrame(Handle);
             Place();
-            ApplyBackdrop();
+            ApplySurface();
         };
         MouseEnter += (_, _) => DisplayTools(true);
         MouseLeave += (_, _) => DisplayTools(false);
-        caption.MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.ClickCount == 2) _save(_fence with { Collapsed = !_fence.Collapsed });
-            else if (!_fence.Locked && e.ChangedButton == MouseButton.Left) DragMove();
-        };
         DisplayTools(false);
 
+        InitializeListInteraction(drop, release);
+        ApplyItemContainerStyle();
+    }
+
+    internal nint Handle => new WindowInteropHelper(this).Handle;
+    internal Guid FenceId => _fence.Id;
+
+    private void EndMoveDrag()
+    {
+        if (_moveDrag == null) return;
+        _moveDrag = null;
+        _guides.Clear();
+        if (_captionGrid?.IsMouseCaptured == true) _captionGrid.ReleaseMouseCapture();
+        _setInteracting(_fence.Id, false);
+        SavePlacementSilent();
+    }
+
+    private void InitializeListInteraction(Action<Guid, string[]> drop, Action<Guid, string[]> release)
+    {
+        ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
+        _items.ContextMenu = BuildMoreMenu(_captionGrid!);
+        _items.ContextMenuOpening += (_, e) =>
+        {
+            if (RowAt(Mouse.DirectlyOver) != null)
+            {
+                // 文件项自身会处理原生右键菜单，避免列表级空白右键叠上去。
+                e.Handled = true;
+            }
+        };
         _items.PreviewMouseLeftButtonDown += (_, e) =>
         {
             _rowForDrag = RowAt(e.OriginalSource);
@@ -194,6 +304,7 @@ internal sealed class DesktopBoxWindow : Window
         };
         PreviewKeyDown += (_, e) => _files.Key(this, e, Selection(), _items.SelectAll,
             _items.ItemContainerGenerator.ContainerFromItem(_items.SelectedItem) as FrameworkElement ?? _items);
+
         AllowDrop = true;
         DragOver += (_, e) =>
         {
@@ -213,12 +324,184 @@ internal sealed class DesktopBoxWindow : Window
         };
     }
 
-    internal nint Handle => new WindowInteropHelper(this).Handle;
-    internal Guid FenceId => _fence.Id;
+    private ContextMenu BuildNewMenu()
+    {
+        var menu = CreateStyledMenu();
+        AddMenuItem(menu, "新建空白格子", () => _command(DesktopAction.NewBox));
+        AddMenuItem(menu, "新建桌面便签", _newNote);
+        AddMenuItem(menu, "新建桌面待办", _newTodo);
+        return menu;
+    }
+
+    private ContextMenu BuildSortMenu()
+    {
+        var menu = CreateStyledMenu();
+        var options = new[]
+        {
+            (DesktopFenceSortMode.TimeGrouped, "按时间分组"),
+            (DesktopFenceSortMode.Manual, "手动顺序"),
+            (DesktopFenceSortMode.NameAscending, "名称 (升序)"),
+            (DesktopFenceSortMode.NameDescending, "名称 (降序)"),
+            (DesktopFenceSortMode.SizeAscending, "大小 (升序)"),
+            (DesktopFenceSortMode.SizeDescending, "大小 (降序)"),
+            (DesktopFenceSortMode.Type, "类型"),
+            (DesktopFenceSortMode.CreatedTime, "创建时间"),
+            (DesktopFenceSortMode.ModifiedTime, "修改时间")
+        };
+        foreach (var (mode, label) in options)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _fence.SortMode == mode };
+            item.Click += (_, _) => _save(_fence with { SortMode = mode });
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+
+    private ContextMenu BuildViewMenu()
+    {
+        var menu = CreateStyledMenu();
+        var options = new[]
+        {
+            (DesktopFenceViewMode.LargeIcons, "大图标"),
+            (DesktopFenceViewMode.MediumIcons, "中图标"),
+            (DesktopFenceViewMode.SmallIcons, "小图标"),
+            (DesktopFenceViewMode.CompactList, "紧凑列表")
+        };
+        foreach (var (mode, label) in options)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _fence.ViewMode == mode };
+            item.Click += (_, _) => _save(_fence with { ViewMode = mode });
+            menu.Items.Add(item);
+        }
+        if (_fence.Kind == DesktopFenceKind.RecentFiles)
+        {
+            menu.Items.Add(new Separator());
+            var tabs = new MenuItem { Header = "显示文件类别导航", IsCheckable = true, IsChecked = _fence.ShowCategoryTabs };
+            tabs.Click += (_, _) => _save(_fence with { ShowCategoryTabs = !_fence.ShowCategoryTabs });
+            menu.Items.Add(tabs);
+        }
+        return menu;
+    }
+
+    private ContextMenu BuildAppearanceMenu()
+    {
+        var menu = CreateStyledMenu();
+        var surfaces = new[]
+        {
+            (DesktopFenceSurface.GlassDark, "深透玻璃"),
+            (DesktopFenceSurface.FrostedSlate, "雾灰磨砂"),
+            (DesktopFenceSurface.GlassLight, "浅色玻璃")
+        };
+        foreach (var (surface, label) in surfaces)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _fence.Surface == surface };
+            item.Click += (_, _) => _save(_fence with { Surface = surface });
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        // 透明度滑块与常用档位，拖动即时更新并在松手时持久化。
+        var sliderBox = new StackPanel { Width = 175, Margin = new(4, 2, 4, 2) };
+        var valueLabel = new TextBlock
+        {
+            Text = $"背景透明度 {(int)Math.Round(_fence.Opacity * 100)}%",
+            FontSize = 12,
+            Margin = new(0, 0, 0, 4)
+        };
+        var slider = new Slider
+        {
+            Minimum = 0.35,
+            Maximum = 0.95,
+            Value = _fence.Opacity,
+            TickFrequency = 0.05,
+            IsSnapToTickEnabled = false
+        };
+        slider.ValueChanged += (_, e) =>
+        {
+            var opacity = Math.Clamp(Math.Round(e.NewValue, 2), 0.35, 0.95);
+            valueLabel.Text = $"背景透明度 {(int)Math.Round(opacity * 100)}%";
+            _fence = _fence with { Opacity = opacity };
+            ApplySurface();
+        };
+        slider.PreviewMouseLeftButtonUp += (_, _) => _saveSilent(_fence);
+        slider.LostKeyboardFocus += (_, _) => _saveSilent(_fence);
+        sliderBox.Children.Add(valueLabel);
+        sliderBox.Children.Add(slider);
+        menu.Items.Add(new MenuItem { Header = sliderBox, StaysOpenOnClick = true });
+        return menu;
+    }
+
+    private ContextMenu BuildMoreMenu(Grid caption)
+    {
+        var menu = CreateStyledMenu();
+        menu.Opened += (_, _) =>
+        {
+            menu.Items.Clear();
+            var view = new MenuItem { Header = "查看" };
+            foreach (object child in BuildViewMenu().Items) view.Items.Add(CloneOrRebind(child));
+            menu.Items.Add(view);
+
+            var sort = new MenuItem { Header = "排序方式" };
+            foreach (object child in BuildSortMenu().Items) sort.Items.Add(CloneOrRebind(child));
+            menu.Items.Add(sort);
+
+            menu.Items.Add(new Separator());
+            var surface = new MenuItem { Header = "更改格子外观" };
+            foreach (object child in BuildAppearanceMenu().Items) surface.Items.Add(CloneOrRebind(child));
+            menu.Items.Add(surface);
+
+            AddMenuItem(menu, "重命名格子", () => EditCaption(caption));
+            var lockItem = new MenuItem { Header = _fence.Locked ? "解锁位置" : "锁定位置", IsCheckable = true, IsChecked = _fence.Locked };
+            lockItem.Click += (_, _) => _save(_fence with { Locked = !_fence.Locked });
+            menu.Items.Add(lockItem);
+            AddMenuItem(menu, "解散当前格子", () => _dissolve(_fence.Id));
+
+            menu.Items.Add(new Separator());
+            AddMenuItem(menu, "新建空白格子", () => _command(DesktopAction.NewBox));
+            AddMenuItem(menu, "整理图标到格子", () => _command(DesktopAction.CollectLoose));
+            AddMenuItem(menu, "恢复初始格子", () => _command(DesktopAction.ResetInitial));
+            AddMenuItem(menu, "恢复桌面（退出整理）", () => _command(DesktopAction.Restore));
+        };
+        return menu;
+
+        static object CloneOrRebind(object item)
+        {
+            if (item is MenuItem mi && mi.Parent is ContextMenu parent) parent.Items.Remove(mi);
+            else if (item is Separator sep && sep.Parent is ContextMenu p2) p2.Items.Remove(sep);
+            return item;
+        }
+    }
+
+    private ContextMenu CreateStyledMenu()
+    {
+        var menu = new ContextMenu();
+        menu.Opened += (_, _) => { _menuOpen = true; DisplayTools(true); };
+        menu.Closed += (_, _) => { _menuOpen = false; DisplayTools(IsMouseOver); };
+        return menu;
+    }
+
+    private static void AddMenuItem(ItemsControl parent, string label, Action invoke)
+    {
+        var item = new MenuItem { Header = label };
+        item.Click += (_, _) => invoke();
+        parent.Items.Add(item);
+    }
 
     private void EditCaption(Grid caption)
     {
-        var editor = new TextBox { Text = _fence.Name, MaxLength = 80, VerticalContentAlignment = VerticalAlignment.Center };
+        var editor = new TextBox
+        {
+            Text = _fence.Name,
+            MaxLength = 80,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Margin = new(36, 3, 36, 3),
+            Padding = new(4, 1, 4, 1),
+            Foreground = _foregroundBrush,
+            CaretBrush = _foregroundBrush,
+            Background = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)),
+            BorderThickness = new(1)
+        };
         _title.Visibility = Visibility.Hidden;
         caption.Children.Add(editor);
         editor.Focus();
@@ -230,7 +513,7 @@ internal sealed class DesktopBoxWindow : Window
             _title.Visibility = Visibility.Visible;
             if (saveName && editor.Text.Trim() is { Length: > 0 } name) _save(_fence with { Name = name });
         }
-        editor.LostKeyboardFocus += (_, _) => Finish(false);
+        editor.LostKeyboardFocus += (_, _) => Finish(true);
         editor.KeyDown += (_, e) =>
         {
             if (e.Key is not (Key.Enter or Key.Escape)) return;
@@ -239,14 +522,14 @@ internal sealed class DesktopBoxWindow : Window
         };
     }
 
-    private ListBoxItem? RowAt(object origin) => origin is DependencyObject visual
+    private ListBoxItem? RowAt(object? origin) => origin is DependencyObject visual
         ? ItemsControl.ContainerFromElement(_items, visual) as ListBoxItem : null;
 
     private bool IsListBackground(object origin)
     {
         for (var element = origin as DependencyObject; element != null && !ReferenceEquals(element, _items);
              element = element is Visual ? VisualTreeHelper.GetParent(element) : null)
-            if (element is System.Windows.Controls.Primitives.ScrollBar or System.Windows.Controls.Primitives.Thumb) return false;
+            if (element is ScrollBar or Thumb) return false;
         return true;
     }
 
@@ -286,56 +569,106 @@ internal sealed class DesktopBoxWindow : Window
         _save(_fence with { ManualOrder = [.. order] });
     }
 
-    private void Sort(DesktopFenceSortMode sort) => _save(_fence with { SortMode = sort });
-    private void View(DesktopFenceViewMode view) => _save(_fence with { ViewMode = view });
-
-    private static Button Button(string label, string tooltip, Action invoke)
+    private Button IconButton(string glyph, string tooltip, Action invoke)
     {
-        var button = new Button { Content = label, ToolTip = tooltip, Padding = new(5, 3, 5, 3), Cursor = Cursors.Hand,
-            Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromArgb(64, 43, 49, 60)),
-            BorderThickness = new(0), Margin = new(1), Focusable = false };
+        var button = CreateVectorButton(glyph, tooltip);
         button.Click += (_, _) => invoke();
         return button;
     }
 
-    private static Button MenuButton(string label, string tip, (string Label, Action Invoke)[] entries)
+    private Button MenuIconButton(string glyph, string tip, Func<ContextMenu> factory)
     {
-        var menu = new ContextMenu();
-        foreach (var (text, invoke) in entries)
+        var button = CreateVectorButton(glyph, tip);
+        button.Click += (_, _) =>
         {
-            var item = new MenuItem { Header = text };
-            item.Click += (_, _) => invoke();
-            menu.Items.Add(item);
-        }
-        var button = Button(label, tip, () =>
-        {
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            var menu = factory();
+            menu.PlacementTarget = button;
+            menu.Placement = PlacementMode.Bottom;
             menu.IsOpen = true;
-        });
-        menu.PlacementTarget = button;
+        };
         return button;
+    }
+
+    private Button CreateVectorButton(string glyphData, string tooltip)
+    {
+        var path = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(glyphData),
+            Stretch = Stretch.None,
+            StrokeThickness = 1.35,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round
+        };
+        var canvas = new Canvas { Width = 14, Height = 14, IsHitTestVisible = false };
+        canvas.Children.Add(path);
+        var button = new Button
+        {
+            Width = 24,
+            Height = 22,
+            Margin = new(1, 0, 1, 0),
+            Content = canvas,
+            ToolTip = tooltip,
+            Cursor = Cursors.Hand,
+            Focusable = false,
+            Background = Brushes.Transparent,
+            BorderThickness = new(0)
+        };
+        path.SetBinding(Shape.StrokeProperty, new Binding(nameof(Control.Foreground)) { Source = button });
+        System.Windows.Automation.AutomationProperties.SetName(button, tooltip);
+        button.Template = CreateToolButtonTemplate();
+        return button;
+    }
+
+    private ControlTemplate CreateToolButtonTemplate()
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.Name = "ToolBg";
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(presenter);
+        var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("FenceToolHover"), "ToolBg"));
+        template.Triggers.Add(hover);
+        return template;
     }
 
     private void DisplayTools(bool visible)
     {
-        _top.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
-        _title.Margin = visible ? new Thickness(106, 0, 106, 0) : new Thickness(6, 0, 6, 0);
-        _footer.Visibility = _fence.Collapsed ? Visibility.Collapsed : visible ? Visibility.Visible : Visibility.Hidden;
+        var show = visible || _menuOpen;
+        _top.Opacity = show ? 1 : 0;
+        _top.IsHitTestVisible = show;
+        _title.Margin = show ? new Thickness(112, 0, 112, 0) : new Thickness(12, 0, 12, 0);
+        _footer.Visibility = _fence.Collapsed ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
+        _footerSeparator.Visibility = _fence.Collapsed ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
+        _captionSeparator.Visibility = _fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal void Present(DesktopFence fence, DesktopIcon[] items, IReadOnlyDictionary<string, ImageSource?> images)
     {
         var selected = Selection().Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var move = _fence.Monitor != fence.Monitor || _fence.Left != fence.Left || _fence.Top != fence.Top ||
-            _fence.Width != fence.Width || _fence.Height != fence.Height || _fence.Collapsed != fence.Collapsed;
+        var move = _fence.Monitor != fence.Monitor ||
+            Math.Abs(_fence.Left - fence.Left) > 1.2 || Math.Abs(_fence.Top - fence.Top) > 1.2 ||
+            Math.Abs(_fence.Width - fence.Width) > 1.2 || Math.Abs(_fence.Height - fence.Height) > 1.2 ||
+            _fence.Collapsed != fence.Collapsed;
         var view = _items.ItemTemplate == null || _fence.ViewMode != fence.ViewMode;
-        var surface = _fence.Surface != fence.Surface || _fence.Opacity != fence.Opacity;
+        var surface = _fence.Surface != fence.Surface || Math.Abs(_fence.Opacity - fence.Opacity) > 0.005;
+        var categoryChanged = _fence.Kind != fence.Kind || _fence.ShowCategoryTabs != fence.ShowCategoryTabs ||
+            _fence.CategoryFilter != fence.CategoryFilter;
+        var toolStateChanged = _fence.Collapsed != fence.Collapsed || _fence.Locked != fence.Locked;
         _fence = fence;
         _title.Text = fence.Name;
         _items.Visibility = fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
-        PresentCategories();
+
+        if (surface || toolStateChanged) ApplySurface();
+        if (categoryChanged || _categories.Children.Count == 0) PresentCategories();
         DisplayTools(IsMouseOver);
         if (view) SetItemTemplate();
+
         var group = _fence.SortMode == DesktopFenceSortMode.TimeGrouped;
         var now = DateTimeOffset.Now;
         var entries = items.Where(icon => _fence.Kind != DesktopFenceKind.RecentFiles || DesktopItemOrganizer.Matches(icon, _fence.CategoryFilter))
@@ -355,8 +688,9 @@ internal sealed class DesktopBoxWindow : Window
             else _items.ItemsSource = entries;
             foreach (var entry in entries.Where(item => selected.Contains(item.Icon.Target))) _items.SelectedItems.Add(entry);
         }
-        if (move) Place();
-        if (surface) ApplyBackdrop();
+
+        if (move && !_suppressNextPlace) Place();
+        _suppressNextPlace = false;
     }
 
     private void PresentCategories()
@@ -365,27 +699,113 @@ internal sealed class DesktopBoxWindow : Window
         _categories.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
         _categories.Children.Clear();
-        foreach (var (category, label) in new[] { (DesktopRecentCategoryFilter.All, "全部"), (DesktopRecentCategoryFilter.Folders, "文件夹"),
-            (DesktopRecentCategoryFilter.Documents, "文档"), (DesktopRecentCategoryFilter.Archives, "压缩") })
+        foreach (var (category, label) in new[]
         {
-            var button = Button(label, label, () => _save(_fence with { CategoryFilter = category }));
-            button.Foreground = _title.Foreground;
-            button.Background = _fence.CategoryFilter == category ? new SolidColorBrush(Color.FromArgb(90, 52, 123, 233)) : Brushes.Transparent;
+            (DesktopRecentCategoryFilter.All, "全部"),
+            (DesktopRecentCategoryFilter.Folders, "文件夹"),
+            (DesktopRecentCategoryFilter.Documents, "文档"),
+            (DesktopRecentCategoryFilter.Archives, "压缩")
+        })
+        {
+            var active = _fence.CategoryFilter == category;
+            var button = new Button
+            {
+                Content = label,
+                Margin = new(0, 0, 4, 2),
+                Padding = new(9, 2.5, 9, 2.5),
+                FontSize = 12,
+                Cursor = Cursors.Hand,
+                Focusable = false,
+                Foreground = active ? Brushes.White : _mutedBrush,
+                Background = active ? new SolidColorBrush(Color.FromArgb(175, 52, 123, 233)) : Brushes.Transparent,
+                BorderThickness = new(0)
+            };
+            var border = new FrameworkElementFactory(typeof(Border));
+            border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
+            border.SetValue(Border.PaddingProperty, new TemplateBindingExtension(PaddingProperty));
+            var content = new FrameworkElementFactory(typeof(ContentPresenter));
+            content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            border.AppendChild(content);
+            button.Template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+            button.Click += (_, _) => _save(_fence with { CategoryFilter = category });
             _categories.Children.Add(button);
         }
     }
 
     private GroupStyle GroupPresentation()
     {
+        // 自定义轻量透明 Expander 模板，保证浅/深玻璃模式下分组文字和箭头都清晰且精致。
+        var headerToggle = new FrameworkElementFactory(typeof(ToggleButton));
+        headerToggle.SetBinding(ContentControl.ContentProperty, new Binding(nameof(Expander.Header))
+        {
+            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent)
+        });
+        headerToggle.SetBinding(ToggleButton.IsCheckedProperty, new Binding(nameof(Expander.IsExpanded))
+        {
+            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent),
+            Mode = BindingMode.TwoWay
+        });
+        headerToggle.SetValue(CursorProperty, Cursors.Hand);
+        headerToggle.SetValue(FocusableProperty, false);
+        headerToggle.SetResourceReference(ForegroundProperty, "FenceMuted");
+
+        var headerPanel = new FrameworkElementFactory(typeof(StackPanel));
+        headerPanel.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        headerPanel.SetValue(BackgroundProperty, Brushes.Transparent);
+        headerPanel.SetValue(MarginProperty, new Thickness(3, 5, 3, 4));
+        var arrow = new FrameworkElementFactory(typeof(System.Windows.Shapes.Path));
+        arrow.Name = "GroupArrow";
+        arrow.SetValue(WidthProperty, 10.0);
+        arrow.SetValue(HeightProperty, 10.0);
+        arrow.SetValue(System.Windows.Shapes.Path.DataProperty, Geometry.Parse("M 2,3 L 5,7 L 8,3"));
+        arrow.SetValue(Shape.StrokeThicknessProperty, 1.35);
+        arrow.SetValue(Shape.StrokeStartLineCapProperty, PenLineCap.Round);
+        arrow.SetValue(Shape.StrokeEndLineCapProperty, PenLineCap.Round);
+        arrow.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        arrow.SetValue(MarginProperty, new Thickness(2, 0, 5, 0));
+        arrow.SetResourceReference(Shape.StrokeProperty, "FenceMuted");
+        var text = new FrameworkElementFactory(typeof(ContentPresenter));
+        text.SetValue(ContentPresenter.ContentSourceProperty, "Content");
+        text.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "FenceMuted");
+        text.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        headerPanel.AppendChild(arrow);
+        headerPanel.AppendChild(text);
+        var toggleTemplate = new ControlTemplate(typeof(ToggleButton)) { VisualTree = headerPanel };
+        var toggleCollapsedTrigger = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = false };
+        toggleCollapsedTrigger.Setters.Add(new Setter(System.Windows.Shapes.Path.DataProperty, Geometry.Parse("M 3,2 L 7,5 L 3,8"), "GroupArrow"));
+        toggleTemplate.Triggers.Add(toggleCollapsedTrigger);
+        headerToggle.SetValue(TemplateProperty, toggleTemplate);
+
+        var stack = new FrameworkElementFactory(typeof(StackPanel));
+        stack.AppendChild(headerToggle);
+        // Expander 属于 HeaderedContentControl，其子级 ItemsPresenter 位于 Content 中，模板体必须使用 ContentPresenter 承载。
+        var items = new FrameworkElementFactory(typeof(ContentPresenter));
+        items.Name = "GroupItems";
+        items.SetValue(ContentPresenter.ContentSourceProperty, "Content");
+        stack.AppendChild(items);
+        var expanderTemplate = new ControlTemplate(typeof(Expander)) { VisualTree = stack };
+        var collapsedTrigger = new Trigger { Property = Expander.IsExpandedProperty, Value = false };
+        collapsedTrigger.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed, "GroupItems"));
+        expanderTemplate.Triggers.Add(collapsedTrigger);
+
         var expander = new FrameworkElementFactory(typeof(Expander));
+        expander.SetValue(TemplateProperty, expanderTemplate);
         expander.SetValue(Expander.IsExpandedProperty, true);
-        expander.SetValue(FrameworkElement.MarginProperty, new Thickness(3, 2, 3, 2));
+        expander.SetValue(FontSizeProperty, 12.0);
+        expander.SetResourceReference(ForegroundProperty, "FenceMuted");
         expander.AddHandler(FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
         {
             if (sender is not Expander { DataContext: CollectionViewGroup group } control ||
                 group.Name is not DesktopTimeBand band) return;
-            var title = band switch { DesktopTimeBand.ThreeDays => "最近三天", DesktopTimeBand.Week => "最近一周",
-                DesktopTimeBand.Month => "最近一月", _ => "超过一月" };
+            var title = band switch
+            {
+                DesktopTimeBand.ThreeDays => "最近三天",
+                DesktopTimeBand.Week => "最近一周",
+                DesktopTimeBand.Month => "最近一月",
+                _ => "超过一月"
+            };
             control.Header = $"{title} ({group.ItemCount})";
             control.IsExpanded = !_collapsedGroups.Contains(title);
             control.Expanded += (_, _) => _collapsedGroups.Remove(title);
@@ -394,63 +814,169 @@ internal sealed class DesktopBoxWindow : Window
         expander.AppendChild(new FrameworkElementFactory(typeof(ItemsPresenter)));
         var style = new Style(typeof(GroupItem));
         style.Setters.Add(new Setter(TemplateProperty, new ControlTemplate(typeof(GroupItem)) { VisualTree = expander }));
-        // 时间分组独占整行，组内项目继续由当前视图的列表或图标面板排列。
         return new GroupStyle { ContainerStyle = style, Panel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(StackPanel))) };
     }
 
     private void SetItemTemplate()
     {
         var compact = _fence.ViewMode == DesktopFenceViewMode.CompactList;
-        var size = _fence.ViewMode switch { DesktopFenceViewMode.LargeIcons => 46.0, DesktopFenceViewMode.MediumIcons => 32.0,
-            DesktopFenceViewMode.SmallIcons => 24.0, _ => 16.0 };
+        var size = _fence.ViewMode switch
+        {
+            DesktopFenceViewMode.LargeIcons => 46.0,
+            DesktopFenceViewMode.MediumIcons => 32.0,
+            DesktopFenceViewMode.SmallIcons => 24.0,
+            _ => 16.0
+        };
         var tiles = new FrameworkElementFactory(typeof(StackPanel));
         tiles.SetValue(StackPanel.OrientationProperty, compact ? Orientation.Horizontal : Orientation.Vertical);
-        if (!compact) tiles.SetValue(WidthProperty, size + 40);
-        tiles.SetValue(MarginProperty, new Thickness(3, 2, 3, 2));
+        if (!compact) tiles.SetValue(WidthProperty, size + 42);
+        tiles.SetValue(MarginProperty, compact ? new Thickness(2, 1.5, 2, 1.5) : new Thickness(3, 4, 3, 4));
+
         var icon = new FrameworkElementFactory(typeof(Image));
-        icon.SetBinding(Image.SourceProperty, new System.Windows.Data.Binding(nameof(FenceEntry.Image)));
+        icon.SetBinding(Image.SourceProperty, new Binding(nameof(FenceEntry.Image)));
         icon.SetValue(WidthProperty, size);
         icon.SetValue(HeightProperty, size);
+        icon.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality);
         tiles.AppendChild(icon);
+
         var name = new FrameworkElementFactory(typeof(TextBlock));
-        name.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Icon.Name"));
+        name.SetBinding(TextBlock.TextProperty, new Binding("Icon.Name"));
         name.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
         name.SetValue(TextBlock.TextAlignmentProperty, compact ? TextAlignment.Left : TextAlignment.Center);
-        name.SetValue(MarginProperty, compact ? new Thickness(5, 0, 0, 0) : new Thickness(0, 2, 0, 0));
+        name.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        name.SetValue(FontSizeProperty, compact ? 12.5 : 12.0);
+        name.SetValue(MarginProperty, compact ? new Thickness(7, 0, 2, 0) : new Thickness(0, 3, 0, 0));
+        if (!compact)
+        {
+            name.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
+            name.SetValue(MaxHeightProperty, 34.0);
+        }
         tiles.AppendChild(name);
+
         _items.ItemTemplate = new DataTemplate { VisualTree = tiles };
         _items.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(compact ? typeof(VirtualizingStackPanel) : typeof(WrapPanel)));
-        ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
     }
 
-    private void ApplyBackdrop()
+    private void ApplyItemContainerStyle()
     {
-        var dark = _fence.Surface != DesktopFenceSurface.GlassLight;
-        var frost = _fence.Surface == DesktopFenceSurface.FrostedSlate;
-        var highContrast = SystemParameters.HighContrast;
-        var brush = highContrast ? SystemColors.WindowBrush : new SolidColorBrush(Color.FromArgb(
-            (byte)Math.Round(_fence.Opacity * 255), dark ? (byte)37 : (byte)241, dark ? (byte)43 : (byte)246, dark ? (byte)55 : (byte)252));
-        var active = Handle != 0 && DesktopDisplay.SupportsBackdrop && DesktopDisplay.EnableBackdrop(this, dark);
-        _frame.Background = active ? new SolidColorBrush(Color.FromArgb((byte)Math.Round((_fence.Opacity - .35) * 180),
-            dark ? (byte)21 : (byte)246, dark ? (byte)27 : (byte)251, frost ? (byte)68 : dark ? (byte)39 : (byte)255)) : brush;
-        var foreground = highContrast ? SystemColors.WindowTextBrush : dark ? Brushes.White : Brushes.Black;
-        _items.Foreground = foreground;
-        _title.Foreground = foreground;
-        _frame.BorderBrush = new SolidColorBrush(Color.FromArgb(110, 255, 255, 255));
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.Name = "ItemBorder";
+        border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        border.SetValue(Border.PaddingProperty, new Thickness(4, 2, 4, 2));
+        border.SetValue(Border.MarginProperty, new Thickness(1, 0.5, 1, 0.5));
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+        presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(presenter);
+
+        var itemTemplate = new ControlTemplate(typeof(ListBoxItem)) { VisualTree = border };
+        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("FenceItemHover"), "ItemBorder"));
+        var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        selected.Setters.Add(new Setter(Border.BackgroundProperty, new DynamicResourceExtension("FenceItemSelected"), "ItemBorder"));
+        itemTemplate.Triggers.Add(hover);
+        itemTemplate.Triggers.Add(selected);
+
+        var style = new Style(typeof(ListBoxItem));
+        style.Setters.Add(new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        style.Setters.Add(new Setter(FocusVisualStyleProperty, null));
+        style.Setters.Add(new Setter(TemplateProperty, itemTemplate));
+        _items.ItemContainerStyle = style;
     }
 
-    private nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    private void ApplySurface()
+    {
+        var highContrast = SystemParameters.HighContrast;
+        var light = _fence.Surface == DesktopFenceSurface.GlassLight;
+        var frost = _fence.Surface == DesktopFenceSurface.FrostedSlate;
+        var alpha = (byte)Math.Round(Math.Clamp(_fence.Opacity, 0.35, 0.95) * 255);
+
+        if (highContrast)
+        {
+            _frame.Background = SystemColors.WindowBrush;
+            _frame.BorderBrush = SystemColors.WindowTextBrush;
+            _foregroundBrush = SystemColors.WindowTextBrush;
+            _mutedBrush = SystemColors.WindowTextBrush;
+            _hoverBrush = SystemColors.ControlBrush;
+            _selectionBrush = SystemColors.HighlightBrush;
+        }
+        else if (light)
+        {
+            _frame.Background = new LinearGradientBrush(
+                Color.FromArgb(alpha, 242, 246, 251),
+                Color.FromArgb((byte)Math.Max(60, alpha - 16), 226, 234, 243),
+                90);
+            _frame.BorderBrush = new SolidColorBrush(Color.FromArgb(95, 45, 58, 76));
+            _captionSeparator.Background = new SolidColorBrush(Color.FromArgb(36, 30, 40, 56));
+            _footerSeparator.Background = new SolidColorBrush(Color.FromArgb(30, 30, 40, 56));
+            _foregroundBrush = new SolidColorBrush(Color.FromRgb(28, 34, 43));
+            _mutedBrush = new SolidColorBrush(Color.FromArgb(200, 62, 74, 92));
+            _hoverBrush = new SolidColorBrush(Color.FromArgb(28, 30, 42, 60));
+            _selectionBrush = new SolidColorBrush(Color.FromArgb(65, 52, 123, 233));
+        }
+        else
+        {
+            var topColor = frost ? Color.FromArgb(alpha, 46, 54, 68) : Color.FromArgb(alpha, 26, 32, 42);
+            var bottomColor = frost ? Color.FromArgb((byte)Math.Max(60, alpha - 14), 34, 41, 52) : Color.FromArgb((byte)Math.Max(60, alpha - 14), 19, 24, 32);
+            _frame.Background = new LinearGradientBrush(topColor, bottomColor, 90);
+            _frame.BorderBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255));
+            _captionSeparator.Background = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
+            _footerSeparator.Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
+            _foregroundBrush = new SolidColorBrush(Color.FromRgb(245, 247, 250));
+            _mutedBrush = new SolidColorBrush(Color.FromArgb(215, 214, 222, 234));
+            _hoverBrush = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255));
+            _selectionBrush = new SolidColorBrush(Color.FromArgb(95, 72, 142, 244));
+        }
+
+        Resources["FenceMuted"] = _mutedBrush;
+        Resources["FenceToolHover"] = _hoverBrush;
+        Resources["FenceItemHover"] = _hoverBrush;
+        Resources["FenceItemSelected"] = _selectionBrush;
+
+        _title.Foreground = _foregroundBrush;
+        _items.Foreground = _foregroundBrush;
+        foreach (var child in _top.Children.OfType<Button>()) child.Foreground = _foregroundBrush;
+        foreach (var panel in _footer.Children.OfType<StackPanel>())
+            foreach (var child in panel.Children.OfType<Button>())
+                child.Foreground = _foregroundBrush;
+
+        if (_collapseButton != null)
+            SetButtonGlyph(_collapseButton, _fence.Collapsed ? GlyphCollapseDown : GlyphCollapseUp, _fence.Collapsed ? "展开格子" : "收起格子");
+        if (_lockButton != null)
+        {
+            SetButtonGlyph(_lockButton, _fence.Locked ? GlyphLocked : GlyphUnlocked, _fence.Locked ? "解锁位置" : "锁定位置");
+            _lockButton.Foreground = _fence.Locked ? new SolidColorBrush(Color.FromRgb(114, 184, 255)) : _foregroundBrush;
+        }
+
+        if (_categories.Visibility == Visibility.Visible) PresentCategories();
+    }
+
+    private static void SetButtonGlyph(Button button, string data, string tooltip)
+    {
+        if (button.Content is Canvas canvas && canvas.Children.OfType<System.Windows.Shapes.Path>().FirstOrDefault() is { } path)
+            path.Data = Geometry.Parse(data);
+        button.ToolTip = tooltip;
+        System.Windows.Automation.AutomationProperties.SetName(button, tooltip);
+    }
+
+    private nint WindowMessage(nint hwnd, int message, nint wp, nint lp, ref bool handled)
     {
         switch (message)
         {
+            case 0x0021: // WM_MOUSEACTIVATE：拖动标题栏或不涉及键盘编辑时尽量不抢系统激活态，防止焦点抖动。
+                if (_moveDrag != null) { handled = true; return 3; }
+                return 0;
+            case 0x0112 when ((int)wp & 0xFFF0) == 0xF020: // 屏蔽系统最小化指令，避免被误最小化。
+                handled = true;
+                return 0;
             case 0x0083:
-                // 绘制区域与 HWND 外边界重合，磁吸按用户实际看见的描边对齐。
                 handled = true;
                 return 0;
             case 0x0084 when !_fence.Locked && !_fence.Collapsed:
                 var rect = DesktopDisplay.Bounds(hwnd);
-                var x = (short)((long)lParam & 0xffff);
-                var y = (short)(((long)lParam >> 16) & 0xffff);
+                var x = (short)((long)lp & 0xffff);
+                var y = (short)(((long)lp >> 16) & 0xffff);
                 var margin = (int)Math.Round(6 * DesktopDisplay.Dpi(Screen.FromHandle(hwnd)));
                 var horizontal = x - rect.Left < margin ? -1 : rect.Right - x <= margin ? 1 : 0;
                 var vertical = y - rect.Top < margin ? -1 : rect.Bottom - y <= margin ? 1 : 0;
@@ -465,41 +991,59 @@ internal sealed class DesktopBoxWindow : Window
                 handled = true;
                 return 1;
             case 0x0214 or 0x0216 when !_fence.Locked:
-                if (_placing || lParam == 0) break;
-                var proposed = Marshal.PtrToStructure<NativeBounds>(lParam);
+                if (_placing || lp == 0) break;
+                _setInteracting(_fence.Id, true);
+                var proposed = Marshal.PtrToStructure<NativeBounds>(lParamOrLp(lp));
                 var screen = Screen.FromPoint(new(proposed.Left + (proposed.Right - proposed.Left) / 2,
                     proposed.Top + (proposed.Bottom - proposed.Top) / 2));
                 var dpi = DesktopDisplay.Dpi(screen);
                 var work = screen.WorkingArea;
-                var edges = message == 0x0216 ? FenceEdges.None : (int)wParam switch
+                var edges = message == 0x0216 ? FenceEdges.None : (int)wp switch
                 {
                     1 => FenceEdges.Left, 2 => FenceEdges.Right, 3 => FenceEdges.Top, 4 => FenceEdges.Top | FenceEdges.Left,
                     5 => FenceEdges.Top | FenceEdges.Right, 6 => FenceEdges.Bottom, 7 => FenceEdges.Bottom | FenceEdges.Left,
                     8 => FenceEdges.Bottom | FenceEdges.Right, _ => FenceEdges.None
                 };
-                var snapped = FenceSnapEngine.Snap(new(proposed.Left, proposed.Top, proposed.Right, proposed.Bottom),
-                    new(work.Left, work.Top, work.Right, work.Bottom), _neighbors(_fence.Id), edges, (int)Math.Round(8 * dpi),
-                    (int)Math.Round(190 * dpi), (int)Math.Round(114 * dpi));
-                Marshal.StructureToPtr(new NativeBounds(snapped.Left, snapped.Top, snapped.Right, snapped.Bottom), lParam, false);
+                var (snapped, guides) = FenceSnapEngine.SnapWithGuides(
+                    new(proposed.Left, proposed.Top, proposed.Right, proposed.Bottom),
+                    new(work.Left, work.Top, work.Right, work.Bottom), _neighbors(_fence.Id), edges,
+                    (int)Math.Round(8 * dpi), (int)Math.Round(190 * dpi), (int)Math.Round(114 * dpi));
+                Marshal.StructureToPtr(new NativeBounds(snapped.Left, snapped.Top, snapped.Right, snapped.Bottom), lp, false);
+                _guides.ShowGuides(screen, guides);
                 _geometryChanged = true;
                 handled = true;
                 return 1;
-            case 0x0232 when _geometryChanged:
-                _geometryChanged = false;
-                SavePlacement();
+            case 0x0232:
+                _guides.Clear();
+                _setInteracting(_fence.Id, false);
+                if (_geometryChanged)
+                {
+                    _geometryChanged = false;
+                    SavePlacementSilent();
+                }
                 break;
         }
         return 0;
+
+        static nint lParamOrLp(nint value) => value;
     }
 
-    private void SavePlacement()
+    private void SavePlacementSilent()
     {
         var screen = Screen.FromHandle(Handle);
         var dpi = DesktopDisplay.Dpi(screen);
         var rect = DesktopDisplay.Bounds(Handle);
-        _save(_fence with { Monitor = screen.DeviceName, Left = (rect.Left - screen.WorkingArea.Left) / dpi,
-            Top = (rect.Top - screen.WorkingArea.Top) / dpi, Width = rect.Width / dpi,
-            Height = _fence.Collapsed ? _fence.Height : rect.Height / dpi });
+        var updated = _fence with
+        {
+            Monitor = screen.DeviceName,
+            Left = (rect.Left - screen.WorkingArea.Left) / dpi,
+            Top = (rect.Top - screen.WorkingArea.Top) / dpi,
+            Width = rect.Width / dpi,
+            Height = _fence.Collapsed ? _fence.Height : rect.Height / dpi
+        };
+        _fence = updated;
+        _suppressNextPlace = true;
+        _saveSilent(updated);
     }
 
     private void Place()
@@ -509,14 +1053,28 @@ internal sealed class DesktopBoxWindow : Window
         var dpi = DesktopDisplay.Dpi(screen);
         var area = screen.WorkingArea;
         var width = (int)Math.Round(Math.Min(_fence.Width * dpi, area.Width));
-        var height = (int)Math.Round(Math.Min((_fence.Collapsed ? 34 : _fence.Height) * dpi, area.Height));
-        var x = area.Left + (int)Math.Clamp(Math.Round(_fence.Left * dpi), 0, area.Width - width);
-        var y = area.Top + (int)Math.Clamp(Math.Round(_fence.Top * dpi), 0, area.Height - height);
+        var height = (int)Math.Round(Math.Min((_fence.Collapsed ? CollapsedTitleHeight : _fence.Height) * dpi, area.Height));
+        var x = area.Left + (int)Math.Clamp(Math.Round(_fence.Left * dpi), 0, Math.Max(0, area.Width - width));
+        var y = area.Top + (int)Math.Clamp(Math.Round(_fence.Top * dpi), 0, Math.Max(0, area.Height - height));
         _placing = true;
-        try { DesktopDisplay.Place(Handle, x, y, width, height); }
+        try { DesktopDisplay.Move(Handle, x, y, width, height); }
         finally { _placing = false; }
     }
 
+    private const string GlyphCollapseUp = "M 3,9 L 7,5 L 11,9";
+    private const string GlyphCollapseDown = "M 3,5 L 7,9 L 11,5";
+    private const string GlyphUnlocked = "M 4.5,6.5 V 4.5 A 2.5,2.5 0 0 1 9.3,3.6 M 3.5,6.5 H 10.5 V 12 H 3.5 Z";
+    private const string GlyphLocked = "M 4.5,6.5 V 4.5 A 2.5,2.5 0 0 1 9.5,4.5 V 6.5 M 3.5,6.5 H 10.5 V 12 H 3.5 Z";
+    private const string GlyphPlus = "M 3,7 H 11 M 7,3 V 11";
+    private const string GlyphPalette = "M 7,1.5 A 5.5,5.5 0 1 0 12.2,8.8 C 11.4,8.6 10.5,8.2 10.5,7.3 C 10.5,6.6 11.2,6.2 11.8,5.8 A 5.5,5.5 0 0 0 7,1.5 Z";
+    private const string GlyphMore = "M 2.5,7 H 3.2 M 6.6,7 H 7.4 M 10.8,7 H 11.5";
+    private const string GlyphTrash = "M 2.5,3.5 H 11.5 M 5,3.5 V 2 H 9 V 3.5 M 4,3.5 L 4.5,12 H 9.5 L 10,3.5";
+    private const string GlyphTop = "M 3,2.5 H 11 M 7,12 V 5 M 4,8 L 7,5 L 10,8";
+    private const string GlyphSort = "M 2,3.5 H 9 M 2,7 H 7 M 2,10.5 H 5 M 10.5,3 V 11 M 8.5,9 L 10.5,11 L 12.5,9";
+    private const string GlyphGrid = "M 2,2 H 6 V 6 H 2 Z M 8,2 H 12 V 6 H 8 Z M 2,8 H 6 V 12 H 2 Z M 8,8 H 12 V 12 H 8 Z";
+
     private sealed record FenceEntry(DesktopIcon Icon, ImageSource? Image, DesktopTimeBand Band);
     [StructLayout(LayoutKind.Sequential)] private readonly record struct NativeBounds(int Left, int Top, int Right, int Bottom);
+    [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
 }

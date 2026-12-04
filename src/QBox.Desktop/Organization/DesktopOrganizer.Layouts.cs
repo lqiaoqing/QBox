@@ -10,13 +10,12 @@ internal sealed partial class DesktopOrganizer
 {
     private FrameworkElement BuildLayoutControls()
     {
-        var panel = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
-        panel.Children.Add(new TextBlock { Text = "布局与备份", FontSize = 16, FontWeight = FontWeights.SemiBold });
+        var panel = new StackPanel();
         var actions = new WrapPanel();
-        var layouts = new ComboBox { DisplayMemberPath = nameof(DesktopSavedSnapshot.Name), MinWidth = 130,
-            Margin = new Thickness(0, 5, 8, 5) };
-        var name = new TextBox { MinWidth = 105, MaxLength = 80, ToolTip = "布局名称",
-            Margin = new Thickness(0, 5, 8, 5) };
+        var layouts = new ComboBox { DisplayMemberPath = nameof(DesktopSavedSnapshot.Name), MinWidth = 140,
+            Margin = new Thickness(0, 4, 8, 4) };
+        var name = new TextBox { MinWidth = 120, MaxLength = 80, ToolTip = "输入要保存的布局名称",
+            Margin = new Thickness(0, 4, 8, 4) };
         System.Windows.Automation.AutomationProperties.SetName(name, "布局名称");
         void Refresh()
         {

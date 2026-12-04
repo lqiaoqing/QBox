@@ -28,9 +28,9 @@ internal sealed partial class DesktopOrganizer
         var next = kind switch
         {
             DesktopWidgetKind.Assistant => current with { ShowAssistant = enabled,
-                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(0, 320, 275) },
+                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(0, 320, 298) },
             DesktopWidgetKind.ClockWeather => current with { ShowClockWeather = enabled,
-                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(0, 320, 275) },
+                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(0, 320, 298) },
             DesktopWidgetKind.Notes => current with { ShowNotes = enabled, Notes = !enabled ? current.Notes :
                 current.Notes.Length == 0 ? [NewNote(0)] : current.Notes.Select(note => note with { Visible = true }).ToArray() },
             DesktopWidgetKind.Todo => current with { ShowTodo = enabled, Todos = !enabled ? current.Todos :
@@ -41,6 +41,12 @@ internal sealed partial class DesktopOrganizer
     }
 
     private bool SaveWidgets(DesktopWidgetsConfig widgets) => Save(_state with { Widgets = widgets });
+
+    private void SaveWidgetsSilent(DesktopWidgetsConfig widgets)
+    {
+        // 拖动或缩放小组件后仅持久化坐标，不重建其他窗口也不触碰桌面画布。
+        Save(_state with { Widgets = widgets });
+    }
 
     private static DesktopStickyNote NewNote(int index) =>
         new(Guid.NewGuid(), "", "", NoteColor.Sand, DefaultPlacement(index + 1, 242, 235), DateTimeOffset.UtcNow);
@@ -91,17 +97,16 @@ internal sealed partial class DesktopOrganizer
             if (config.ShowAssistant || config.ShowClockWeather)
             {
                 const string key = "assistant";
-                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config, config.AssistantPlacement ?? DefaultPlacement(0, 320, 275),
+                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config, config.AssistantPlacement ?? DefaultPlacement(0, 320, 298),
                     new WeatherService(Path.GetDirectoryName(_statePath)!),
-                    position => SaveWidgets(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
+                    position => SaveWidgetsSilent(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
                     () => { if (SaveWidgets(Widgets with { ShowAssistant = false, ShowClockWeather = false })) SyncWidgets(); },
                     _owner.ShowSearchWithQuery,
                     [
+                        ("新建便签", AddNote), ("新建待办", AddTodo), ("整理 / 还原", () => _ = RunCommandAsync(_guard == null ? DesktopAction.Organize : DesktopAction.Restore)),
                         ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslation),
-                        ("整理 / 还原", () => _ = RunCommandAsync(_guard == null ? DesktopAction.Organize : DesktopAction.Restore)),
-                        ("新建便签", AddNote), ("新建待办", AddTodo),
                         ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
-                    ]));
+                    ], _guides));
                 ((DesktopAssistantWindow)window).Present(config);
             }
             if (config.ShowNotes)
@@ -117,7 +122,7 @@ internal sealed partial class DesktopOrganizer
                         () =>
                         {
                             if (SaveWidgets(Widgets with { Notes = Widgets.Notes.Where(item => item.Id != note.Id).ToArray() })) SyncWidgets();
-                        }));
+                        }, _guides));
                 }
             }
             if (config.ShowTodo)
@@ -128,7 +133,7 @@ internal sealed partial class DesktopOrganizer
                     _ = FindOrCreate(key, () => new TodoWidgetWindow(todo,
                         next => EditTodo(todo.Id, current => current with { Items = next.Items, ShowCompleted = next.ShowCompleted }),
                         placement => EditTodo(todo.Id, current => current with { Placement = placement }), () => WidgetNeighbors(key),
-                        () => { EditTodo(todo.Id, current => current with { Visible = false }); SyncWidgets(); }));
+                        () => { EditTodo(todo.Id, current => current with { Visible = false }); SyncWidgets(); }, _guides));
                 }
             }
         }
@@ -163,13 +168,12 @@ internal sealed partial class DesktopOrganizer
 
     private FrameworkElement BuildWidgetControls()
     {
-        var panel = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
-        panel.Children.Add(new TextBlock { Text = "桌面小组件", FontWeight = FontWeights.SemiBold, FontSize = 16 });
-        var toggles = new WrapPanel();
+        var panel = new StackPanel();
+        var toggles = new WrapPanel { Margin = new(0, 2, 0, 8) };
         _widgetToggles.Clear();
         foreach (var widget in DesktopActions.WidgetCommands)
         {
-            var toggle = new CheckBox { Content = widget.Label, IsChecked = IsWidgetEnabled(widget.Widget), Margin = new(0, 5, 15, 5) };
+            var toggle = new CheckBox { Content = widget.Label, IsChecked = IsWidgetEnabled(widget.Widget), Margin = new(0, 4, 18, 4) };
             toggle.Click += (_, _) => SetWidget(widget.Widget, toggle.IsChecked == true);
             _widgetToggles.Add(widget.Widget, toggle);
             toggles.Children.Add(toggle);
@@ -177,8 +181,9 @@ internal sealed partial class DesktopOrganizer
         panel.Children.Add(toggles);
         var weatherRow = new WrapPanel();
         var weather = new CheckBox { Content = "联网天气", IsChecked = Widgets.WeatherEnabled, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new(0, 0, 9, 0) };
-        var city = new TextBox { Text = Widgets.WeatherCity, MinWidth = 120, MaxLength = 100, ToolTip = "城市名称，例如 北京" };
+            Margin = new(0, 4, 10, 4) };
+        var city = new TextBox { Text = Widgets.WeatherCity, MinWidth = 130, MaxLength = 100, ToolTip = "城市名称，例如 深圳",
+            Margin = new(0, 4, 8, 4) };
         System.Windows.Automation.AutomationProperties.SetName(city, "天气城市");
         void SaveWeather()
         {

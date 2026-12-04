@@ -10,10 +10,10 @@ public enum DesktopFenceSurface { GlassLight, GlassDark, FrostedSlate }
 
 public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = DesktopFenceKind.Custom,
     string? Monitor = null, double Left = 24, double Top = 40, double Width = 280, double Height = 260,
-    bool Collapsed = false, bool Locked = false, DesktopFenceViewMode ViewMode = DesktopFenceViewMode.MediumIcons,
+    bool Collapsed = false, bool Locked = false, DesktopFenceViewMode ViewMode = DesktopFenceViewMode.CompactList,
     DesktopFenceSortMode SortMode = DesktopFenceSortMode.Manual, bool ShowCategoryTabs = true,
-    DesktopRecentCategoryFilter CategoryFilter = DesktopRecentCategoryFilter.All, DesktopFenceSurface Surface = DesktopFenceSurface.GlassLight,
-    double Opacity = .78, string[]? ManualOrder = null, bool AutoCollectNewFiles = true);
+    DesktopRecentCategoryFilter CategoryFilter = DesktopRecentCategoryFilter.All, DesktopFenceSurface Surface = DesktopFenceSurface.GlassDark,
+    double Opacity = .68, string[]? ManualOrder = null, bool AutoCollectNewFiles = true);
 
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);

@@ -31,6 +31,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private int _refreshRetries;
     private readonly Dictionary<string, DesktopCanvasWindow> _canvases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<Guid, DesktopBoxWindow> _windows = [];
+    private readonly SnapGuideWindow _guides = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly int _taskbarCreated = DesktopWindowLayer.TaskbarCreatedMessage;
     private HwndSource? _source;
@@ -46,6 +47,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private bool _hostInterrupted, _replaceHost;
     private int _hostRetries;
     private DesktopAction? _queuedAction;
+    private nint _interactingHandle;
 
     internal DesktopOrganizer(MainWindow owner, string directory, Action<Exception> log, Func<string, bool> setHotkey)
     {
@@ -140,8 +142,11 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (action == DesktopAction.NewBox)
             {
                 var offset = next.Fences.Length % 7 * 32;
-                var fence = new DesktopFence(Guid.NewGuid(), "新建空白格子", Monitor: screen.DeviceName,
-                    Left: Math.Max(0, screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - 310 - offset), Top: 32 + offset);
+                var nameIndex = 1;
+                while (next.Fences.Any(item => item.Name.Equals($"新建格子{nameIndex}", StringComparison.OrdinalIgnoreCase)))
+                    nameIndex++;
+                var fence = new DesktopFence(Guid.NewGuid(), $"新建格子{nameIndex}", Monitor: screen.DeviceName,
+                    Left: Math.Max(0, screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - 310 - offset), Top: 40 + offset);
                 next = next with { Fences = [.. next.Fences, fence] };
             }
             if (action == DesktopAction.CollectLoose)
@@ -216,8 +221,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
     }
 
     private static DesktopFence NewRecent(Screen screen) => new(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles,
-        screen.DeviceName, Left: Math.Max(0, screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - 358), Top: 40,
-        Width: 330, Height: 420, SortMode: DesktopFenceSortMode.TimeGrouped);
+        screen.DeviceName, Left: Math.Max(0, screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - 354), Top: 40,
+        Width: 330, Height: 450, ViewMode: DesktopFenceViewMode.CompactList, SortMode: DesktopFenceSortMode.TimeGrouped,
+        Surface: DesktopFenceSurface.GlassDark, Opacity: .68);
 
     private static DesktopOrganizerState CollectNewItems(DesktopOrganizerState state, DesktopIcon[] icons)
     {
@@ -236,7 +242,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
         var layout = state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var monitors = Screen.AllScreens.Select(DesktopDisplay.Geometry).ToArray();
         var live = snapshot.Icons.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var recentExists = state.Fences.Any(fence => fence.Kind == DesktopFenceKind.RecentFiles);
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
         var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in loose.Where(icon => layout.ContainsKey(icon.Target)))
@@ -259,14 +264,22 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             var p = item.Position;
             var screen = Screen.FromPoint(new(p.X, p.Y));
-            layout[item.Target] = DesktopPlacement.Capture(item.Target, DesktopDisplay.Geometry(screen), 0, 0, p.X, p.Y);
-            if (item.HasNativePosition && (!recentExists || !item.IsShortcut)) continue;
-            var primary = Screen.PrimaryScreen!;
+            var captured = DesktopPlacement.Capture(item.Target, DesktopDisplay.Geometry(screen), 0, 0, p.X, p.Y);
+            layout[item.Target] = captured;
+            if (item.HasNativePosition && !accepted.Any(target => layout[target].Monitor == captured.Monitor &&
+                OverlapsIconCell(layout[target].X, layout[target].Y, captured.X, captured.Y, snapshot.Metrics)))
+            {
+                accepted.Add(item.Target);
+                continue;
+            }
+            var targetScreen = item.HasNativePosition ? screen : Screen.PrimaryScreen!;
             var occupied = layout.Values.Where(entry => entry.Target != item.Target && live.Contains(entry.Target) &&
                 !assigned.Contains(entry.Target));
-            var slot = FindLooseSlots(primary, snapshot, occupied, null).FirstOrDefault();
-            if (slot != default) layout[item.Target] = DesktopPlacement.Capture(item.Target, DesktopDisplay.Geometry(primary),
-                slot.Column, slot.Row, slot.X, slot.Y);
+            var slot = FindLooseSlots(targetScreen, snapshot, occupied, item.HasNativePosition ? new(p.X, p.Y) : null).FirstOrDefault();
+            if (slot != default)
+                layout[item.Target] = DesktopPlacement.Capture(item.Target, DesktopDisplay.Geometry(targetScreen),
+                    slot.Column, slot.Row, slot.X, slot.Y);
+            accepted.Add(item.Target);
         }
         return [.. layout.Values];
     }
@@ -294,15 +307,18 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
     }
 
-    private void Present()
+    private void Present(bool includeCanvases = true)
     {
         if (_guard == null || _snapshot == null) { SyncWidgets(); return; }
         var assigned = _state.Assignments.ToDictionary(item => item.Target, item => item.BoxId, StringComparer.OrdinalIgnoreCase);
-        var loose = _state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var items = _snapshot.Icons;
-        foreach (var (monitor, canvas) in _canvases)
-            canvas.Present(items.Where(item => !assigned.ContainsKey(item.Target) && loose.ContainsKey(item.Target))
-                .Select(item => (item, loose[item.Target])).Where(entry => entry.Item2.Monitor == monitor), _snapshot.Metrics, _images, _hidden);
+        if (includeCanvases)
+        {
+            var loose = _state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
+            foreach (var (monitor, canvas) in _canvases)
+                canvas.Present(items.Where(item => !assigned.ContainsKey(item.Target) && loose.ContainsKey(item.Target))
+                    .Select(item => (item, loose[item.Target])).Where(entry => entry.Item2.Monitor == monitor), _snapshot.Metrics, _images, _hidden);
+        }
         var active = _hidden ? [] : _state.Fences;
         foreach (var id in _windows.Keys.Where(id => !active.Any(fence => fence.Id == id)).ToArray())
         {
@@ -313,10 +329,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             if (!_windows.TryGetValue(fence.Id, out var window))
             {
-                window = new(fence, SaveFence, DropOnFence, Open, ReleaseFromFence, Dissolve, _fileCommands,
+                window = new(fence, SaveFence, SaveFenceSilent, DropOnFence, Open, ReleaseFromFence, Dissolve, _fileCommands,
                     id => _windows.Where(entry => entry.Key != id).Select(entry => DesktopDisplay.Bounds(entry.Value.Handle))
                         .Concat(_widgetWindows.Values.Select(item => DesktopDisplay.Bounds(item.Handle))).ToArray(),
-                    action => _ = RunCommandAsync(action), AddNote, AddTodo);
+                    action => _ = RunCommandAsync(action), AddNote, AddTodo, _guides, SetInteractingFence);
                 _windows.Add(fence.Id, window);
                 window.Show();
             }
@@ -327,9 +343,23 @@ internal sealed partial class DesktopOrganizer : IDisposable
         UpdateBoxControls();
     }
 
+    private void SetInteractingFence(Guid id, bool active)
+    {
+        _interactingHandle = active && _windows.TryGetValue(id, out var window) ? window.Handle : 0;
+    }
+
     private void SaveFence(DesktopFence fence)
     {
-        if (Save(_state with { Fences = _state.Fences.Select(item => item.Id == fence.Id ? fence : item).ToArray() })) Present();
+        // 只更新格子本身，不重建散放图标画布，避免调整格子配置时桌面闪跳。
+        if (Save(_state with { Fences = _state.Fences.Select(item => item.Id == fence.Id ? fence : item).ToArray() }))
+            Present(includeCanvases: false);
+    }
+
+    private void SaveFenceSilent(DesktopFence fence)
+    {
+        // 拖动位置、缩放尺寸或滑块调节透明度后仅持久化，不再重复刷新窗体或 Z-Order。
+        if (Save(_state with { Fences = _state.Fences.Select(item => item.Id == fence.Id ? fence : item).ToArray() }))
+            UpdateBoxControls();
     }
 
     private string[] AvailableTargets(string[] targets)
@@ -491,7 +521,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private bool Arrange() => (_canvases.Count == 0 && _widgetWindows.Count == 0) || _layer.Arrange(
         _widgetWindows.Values.Select(window => window.Handle).Concat(_windows.Values.Select(window => window.Handle))
-            .Concat(_canvases.Values.Select(window => window.Handle)).ToArray());
+            .Concat(_canvases.Values.Select(window => window.Handle)).ToArray(), _interactingHandle);
 
     private void QueueArrange()
     {
@@ -554,7 +584,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
             Detach(resetVisibility: false);
         }
         if (replace)
+        {
+            foreach (var canvas in _canvases.Values) canvas.PlaceToWorkingArea();
             foreach (var widget in _widgetWindows.Values) widget.PresentPlacement();
+        }
         if (_state.Enabled && _guard == null && (_hostInterrupted || replace))
         {
             // Explorer 重启后广播可能早于图标视图就绪，只对当前宿主变更做有限重试。
@@ -567,6 +600,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private void Detach(bool resetVisibility = true)
     {
+        _guides.Clear();
+        _interactingHandle = 0;
         _desktopDebounce.Stop();
         _watcher?.Dispose();
         _watcher = null;
@@ -584,22 +619,31 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     internal FrameworkElement Build()
     {
-        var page = new StackPanel { Margin = new Thickness(24, 16, 24, 12) };
+        var page = new StackPanel { Margin = new Thickness(28, 22, 28, 28) };
         page.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
         page.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
-        page.Children.Add(new TextBlock { Text = "桌面整理", FontSize = 24, Margin = new Thickness(0, 0, 0, 12) });
-        _message = new TextBlock { Text = _loadFailure ?? _status, TextWrapping = TextWrapping.Wrap };
+
+        var title = new TextBlock { Text = "桌面整理", FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+        page.Children.Add(title);
+
+        _message = new TextBlock { Text = _loadFailure ?? _status, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) };
+        _message.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         page.Children.Add(_message);
-        var commands = new WrapPanel();
+
+        // 分组卡片 1：桌面整理总控与交互选项
+        var mainGroup = CreateGroupCard(page, "桌面整理");
+        var commands = new WrapPanel { Margin = new(0, 0, 0, 8) };
         foreach (var (action, _, label) in DesktopActions.ArrangementCommands)
             commands.Children.Add(Button(label, () => _ = RunCommandAsync(action)));
-        page.Children.Add(commands);
-        var settings = new WrapPanel();
+        mainGroup.Children.Add(commands);
+
+        var settings = new WrapPanel { Margin = new(0, 2, 0, 6) };
         var startup = new CheckBox { Content = "登录 Windows 时启动 QBox", IsChecked = _state.StartWithWindows,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 16, 4) };
         startup.Click += (_, _) => { SetStartup(startup.IsChecked == true); startup.IsChecked = _state.StartWithWindows; };
         settings.Children.Add(startup);
-        var key = new TextBox { Text = _state.Hotkey, MinWidth = 150, ToolTip = "例如 Ctrl+Shift+D，留空禁用" };
+        var key = new TextBox { Text = _state.Hotkey, MinWidth = 150, ToolTip = "例如 Ctrl+Shift+D，留空禁用", Margin = new(0, 2, 8, 2) };
         settings.Children.Add(key);
         settings.Children.Add(Button("保存整理快捷键", () =>
         {
@@ -608,39 +652,79 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (!HotkeyRegistration.IsValidTranslateSetting(value) || !_setHotkey(value)) Report("快捷键不可用。");
             else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
         }));
-        page.Children.Add(settings);
-        var automatic = new CheckBox { Content = "新文件和文件夹自动进入「最近」", IsChecked = _state.AutoCollectNewFilesToRecent,
-            Margin = new Thickness(0, 5, 0, 10) };
+        mainGroup.Children.Add(settings);
+
+        var automatic = new CheckBox { Content = "新文件和文件夹自动进入「最近」格", IsChecked = _state.AutoCollectNewFilesToRecent,
+            Margin = new Thickness(0, 6, 0, 6) };
         automatic.Click += (_, _) =>
         {
             if (!Save(_state with { AutoCollectNewFilesToRecent = automatic.IsChecked == true }))
                 automatic.IsChecked = _state.AutoCollectNewFilesToRecent;
         };
-        page.Children.Add(automatic);
+        mainGroup.Children.Add(automatic);
+
         var doubleClick = new CheckBox { Content = "双击桌面空白处隐藏或恢复图标、格子和小组件",
-            IsChecked = _state.DoubleClickHideDesktop, Margin = new(0, 0, 0, 8) };
+            IsChecked = _state.DoubleClickHideDesktop, Margin = new(0, 4, 0, 2) };
         doubleClick.Click += (_, _) =>
         {
             if (!Save(_state with { DoubleClickHideDesktop = doubleClick.IsChecked == true }))
                 doubleClick.IsChecked = _state.DoubleClickHideDesktop;
         };
-        page.Children.Add(doubleClick);
+        mainGroup.Children.Add(doubleClick);
+
+        // 分组卡片 2：当前桌面格子管理
+        var boxCard = CreateGroupCard(page, "桌面格子");
         _boxControls = new StackPanel();
-        page.Children.Add(_boxControls);
-        page.Children.Add(BuildWidgetControls());
-        page.Children.Add(BuildLayoutControls());
+        boxCard.Children.Add(_boxControls);
+
+        // 分组卡片 3：桌面小组件开关
+        var widgetCard = CreateGroupCard(page, "桌面小组件");
+        widgetCard.Children.Add(BuildWidgetControls());
+
+        // 分组卡片 4：布局快照与导入导出
+        var layoutCard = CreateGroupCard(page, "布局与备份");
+        layoutCard.Children.Add(BuildLayoutControls());
+
         UpdateBoxControls();
         return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private StackPanel CreateGroupCard(Panel host, string heading)
+    {
+        var label = new TextBlock { Text = heading, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new(2, 0, 0, 8) };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+        host.Children.Add(label);
+
+        var inner = new StackPanel();
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 12, 14, 12),
+            Margin = new Thickness(0, 0, 0, 16),
+            Child = inner
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        host.Children.Add(card);
+        return inner;
     }
 
     private void UpdateBoxControls()
     {
         if (_boxControls == null) return;
         _boxControls.Children.Clear();
+        if (_state.Fences.Length == 0)
+        {
+            var empty = new TextBlock { Text = "尚未创建桌面格子，点击上方「一键整理桌面」或「新建空白格子」即可开始。", FontSize = 13 };
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            _boxControls.Children.Add(empty);
+            return;
+        }
         foreach (var fence in _state.Fences)
         {
-            var row = new WrapPanel();
-            var title = new TextBox { Text = fence.Name, MinWidth = 150, MaxLength = 80 };
+            var row = new WrapPanel { Margin = new(0, 2, 0, 2) };
+            var title = new TextBox { Text = fence.Name, MinWidth = 160, MaxLength = 80, Margin = new(0, 4, 8, 4) };
             row.Children.Add(title);
             row.Children.Add(Button("改名", () =>
             {
@@ -744,6 +828,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _source?.RemoveHook(HandleHostMessage);
         _layer.Dispose();
         Detach();
+        _guides.Close();
         foreach (var widget in _widgetWindows.Values) widget.Close();
         _widgetWindows.Clear();
         _icons.Dispose();

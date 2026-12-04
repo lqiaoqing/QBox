@@ -142,8 +142,9 @@ internal sealed class ShellIconLoader : IDisposable
             }
         if (right < left || bottom < top) return source;
         var cropped = new CroppedBitmap(pixels, new(left, top, right - left + 1, bottom - top + 1));
-        // 桌面箭头按图标大小取四分之一，图标列表自带的角标在中等尺寸下偏大。
-        var edge = Math.Max(1, Math.Round(size / 4.0));
+        cropped.Freeze();
+        // 按 Windows 11 桌面原生比例绘制左下角快捷方式角标，避免在缩放屏下显得过小或失真。
+        var edge = Math.Max(10, Math.Round(size * 0.33));
         var group = new DrawingGroup();
         group.Children.Add(new ImageDrawing(source, new Rect(0, 0, size, size)));
         group.Children.Add(new ImageDrawing(cropped, new Rect(0, size - edge, edge, edge)));

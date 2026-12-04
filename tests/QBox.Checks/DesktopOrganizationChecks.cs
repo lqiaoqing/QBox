@@ -122,14 +122,20 @@ internal static class DesktopOrganizationChecks
             var area = new FenceBounds(-1920, 0, 0, 1040);
             var neighbor = new FenceBounds(-1000, 100, -700, 450);
             var box = new FenceBounds(-697, 104, -390, 454);
-            var moved = FenceSnapEngine.Snap(box, area, [neighbor], FenceEdges.None, 8, 190, 114);
+            var (moved, moveGuides) = FenceSnapEngine.SnapWithGuides(box, area, [neighbor], FenceEdges.None, 8, 190, 114);
             Equal(new FenceBounds(-700, 100, -393, 450), moved);
+            True(moveGuides.Length == 2 && moveGuides.Any(item => item.Vertical && item.Position == -700) &&
+                moveGuides.Any(item => !item.Vertical && item.Position == 100));
             var resized = FenceSnapEngine.Snap(new(-703, 103, -193, 400), area, [neighbor],
                 FenceEdges.Left | FenceEdges.Top, 8, 190, 114);
             Equal(new FenceBounds(-700, 100, -193, 400), resized);
             var right = FenceSnapEngine.Snap(new(-400, 51, -3, 740), area, [neighbor], FenceEdges.Right, 8, 190, 114);
             Equal(0, right.Right);
             Equal(-400, right.Left);
+            var defaultFence = new DesktopFence(Guid.NewGuid(), "默认");
+            Equal(DesktopFenceViewMode.CompactList, defaultFence.ViewMode);
+            Equal(DesktopFenceSurface.GlassDark, defaultFence.Surface);
+            Equal(.68, defaultFence.Opacity);
         });
 
         checks.Run("最近格自动收纳普通文件和目录，按类别及时间段划分", () =>

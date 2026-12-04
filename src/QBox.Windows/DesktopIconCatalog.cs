@@ -7,7 +7,7 @@ using QBox.Windows.Applications;
 namespace QBox.Windows;
 
 public sealed record DesktopIconMetrics(string FontFamily, double FontSize, int FontWeight, bool Italic, bool Wrap,
-    int CellWidth, int CellHeight, int IconSize, int OriginX, int OriginY);
+    int CellWidth, int CellHeight, int IconSize, int OriginX, int OriginY, int IconOffsetX = 0, int IconOffsetY = 5);
 public sealed record DesktopIconSnapshot(nint NativeView, DesktopIconMetrics Metrics, DesktopIcon[] Icons);
 
 [SupportedOSPlatform("windows")]
@@ -56,16 +56,19 @@ public static class DesktopIconCatalog
                 throw new IOException("Explorer 未返回有效的桌面图标布局");
             // IFolderView2 返回 96 DPI 的图标尺寸，IFolderView 的落点和间距已经是物理像素。
             var dpi = GetDpiForWindow(iconList);
-            var size = (int)Math.Round(logicalSize * (dpi == 0 ? 96 : dpi) / 96.0, MidpointRounding.AwayFromZero);
+            var dpiScale = (dpi == 0 ? 96 : dpi) / 96.0;
+            var size = (int)Math.Round(logicalSize * dpiScale, MidpointRounding.AwayFromZero);
             Marshal.ThrowExceptionForHR(SHGetSpecialFolderLocation(0, 0, out desktop));
             var results = new List<DesktopIcon>(count);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            (int X, int Y)? firstPosition = null;
             for (var index = 0; index < count; index++)
             {
                 Marshal.ThrowExceptionForHR(folder.Item(index, out var child));
                 try
                 {
                     Marshal.ThrowExceptionForHR(folder.GetItemPosition(child, out var point));
+                    firstPosition ??= (point.X, point.Y);
                     var full = ILCombine(desktop, child);
                     if (full == 0) throw new IOException("无法解析桌面图标");
                     try
@@ -84,7 +87,8 @@ public static class DesktopIconCatalog
             }
             if (NativeDesktopGuard.FindIconList() != iconList || NativeDesktopGuard.ReadIconCount(iconList) != count)
                 throw new IOException("读取期间 Explorer 桌面视图发生了变化");
-            var metrics = ReadSystemIconMetrics(spacing, size, origin);
+            var (offsetX, offsetY) = ReadIconOffset(iconList, firstPosition, spacing.X, size, dpiScale);
+            var metrics = ReadSystemIconMetrics(spacing, size, origin, offsetX, offsetY);
             if (includePendingFiles) MergePendingFiles(results, paths, metrics);
             return new(iconList, metrics, [.. results]);
         }
@@ -148,7 +152,7 @@ public static class DesktopIconCatalog
         }
     }
 
-    private static DesktopIconMetrics ReadSystemIconMetrics(Point spacing, int size, Point origin)
+    private static DesktopIconMetrics ReadSystemIconMetrics(Point spacing, int size, Point origin, int offsetX, int offsetY)
     {
         if (!ReadIconTitleFont(0x001F, (uint)Marshal.SizeOf<LogFont>(), out var font, 0) || string.IsNullOrEmpty(font.FaceName))
             throw new IOException("无法读取系统桌面图标字体");
@@ -157,7 +161,43 @@ public static class DesktopIconCatalog
         var fontSize = Math.Abs(font.Height) * 96.0 / Math.Max(dpi, 96);
         return new(font.FaceName, fontSize, font.Weight, font.Italic != 0,
             !ReadIconTitleWrap(0x0019, 0, out var wrap, 0) || wrap != 0,
-            spacing.X, spacing.Y, size, origin.X, origin.Y);
+            spacing.X, spacing.Y, size, origin.X, origin.Y, offsetX, offsetY);
+    }
+
+    private static (int OffsetX, int OffsetY) ReadIconOffset(nint iconList, (int X, int Y)? firstPosition,
+        int cellWidth, int iconSize, double dpiScale)
+    {
+        var fallbackY = (int)Math.Round(4 * dpiScale);
+        if (firstPosition is not { } pos || GetWindowThreadProcessId(iconList, out var pid) == 0 || pid == 0)
+            return (0, fallbackY);
+        var process = OpenProcess(0x0038, false, pid);
+        if (process == 0) return (0, fallbackY);
+        nint remote = 0;
+        try
+        {
+            var size = (nuint)Marshal.SizeOf<NativeRect>();
+            remote = VirtualAllocEx(process, 0, size, 0x3000, 4);
+            if (remote == 0) return (0, fallbackY);
+            // LVIR_ICON = 1：只读取第 0 个图标图形相对于网格锚点的真实像素偏移，避免不同 DPI 下硬编码偏移不准。
+            var query = new NativeRect { Left = 1 };
+            if (!WriteProcessMemory(process, remote, in query, size, out var written) || written != size)
+                return (0, fallbackY);
+            if (SendMessageTimeoutW(iconList, 0x100E, 0, remote, 0x0003, 200, out var result) == 0 || result == 0)
+                return (0, fallbackY);
+            if (!ReadProcessMemory(process, remote, out NativeRect iconRect, size, out var read) || read != size)
+                return (0, fallbackY);
+            var actualWidth = iconRect.Right - iconRect.Left;
+            if (actualWidth <= 0) return (0, fallbackY);
+            var offsetX = iconRect.Left - pos.X + (actualWidth - iconSize) / 2;
+            var offsetY = iconRect.Top - pos.Y;
+            if (Math.Abs(offsetX) > cellWidth || offsetY < -10 || offsetY > 40) return (0, fallbackY);
+            return (offsetX, offsetY);
+        }
+        finally
+        {
+            if (remote != 0) VirtualFreeEx(process, remote, 0, 0x8000);
+            CloseHandle(process);
+        }
     }
 
     private static int ReadIconSize(object view)
@@ -228,6 +268,7 @@ public static class DesktopIconCatalog
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct LogFont
     {
@@ -241,7 +282,15 @@ public static class DesktopIconCatalog
     private static extern bool ReadIconTitleWrap(uint action, uint size, out int wrap, uint flags);
     [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref Point point);
+    [DllImport("user32.dll")] private static extern nint SendMessageTimeoutW(nint window, uint message, nint wp, nint lp, uint flags, uint timeout, out nint result);
+    [DllImport("kernel32.dll")] private static extern nint OpenProcess(uint access, bool inherit, uint process);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(nint handle);
+    [DllImport("kernel32.dll")] private static extern nint VirtualAllocEx(nint process, nint address, nuint size, uint allocation, uint protection);
+    [DllImport("kernel32.dll")] private static extern bool VirtualFreeEx(nint process, nint address, nuint size, uint freeType);
+    [DllImport("kernel32.dll")] private static extern bool WriteProcessMemory(nint process, nint address, in NativeRect value, nuint size, out nuint written);
+    [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(nint process, nint address, out NativeRect value, nuint size, out nuint read);
     [DllImport("shell32.dll")] private static extern int SHGetSpecialFolderLocation(nint window, int folder, out nint pidl);
     [DllImport("shell32.dll")] private static extern nint ILCombine(nint parent, nint child);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]

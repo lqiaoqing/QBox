@@ -109,7 +109,11 @@ internal sealed class DesktopStore(string stateDirectory)
         try
         {
             if (!File.Exists(SettingsPath)) return new();
-            var settings = JsonSerializer.Deserialize<DesktopSettings>(File.ReadAllBytes(SettingsPath), Json);
+            // 兼容外部工具（如 PowerShell 5.1）写入的 UTF-8 BOM。
+            ReadOnlySpan<byte> bytes = File.ReadAllBytes(SettingsPath);
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                bytes = bytes[3..];
+            var settings = JsonSerializer.Deserialize<DesktopSettings>(bytes, Json);
             if (settings == null || settings.Version != 1) throw new InvalidDataException("设置文件版本无效");
             // 兼容旧版 settings.json 缺省字段：null 视为未配置回退默认，"" 视为显式禁用。
             return settings with
