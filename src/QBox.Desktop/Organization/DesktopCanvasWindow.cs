@@ -39,7 +39,8 @@ internal sealed class DesktopCanvasWindow : Window
 
     internal DesktopCanvasWindow(Screen screen, Action<string[], Point> drop, Action<DesktopAction> command,
         Action<DesktopIcon> open, DesktopItemCommands files, Action refresh, Action doubleClick,
-        Func<DesktopWidgetKind, bool> widgetEnabled)
+        Func<DesktopWidgetKind, bool> widgetEnabled, Action<DesktopFenceSortMode> sort, Action<int> resize,
+        Action toggleIcons, Func<bool> iconsVisible, Func<int?> iconSize)
     {
         _screen = screen;
         _open = open;
@@ -83,7 +84,9 @@ internal sealed class DesktopCanvasWindow : Window
             if (PresentationSource.FromVisual(this) is HwndSource source)
             {
                 var at = PointToScreen(e.GetPosition(this));
-                if (DesktopFileContextMenu.ShowDesktopBackground(source, (int)at.X, (int)at.Y, refresh, command, widgetEnabled))
+                if (DesktopFileContextMenu.ShowDesktopBackground(source, (int)at.X, (int)at.Y, refresh, command, widgetEnabled,
+                    sort, resize, toggleIcons, iconsVisible(), iconSize(), () => files.Paste(this),
+                    () => files.Create(true), () => files.Create(false), files.DisplaySettings, files.PersonalizationSettings))
                     e.Handled = true;
             }
         };
@@ -170,7 +173,7 @@ internal sealed class DesktopCanvasWindow : Window
     }
 
     internal void Present(IEnumerable<(DesktopIcon Icon, DesktopLoosePosition Position)> items, DesktopIconMetrics metrics,
-        IReadOnlyDictionary<string, ImageSource?> images, bool hidden)
+        IReadOnlyDictionary<string, ImageSource?> images, bool hidden, int? iconSize)
     {
         if (hidden)
         {
@@ -183,8 +186,12 @@ internal sealed class DesktopCanvasWindow : Window
         }
 
         var ordered = items.OrderBy(entry => entry.Position.X).ThenBy(entry => entry.Position.Y).ToArray();
+        var dpiScale = DesktopDisplay.Dpi(_screen);
+        int GetIconSize(DesktopIcon item) => iconSize is { } size
+            ? Math.Min((int)Math.Round(size * dpiScale), Math.Max(16, Math.Min(metrics.CellWidth - 6, metrics.CellHeight - 24)))
+            : item.Position.IconSize;
         var nextState = ordered.Select(entry => (entry.Icon.Target, entry.Icon.Name, entry.Position.X, entry.Position.Y,
-            entry.Icon.Position.IconSize, images.GetValueOrDefault(entry.Icon.Target))).ToArray();
+            GetIconSize(entry.Icon), images.GetValueOrDefault(entry.Icon.Target))).ToArray();
 
         // 若散放图标坐标、名称、图标图像均未变化，跳过重建，避免拖动或编辑格子时桌面闪烁。
         if (!_renderedHidden && _renderedMetrics == metrics && _rendered.SequenceEqual(nextState))
@@ -197,11 +204,11 @@ internal sealed class DesktopCanvasWindow : Window
         _tiles.Clear();
 
         var area = _screen.WorkingArea;
-        var dpiScale = DesktopDisplay.Dpi(_screen);
         foreach (var (item, position) in ordered)
         {
-            var iconWidth = item.Position.IconSize / dpiScale;
-            var iconHeight = item.Position.IconSize / dpiScale;
+            var size = GetIconSize(item);
+            var iconWidth = size / dpiScale;
+            var iconHeight = size / dpiScale;
             var titlePadding = (int)Math.Round(3 * dpiScale);
             var extraWidth = Math.Max(0, item.Position.CellWidth - titlePadding - item.Position.IconSize);
             // 双侧留白取偶数像素，避免 WPF 对半像素四舍五入后把图标向右移一像素。

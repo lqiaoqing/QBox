@@ -1,0 +1,74 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using QBox.Core.Organization;
+using QBox.Desktop;
+
+internal static class DesktopBoxProbe
+{
+    internal static int Run()
+    {
+        // 仅构造 WPF 格子，避免探针把窗口挂到当前 Explorer 或修改正式桌面。
+        _ = new Application();
+        var assembly = typeof(MainWindow).Assembly;
+        const BindingFlags local = BindingFlags.Instance | BindingFlags.NonPublic;
+        Type TypeOf(string name) => assembly.GetType("QBox.Desktop.Organization." + name, throwOnError: true)!;
+        object Create(string name, params object[] args) => Activator.CreateInstance(TypeOf(name),
+            local | BindingFlags.Public, null, args, null)!;
+        var fence = new DesktopFence(Guid.NewGuid(), "测试格", DesktopFenceKind.RecentFiles,
+            CategoryFilter: DesktopRecentCategoryFilter.Documents);
+        var icon = new DesktopIcon("图片", @"D:\probe\image.png", false, false, new(0, 0, 80, 90, 32));
+        var doc = new DesktopIcon("文档", @"D:\probe\report.txt", false, false, new(0, 0, 80, 90, 32));
+        var files = Create("DesktopItemCommands", (Action<DesktopIcon>)(_ => { }), (Action<string, string>)((_, _) => { }),
+            (Action)(() => { }), (Action<string>)(_ => { }), (Func<Window, string[], bool>)((_, _) => false));
+        var guide = (Window)Create("SnapGuideWindow");
+        Window? box = null;
+        var ownType = TypeOf("DesktopBoxWindow");
+        var images = new Dictionary<string, ImageSource?>();
+        var icons = new[] { icon, doc };
+        var deletes = 0;
+        void Present(DesktopFence updated, DesktopIcon[] content)
+        {
+            fence = updated;
+            ownType.GetMethod("Present", local)!.Invoke(box, [fence, content, images]);
+        }
+        Action<DesktopFence> save = updated => Present(updated, icons);
+        box = (Window)Create("DesktopBoxWindow", fence, save, save, (Action<Guid, string[]>)((_, _) => { }),
+            (Action<DesktopIcon>)(_ => { }), (Action<Guid, string[]>)((_, _) => { }), (Action<Guid>)(_ => { }),
+            (Action<Guid>)(_ => deletes++), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
+            (Action<DesktopAction>)(_ => { }), (Action)(() => { }), (Action)(() => { }), guide, (Action<Guid, bool>)((_, _) => { }));
+        T Field<T>(string name) => (T)ownType.GetField(name, local)!.GetValue(box)!;
+        void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
+        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Present(fence, [icon]);
+        var items = Field<ListBox>("_items");
+        var delete = Field<Button>("_deleteEmptyButton");
+        Check(items.Items.Count == 0 && delete.Visibility == Visibility.Collapsed, "筛选为空时不能直接删除格子");
+        Check(items.Resources.MergedDictionaries.Single().Contains(typeof(ScrollBar)), "格子滚动条样式加载失败");
+        Present(fence, icons);
+        items.SelectedIndex = 0;
+        var pin = Field<Button>("_pinButton");
+        Click(pin);
+        Check(fence.PinnedTargets?.Single() == doc.Target, "置顶没有写入当前格");
+        Click(pin);
+        Check(fence.PinnedTargets?.Length == 0, "取消置顶没有清除当前格状态");
+        var view = Field<Button>("_viewButton");
+        Click(view);
+        Check(fence.ViewMode == DesktopFenceViewMode.MediumIcons, "列表未切到图标模式");
+        Click(view);
+        Check(fence.ViewMode == DesktopFenceViewMode.CompactList, "图标未切到列表模式");
+        ownType.GetMethod("BeginRename", local)!.Invoke(box, null);
+        var editor = Field<TextBox>("_captionEditor");
+        Check(editor.SelectedText == fence.Name, "内联改名未选中原有名称");
+        Present(fence, []);
+        Click(delete);
+        Check(delete.Visibility == Visibility.Visible && deletes == 1, "空格的删除按钮不可用");
+        box.Close();
+        guide.Close();
+        Console.WriteLine("Desktop box checks passed");
+        return 0;
+    }
+}

@@ -5,7 +5,7 @@ namespace QBox.Core.Organization;
 public enum DesktopFenceKind { Custom, RecentFiles }
 public enum DesktopFenceViewMode { LargeIcons, MediumIcons, SmallIcons, CompactList }
 public enum DesktopFenceSortMode { TimeGrouped, Manual, NameAscending, NameDescending, SizeAscending, SizeDescending, Type, CreatedTime, ModifiedTime }
-public enum DesktopRecentCategoryFilter { All, Folders, Documents, Archives }
+public enum DesktopRecentCategoryFilter { All, Folders, Documents, Archives, Images, AudioVideo }
 public enum DesktopFenceSurface { GlassLight, GlassDark, FrostedSlate }
 
 public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = DesktopFenceKind.Custom,
@@ -13,7 +13,8 @@ public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = 
     bool Collapsed = false, bool Locked = false, DesktopFenceViewMode ViewMode = DesktopFenceViewMode.CompactList,
     DesktopFenceSortMode SortMode = DesktopFenceSortMode.Manual, bool ShowCategoryTabs = true,
     DesktopRecentCategoryFilter CategoryFilter = DesktopRecentCategoryFilter.All, DesktopFenceSurface Surface = DesktopFenceSurface.GlassDark,
-    double Opacity = .68, string[]? ManualOrder = null, bool AutoCollectNewFiles = true);
+    double Opacity = .68, string[]? ManualOrder = null, bool AutoCollectNewFiles = true,
+    string[]? PinnedTargets = null, string? ColorHex = null);
 
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);
@@ -29,14 +30,14 @@ public sealed record DesktopIcon(string Name, string Target, bool IsDirectory, b
 public sealed record DesktopSavedSnapshot(string Name, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout);
 
-public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Current, DesktopSavedSnapshot[] SavedLayouts);
+public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Current, DesktopSavedSnapshot[] SavedLayouts, bool UsesFileBoxRules = false);
 
 public sealed record DesktopOrganizerState(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts, bool DoubleClickHideDesktop = true,
-    bool AutoCollectNewFilesToRecent = true, DesktopWidgetsConfig? Widgets = null)
+    bool AutoCollectNewFilesToRecent = true, DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true)
 {
-    public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], []);
+    public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 
     public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout);
 
@@ -48,6 +49,8 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
         var changed = targets.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return this with
         {
+            Fences = Fences.Select(item => item.Id == fence || item.PinnedTargets?.Any(changed.Contains) != true
+                ? item : item with { PinnedTargets = item.PinnedTargets.Where(path => !changed.Contains(path)).ToArray() }).ToArray(),
             Assignments = [.. Assignments.Where(item => !changed.Contains(item.Target)),
                 .. fence is { } id ? changed.Select(target => new DesktopIconAssignment(target, id)) : []]
         };
@@ -79,7 +82,17 @@ public static class DesktopOrganizerStateFile
                 widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
                 widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
                 throw new InvalidDataException("桌面小组件配置不完整。");
-            return state;
+            if (state.UsesFileBoxRules) return state;
+            // 先保存旧配置原文，保存失败时下一次读取仍可重试迁移。
+            Backup(path + ".pre-file-box.bak", original);
+            var migrated = state.WithLayout(DesktopBoxLayout.MergeLegacy(state.CaptureLayout("当前布局"))) with
+            {
+                HasLayout = state.HasLayout,
+                SavedLayouts = state.SavedLayouts.Select(DesktopBoxLayout.MergeLegacy).ToArray(),
+                UsesFileBoxRules = true
+            };
+            save(path, migrated);
+            return migrated;
         }
         if (version.GetInt32() != 1) throw new InvalidDataException("未知的桌面整理配置版本");
         var old = root.Deserialize<IconSettingsV1>(Json) ?? throw new InvalidDataException("无效的桌面整理配置");
@@ -93,14 +106,20 @@ public static class DesktopOrganizerStateFile
         var assignments = old.IconAssignments ?? [];
         Validate(fences, assignments);
         var next = new DesktopOrganizerState(2, old.Enabled && old.IconOrganizationEnabled, old.StartWithWindows,
-            old.Hotkey ?? "", old.DesktopContextMenu, fences.Length > 0, fences, assignments, [], []);
+            old.Hotkey ?? "", old.DesktopContextMenu, fences.Length > 0, fences, assignments, [], [], UsesFileBoxRules: true);
 
         // 原样备份包含已淘汰的配置字段；重试时只接受与当前源文件一致的备份。
-        var backup = path + ".v1.bak";
+        Backup(path + ".v1.bak", original);
+        save(path, next);
+        return next;
+    }
+
+    private static void Backup(string backup, byte[] original)
+    {
         if (File.Exists(backup))
         {
             if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(original))
-                throw new IOException("已有不同内容的 v1 备份，暂缓升级");
+                throw new IOException("已有不同内容的桌面布局备份，暂缓升级");
         }
         else
         {
@@ -112,8 +131,6 @@ public static class DesktopOrganizerStateFile
             }
             finally { File.Delete(temporary); }
         }
-        save(path, next);
-        return next;
     }
 
     public static DesktopLayoutExport ReadExport(string path)
@@ -125,7 +142,12 @@ public static class DesktopOrganizerStateFile
             throw new InvalidDataException("无法识别此 QBox 布局。");
         ValidateSnapshots(layout.SavedLayouts);
         ValidateSnapshots([layout.Current]);
-        return layout;
+        return layout.UsesFileBoxRules ? layout : layout with
+        {
+            Current = DesktopBoxLayout.MergeLegacy(layout.Current),
+            SavedLayouts = layout.SavedLayouts.Select(DesktopBoxLayout.MergeLegacy).ToArray(),
+            UsesFileBoxRules = true
+        };
     }
 
     private static void ValidatePositions(DesktopLoosePosition[] positions)
@@ -154,7 +176,8 @@ public static class DesktopOrganizerStateFile
     {
         if (fences.Any(fence => fence is not { Name.Length: > 0 } || !double.IsFinite(fence.Left) ||
             !double.IsFinite(fence.Top) || !double.IsFinite(fence.Width) || !double.IsFinite(fence.Height) ||
-            fence.Width < 190 || fence.Height < 114 || !double.IsFinite(fence.Opacity) || fence.Opacity is < .35 or > .95) ||
+            fence.Width < 190 || fence.Height < 114 || !double.IsFinite(fence.Opacity) || fence.Opacity is < .25 or > 1 ||
+             (fence.ColorHex is { } hex && (hex.Length != 6 || hex.Any(character => !Uri.IsHexDigit(character))))) ||
             fences.Select(fence => fence.Id).Distinct().Count() != fences.Length ||
             assignments.Any(item => item is not { Target.Length: > 0 } || !fences.Any(fence => fence.Id == item.BoxId)) ||
             assignments.Select(item => item.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != assignments.Length)
@@ -172,6 +195,8 @@ public enum DesktopAction { Organize, NewBox, Restore, CollectLoose, ResetInitia
 
 public static class DesktopActions
 {
+    public static bool CanUseArrangement(DesktopAction action, bool enabled) => action == DesktopAction.Organize || enabled;
+
     public static readonly (DesktopAction Action, string Argument, string Label)[] ArrangementCommands =
         [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建空白格子"),
          (DesktopAction.Restore, "restore", "恢复桌面"), (DesktopAction.CollectLoose, "collect-loose", "整理图标到格子"),

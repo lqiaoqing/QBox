@@ -12,16 +12,16 @@ public static class DesktopOrganizerMenu
     private const string Owner = "QBox.DesktopOrganizer.v1";
     private const string DesktopShell = @"Software\Classes\DesktopBackground\Shell";
 
-    public static void SetEnabled(bool enabled, string executable)
+    public static void SetEnabled(bool enabled, string executable, bool arrangementActive = false)
     {
         using var shell = enabled ? Registry.CurrentUser.CreateSubKey(DesktopShell) :
             Registry.CurrentUser.OpenSubKey(DesktopShell, writable: true);
         if (shell == null) return;
-        Write(shell, enabled, executable);
+        Write(shell, enabled, executable, arrangementActive);
         SHChangeNotify(0x08000000, 0, 0, 0);
     }
 
-    public static void Write(RegistryKey shell, bool enabled, string executable)
+    public static void Write(RegistryKey shell, bool enabled, string executable, bool arrangementActive = false)
     {
         if (enabled && (!Path.IsPathFullyQualified(executable) ||
                         !Path.GetExtension(executable).Equals(".exe", StringComparison.OrdinalIgnoreCase)))
@@ -41,9 +41,12 @@ public static class DesktopOrganizerMenu
         menu.SetValue("MUIVerb", "QBox 桌面整理");
         menu.SetValue("Icon", "\"" + executable + "\",0");
         using var commands = menu.CreateSubKey(@"ExtendedSubCommandsKey\Shell");
-        for (var index = 0; index < DesktopActions.Commands.Length; index++)
+        // 清除上一状态留下的格子命令，保留 QBox 自己的注册表菜单所有权。
+        var visible = DesktopActions.Commands.Where(item => DesktopActions.CanUseArrangement(item.Action, arrangementActive)).ToArray();
+        foreach (var name in commands.GetSubKeyNames()) commands.DeleteSubKeyTree(name);
+        for (var index = 0; index < visible.Length; index++)
         {
-            var action = DesktopActions.Commands[index];
+            var action = visible[index];
             using var item = commands.CreateSubKey($"{index + 1}.{action.Argument}");
             item.SetValue("MUIVerb", action.Label);
             using var command = item.CreateSubKey("command");

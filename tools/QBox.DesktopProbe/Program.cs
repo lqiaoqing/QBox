@@ -17,6 +17,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--desktop-boxes-only"]) return DesktopBoxProbe.Run();
         if (args.Length == 1 && args[0] == "--resources-only")
         {
             // 只加载真实 App.xaml 后退出，不运行 Dispatcher，排队的正式 Startup 不会执行。

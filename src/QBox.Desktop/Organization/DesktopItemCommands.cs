@@ -114,10 +114,12 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         if (Try(() => DesktopShellActions.CreateDesktopItem(directory))) refresh();
     }
 
-    internal void DisplaySettings() => Try(() =>
+    internal void DisplaySettings() => OpenSettings("ms-settings:display");
+    internal void PersonalizationSettings() => OpenSettings("ms-settings:personalization");
+
+    private void OpenSettings(string uri) => Try(() =>
     {
-        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:display")
-            { UseShellExecute = true });
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true });
     });
 
     private void PutClipboard(IReadOnlyList<DesktopIcon> selection, bool cut)

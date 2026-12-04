@@ -30,15 +30,19 @@ public static class DesktopIconCatalog
         var iconList = NativeDesktopGuard.FindIconList();
         var origin = new Point();
         if (iconList == 0 || !ClientToScreen(iconList, ref origin)) throw new IOException("无法找到 Explorer 桌面视图");
+        return WithDesktopView<DesktopIconSnapshot>(view => ReadViewItems(view, iconList, origin, includePendingFiles));
+    }
+
+    public static T WithDesktopView<T>(Func<object, T> read)
+    {
         var type = Type.GetTypeFromCLSID(ShellWindowsClass) ?? throw new IOException("无法访问 Explorer 桌面");
         object windows = Activator.CreateInstance(type) ?? throw new IOException("无法访问 Explorer 桌面");
         object? browser = null;
         object? view = null;
         object? dispatch = null;
-        nint desktop = 0;
         try
         {
-            // 桌面命名空间还包含磁盘等非桌面图标，必须按 Explorer 当前视图逐项读取。
+            // SWC_DESKTOP 返回真实桌面浏览器，供目录读取和背景菜单共用。
             object location = 0;
             object root = null!;
             int handle;
@@ -48,6 +52,22 @@ public static class DesktopIconCatalog
             var browserId = typeof(IShellBrowser).GUID;
             Marshal.ThrowExceptionForHR(service.QueryService(ref serviceId, ref browserId, out browser));
             Marshal.ThrowExceptionForHR(((IShellBrowser)browser!).QueryActiveShellView(out view));
+            return read(view ?? throw new IOException("Explorer 未返回活动桌面视图"));
+        }
+        finally
+        {
+            if (view != null) Marshal.ReleaseComObject(view);
+            if (browser != null) Marshal.ReleaseComObject(browser);
+            if (dispatch != null) Marshal.ReleaseComObject(dispatch);
+            Marshal.ReleaseComObject(windows);
+        }
+    }
+
+    private static DesktopIconSnapshot ReadViewItems(object view, nint iconList, Point origin, bool includePendingFiles)
+    {
+        nint desktop = 0;
+        try
+        {
             var folder = (IFolderView)view!;
             Marshal.ThrowExceptionForHR(folder.ItemCount(AllItems, out var count));
             Marshal.ThrowExceptionForHR(folder.GetSpacing(out var spacing));
@@ -95,10 +115,6 @@ public static class DesktopIconCatalog
         finally
         {
             if (desktop != 0) Marshal.FreeCoTaskMem(desktop);
-            if (view != null) Marshal.ReleaseComObject(view);
-            if (browser != null) Marshal.ReleaseComObject(browser);
-            if (dispatch != null) Marshal.ReleaseComObject(dispatch);
-            Marshal.ReleaseComObject(windows);
         }
     }
 

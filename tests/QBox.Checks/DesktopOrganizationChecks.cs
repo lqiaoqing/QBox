@@ -181,7 +181,7 @@ internal static class DesktopOrganizationChecks
                     LooseLayout = [new("z:/app.lnk", "screen", 4, 0, 327, 2)] };
                 var current = original.CaptureLayout("当前");
                 var prior = original.CaptureLayout("保存布局");
-                File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, current, [prior]), Json));
+                File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, current, [prior], UsesFileBoxRules: true), Json));
                 var loaded = DesktopOrganizerStateFile.ReadExport(path);
                 var restored = DesktopOrganizerState.Empty.WithLayout(loaded.Current);
                 True(!restored.Enabled && !restored.StartWithWindows);
@@ -254,22 +254,92 @@ internal static class DesktopOrganizationChecks
             Equal(250, roundTrip.Y);
         });
 
-        checks.Run("一键整理桌面按软件、文件夹、图片与压缩、最近与文档自动分类并保留系统图标", () =>
+        checks.Run("首次、手动和自动整理采用相同的文件准入条件", () =>
         {
-            var now = new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero);
             var pos = new DesktopIconPosition(0, 0, 80, 100, 48);
-            Equal(null, DesktopItemOrganizer.ClassifyForOneClickOrganize(
-                new DesktopIcon("回收站", "::{645FF040}", false, true, pos, 0, now, now), now));
-            Equal(DesktopAutoCategory.Software, DesktopItemOrganizer.ClassifyForOneClickOrganize(
-                new DesktopIcon("VSCode", @"D:\Lab\Desktop\VSCode.lnk", false, false, pos, 100, now, now), now));
-            Equal(DesktopAutoCategory.Folders, DesktopItemOrganizer.ClassifyForOneClickOrganize(
-                new DesktopIcon("项目", @"D:\Lab\Desktop\proj", true, false, pos, 0, now, now), now));
-            Equal(DesktopAutoCategory.MediaAndArchives, DesktopItemOrganizer.ClassifyForOneClickOrganize(
-                new DesktopIcon("图", @"D:\Lab\Desktop\a.png", false, false, pos, 10, now.AddDays(-10), now.AddDays(-10)), now));
-            Equal(DesktopAutoCategory.Recent, DesktopItemOrganizer.ClassifyForOneClickOrganize(
-                new DesktopIcon("新文档", @"D:\Lab\Desktop\new.txt", false, false, pos, 10, now.AddHours(-2), now.AddHours(-2)), now));
-            Equal(DesktopAutoCategory.Documents, DesktopItemOrganizer.ClassifyForOneClickOrganize(
-                new DesktopIcon("旧报告", @"D:\Lab\Desktop\old.pdf", false, false, pos, 10, now.AddDays(-10), now.AddDays(-10)), now));
+            DesktopIcon Item(string path, bool directory = false, bool shell = false) => new(path, path, directory, shell, pos);
+            var icons = new[] { Item("系统", shell: true), Item("app.lnk"), Item("site.url"), Item("folder.lnk", directory: true),
+                Item("a.png"), Item("report.txt"), Item("archive.zip"), Item("app.exe") };
+            var eligible = icons.Where(DesktopItemOrganizer.CanCollect).Select(icon => icon.Target).ToArray();
+            True(eligible.SequenceEqual(["folder.lnk", "a.png", "report.txt", "archive.zip", "app.exe"]));
+            var fileBox = new DesktopFence(Guid.NewGuid(), "文件", DesktopFenceKind.RecentFiles);
+            var state = DesktopOrganizerState.Empty with { Fences = [fileBox] };
+            True(DesktopItemOrganizer.AutoCollect(state, icons).Assignments.Select(item => item.Target).SequenceEqual(eligible));
+            True(DesktopItemOrganizer.Matches(icons[4], DesktopRecentCategoryFilter.Images));
+            True(!DesktopItemOrganizer.Matches(icons[5], DesktopRecentCategoryFilter.Images));
+        });
+
+        checks.Run("旧分类合并只改变图标归属，置顶随改名并在移出时清除", () =>
+        {
+            var recent = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles, Left: 640);
+            var software = new DesktopFence(Guid.NewGuid(), "软件");
+            var photos = new DesktopFence(Guid.NewGuid(), "图片与压缩");
+            var custom = new DesktopFence(Guid.NewGuid(), "工作");
+            var state = DesktopOrganizerState.Empty with
+            {
+                Fences = [recent, software, photos, custom],
+                Assignments = [new("D:/desk/app.lnk", software.Id), new("D:/desk/script.cmd", software.Id),
+                    new("D:/desk/a.png", photos.Id), new("D:/desk/work.txt", custom.Id)]
+            };
+            var migrated = state.WithLayout(DesktopBoxLayout.MergeLegacy(state.CaptureLayout("当前")));
+            Equal(2, migrated.Fences.Length);
+            var file = migrated.Fences.Single(box => box.Kind == DesktopFenceKind.RecentFiles);
+            Equal("文件", file.Name);
+            Equal(640d, file.Left);
+            Equal(3, migrated.Assignments.Length);
+            Equal(2, migrated.Assignments.Count(item => item.BoxId == file.Id));
+            Equal(custom.Id, migrated.Assignments.Single(item => item.Target.EndsWith("work.txt")).BoxId);
+            var pinned = file with { PinnedTargets = ["D:/desk/a.png"], SortMode = DesktopFenceSortMode.NameAscending };
+            var placed = migrated with { Fences = [pinned, custom] };
+            var renamed = DesktopItemOrganizer.RenameTarget(placed, "D:/desk/a.png", "D:/desk/z.png");
+            var ordered = DesktopItemOrganizer.Sort(new[]
+            {
+                new DesktopIcon("a.cmd", "D:/desk/script.cmd", false, false, new(0, 0, 80, 100, 48)),
+                new DesktopIcon("z.png", "D:/desk/z.png", false, false, new(0, 0, 80, 100, 48))
+            }, renamed.Fences[0]);
+            Equal("z.png", ordered[0].Name);
+            Equal(0, renamed.Assign(["D:/desk/z.png"], null).Fences[0].PinnedTargets!.Length);
+        });
+
+        checks.Run("旧配置迁移保留关闭状态和原始布局备份，重新读取不会重复合并", () =>
+        {
+            var directory = Directory.CreateTempSubdirectory("qbox-file-box-migration-");
+            try
+            {
+                var path = Path.Combine(directory.FullName, "organizer.json");
+                var file = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles);
+                var original = DesktopOrganizerState.Empty with { UsesFileBoxRules = false, HasLayout = true,
+                    Fences = [file], Assignments = [new("D:/desk/photo.png", file.Id)] };
+                var source = JsonSerializer.Serialize(original, Json);
+                File.WriteAllText(path, source);
+                void Save(string target, DesktopOrganizerState state) => File.WriteAllText(target, JsonSerializer.Serialize(state, Json));
+                var migrated = DesktopOrganizerStateFile.Read(path, Save);
+                True(!migrated.Enabled && migrated.HasLayout && migrated.UsesFileBoxRules);
+                Equal("文件", migrated.Fences.Single().Name);
+                Equal(file.Id, migrated.Assignments.Single().BoxId);
+                Equal(source, File.ReadAllText(path + ".pre-file-box.bak"));
+                Equal(file.Id, DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException()).Fences.Single().Id);
+            }
+            finally { directory.Delete(recursive: true); }
+        });
+
+        checks.Run("整理恢复后阻止格子操作，格位按列对齐并能复用", () =>
+        {
+            True(DesktopActions.CanUseArrangement(DesktopAction.Organize, false));
+            True(!DesktopActions.CanUseArrangement(DesktopAction.NewBox, false));
+            True(!DesktopActions.CanUseArrangement(DesktopAction.CollectLoose, false));
+            True(!DesktopActions.CanUseArrangement(DesktopAction.ResetInitial, false));
+            True(DesktopActions.CanUseArrangement(DesktopAction.NewBox, true));
+            var file = DesktopBoxLayout.FindSlot(1300, 830, [], fileBox: true)!.Value;
+            var first = DesktopBoxLayout.FindSlot(1300, 830, [file], fileBox: false)!.Value;
+            var second = DesktopBoxLayout.FindSlot(1300, 830, [file, first], fileBox: false)!.Value;
+            var third = DesktopBoxLayout.FindSlot(1300, 830, [file, first, second], fileBox: false)!.Value;
+            Equal(first.Left, second.Left);
+            Equal(10, second.Top - first.Bottom);
+            Equal(first.Top, third.Top);
+            Equal(10, first.Left - third.Right);
+            Equal(first, DesktopBoxLayout.FindSlot(1300, 830, [file, second, third], fileBox: false));
+            Equal(null, DesktopBoxLayout.FindSlot(480, 280, [new(0, 0, 480, 280)], fileBox: false));
         });
     }
 }

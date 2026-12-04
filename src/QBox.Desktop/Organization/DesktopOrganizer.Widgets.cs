@@ -103,7 +103,7 @@ internal sealed partial class DesktopOrganizer
                     () => { if (SaveWidgets(Widgets with { ShowAssistant = false, ShowClockWeather = false })) SyncWidgets(); },
                     _owner.ShowSearchWithQuery,
                     [
-                        ("新建便签", AddNote), ("新建待办", AddTodo), ("整理 / 还原", () => _ = RunCommandAsync(_guard == null ? DesktopAction.Organize : DesktopAction.Restore)),
+                        ("新建便签", AddNote), ("新建待办", AddTodo), ("整理 / 还原", () => _ = RunCommandAsync(_state.Enabled ? DesktopAction.Restore : DesktopAction.Organize)),
                         ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslation),
                         ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
                     ], _guides));

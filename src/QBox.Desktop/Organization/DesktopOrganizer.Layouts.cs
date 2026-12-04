@@ -38,7 +38,7 @@ internal sealed partial class DesktopOrganizer
         actions.Children.Add(layouts);
         actions.Children.Add(Button("切换布局", () =>
         {
-            if (layouts.SelectedItem is not DesktopSavedSnapshot selected || !Save(WithLivePositions(_state.WithLayout(selected)))) return;
+            if (!CanApplyLayout() || layouts.SelectedItem is not DesktopSavedSnapshot selected || !Save(WithLivePositions(_state.WithLayout(selected)))) return;
             SyncNativeOverlay(_state);
             Present();
             Arrange();
@@ -73,7 +73,7 @@ internal sealed partial class DesktopOrganizer
         }
         try
         {
-            DesktopStore.WriteJson(dialog.FileName, new DesktopLayoutExport(2, _state.CaptureLayout("当前布局"), _state.SavedLayouts));
+            DesktopStore.WriteJson(dialog.FileName, new DesktopLayoutExport(2, _state.CaptureLayout("当前布局"), _state.SavedLayouts, UsesFileBoxRules: true));
             Report("已导出格子、图标归属和散放位置。");
         }
         catch (Exception error) when (IsFileError(error)) { _log(error); Report(error.Message); }
@@ -81,6 +81,7 @@ internal sealed partial class DesktopOrganizer
 
     private bool ImportLayout()
     {
+        if (!CanApplyLayout()) return false;
         var dialog = new OpenFileDialog { Filter = "QBox 桌面布局 (*.json)|*.json" };
         if (dialog.ShowDialog(_owner) != true) return false;
         try
@@ -96,6 +97,13 @@ internal sealed partial class DesktopOrganizer
             return true;
         }
         catch (Exception error) when (IsFileError(error) || error is JsonException) { _log(error); Report(error.Message); return false; }
+    }
+
+    private bool CanApplyLayout()
+    {
+        if (_state.Enabled && _snapshot != null) return true;
+        Report("请先开启桌面整理。");
+        return false;
     }
 
     private DesktopOrganizerState WithLivePositions(DesktopOrganizerState state) =>

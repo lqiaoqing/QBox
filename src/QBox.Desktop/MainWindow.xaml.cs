@@ -183,9 +183,13 @@ public partial class MainWindow : Window
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
-        menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.Toggle()));
+        var visibility = menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.Toggle()));
+        menu.Opening += (_, _) => visibility.Available = DesktopOrganization.ArrangementActive;
         foreach (var command in QBox.Core.Organization.DesktopActions.ArrangementCommands)
-            menu.Items.Add(command.Label, null, (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action)));
+        {
+            var item = menu.Items.Add(command.Label, null, (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action)));
+            menu.Opening += (_, _) => item.Available = DesktopOrganization.CanUseArrangement(command.Action);
+        }
         var widgets = new System.Windows.Forms.ToolStripMenuItem("桌面小组件");
         foreach (var command in QBox.Core.Organization.DesktopActions.WidgetCommands)
         {
