@@ -70,6 +70,7 @@ internal sealed class DesktopBoxWindow : Window
     private readonly Button _moreButton;
     private Grid? _captionGrid;
     private TextBox? _captionEditor;
+    private bool _closing;
     private bool _placing;
     private bool _suppressNextPlace;
     private bool _geometryChanged;
@@ -304,7 +305,7 @@ internal sealed class DesktopBoxWindow : Window
             _selectOnRelease = null;
             var selection = Selection();
             if (selection.Length != 0)
-                DesktopCanvasWindow.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), blankDrop);
+                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), blankDrop);
         };
         _items.LostMouseCapture += (_, _) => EndFrameSelection();
         _items.MouseDoubleClick += (_, e) =>
@@ -326,12 +327,12 @@ internal sealed class DesktopBoxWindow : Window
         AllowDrop = true;
         DragOver += (_, e) =>
         {
-            e.Effects = DesktopCanvasWindow.DragTargets(e.Data) is { Length: > 0 } ? DragDropEffects.Link : DragDropEffects.None;
+            e.Effects = DesktopItemCommands.DragTargets(e.Data) is { Length: > 0 } ? DragDropEffects.Link : DragDropEffects.None;
             e.Handled = true;
         };
         Drop += (_, e) =>
         {
-            if (DesktopCanvasWindow.DragTargets(e.Data) is { Length: > 0 } paths)
+            if (DesktopItemCommands.DragTargets(e.Data) is { Length: > 0 } paths)
             {
                 if (_fence.SortMode == DesktopFenceSortMode.Manual && RowAt(e.OriginalSource) is { Content: FenceEntry entry } &&
                     paths.All(path => _items.Items.OfType<FenceEntry>().Any(item => item.Icon.Target.Equals(path, StringComparison.OrdinalIgnoreCase))))
@@ -540,7 +541,7 @@ internal sealed class DesktopBoxWindow : Window
 
     internal void BeginRename()
     {
-        if (_captionEditor != null || _captionGrid is not { } caption) return;
+        if (_closing || _captionEditor != null || _captionGrid is not { } caption) return;
         var editor = new TextBox
         {
             Text = _fence.Name,
@@ -567,7 +568,8 @@ internal sealed class DesktopBoxWindow : Window
             _captionEditor = null;
             caption.Children.Remove(editor);
             _title.Visibility = Visibility.Visible;
-            if (saveName && editor.Text.Trim() is { Length: > 0 } name) _save(_fence with { Name = name });
+            if (saveName && !_closing && editor.Text.Trim() is { Length: > 0 } name && name != _fence.Name)
+                Dispatcher.BeginInvoke(() => { if (!_closing) _save(_fence with { Name = name }); });
         }
         editor.LostKeyboardFocus += (_, _) => Finish(true);
         editor.KeyDown += (_, e) =>
@@ -576,6 +578,17 @@ internal sealed class DesktopBoxWindow : Window
             e.Handled = true;
             Finish(e.Key == Key.Enter);
         };
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        // 关闭时 HWND 失焦会同步触发改名结束，先取消编辑，避免回调重入 Close。
+        _closing = true;
+        var editor = _captionEditor;
+        _captionEditor = null;
+        if (editor != null) _captionGrid?.Children.Remove(editor);
+        base.OnClosing(e);
+        if (e.Cancel) { _closing = false; _title.Visibility = Visibility.Visible; }
     }
 
     private ListBoxItem? RowAt(object? origin) => origin is DependencyObject visual

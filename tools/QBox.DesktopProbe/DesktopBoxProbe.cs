@@ -3,7 +3,9 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using QBox.Core.Organization;
 using QBox.Desktop;
 
@@ -35,7 +37,8 @@ internal static class DesktopBoxProbe
             fence = updated;
             ownType.GetMethod("Present", local)!.Invoke(box, [fence, content, images]);
         }
-        Action<DesktopFence> save = updated => Present(updated, icons);
+        var saves = 0;
+        Action<DesktopFence> save = updated => { saves++; Present(updated, icons); };
         box = (Window)Create("DesktopBoxWindow", fence, save, save, (Action<Guid, string[]>)((_, _) => { }),
             (Action<DesktopIcon>)(_ => { }), (Action<Guid, string[]>)((_, _) => { }), (Action<Guid>)(_ => { }),
             (Action<Guid>)(_ => deletes++), (Action<string[], Point>)((_, _) => { }), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
@@ -66,7 +69,13 @@ internal static class DesktopBoxProbe
         Present(fence, []);
         Click(delete);
         Check(delete.Visibility == Visibility.Visible && deletes == 1, "空格的删除按钮不可用");
+        var beforeClose = saves;
+        editor.Text = "关闭期间的编辑";
         box.Close();
+        editor.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, Environment.TickCount, editor, null)
+        { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Check(saves == beforeClose, "格子关闭期间的失焦不应保存或重入窗口更新");
         guide.Close();
         Console.WriteLine("Desktop box checks passed");
         return 0;

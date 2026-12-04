@@ -16,6 +16,29 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
 {
     private const string PreferredDropEffect = "Preferred DropEffect";
 
+    private const string IconDragFormat = "QBox.Desktop.IconTargets";
+
+    internal static void DragIcons(UIElement source, string[] targets, Action<string[], Point> blankDrop)
+    {
+        var released = false;
+        QueryContinueDragEventHandler observe = (_, e) =>
+            released = !e.EscapePressed && (e.KeyStates & DragDropKeyStates.LeftMouseButton) == 0;
+        source.AddHandler(DragDrop.QueryContinueDragEvent, observe, handledEventsToo: true);
+        DragDropEffects effect;
+        try { effect = DragDrop.DoDragDrop(source, new DataObject(IconDragFormat, targets), DragDropEffects.Link); }
+        finally { source.RemoveHandler(DragDrop.QueryContinueDragEvent, observe); }
+
+        // 图标层只占图标区域。松手落在 Explorer 空白处时，由拖动发起方完成 QBox 内部散放。
+        if (effect != DragDropEffects.None || !released) return;
+        var at = System.Windows.Forms.Cursor.Position;
+        if (System.Windows.Forms.Screen.FromPoint(at).WorkingArea.Contains(at) &&
+            DesktopWindowLayer.IsDesktopBackground(at.X, at.Y, NativeDesktopGuard.FindDefView(), NativeDesktopGuard.FindIconList()))
+            blankDrop(targets, new Point(at.X, at.Y));
+    }
+
+    internal static string[]? DragTargets(IDataObject data) =>
+        data.GetData(IconDragFormat) as string[] ?? data.GetData(DataFormats.FileDrop) as string[];
+
     internal void Key(Window window, KeyEventArgs e, IReadOnlyList<DesktopIcon> selection, Action selectAll, FrameworkElement anchor)
     {
         if (e.OriginalSource is TextBox) return;
@@ -108,19 +131,6 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             refresh();
         });
     }
-
-    internal void Create(bool directory)
-    {
-        if (Try(() => DesktopShellActions.CreateDesktopItem(directory))) refresh();
-    }
-
-    internal void DisplaySettings() => OpenSettings("ms-settings:display");
-    internal void PersonalizationSettings() => OpenSettings("ms-settings:personalization");
-
-    private void OpenSettings(string uri) => Try(() =>
-    {
-        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true });
-    });
 
     private void PutClipboard(IReadOnlyList<DesktopIcon> selection, bool cut)
     {

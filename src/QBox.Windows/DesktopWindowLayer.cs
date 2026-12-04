@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using QBox.Core.Organization;
 
 namespace QBox.Windows;
 
@@ -114,33 +113,11 @@ public sealed class DesktopWindowLayer : IDisposable
         if (next != exStyle) SetWindowLongPtrW(hwnd, GwlExStyle, (nint)next);
     }
 
-    public static bool IsDesktopBackground(int x, int y, nint defView)
+    public static bool IsDesktopBackground(int x, int y, nint defView, nint iconList)
     {
         if (defView == 0) return false;
         var target = WindowFromPoint(new Point { X = x, Y = y });
-        return target != 0 && (target == defView || target == GetParent(defView));
-    }
-
-    public static bool RestrictToRegions(nint hwnd, IReadOnlyList<FenceBounds> regions)
-    {
-        var region = CreateRectRgn(0, 0, 0, 0);
-        var piece = CreateRectRgn(0, 0, 0, 0);
-        try
-        {
-            if (region == 0 || piece == 0) return false;
-            foreach (var bounds in regions)
-                if (!SetRectRgn(piece, bounds.Left, bounds.Top, bounds.Right, bounds.Bottom) ||
-                    CombineRgn(region, region, piece, 2) == 0) return false;
-            // User32 接管区域句柄。区域外既不绘制，也不接收鼠标输入。
-            if (SetWindowRgn(hwnd, region, true) == 0) return false;
-            region = 0;
-            return true;
-        }
-        finally
-        {
-            if (piece != 0) DeleteObject(piece);
-            if (region != 0) DeleteObject(region);
-        }
+        return target != 0 && (target == iconList || target == defView || target == GetParent(defView));
     }
 
     private static bool IsAlreadyOrderedInDefView(nint defView, nint[] targets)
@@ -177,9 +154,4 @@ public sealed class DesktopWindowLayer : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref Point point);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
-    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint window, nint region, bool redraw);
-    [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
-    [DllImport("gdi32.dll")] private static extern bool SetRectRgn(nint region, int left, int top, int right, int bottom);
-    [DllImport("gdi32.dll")] private static extern int CombineRgn(nint destination, nint first, nint second, int mode);
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
 }

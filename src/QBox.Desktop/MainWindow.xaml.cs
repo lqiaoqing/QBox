@@ -165,6 +165,8 @@ public partial class MainWindow : Window
         DesktopOrganization.Start(_options.OrganizerAction == null);
         if (_options.StartHidden) Hide(); else ShowWorkbench();
         await ReloadAsync();
+        // 静默启动时窗口从未显示，Hide 不会产生可见性变化事件。
+        if (!_quitting && !IsVisible) _idleReclaim.Start();
         _ = MonitorIndexesAsync();
         if (_settings.AutoUpdate) await UpdateAsync();
     }
@@ -1258,7 +1260,11 @@ public partial class MainWindow : Window
         {
             await Task.Run(job.Start, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
-            if (!IsVisible) job.SetIdle(true);
+            if (!IsVisible)
+            {
+                job.SetIdle(true);
+                _idleReclaim.Start();
+            }
             var exitedPolls = 0;
             while (!cancellation.IsCancellationRequested)
             {
