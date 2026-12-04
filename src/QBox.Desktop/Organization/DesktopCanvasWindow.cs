@@ -61,8 +61,10 @@ internal sealed class DesktopCanvasWindow : Window
             // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE：画布仅作为桌面背景交互面，绝不进入 Alt+Tab 或抢占前台焦点。
             var exStyle = GetWindowLong(Handle, -20);
             SetWindowLong(Handle, -20, (exStyle | 0x00000080 | 0x08000000) & ~0x00040000);
+            DesktopDisplay.Attach(Handle);
             PlaceToWorkingArea();
         };
+        Closed += (_, _) => DesktopDisplay.Detach(Handle);
         DragOver += (_, e) =>
         {
             e.Effects = DragTargets(e.Data) is { Length: > 0 } ? DragDropEffects.Link : DragDropEffects.None;
@@ -215,15 +217,15 @@ internal sealed class DesktopCanvasWindow : Window
         _tiles.Clear();
 
         var area = _screen.WorkingArea;
-        var dpi = VisualTreeHelper.GetDpi(this);
+        var dpiScale = DesktopDisplay.Dpi(_screen);
         foreach (var (item, position) in ordered)
         {
-            var iconWidth = item.Position.IconSize / dpi.DpiScaleX;
-            var iconHeight = item.Position.IconSize / dpi.DpiScaleY;
-            var titlePadding = (int)Math.Round(3 * dpi.DpiScaleX);
+            var iconWidth = item.Position.IconSize / dpiScale;
+            var iconHeight = item.Position.IconSize / dpiScale;
+            var titlePadding = (int)Math.Round(3 * dpiScale);
             var extraWidth = Math.Max(0, item.Position.CellWidth - titlePadding - item.Position.IconSize);
             // 双侧留白取偶数像素，避免 WPF 对半像素四舍五入后把图标向右移一像素。
-            var labelWidth = (item.Position.IconSize + (extraWidth & ~1)) / dpi.DpiScaleX;
+            var labelWidth = (item.Position.IconSize + (extraWidth & ~1)) / dpiScale;
             var icon = new Image
             {
                 Source = images.GetValueOrDefault(item.Target),
@@ -233,10 +235,10 @@ internal sealed class DesktopCanvasWindow : Window
                 HorizontalAlignment = HorizontalAlignment.Center
             };
             RenderOptions.SetBitmapScalingMode(icon, BitmapScalingMode.HighQuality);
-            var name = new IconTitle(item.Name, metrics)
+            var name = new IconTitle(item.Name, metrics, dpiScale)
             {
                 Width = labelWidth,
-                Margin = new Thickness(0, 4 / dpi.DpiScaleY, 0, 0)
+                Margin = new Thickness(0, 4 / dpiScale, 0, 0)
             };
             var tile = new StackPanel
             {
@@ -295,9 +297,9 @@ internal sealed class DesktopCanvasWindow : Window
                 e.Handled = Files.ShowMenu(this, Selected(), at);
             };
 
-            // 使用从原生 ListView 读取的真实偏移对齐位置，并换算为当前工作区 DIP。
-            Canvas.SetLeft(tile, (position.X + metrics.IconOffsetX - area.Left) / dpi.DpiScaleX + (iconWidth - labelWidth) / 2);
-            Canvas.SetTop(tile, (position.Y + metrics.IconOffsetY - area.Top) / dpi.DpiScaleY);
+            // 使用从原生 ListView 读取的真实偏移对齐位置，并按当前显示器真实 DPI 换算为工作区 DIP。
+            Canvas.SetLeft(tile, (position.X + metrics.IconOffsetX - area.Left) / dpiScale + (iconWidth - labelWidth) / 2);
+            Canvas.SetTop(tile, (position.Y + metrics.IconOffsetY - area.Top) / dpiScale);
             _canvas.Children.Add(tile);
             _tiles.Add(item, tile);
         }
@@ -311,14 +313,16 @@ internal sealed class DesktopCanvasWindow : Window
     {
         private readonly string _title;
         private readonly DesktopIconMetrics _metrics;
+        private readonly double _dpiScale;
         private FormattedText? _first, _second;
         private FormattedText? _firstShadow, _secondShadow;
         private double _lineGap, _shadowDx, _shadowDy;
 
-        internal IconTitle(string title, DesktopIconMetrics metrics)
+        internal IconTitle(string title, DesktopIconMetrics metrics, double dpiScale)
         {
             _title = title;
             _metrics = metrics;
+            _dpiScale = dpiScale > 0 ? dpiScale : 1;
             // 不使用 WPF BitmapEffect/DropShadowEffect，避免高 DPI 下字体被强制低分辨率栅格化发虚。
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
@@ -326,10 +330,9 @@ internal sealed class DesktopCanvasWindow : Window
 
         protected override Size MeasureOverride(Size available)
         {
-            var dpi = VisualTreeHelper.GetDpi(this);
-            _lineGap = 2 / dpi.DpiScaleY;
-            _shadowDx = 0.85 / dpi.DpiScaleX;
-            _shadowDy = 1.0 / dpi.DpiScaleY;
+            _lineGap = 2 / _dpiScale;
+            _shadowDx = 0.85 / _dpiScale;
+            _shadowDy = 1.0 / _dpiScale;
             var typeface = new Typeface(new FontFamily(_metrics.FontFamily), _metrics.Italic ? FontStyles.Italic : FontStyles.Normal,
                 FontWeight.FromOpenTypeWeight(Math.Clamp(_metrics.FontWeight, 1, 999)), FontStretches.Normal);
             var width = Math.Max(1, double.IsInfinity(available.Width) ? Width : available.Width);
@@ -337,7 +340,7 @@ internal sealed class DesktopCanvasWindow : Window
             var mainBrush = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White;
 
             FormattedText Format(string text, Brush brush) => new(text, CultureInfo.CurrentUICulture, FlowDirection, typeface,
-                _metrics.FontSize, brush, dpi.PixelsPerDip);
+                _metrics.FontSize, brush, _dpiScale);
 
             FormattedText Line(string text, Brush brush)
             {

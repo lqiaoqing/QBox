@@ -66,7 +66,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             _log(error);
             _loadFailure = "桌面整理配置无法读取，原文件已保留。";
         }
-        _layer = new(QueueArrange);
+        _layer = new();
     }
 
     internal void Start(bool restoreOnLaunch)
@@ -135,9 +135,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
             var snapshot = _snapshot ?? await Task.Run(DesktopIconCatalog.Read, _lifetime.Token);
             if (_disposed) return;
             var screen = Screen.PrimaryScreen!;
+            var isNewBoxOnly = action == DesktopAction.NewBox && _guard != null && next.HasLayout;
             if (action == DesktopAction.ResetInitial || (!next.HasLayout && action is DesktopAction.Organize or DesktopAction.CollectLoose))
                 next = InitialLayout(next, snapshot, screen);
-            else if (_snapshot == null && next.HasLayout && next.LooseLayout.Length != 0)
+            else if (action == DesktopAction.Organize && _guard != null && next.HasLayout)
+                next = CollectLooseByCategory(next, snapshot.Icons, screen);
+            else if (_snapshot == null && next.HasLayout && next.LooseLayout.Length != 0 && !isNewBoxOnly)
                 next = CollectNewItems(next, snapshot.Icons);
             if (action == DesktopAction.NewBox)
             {
@@ -150,18 +153,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 next = next with { Fences = [.. next.Fences, fence] };
             }
             if (action == DesktopAction.CollectLoose)
-            {
-                var fence = next.Fences.FirstOrDefault(item => item.Kind == DesktopFenceKind.RecentFiles);
-                if (fence == null)
-                {
-                    fence = NewRecent(screen);
-                    next = next with { Fences = [.. next.Fences, fence] };
-                }
-                var assigned = next.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                next = next.Assign(snapshot.Icons.Where(item => DesktopItemOrganizer.IsRecentFile(item) &&
-                    !assigned.Contains(item.Target)).Select(item => item.Target), fence.Id);
-            }
-            next = next with { Enabled = true, HasLayout = true, LooseLayout = CompleteLooseLayout(next, snapshot) };
+                next = CollectLooseByCategory(next, snapshot.Icons, screen);
+            next = isNewBoxOnly
+                ? next with { Enabled = true, HasLayout = true }
+                : next with { Enabled = true, HasLayout = true, LooseLayout = CompleteLooseLayout(next, snapshot) };
             if (!hostRecovery) _hidden = false;
             if (_guard == null)
             {
@@ -182,7 +177,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 }));
             }
             if (!Save(next)) { Detach(resetVisibility: !hostRecovery); return; }
-            Present();
+            Present(includeCanvases: !isNewBoxOnly);
+            if (isNewBoxOnly) Arrange();
             _hostInterrupted = false;
             Report($"已整理桌面 · {_state.Fences.Length} 个格子");
         }
@@ -198,26 +194,142 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private static DesktopOrganizerState InitialLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot, Screen screen)
     {
-        var recent = NewRecent(screen);
-        var loose = snapshot.Icons.Where(item => !DesktopItemOrganizer.IsRecentFile(item)).ToArray();
-        var next = state with { Fences = [recent], Assignments = snapshot.Icons.Except(loose)
-            .Select(item => new DesktopIconAssignment(item.Target, recent.Id)).ToArray(), LooseLayout = [] };
-        // 只在首次分类和显式重置时压紧空列；恢复历史布局直接使用保存的落位。
-        var layout = loose.GroupBy(item => Screen.FromPoint(new(item.Position.X, item.Position.Y)).DeviceName)
-            .SelectMany(group =>
+        var now = DateTimeOffset.Now;
+        var grouped = new Dictionary<DesktopAutoCategory, List<DesktopIcon>>();
+        var loose = new List<DesktopIcon>();
+        foreach (var icon in snapshot.Icons)
+        {
+            var category = DesktopItemOrganizer.ClassifyForOneClickOrganize(icon, now);
+            if (category is not { } cat)
             {
-                var monitor = Screen.AllScreens.Single(item => item.DeviceName == group.Key);
-                var metrics = snapshot.Metrics;
-                var native = snapshot.Icons.Where(item => monitor.Bounds.Contains(item.Position.X, item.Position.Y)).ToArray();
-                var originX = native.Min(item => item.Position.X);
-                var originY = native.Min(item => item.Position.Y);
-                var rows = Math.Max(1, (monitor.WorkingArea.Bottom - originY) / metrics.CellHeight);
-                var geometry = DesktopDisplay.Geometry(monitor);
-                return group.OrderBy(item => item.Position.X).ThenBy(item => item.Position.Y).Select((item, index) =>
-                    DesktopPlacement.Capture(item.Target, geometry, index / rows, index % rows,
-                        originX + index / rows * metrics.CellWidth, originY + index % rows * metrics.CellHeight));
-            }).ToArray();
+                loose.Add(icon);
+                continue;
+            }
+            if (!grouped.TryGetValue(cat, out var list)) grouped[cat] = list = [];
+            list.Add(icon);
+        }
+
+        // 在主屏工作区右半侧按双列无重叠网格建立非空分类格（始终保留「最近」格以便接管后续新文件）。
+        var dpi = DesktopDisplay.Dpi(screen);
+        var workW = screen.WorkingArea.Width / dpi;
+        var workH = screen.WorkingArea.Height / dpi;
+        var fences = new List<DesktopFence>();
+        var assignments = new List<DesktopIconAssignment>();
+
+        var rightX = Math.Max(24, workW - 344);
+        var leftColX = Math.Max(24, rightX - 332);
+        var rightY = 36.0;
+        var leftY = 36.0;
+
+        DesktopFence AddFence(string name, DesktopFenceKind kind, DesktopFenceViewMode view, DesktopFenceSortMode sort,
+            double width, double height, bool rightCol)
+        {
+            var x = rightCol ? rightX : leftColX;
+            var y = rightCol ? rightY : leftY;
+            if (y + height > workH - 20 && rightCol)
+            {
+                x = leftColX;
+                y = leftY;
+                rightCol = false;
+            }
+            if (rightCol) rightY = y + height + 14;
+            else leftY = y + height + 14;
+            return new DesktopFence(Guid.NewGuid(), name, kind, screen.DeviceName, x, y, width, height,
+                ViewMode: view, SortMode: sort, Surface: DesktopFenceSurface.GlassDark, Opacity: .68);
+        }
+
+        var recentFence = AddFence("最近", DesktopFenceKind.RecentFiles, DesktopFenceViewMode.CompactList,
+            DesktopFenceSortMode.TimeGrouped, 320, 360, rightCol: true);
+        fences.Add(recentFence);
+        if (grouped.TryGetValue(DesktopAutoCategory.Recent, out var recentItems))
+            assignments.AddRange(recentItems.Select(i => new DesktopIconAssignment(i.Target, recentFence.Id)));
+
+        if (grouped.TryGetValue(DesktopAutoCategory.MediaAndArchives, out var mediaItems) && mediaItems.Count > 0)
+        {
+            var mediaFence = AddFence("图片与压缩", DesktopFenceKind.Custom, DesktopFenceViewMode.SmallIcons,
+                DesktopFenceSortMode.NameAscending, 320, 230, rightCol: true);
+            fences.Add(mediaFence);
+            assignments.AddRange(mediaItems.Select(i => new DesktopIconAssignment(i.Target, mediaFence.Id)));
+        }
+
+        if (grouped.TryGetValue(DesktopAutoCategory.Software, out var softItems) && softItems.Count > 0)
+        {
+            var softFence = AddFence("软件", DesktopFenceKind.Custom, DesktopFenceViewMode.SmallIcons,
+                DesktopFenceSortMode.NameAscending, 320, 320, rightCol: false);
+            fences.Add(softFence);
+            assignments.AddRange(softItems.Select(i => new DesktopIconAssignment(i.Target, softFence.Id)));
+        }
+
+        if (grouped.TryGetValue(DesktopAutoCategory.Folders, out var folderItems) && folderItems.Count > 0)
+        {
+            var folderFence = AddFence("文件夹", DesktopFenceKind.Custom, DesktopFenceViewMode.SmallIcons,
+                DesktopFenceSortMode.NameAscending, 320, 220, rightCol: false);
+            fences.Add(folderFence);
+            assignments.AddRange(folderItems.Select(i => new DesktopIconAssignment(i.Target, folderFence.Id)));
+        }
+
+        if (grouped.TryGetValue(DesktopAutoCategory.Documents, out var docItems) && docItems.Count > 0)
+        {
+            var docFence = AddFence("文档", DesktopFenceKind.Custom, DesktopFenceViewMode.CompactList,
+                DesktopFenceSortMode.ModifiedTime, 320, 240, rightCol: false);
+            fences.Add(docFence);
+            assignments.AddRange(docItems.Select(i => new DesktopIconAssignment(i.Target, docFence.Id)));
+        }
+
+        var next = state with { Fences = [.. fences], Assignments = [.. assignments], LooseLayout = [] };
+        var layout = loose.Select(item =>
+        {
+            var monitor = Screen.FromPoint(new(item.Position.X, item.Position.Y));
+            var geometry = DesktopDisplay.Geometry(monitor);
+            var col = Math.Max(0, (item.Position.X - monitor.WorkingArea.Left) / Math.Max(1, snapshot.Metrics.CellWidth));
+            var row = Math.Max(0, (item.Position.Y - monitor.WorkingArea.Top) / Math.Max(1, snapshot.Metrics.CellHeight));
+            return DesktopPlacement.Capture(item.Target, geometry, col, row, item.Position.X, item.Position.Y);
+        }).ToArray();
         return next with { LooseLayout = layout };
+    }
+
+    private static DesktopOrganizerState CollectLooseByCategory(DesktopOrganizerState state, DesktopIcon[] icons, Screen screen)
+    {
+        var now = DateTimeOffset.Now;
+        var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var unassigned = icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
+        if (unassigned.Length == 0) return state;
+
+        var fences = state.Fences.ToList();
+        var next = state;
+        var offset = 0;
+
+        DesktopFence EnsureFence(string title, DesktopFenceKind kind, DesktopFenceViewMode view, DesktopFenceSortMode sort)
+        {
+            var existing = kind == DesktopFenceKind.RecentFiles
+                ? fences.FirstOrDefault(f => f.Kind == DesktopFenceKind.RecentFiles)
+                : fences.FirstOrDefault(f => f.Name.Equals(title, StringComparison.OrdinalIgnoreCase));
+            if (existing != null) return existing;
+            var dpi = DesktopDisplay.Dpi(screen);
+            var created = new DesktopFence(Guid.NewGuid(), title, kind, screen.DeviceName,
+                Math.Max(24, screen.WorkingArea.Width / dpi - 344 - (offset++ % 4) * 36),
+                40 + (offset % 4) * 32, 320, 320, ViewMode: view, SortMode: sort,
+                Surface: DesktopFenceSurface.GlassDark, Opacity: .68);
+            fences.Add(created);
+            next = next with { Fences = [.. fences] };
+            return created;
+        }
+
+        foreach (var icon in unassigned)
+        {
+            var cat = DesktopItemOrganizer.ClassifyForOneClickOrganize(icon, now);
+            if (cat is not { } c) continue;
+            var fence = c switch
+            {
+                DesktopAutoCategory.Software => EnsureFence("软件", DesktopFenceKind.Custom, DesktopFenceViewMode.SmallIcons, DesktopFenceSortMode.NameAscending),
+                DesktopAutoCategory.Folders => EnsureFence("文件夹", DesktopFenceKind.Custom, DesktopFenceViewMode.SmallIcons, DesktopFenceSortMode.NameAscending),
+                DesktopAutoCategory.MediaAndArchives => EnsureFence("图片与压缩", DesktopFenceKind.Custom, DesktopFenceViewMode.SmallIcons, DesktopFenceSortMode.NameAscending),
+                DesktopAutoCategory.Documents => EnsureFence("文档", DesktopFenceKind.Custom, DesktopFenceViewMode.CompactList, DesktopFenceSortMode.ModifiedTime),
+                _ => EnsureFence("最近", DesktopFenceKind.RecentFiles, DesktopFenceViewMode.CompactList, DesktopFenceSortMode.TimeGrouped)
+            };
+            next = next.Assign([icon.Target], fence.Id);
+        }
+        return next;
     }
 
     private static DesktopFence NewRecent(Screen screen) => new(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles,

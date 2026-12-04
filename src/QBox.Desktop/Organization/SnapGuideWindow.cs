@@ -27,7 +27,6 @@ internal sealed class SnapGuideWindow : Window
         IsHitTestVisible = false;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.Manual;
-        Topmost = true;
         Content = _canvas;
         SourceInitialized += (_, _) =>
         {
@@ -35,7 +34,9 @@ internal sealed class SnapGuideWindow : Window
             var exStyle = GetWindowLong(handle, -20);
             // WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
             SetWindowLong(handle, -20, exStyle | 0x00000020 | 0x00000080 | 0x08000000);
+            DesktopDisplay.Attach(handle);
         };
+        Closed += (_, _) => DesktopDisplay.Detach(new WindowInteropHelper(this).Handle);
     }
 
     internal void ShowGuides(Screen screen, IReadOnlyList<FenceSnapGuide> guides)

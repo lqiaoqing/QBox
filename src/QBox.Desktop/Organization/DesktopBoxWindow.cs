@@ -204,10 +204,12 @@ internal sealed class DesktopBoxWindow : Window
         SourceInitialized += (_, _) =>
         {
             ((HwndSource)PresentationSource.FromVisual(this)).AddHook(WindowMessage);
+            DesktopDisplay.Attach(Handle);
             DesktopDisplay.UpdateFrame(Handle);
             Place();
             ApplySurface();
         };
+        Closed += (_, _) => DesktopDisplay.Detach(Handle);
         MouseEnter += (_, _) => DisplayTools(true);
         MouseLeave += (_, _) => DisplayTools(false);
         DisplayTools(false);
@@ -336,6 +338,12 @@ internal sealed class DesktopBoxWindow : Window
     private ContextMenu BuildSortMenu()
     {
         var menu = CreateStyledMenu();
+        menu.Opened += (_, _) => { menu.Items.Clear(); PopulateSortItems(menu); };
+        return menu;
+    }
+
+    private void PopulateSortItems(ItemsControl target)
+    {
         var options = new[]
         {
             (DesktopFenceSortMode.TimeGrouped, "按时间分组"),
@@ -352,14 +360,19 @@ internal sealed class DesktopBoxWindow : Window
         {
             var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _fence.SortMode == mode };
             item.Click += (_, _) => _save(_fence with { SortMode = mode });
-            menu.Items.Add(item);
+            target.Items.Add(item);
         }
-        return menu;
     }
 
     private ContextMenu BuildViewMenu()
     {
         var menu = CreateStyledMenu();
+        menu.Opened += (_, _) => { menu.Items.Clear(); PopulateViewItems(menu); };
+        return menu;
+    }
+
+    private void PopulateViewItems(ItemsControl target)
+    {
         var options = new[]
         {
             (DesktopFenceViewMode.LargeIcons, "大图标"),
@@ -371,21 +384,26 @@ internal sealed class DesktopBoxWindow : Window
         {
             var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _fence.ViewMode == mode };
             item.Click += (_, _) => _save(_fence with { ViewMode = mode });
-            menu.Items.Add(item);
+            target.Items.Add(item);
         }
         if (_fence.Kind == DesktopFenceKind.RecentFiles)
         {
-            menu.Items.Add(new Separator());
+            target.Items.Add(new Separator());
             var tabs = new MenuItem { Header = "显示文件类别导航", IsCheckable = true, IsChecked = _fence.ShowCategoryTabs };
             tabs.Click += (_, _) => _save(_fence with { ShowCategoryTabs = !_fence.ShowCategoryTabs });
-            menu.Items.Add(tabs);
+            target.Items.Add(tabs);
         }
-        return menu;
     }
 
     private ContextMenu BuildAppearanceMenu()
     {
         var menu = CreateStyledMenu();
+        menu.Opened += (_, _) => { menu.Items.Clear(); PopulateAppearanceItems(menu); };
+        return menu;
+    }
+
+    private void PopulateAppearanceItems(ItemsControl target)
+    {
         var surfaces = new[]
         {
             (DesktopFenceSurface.GlassDark, "深透玻璃"),
@@ -396,9 +414,9 @@ internal sealed class DesktopBoxWindow : Window
         {
             var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = _fence.Surface == surface };
             item.Click += (_, _) => _save(_fence with { Surface = surface });
-            menu.Items.Add(item);
+            target.Items.Add(item);
         }
-        menu.Items.Add(new Separator());
+        target.Items.Add(new Separator());
         // 透明度滑块与常用档位，拖动即时更新并在松手时持久化。
         var sliderBox = new StackPanel { Width = 175, Margin = new(4, 2, 4, 2) };
         var valueLabel = new TextBlock
@@ -426,8 +444,7 @@ internal sealed class DesktopBoxWindow : Window
         slider.LostKeyboardFocus += (_, _) => _saveSilent(_fence);
         sliderBox.Children.Add(valueLabel);
         sliderBox.Children.Add(slider);
-        menu.Items.Add(new MenuItem { Header = sliderBox, StaysOpenOnClick = true });
-        return menu;
+        target.Items.Add(new MenuItem { Header = sliderBox, StaysOpenOnClick = true });
     }
 
     private ContextMenu BuildMoreMenu(Grid caption)
@@ -437,16 +454,16 @@ internal sealed class DesktopBoxWindow : Window
         {
             menu.Items.Clear();
             var view = new MenuItem { Header = "查看" };
-            foreach (object child in BuildViewMenu().Items) view.Items.Add(CloneOrRebind(child));
+            PopulateViewItems(view);
             menu.Items.Add(view);
 
             var sort = new MenuItem { Header = "排序方式" };
-            foreach (object child in BuildSortMenu().Items) sort.Items.Add(CloneOrRebind(child));
+            PopulateSortItems(sort);
             menu.Items.Add(sort);
 
             menu.Items.Add(new Separator());
             var surface = new MenuItem { Header = "更改格子外观" };
-            foreach (object child in BuildAppearanceMenu().Items) surface.Items.Add(CloneOrRebind(child));
+            PopulateAppearanceItems(surface);
             menu.Items.Add(surface);
 
             AddMenuItem(menu, "重命名格子", () => EditCaption(caption));
@@ -462,13 +479,6 @@ internal sealed class DesktopBoxWindow : Window
             AddMenuItem(menu, "恢复桌面（退出整理）", () => _command(DesktopAction.Restore));
         };
         return menu;
-
-        static object CloneOrRebind(object item)
-        {
-            if (item is MenuItem mi && mi.Parent is ContextMenu parent) parent.Items.Remove(mi);
-            else if (item is Separator sep && sep.Parent is ContextMenu p2) p2.Items.Remove(sep);
-            return item;
-        }
     }
 
     private ContextMenu CreateStyledMenu()

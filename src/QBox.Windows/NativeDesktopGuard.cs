@@ -124,10 +124,15 @@ public sealed class NativeDesktopGuard : IDisposable
         _release.Dispose();
     }
 
-    public static nint FindIconList()
+    public static nint FindDefView()
     {
         var host = FindShellHost();
-        var view = host != 0 ? FindWindowEx(host, 0, "SHELLDLL_DefView", null) : 0;
+        return host != 0 ? FindWindowEx(host, 0, "SHELLDLL_DefView", null) : 0;
+    }
+
+    public static nint FindIconList()
+    {
+        var view = FindDefView();
         return view != 0 ? FindWindowEx(view, 0, "SysListView32", null) : 0;
     }
 

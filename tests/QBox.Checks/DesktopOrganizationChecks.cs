@@ -245,6 +245,31 @@ internal static class DesktopOrganizationChecks
             Equal("primary", recovered.Monitor);
             Equal(0, recovered.X);
             Equal(0, recovered.Y);
+
+            var left125 = new DesktopMonitorGeometry("DISPLAY2", new(-1920, 0, 0, 1140), 1.25);
+            var pri125 = new DesktopMonitorGeometry("DISPLAY1", new(0, 0, 1920, 1020), 1.25);
+            var captured = DesktopPlacement.Capture("left.lnk", left125, 1, 2, -1800, 250);
+            var roundTrip = DesktopPlacement.Project(captured, [left125, pri125], pri125, 60, 120);
+            Equal(-1800, roundTrip.X);
+            Equal(250, roundTrip.Y);
+        });
+
+        checks.Run("一键整理桌面按软件、文件夹、图片与压缩、最近与文档自动分类并保留系统图标", () =>
+        {
+            var now = new DateTimeOffset(2026, 12, 4, 15, 0, 0, TimeSpan.Zero);
+            var pos = new DesktopIconPosition(0, 0, 80, 100, 48);
+            Equal(null, DesktopItemOrganizer.ClassifyForOneClickOrganize(
+                new DesktopIcon("回收站", "::{645FF040}", false, true, pos, 0, now, now), now));
+            Equal(DesktopAutoCategory.Software, DesktopItemOrganizer.ClassifyForOneClickOrganize(
+                new DesktopIcon("VSCode", @"D:\Lab\Desktop\VSCode.lnk", false, false, pos, 100, now, now), now));
+            Equal(DesktopAutoCategory.Folders, DesktopItemOrganizer.ClassifyForOneClickOrganize(
+                new DesktopIcon("项目", @"D:\Lab\Desktop\proj", true, false, pos, 0, now, now), now));
+            Equal(DesktopAutoCategory.MediaAndArchives, DesktopItemOrganizer.ClassifyForOneClickOrganize(
+                new DesktopIcon("图", @"D:\Lab\Desktop\a.png", false, false, pos, 10, now.AddDays(-10), now.AddDays(-10)), now));
+            Equal(DesktopAutoCategory.Recent, DesktopItemOrganizer.ClassifyForOneClickOrganize(
+                new DesktopIcon("新文档", @"D:\Lab\Desktop\new.txt", false, false, pos, 10, now.AddHours(-2), now.AddHours(-2)), now));
+            Equal(DesktopAutoCategory.Documents, DesktopItemOrganizer.ClassifyForOneClickOrganize(
+                new DesktopIcon("旧报告", @"D:\Lab\Desktop\old.pdf", false, false, pos, 10, now.AddDays(-10), now.AddDays(-10)), now));
         });
     }
 }

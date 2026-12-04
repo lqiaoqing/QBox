@@ -92,10 +92,12 @@ internal abstract class DesktopWidgetWindow : Window
         SourceInitialized += (_, _) =>
         {
             ((HwndSource)PresentationSource.FromVisual(this)).AddHook(WindowMessage);
+            DesktopDisplay.Attach(Handle);
             DesktopDisplay.UpdateFrame(Handle);
             PresentPlacement();
             PresentTint();
         };
+        Closed += (_, _) => DesktopDisplay.Detach(Handle);
 
         _header.MouseLeftButtonDown += (_, e) =>
         {

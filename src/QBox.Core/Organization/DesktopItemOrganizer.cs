@@ -2,6 +2,8 @@ namespace QBox.Core.Organization;
 
 public enum DesktopTimeBand { ThreeDays, Week, Month, Older }
 
+public enum DesktopAutoCategory { Recent, Software, Folders, Documents, MediaAndArchives }
+
 public static class DesktopItemOrganizer
 {
     private static readonly HashSet<string> DocumentTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -13,10 +15,35 @@ public static class DesktopItemOrganizer
     {
         ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".cab", ".zst"
     };
+    private static readonly HashSet<string> MediaTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".ico", ".heic",
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".mp3", ".wav", ".flac", ".aac"
+    };
+    private static readonly HashSet<string> SoftwareTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".lnk", ".url", ".exe", ".msi", ".bat", ".cmd"
+    };
     private static readonly StringComparer Names = StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
         System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.NumericOrdering);
 
     public static bool IsRecentFile(DesktopIcon icon) => !icon.IsShellItem && !icon.IsShortcut;
+
+    /// <summary>
+    /// 一键整理桌面的自动分类规则：系统虚项留在原生桌面，其余按软件/文件夹/图片压缩/近期/文档归格。
+    /// </summary>
+    public static DesktopAutoCategory? ClassifyForOneClickOrganize(DesktopIcon icon, DateTimeOffset now)
+    {
+        if (icon.IsShellItem) return null;
+        if (icon.IsShortcut || (!icon.IsDirectory && SoftwareTypes.Contains(icon.Extension)))
+            return DesktopAutoCategory.Software;
+        if (icon.IsDirectory) return DesktopAutoCategory.Folders;
+        if (ArchiveTypes.Contains(icon.Extension) || MediaTypes.Contains(icon.Extension))
+            return DesktopAutoCategory.MediaAndArchives;
+        return TimeBand(icon, now) == DesktopTimeBand.ThreeDays
+            ? DesktopAutoCategory.Recent
+            : DesktopAutoCategory.Documents;
+    }
 
     public static bool Matches(DesktopIcon icon, DesktopRecentCategoryFilter filter) => filter switch
     {
