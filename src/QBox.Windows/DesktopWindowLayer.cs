@@ -113,13 +113,6 @@ public sealed class DesktopWindowLayer : IDisposable
         if (next != exStyle) SetWindowLongPtrW(hwnd, GwlExStyle, (nint)next);
     }
 
-    public static bool IsDesktopBackground(int x, int y, nint defView, nint iconList)
-    {
-        if (defView == 0) return false;
-        var target = WindowFromPoint(new Point { X = x, Y = y });
-        return target != 0 && (target == iconList || target == defView || target == GetParent(defView));
-    }
-
     private static bool IsAlreadyOrderedInDefView(nint defView, nint[] targets)
     {
         var index = 0;
@@ -153,5 +146,4 @@ public sealed class DesktopWindowLayer : IDisposable
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref Point point);
-    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
 }

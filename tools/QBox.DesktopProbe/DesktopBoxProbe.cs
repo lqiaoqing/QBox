@@ -1,4 +1,5 @@
 using System.IO;
+using Expression = System.Linq.Expressions.Expression;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using QBox.Core.Organization;
 using QBox.Desktop;
+using QBox.Windows;
 
 internal static class DesktopBoxProbe
 {
@@ -40,12 +42,39 @@ internal static class DesktopBoxProbe
         }
         var saves = 0;
         Action<DesktopFence> save = updated => { saves++; Present(updated, icons); };
-        box = (Window)Create("DesktopBoxWindow", fence, save, save, (Action<Guid, string[]>)((_, _) => { }),
+        var dropArgs = new[] { TypeOf("DesktopDrop"), typeof(Guid), typeof(nint) }
+            .Select(type => Expression.Parameter(type));
+        var ignoreDrop = Expression.Lambda(Expression.Constant(false), dropArgs).Compile();
+        box = (Window)Create("DesktopBoxWindow", fence, save, save, ignoreDrop,
             (Action<DesktopIcon>)(_ => { }), (Action<Guid, string[]>)((_, _) => { }), (Action<Guid>)(_ => { }),
-            (Action<Guid>)(_ => deletes++), (Action<string[], Point>)((_, _) => { }), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
+            (Action<Guid>)(_ => deletes++), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
             (Action<DesktopAction>)(_ => { }), (Action)(() => { }), (Action)(() => { }), guide, (Action<Guid, bool>)((_, _) => { }), false);
         T Field<T>(string name) => (T)ownType.GetField(name, local)!.GetValue(box)!;
         void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
+        var dragData = (DataObject)TypeOf("DesktopItemCommands").GetMethod("CreateDragData", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [new[] { icon.Target, doc.Target, "::{645FF040-5081-101B-9F08-00AA002F954E}" }])!;
+        Check(dragData.GetDataPresent("QBox.Desktop.IconTargets", false) &&
+            ((string[])dragData.GetData("QBox.Desktop.IconTargets", false)!).Length == 3 &&
+            dragData.GetDataPresent(DataFormats.FileDrop, false) &&
+            dragData.GetFileDropList().Cast<string>().SequenceEqual([icon.Target, doc.Target]), "拖放必须提供内部目标及标准 FileDrop");
+        var transferDir = Directory.CreateTempSubdirectory("qbox-drop-probe-");
+        try
+        {
+            var source = Path.Combine(transferDir.FullName, "源");
+            var target = Path.Combine(transferDir.FullName, "目标");
+            Directory.CreateDirectory(source);
+            Directory.CreateDirectory(target);
+            var path = Path.Combine(source, "probe.txt");
+            File.WriteAllText(path, "QBox");
+            File.WriteAllText(Path.Combine(target, "probe.txt"), "保留");
+            Check(DesktopShellActions.SameVolume([path], target), "同卷应默认移动");
+            var copied = DesktopShellActions.TransferToFolder(0, [path], target, move: false);
+            Check(copied.Length == 1 && File.ReadAllText(copied[0]) == "QBox" && File.Exists(path) &&
+                File.ReadAllText(Path.Combine(target, "probe.txt")) == "保留", "冲突复制应返回实际重命名的目标");
+            var moved = DesktopShellActions.TransferToFolder(0, [path], target, move: true);
+            Check(moved.Length == 1 && File.ReadAllText(moved[0]) == "QBox" && !File.Exists(path), "Shell 移动必须返回最终目标");
+        }
+        finally { transferDir.Delete(recursive: true); }
         Check(DesktopOptions.Parse(["--desktop-action", "collect-loose"]).OrganizerAction == DesktopAction.Organize,
             "旧收纳命令必须转到一键整理");
         void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -54,6 +83,14 @@ internal static class DesktopBoxProbe
         var delete = Field<Button>("_deleteEmptyButton");
         Check(items.Items.Count == 0 && delete.Visibility == Visibility.Collapsed, "筛选为空时不能直接删除格子");
         Check(items.Resources.MergedDictionaries.Single().Contains(typeof(ScrollBar)), "格子滚动条样式加载失败");
+        var folderRow = new ListBoxItem { Style = items.ItemContainerStyle };
+        folderRow.ApplyTemplate();
+        var folderBorder = (Border)folderRow.Template.FindName("ItemBorder", folderRow);
+        var folderDrop = ownType.GetMethod("SetDropFolder", local)!;
+        folderDrop.Invoke(box, [folderRow]);
+        Check(folderBorder.ReadLocalValue(Border.BackgroundProperty) is Brush, "悬停文件夹时高亮必须画在实际边框上");
+        folderDrop.Invoke(box, [null]);
+        Check(folderBorder.ReadLocalValue(Border.BackgroundProperty) == DependencyProperty.UnsetValue, "离开文件夹时应恢复模板样式");
         Present(fence, icons);
         items.SelectedIndex = 0;
         var pin = Field<Button>("_pinButton");

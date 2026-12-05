@@ -157,13 +157,13 @@ internal static class Program
         Check(SelectedId() == selectedId, "return to quick search lost visible selection");
         var icons = Get("_icons"); var iconType = icons.GetType(); var completed = 0;
         Action<System.Windows.Media.ImageSource?> callback = _ => Interlocked.Increment(ref completed);
-        for (var i = 0; i < 1000; i++) iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-icon-probe-" + i + ".txt", callback]);
+        for (var i = 0; i < 1000; i++) iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-icon-probe-" + i + ".txt", callback, 0, false]);
         iconType.GetMethod("CancelPending")!.Invoke(icons, null);
         var pending = iconType.GetField("_pending", Private)!.GetValue(icons)!;
         Check((int)pending.GetType().GetProperty("Count")!.GetValue(pending)! == 0, "old icons remained queued");
         var latestIcon = 0;
         Action<System.Windows.Media.ImageSource?> latestCallback = _ => Interlocked.Exchange(ref latestIcon, 1);
-        iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-current-icon.txt", latestCallback]);
+        iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-current-icon.txt", latestCallback, 0, false]);
         Wait(() => Volatile.Read(ref latestIcon) == 1);
         window.Hide();
         System.IO.File.WriteAllText(Path.Combine(root, "../report.json"), JsonSerializer.Serialize(new

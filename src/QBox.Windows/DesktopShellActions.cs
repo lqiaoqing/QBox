@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace QBox.Windows;
 
@@ -50,14 +52,66 @@ public static class DesktopShellActions
     public static void Paste(nint owner, IEnumerable<string> paths, bool cut) =>
         Operate(owner, paths, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), cut);
 
-    private static void Operate(nint owner, IEnumerable<string> paths, string? destination, bool cut)
+    public static bool ContainsFolder(string source, string destination)
+    {
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+        var child = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        return child.Equals(parent, StringComparison.OrdinalIgnoreCase) ||
+            child.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool SameVolume(IEnumerable<string> paths, string targetFolder)
+    {
+        var buffer = new StringBuilder(1024);
+        string? VolumePath(string path) => GetVolumePathNameW(path, buffer, buffer.Capacity) ? buffer.ToString() : Path.GetPathRoot(path);
+        var volume = VolumePath(targetFolder);
+        return volume != null && paths.All(path => string.Equals(VolumePath(path), volume, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static string[] TransferToFolder(nint owner, IEnumerable<string> paths, string targetFolder, bool move)
+    {
+        var target = Path.GetFullPath(targetFolder);
+        var source = paths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!Directory.Exists(target)) throw new DirectoryNotFoundException(target);
+        var folders = source.Where(Directory.Exists).ToArray();
+        if (folders.Length != 0)
+        {
+            // 目录联接和符号链接可以绕过字面路径前缀，执行前再按实际文件系统路径验证。
+            var actualTarget = FinalPath(target);
+            if (folders.Any(path => ContainsFolder(path, target) || ContainsFolder(FinalPath(path), actualTarget)))
+                throw new IOException("不能将文件夹放入自身或其子文件夹。");
+        }
+        return Operate(owner, source, target, move, captureTransfers: true);
+    }
+
+    private static string FinalPath(string path)
+    {
+        using var handle = CreateFileW(path, 0, 7, 0, 3, 0x02000000, 0);
+        if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        var buffer = new StringBuilder(512);
+        var count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 2);
+        if (count >= buffer.Capacity)
+        {
+            buffer.EnsureCapacity(checked((int)count + 1));
+            count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 2);
+        }
+        if (count == 0 || count >= buffer.Capacity)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        // NT 卷路径可以识别同一目录的不同盘符；添加设备前缀后可沿用 Windows 路径归一化。
+        return @"\\?\GLOBALROOT" + buffer;
+    }
+
+    private static string[] Operate(nint owner, IEnumerable<string> paths, string? destination, bool cut, bool captureTransfers = false)
     {
         var targets = paths.Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (targets.Length == 0) return;
+        if (targets.Length == 0) return [];
         if (destination is { Length: 0 }) throw new IOException("Windows 桌面目录不可用。");
         var type = Type.GetTypeFromCLSID(FileOperationClass, throwOnError: true)!;
         var operation = (IFileOperation)Activator.CreateInstance(type)!;
         var comObjects = new List<object>();
+        var results = captureTransfers ? new TransferProgress(targets) : null;
+        uint cookie = 0;
         try
         {
             IDesktopShellItem Item(string path)
@@ -69,7 +123,7 @@ public static class DesktopShellActions
             }
 
             Marshal.ThrowExceptionForHR(operation.SetOwnerWindow(owner));
-            // 仅明确的删除手势进入回收站，格子和画布拖放只修改布局。
+            if (results != null) Marshal.ThrowExceptionForHR(operation.Advise(results, out cookie));
             const uint recycleOnDelete = 0x00080000;
             const uint allowUndo = 0x0040;
             const uint renameOnCollision = 0x0008;
@@ -84,24 +138,92 @@ public static class DesktopShellActions
             }
             Marshal.ThrowExceptionForHR(operation.PerformOperations());
             Marshal.ThrowExceptionForHR(operation.GetAnyOperationsAborted(out var aborted));
-            if (aborted) throw new OperationCanceledException();
+            if (aborted && results?.Destinations.Count is null or 0) throw new OperationCanceledException();
+            if (results is { Destinations.Count: 0, Error: < 0 }) Marshal.ThrowExceptionForHR(results.Error);
+            return results?.Destinations.ToArray() ?? [];
         }
         finally
         {
+            if (cookie != 0) operation.Unadvise(cookie);
             foreach (var item in comObjects) Marshal.ReleaseComObject(item);
             Marshal.ReleaseComObject(operation);
         }
     }
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IDesktopShellItem { }
+    private interface IDesktopShellItem
+    {
+        void BindToHandler();
+        void GetParent();
+        [PreserveSig] int GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class TransferProgress(IEnumerable<string> sources) : ITransferProgress
+    {
+        private readonly HashSet<string> _sources = new(sources, StringComparer.OrdinalIgnoreCase);
+        internal List<string> Destinations { get; } = [];
+        internal int Error { get; private set; }
+
+        private int Record(IDesktopShellItem source, int error, IDesktopShellItem? created)
+        {
+            // 冲突时 Explorer 可能改名。只把已完成的顶层项目和真实目标路径交给布局。
+            if (source.GetDisplayName(0x80058000, out var path) >= 0 && _sources.Remove(path))
+            {
+                if (error < 0) Error = error;
+                else if (created != null && created.GetDisplayName(0x80058000, out var target) >= 0) Destinations.Add(target);
+            }
+            return 0;
+        }
+
+        public int StartOperations() => 0;
+        public int FinishOperations(int result) => 0;
+        public int PreRenameItem(uint flags, IDesktopShellItem source, string? name) => 0;
+        public int PostRenameItem(uint flags, IDesktopShellItem source, string? name, int result, IDesktopShellItem? created) => 0;
+        public int PreMoveItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name) => 0;
+        public int PostMoveItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name, int result, IDesktopShellItem? created) =>
+            Record(source, result, created);
+        public int PreCopyItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name) => 0;
+        public int PostCopyItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name, int result, IDesktopShellItem? created) =>
+            Record(source, result, created);
+        public int PreDeleteItem(uint flags, IDesktopShellItem source) => 0;
+        public int PostDeleteItem(uint flags, IDesktopShellItem source, int result, IDesktopShellItem? created) => 0;
+        public int PreNewItem(uint flags, IDesktopShellItem folder, string? name) => 0;
+        public int PostNewItem(uint flags, IDesktopShellItem folder, string? name, string? template, uint attributes, int result, IDesktopShellItem? created) => 0;
+        public int UpdateProgress(uint total, uint completed) => 0;
+        public int ResetTimer() => 0;
+        public int PauseTimer() => 0;
+        public int ResumeTimer() => 0;
+    }
+
+    [ComImport, Guid("04B0F1A7-9490-44BC-96E1-4296A31252E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITransferProgress
+    {
+        [PreserveSig] int StartOperations();
+        [PreserveSig] int FinishOperations(int result);
+        [PreserveSig] int PreRenameItem(uint flags, IDesktopShellItem source, [MarshalAs(UnmanagedType.LPWStr)] string? name);
+        [PreserveSig] int PostRenameItem(uint flags, IDesktopShellItem source, [MarshalAs(UnmanagedType.LPWStr)] string? name, int result, IDesktopShellItem? created);
+        [PreserveSig] int PreMoveItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, [MarshalAs(UnmanagedType.LPWStr)] string? name);
+        [PreserveSig] int PostMoveItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, [MarshalAs(UnmanagedType.LPWStr)] string? name, int result, IDesktopShellItem? created);
+        [PreserveSig] int PreCopyItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, [MarshalAs(UnmanagedType.LPWStr)] string? name);
+        [PreserveSig] int PostCopyItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, [MarshalAs(UnmanagedType.LPWStr)] string? name, int result, IDesktopShellItem? created);
+        [PreserveSig] int PreDeleteItem(uint flags, IDesktopShellItem source);
+        [PreserveSig] int PostDeleteItem(uint flags, IDesktopShellItem source, int result, IDesktopShellItem? created);
+        [PreserveSig] int PreNewItem(uint flags, IDesktopShellItem folder, [MarshalAs(UnmanagedType.LPWStr)] string? name);
+        [PreserveSig] int PostNewItem(uint flags, IDesktopShellItem folder, [MarshalAs(UnmanagedType.LPWStr)] string? name,
+            [MarshalAs(UnmanagedType.LPWStr)] string? template, uint attributes, int result, IDesktopShellItem? created);
+        [PreserveSig] int UpdateProgress(uint total, uint completed);
+        [PreserveSig] int ResetTimer();
+        [PreserveSig] int PauseTimer();
+        [PreserveSig] int ResumeTimer();
+    }
 
     [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IFileOperation
     {
         // 保留 SDK 的 vtable 顺序；未直接调用的项目只占槽位。
-        void Advise();
-        void Unadvise();
+        [PreserveSig] int Advise(ITransferProgress sink, out uint cookie);
+        [PreserveSig] int Unadvise(uint cookie);
         [PreserveSig] int SetOperationFlags(uint flags);
         void SetProgressMessage();
         void SetProgressDialog();
@@ -131,4 +253,11 @@ public static class DesktopShellActions
     private static extern bool MoveFileExW(string existing, string destination, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern bool CreateDirectoryW(string path, nint security);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security,
+        uint creation, uint flags, nint template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool GetVolumePathNameW(string path, StringBuilder volume, int length);
 }

@@ -18,7 +18,7 @@ public sealed class DesktopFileWatcher : IDisposable
                 watcher.Renamed += (_, e) => changed(e.OldFullPath, e.FullPath);
                 watcher.Changed += (_, _) => changed(null, null);
                 watcher.Created += (_, _) => changed(null, null);
-                watcher.Deleted += (_, _) => changed(null, null);
+                watcher.Deleted += (_, e) => changed(e.FullPath, null);
                 // 缓冲区溢出也触发一次完整枚举，避免变化停在上一次快照。
                 watcher.Error += (_, _) => changed(null, null);
                 watcher.EnableRaisingEvents = true;

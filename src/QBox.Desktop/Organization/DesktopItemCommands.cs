@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -11,6 +12,8 @@ using QBox.Windows;
 
 namespace QBox.Desktop.Organization;
 
+internal readonly record struct DesktopDrop(string[] Paths, bool Internal, string? Folder, DragDropEffects Effect);
+
 internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<string, string> renamed,
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
 {
@@ -18,26 +21,66 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
 
     private const string IconDragFormat = "QBox.Desktop.IconTargets";
 
-    internal static void DragIcons(UIElement source, string[] targets, Action<string[], Point> blankDrop)
+    internal static DataObject CreateDragData(string[] targets)
     {
-        var released = false;
-        QueryContinueDragEventHandler observe = (_, e) =>
-            released = !e.EscapePressed && (e.KeyStates & DragDropKeyStates.LeftMouseButton) == 0;
-        source.AddHandler(DragDrop.QueryContinueDragEvent, observe, handledEventsToo: true);
-        DragDropEffects effect;
-        try { effect = DragDrop.DoDragDrop(source, new DataObject(IconDragFormat, targets), DragDropEffects.Link); }
-        finally { source.RemoveHandler(DragDrop.QueryContinueDragEvent, observe); }
-
-        // 图标层只占图标区域。松手落在 Explorer 空白处时，由拖动发起方完成 QBox 内部散放。
-        if (effect != DragDropEffects.None || !released) return;
-        var at = System.Windows.Forms.Cursor.Position;
-        if (System.Windows.Forms.Screen.FromPoint(at).WorkingArea.Contains(at) &&
-            DesktopWindowLayer.IsDesktopBackground(at.X, at.Y, NativeDesktopGuard.FindDefView(), NativeDesktopGuard.FindIconList()))
-            blankDrop(targets, new Point(at.X, at.Y));
+        var data = new DataObject(IconDragFormat, targets);
+        // 文件系统目标给标准 OLE 接收方，回收站等 Shell 虚拟图标仍只用于 QBox 内部。
+        var paths = targets.Where(Path.IsPathFullyQualified).ToArray();
+        if (paths.Length != 0) data.SetData(DataFormats.FileDrop, paths, false);
+        return data;
     }
 
-    internal static string[]? DragTargets(IDataObject data) =>
-        data.GetData(IconDragFormat) as string[] ?? data.GetData(DataFormats.FileDrop) as string[];
+    internal static void DragIcons(UIElement source, string[] targets) =>
+        DragDrop.DoDragDrop(source, CreateDragData(targets), DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
+
+    internal static DesktopDrop? ReadDrop(DragEventArgs e, DesktopIcon? hit)
+    {
+        try
+        {
+            var own = e.Data.GetData(IconDragFormat, false) as string[];
+            if (own is { Length: > 0 } && hit is not { IsDirectory: true, IsShellItem: false })
+                return new(own, true, null, DragDropEffects.Link & e.AllowedEffects);
+            var paths = (e.Data.GetData(DataFormats.FileDrop, false) as string[] ?? [])
+                .Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (paths.Length == 0 || (own != null && own.Length != paths.Length)) return null;
+            var folder = hit is { IsDirectory: true, IsShellItem: false } ? hit.Target : null;
+            var target = folder ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (target.Length == 0 || paths.Any(path => DesktopShellActions.ContainsFolder(path, target))) return null;
+            var allowCopy = (e.AllowedEffects & DragDropEffects.Copy) != 0;
+            var allowMove = (e.AllowedEffects & DragDropEffects.Move) != 0;
+            var control = e.KeyStates.HasFlag(DragDropKeyStates.ControlKey);
+            var shift = e.KeyStates.HasFlag(DragDropKeyStates.ShiftKey);
+            var effect = control ? (allowCopy ? DragDropEffects.Copy : DragDropEffects.None) :
+                shift ? (allowMove ? DragDropEffects.Move : DragDropEffects.None) :
+                allowMove && DesktopShellActions.SameVolume(paths, target) ? DragDropEffects.Move :
+                allowCopy ? DragDropEffects.Copy : DragDropEffects.None;
+            return new(paths, own != null, folder, effect);
+        }
+        catch (Exception error) when (error is ExternalException or ArgumentException or NotSupportedException or IOException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool DragThreshold(DesktopClickGesture gesture, Point point) =>
+        gesture.Move(point.X, point.Y, SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
+
+    internal static bool CompleteClick(DesktopClickGesture gesture, string? target, Point point) =>
+        gesture.Release(target, point.X, point.Y, Environment.TickCount64, System.Windows.Forms.SystemInformation.DoubleClickTime,
+            SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
+
+    internal void Create(bool directory)
+    {
+        if (Try(() => DesktopShellActions.CreateDesktopItem(directory))) refresh();
+    }
+
+    internal void DisplaySettings() => OpenSettings("ms-settings:display");
+    internal void PersonalizationSettings() => OpenSettings("ms-settings:personalization");
+
+    private void OpenSettings(string uri) => Try(() =>
+    {
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true });
+    });
 
     internal void Key(Window window, KeyEventArgs e, IReadOnlyList<DesktopIcon> selection, Action selectAll, FrameworkElement anchor)
     {

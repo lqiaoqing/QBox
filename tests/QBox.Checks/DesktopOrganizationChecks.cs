@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using QBox.Core.Organization;
+using QBox.Windows;
 using static QBox.Checks.CheckSuite;
 
 namespace QBox.Checks;
@@ -11,6 +12,116 @@ internal static class DesktopOrganizationChecks
 
     internal static void Run(CheckSuite checks)
     {
+        checks.Run("双击只接受同一目标的连续静止按放，拖动与换目标均使序列失效", () =>
+        {
+            var gesture = new DesktopClickGesture();
+            bool Up(string? target, double x, double y, long time) => gesture.Release(target, x, y, time, 500, 8, 10);
+            gesture.Press("a", 20, 20);
+            True(!Up("a", 20, 20, 100));
+            gesture.Press("a", 20, 20);
+            True(Up("A", 21, 21, 200));
+
+            gesture.Press("a", 20, 20);
+            True(!Up("a", 20, 20, 300));
+            gesture.Press("a", 20, 20);
+            True(!gesture.Move(24, 20, 8, 10));
+            True(!Up("a", 20, 20, 400));
+            gesture.Press("a", 20, 20);
+            True(!Up("a", 20, 20, 450));
+            gesture.Press("b", 20, 20);
+            True(!Up("a", 20, 20, 500));
+            gesture.Press("a", 20, 20);
+            True(!Up("a", 20, 20, 510));
+            gesture.Press("a", 20, 20);
+            gesture.ObserveTarget("b");
+            True(!Up("a", 20, 20, 520));
+            gesture.Press("a", 20, 20);
+            True(gesture.Move(20, 30, 8, 10));
+            gesture.Cancel();
+            True(!Up("a", 20, 20, 600));
+
+            gesture.Press("", 10, 10);
+            True(!Up("", 10, 10, 1000));
+            gesture.Press("", 10, 10);
+            True(!Up("", 10, 10, 1501));
+            gesture.Press("", 14, 10);
+            True(!Up("", 14, 10, 1600));
+            gesture.Press("", 14, 10);
+            True(Up("", 14, 10, 1700));
+        });
+
+        checks.Run("仅空格不接管，归格、隐藏桌面、隐藏散放分别需要画布", () =>
+        {
+            var box = new DesktopFence(Guid.NewGuid(), "空白");
+            var empty = DesktopOrganizerState.Empty with { Enabled = true, Fences = [box] };
+            True(!empty.NeedsDesktopCanvas(false));
+            True(empty.NeedsDesktopCanvas(true));
+            True((empty with { LooseIconsVisible = false }).NeedsDesktopCanvas(false));
+            var assigned = empty.Assign(["test.txt"], box.Id);
+            True(assigned.NeedsDesktopCanvas(false));
+            True(!assigned.Assign(["test.txt"], null).NeedsDesktopCanvas(false));
+            True(!(assigned with { Fences = [], Assignments = [] }).NeedsDesktopCanvas(false));
+            True(!assigned.WithLayout(empty.CaptureLayout("空白布局")).NeedsDesktopCanvas(false));
+        });
+
+        checks.Run("散放自然排序与多选落点稳定，物理网格保留负屏坐标及 DPI", () =>
+        {
+            var date = DateTimeOffset.UnixEpoch;
+            DesktopIcon a = new("File 2", "a.txt", false, false, new(0, 0, 80, 90, 48), 50, date, date.AddDays(1));
+            DesktopIcon b = new("File 10", "b.zip", false, false, new(0, 0, 80, 90, 48), 4, date, date);
+            DesktopIcon folder = new("Directory", "folder", true, false, a.Position);
+            True(DesktopItemOrganizer.SortLoose([b, a], DesktopFenceSortMode.NameAscending).SequenceEqual([a, b]));
+            True(DesktopItemOrganizer.SortLoose([a, b], DesktopFenceSortMode.SizeAscending).SequenceEqual([b, a]));
+            True(DesktopItemOrganizer.SortLoose([b, folder, a], DesktopFenceSortMode.Type).SequenceEqual([folder, a, b]));
+            True(DesktopItemOrganizer.SortLoose([b, a], DesktopFenceSortMode.ModifiedTime).SequenceEqual([a, b]));
+
+            foreach (var scale in new[] { 1.0, 1.25, 1.5 })
+            {
+                var monitor = new DesktopMonitorGeometry("left", new(-1920, -300, 0, 780), scale);
+                var cell = (int)(96 * scale);
+                var iconSize = (int)(48 * scale);
+                var x = -1920 + cell;
+                var y = -300 + cell;
+                Equal((96d, 96d), DesktopPlacement.ToLocal(monitor, x, y));
+                var occupied = DesktopPlacement.Capture("existing", monitor, 1, 1, x, y);
+                var otherScreen = DesktopPlacement.Capture("right", monitor with { Name = "right" }, 0, 0, -1920, -300);
+                var slots = DesktopPlacement.FreeSlots(monitor, -1920, -300, cell, cell, iconSize,
+                    [occupied, otherScreen], (x, y)).Take(5).ToArray();
+                Equal(5, slots.Length);
+                True(slots.SequenceEqual(DesktopPlacement.FreeSlots(monitor, -1920, -300, cell, cell, iconSize,
+                    [occupied, otherScreen], (x, y)).Take(5)));
+                for (var index = 0; index < slots.Length; index++)
+                {
+                    var slot = slots[index];
+                    True(slot.X < 0 && !DesktopPlacement.Overlaps(slot.X, slot.Y, x, y, cell, cell));
+                    True(slots.Take(index).All(previous => !DesktopPlacement.Overlaps(previous.X, previous.Y, slot.X, slot.Y, cell, cell)));
+                }
+            }
+        });
+
+        checks.Run("拒绝目录放入自身、子目录和路径别名，接受同前缀的兄弟目录", () =>
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            True(DesktopShellActions.ContainsFolder(@"C:\Desktop\Folder", @"c:\desktop\folder\"));
+            True(DesktopShellActions.ContainsFolder(@"C:\Desktop\Folder", @"C:\Desktop\Other\..\Folder\child"));
+            True(!DesktopShellActions.ContainsFolder(@"C:\Desktop\Folder", @"C:\Desktop\Folder2\child"));
+            var root = Directory.CreateTempSubdirectory("qbox-drop-check-");
+            try
+            {
+                var source = root.CreateSubdirectory("Source");
+                var child = source.CreateSubdirectory("Child");
+                File.WriteAllText(Path.Combine(source.FullName, "keep.txt"), "原文件");
+                try
+                {
+                    DesktopShellActions.TransferToFolder(0, [source.FullName], child.FullName, move: true);
+                    throw new InvalidOperationException("误将文件夹移入自己的子目录");
+                }
+                catch (IOException error) when (error.Message.Contains("自身", StringComparison.Ordinal)) { }
+                True(File.Exists(Path.Combine(source.FullName, "keep.txt")) && !child.EnumerateFileSystemInfos().Any());
+            }
+            finally { root.Delete(recursive: true); }
+        });
+
         checks.Run("v1 升级先原样备份并保留图标格子、归属及系统开关", () =>
         {
             var directory = Directory.CreateTempSubdirectory("qbox-desktop-v1-");

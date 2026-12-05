@@ -58,9 +58,15 @@ public static class DesktopItemOrganizer
             .DistinctBy(item => item.path, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(item => item.path, item => item.index, StringComparer.OrdinalIgnoreCase);
         var pinned = (fence.PinnedTargets ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return (fence.SortMode switch
+        return SortBy(icons, fence.SortMode, ranked).OrderByDescending(icon => pinned.Contains(icon.Target)).ToArray();
+    }
+
+    public static DesktopIcon[] SortLoose(IEnumerable<DesktopIcon> icons, DesktopFenceSortMode mode) => SortBy(icons, mode, null).ToArray();
+
+    private static IEnumerable<DesktopIcon> SortBy(IEnumerable<DesktopIcon> icons, DesktopFenceSortMode mode,
+        IReadOnlyDictionary<string, int>? ranked) => mode switch
         {
-            DesktopFenceSortMode.Manual => icons.OrderBy(item => ranked.GetValueOrDefault(item.Target, int.MaxValue)),
+            DesktopFenceSortMode.Manual => icons.OrderBy(item => ranked?.GetValueOrDefault(item.Target, int.MaxValue) ?? int.MaxValue),
             DesktopFenceSortMode.NameAscending => icons.OrderBy(item => item.Name, Names),
             DesktopFenceSortMode.NameDescending => icons.OrderByDescending(item => item.Name, Names),
             DesktopFenceSortMode.SizeAscending => icons.OrderBy(item => item.Length).ThenBy(item => item.Name, Names),
@@ -71,8 +77,7 @@ public static class DesktopItemOrganizer
             DesktopFenceSortMode.ModifiedTime or DesktopFenceSortMode.TimeGrouped =>
                 icons.OrderByDescending(item => item.ModifiedUtc ?? item.CreatedUtc).ThenBy(item => item.Name, Names),
             _ => icons
-        }).OrderByDescending(icon => pinned.Contains(icon.Target)).ToArray();
-    }
+        };
 
     public static DesktopOrganizerState RenameTarget(DesktopOrganizerState state, string oldPath, string newPath)
     {

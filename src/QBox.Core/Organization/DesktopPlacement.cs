@@ -2,9 +2,36 @@ namespace QBox.Core.Organization;
 
 public sealed record DesktopAnchor(string Monitor, double OffsetX, double OffsetY);
 public sealed record DesktopMonitorGeometry(string Name, FenceBounds WorkArea, double Scale);
+public readonly record struct DesktopGridSlot(int Column, int Row, int X, int Y);
 
 public static class DesktopPlacement
 {
+    public static (double X, double Y) ToLocal(DesktopMonitorGeometry monitor, int x, int y) =>
+        ((x - monitor.WorkArea.Left) / monitor.Scale, (y - monitor.WorkArea.Top) / monitor.Scale);
+
+    public static IEnumerable<DesktopGridSlot> FreeSlots(DesktopMonitorGeometry monitor, int originX, int originY,
+        int cellWidth, int cellHeight, int iconSize, IEnumerable<DesktopLoosePosition> occupied, (double X, double Y)? near)
+    {
+        var area = monitor.WorkArea;
+        originX = Math.Clamp(originX, area.Left, Math.Max(area.Left, area.Right - iconSize));
+        originY = Math.Clamp(originY, area.Top, Math.Max(area.Top, area.Bottom - cellHeight));
+        var used = occupied.Where(item => item.Monitor.Equals(monitor.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var columns = Math.Max(0, (area.Right - originX - iconSize + cellWidth) / cellWidth);
+        var rows = Math.Max(0, (area.Bottom - originY) / cellHeight);
+        var slots = from column in Enumerable.Range(0, columns)
+                    from row in Enumerable.Range(0, rows)
+                    let x = originX + column * cellWidth
+                    let y = originY + row * cellHeight
+                    where !used.Any(item => Overlaps(item.X, item.Y, x, y, cellWidth, cellHeight))
+                    select new DesktopGridSlot(column, row, x, y);
+        // 先按桌面逐列生成，离鼠标同样近的空格仍保持固定顺序。
+        return near is not { } point ? slots : slots.OrderBy(slot =>
+            Math.Pow(point.X - (slot.X + iconSize / 2.0), 2) + Math.Pow(point.Y - (slot.Y + iconSize / 2.0), 2));
+    }
+
+    public static bool Overlaps(int x1, int y1, int x2, int y2, int width, int height) =>
+        Math.Abs(x1 - x2) < width && Math.Abs(y1 - y2) < height;
+
     public static DesktopLoosePosition Capture(string target, DesktopMonitorGeometry monitor, int column, int row, int x, int y) =>
         new(target, monitor.Name, column, row, x, y, new DesktopAnchor(monitor.Name,
             (x - monitor.WorkArea.Left) / monitor.Scale, (y - monitor.WorkArea.Top) / monitor.Scale));

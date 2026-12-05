@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <OutputType>WinExe</OutputType>
-    <Version>1.1.8</Version>
+    <Version>1.1.9</Version>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../QBox.Windows/NativeDesktopGuard.cs" Link="NativeDesktopGuard.cs" />

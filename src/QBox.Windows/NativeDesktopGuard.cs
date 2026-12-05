@@ -7,8 +7,10 @@ using Microsoft.Win32.SafeHandles;
 namespace QBox.Windows;
 
 [SupportedOSPlatform("windows")]
-public sealed partial class NativeDesktopGuard : IDisposable
+public sealed class NativeDesktopGuard : IDisposable
 {
+    private const int SwHide = 0;
+    private const int SwShow = 5;
     private const string OwnerProperty = "QBox.DesktopHost.Owner";
     private readonly EventWaitHandle _release;
     private readonly Process _guard;
@@ -45,7 +47,7 @@ public sealed partial class NativeDesktopGuard : IDisposable
             if (child == null) throw new IOException("无法启动桌面图标守护进程。");
             using var exited = new ProcessWait(child);
             var signaled = WaitHandle.WaitAny([ready, exited], TimeSpan.FromSeconds(6));
-            if (signaled != 0 || child.HasExited || !IsWindowVisible(target) || GetPropW(target, OwnerProperty) != child.Id)
+            if (signaled != 0 || child.HasExited || IsWindowVisible(target) || GetPropW(target, OwnerProperty) != child.Id)
                 throw new IOException(child.HasExited ? $"桌面图标守护进程未能接管（退出码 {child.ExitCode}）。" :
                     "桌面图标守护进程未确认接管。");
             attached = true;
@@ -88,13 +90,12 @@ public sealed partial class NativeDesktopGuard : IDisposable
             try
             {
                 if (release.WaitOne(0) || parentExited.WaitOne(0) || explorerExited.WaitOne(0) ||
-                    FindIconList() != target || !IsWindowVisible(target) || GetPropW(target, OwnerProperty) != 0) return 6;
-                var existing = CreateRectRgn(0, 0, 0, 0);
-                if (existing == 0) return 7;
-                try { if (GetWindowRgn(target, existing) != 0 || !SetPropW(target, OwnerProperty, self.Id)) return 7; }
-                finally { DeleteObject(existing); }
+                    FindIconList() != target || !IsWindowVisible(target) || GetPropW(target, OwnerProperty) != 0 ||
+                    !SetPropW(target, OwnerProperty, self.Id)) return 6;
                 try
                 {
+                    ShowWindow(target, SwHide);
+                    if (IsWindowVisible(target)) return 7;
                     ready.Set();
                     // 原生进程句柄在强杀时也会被置为有信号，恢复路径无需轮询。
                     WaitHandle.WaitAny([release, parentExited, explorerExited]);
@@ -102,10 +103,10 @@ public sealed partial class NativeDesktopGuard : IDisposable
                 }
                 finally
                 {
-                    // 只撤销本租约的裁剪，崩溃或退出后原生列表仍保留自己的显示设置。
+                    // 只撤销本次实际接管的图标窗口，Explorer 重启后的新窗口保留自己的显示状态。
                     if (!explorerExited.WaitOne(0) && GetPropW(target, OwnerProperty) == self.Id)
                     {
-                        SetWindowRgn(target, 0, true);
+                        ShowWindow(target, SwShow);
                         RemovePropW(target, OwnerProperty);
                     }
                 }
@@ -130,6 +131,8 @@ public sealed partial class NativeDesktopGuard : IDisposable
         var host = FindShellHost();
         return host != 0 ? FindWindowEx(host, 0, "SHELLDLL_DefView", null) : 0;
     }
+
+    public static bool IsIconListVisible(nint target) => target != 0 && IsWindowVisible(target);
 
     public static nint FindIconList()
     {
@@ -169,10 +172,7 @@ public sealed partial class NativeDesktopGuard : IDisposable
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindowEx(nint parent, nint after, string className, string? name);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
-    [DllImport("user32.dll")] private static extern int GetWindowRgn(nint window, nint region);
-    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint window, nint region, bool redraw);
-    [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern nint GetPropW(nint window, string name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern bool SetPropW(nint window, string name, nint value);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern nint RemovePropW(nint window, string name);

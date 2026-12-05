@@ -78,7 +78,8 @@ internal sealed class DesktopBoxWindow : Window
     private bool _geometryChanged;
     private bool _menuOpen;
     private (Point ScreenCursor, FenceBounds StartRect)? _moveDrag;
-    private Vector? _dragStart;
+    private readonly DesktopClickGesture _itemClick = new();
+    private Border? _dropFolder;
     private string? _selectOnRelease;
     private FrameworkElement? _rowForDrag;
     private Point? _frameStart;
@@ -92,7 +93,7 @@ internal sealed class DesktopBoxWindow : Window
     private readonly HashSet<string> _collapsedGroups = [];
 
     internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<DesktopFence> saveSilent,
-        Action<Guid, string[]> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty, Action<string[], Point> blankDrop,
+        Func<DesktopDrop, Guid, nint, bool> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty,
         DesktopItemCommands files, Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command,
         Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting, bool attachToDesktop = true)
     {
@@ -241,7 +242,7 @@ internal sealed class DesktopBoxWindow : Window
         MouseLeave += (_, _) => DisplayTools(false);
         DisplayTools(false);
 
-        InitializeListInteraction(drop, release, blankDrop);
+        InitializeListInteraction(drop, release);
         ApplyItemContainerStyle();
     }
 
@@ -258,7 +259,7 @@ internal sealed class DesktopBoxWindow : Window
         SavePlacementSilent();
     }
 
-    private void InitializeListInteraction(Action<Guid, string[]> drop, Action<Guid, string[]> release, Action<string[], Point> blankDrop)
+    private void InitializeListInteraction(Func<DesktopDrop, Guid, nint, bool> drop, Action<Guid, string[]> release)
     {
         ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_items, ScrollBarVisibility.Auto);
@@ -278,56 +279,74 @@ internal sealed class DesktopBoxWindow : Window
         _items.PreviewMouseLeftButtonDown += (_, e) =>
         {
             _rowForDrag = RowAt(e.OriginalSource);
-            if (_rowForDrag == null && IsListBackground(e.OriginalSource))
+            _selectOnRelease = null;
+            var point = e.GetPosition(_items);
+            if (_rowForDrag is not ListBoxItem { Content: FenceEntry entry } row)
             {
+                _itemClick.Cancel();
+                if (!IsListBackground(e.OriginalSource)) return;
                 _items.Focus();
-                _frameStart = e.GetPosition(_items);
+                _frameStart = point;
                 _frameSelection = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? _items.SelectedItems.OfType<FenceEntry>().ToArray() : [];
                 if (_frameSelection.Length == 0) _items.UnselectAll();
                 _items.CaptureMouse();
                 e.Handled = true;
                 return;
             }
-            _dragStart = _rowForDrag == null ? null : e.GetPosition(null) - new Point();
-            _selectOnRelease = null;
-            if (_rowForDrag is ListBoxItem { IsSelected: true, Content: FenceEntry item } &&
-                Keyboard.Modifiers == ModifierKeys.None && _items.SelectedItems.Count > 1)
+            _itemClick.Press(entry.Icon.Target, point.X, point.Y);
+            if (row.IsSelected && Keyboard.Modifiers == ModifierKeys.None && _items.SelectedItems.Count > 1)
             {
-                _selectOnRelease = item.Icon.Target;
+                _selectOnRelease = entry.Icon.Target;
                 e.Handled = true;
             }
         };
-        _items.PreviewMouseLeftButtonUp += (_, _) =>
+        _items.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            EndFrameSelection();
-            if (_selectOnRelease != null && _rowForDrag is ListBoxItem { Content: FenceEntry entry })
-                _items.SelectedItem = entry;
+            var point = e.GetPosition(_items);
+            var hit = RowAt(_items.InputHitTest(point))?.Content as FenceEntry;
+            var activate = DesktopItemCommands.CompleteClick(_itemClick, hit?.Icon.Target, point);
+            if (hit != null && _selectOnRelease == hit.Icon.Target) _items.SelectedItem = hit;
             _rowForDrag = null;
             _selectOnRelease = null;
-            _dragStart = null;
+            EndFrameSelection();
+            if (activate && hit != null && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                e.Handled = true;
+                _open(hit.Icon);
+            }
         };
         _items.PreviewMouseMove += (_, e) =>
         {
-            if (_frameStart is { } frameStart && e.LeftButton == MouseButtonState.Pressed)
+            if (e.LeftButton != MouseButtonState.Pressed) return;
+            var point = e.GetPosition(_items);
+            if (_frameStart is { } frameStart)
             {
-                UpdateFrameSelection(new Rect(frameStart, e.GetPosition(_items)));
+                UpdateFrameSelection(new Rect(frameStart, point));
                 return;
             }
-            if (e.LeftButton != MouseButtonState.Pressed || _dragStart is not { } start ||
-                (e.GetPosition(null) - new Point() - start).Length < SystemParameters.MinimumHorizontalDragDistance) return;
-            _dragStart = null;
+            if (_rowForDrag is not ListBoxItem { Content: FenceEntry entry }) return;
+            _itemClick.ObserveTarget((RowAt(_items.InputHitTest(point))?.Content as FenceEntry)?.Icon.Target);
+            if (!DesktopItemCommands.DragThreshold(_itemClick, point)) return;
+            _itemClick.Cancel();
+            _rowForDrag = null;
             _selectOnRelease = null;
             var selection = Selection();
-            if (selection.Length != 0)
-                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), blankDrop);
+            if (selection.Length != 0 && selection.Any(icon => icon.Target == entry.Icon.Target))
+                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray());
         };
-        _items.LostMouseCapture += (_, _) => EndFrameSelection();
-        _items.MouseDoubleClick += (_, e) =>
+        _items.LostMouseCapture += (_, _) =>
         {
-            if (RowAt(e.OriginalSource) is { Content: FenceEntry entry }) _open(entry.Icon);
+            if (_rowForDrag != null)
+            {
+                _itemClick.Cancel();
+                _rowForDrag = null;
+                _selectOnRelease = null;
+            }
+            EndFrameSelection();
         };
         _items.PreviewMouseRightButtonUp += (_, e) =>
         {
+            _itemClick.Cancel();
             if (RowAt(e.OriginalSource) is not { } row) return;
             if (!row.IsSelected) _items.SelectedItem = row.Content;
             row.Focus();
@@ -341,20 +360,37 @@ internal sealed class DesktopBoxWindow : Window
         AllowDrop = true;
         DragOver += (_, e) =>
         {
-            e.Effects = DesktopItemCommands.DragTargets(e.Data) is { Length: > 0 } ? DragDropEffects.Link : DragDropEffects.None;
+            var row = RowAt(e.OriginalSource);
+            var request = DesktopItemCommands.ReadDrop(e, (row?.Content as FenceEntry)?.Icon);
+            e.Effects = request?.Effect ?? DragDropEffects.None;
+            SetDropFolder(e.Effects != DragDropEffects.None && request?.Folder != null ? row : null);
             e.Handled = true;
         };
+        DragLeave += (_, _) => SetDropFolder(null);
         Drop += (_, e) =>
         {
-            if (DesktopItemCommands.DragTargets(e.Data) is { Length: > 0 } paths)
-            {
-                if (_fence.SortMode == DesktopFenceSortMode.Manual && RowAt(e.OriginalSource) is { Content: FenceEntry entry } &&
-                    paths.All(path => _items.Items.OfType<FenceEntry>().Any(item => item.Icon.Target.Equals(path, StringComparison.OrdinalIgnoreCase))))
-                    Reorder(paths, entry.Icon.Target);
-                else drop(_fence.Id, paths);
-            }
+            var entry = RowAt(e.OriginalSource)?.Content as FenceEntry;
+            var request = DesktopItemCommands.ReadDrop(e, entry?.Icon);
+            SetDropFolder(null);
+            e.Effects = request?.Effect ?? DragDropEffects.None;
             e.Handled = true;
+            if (request is not { Effect: not DragDropEffects.None } valid) return;
+            if (valid is { Internal: true, Folder: null } && _fence.SortMode == DesktopFenceSortMode.Manual && entry != null &&
+                valid.Paths.All(path => _items.Items.OfType<FenceEntry>().Any(item => item.Icon.Target.Equals(path, StringComparison.OrdinalIgnoreCase))))
+                Reorder(valid.Paths, entry.Icon.Target);
+            else if (!drop(valid, _fence.Id, Handle)) e.Effects = DragDropEffects.None;
         };
+    }
+
+    private void SetDropFolder(ListBoxItem? folder)
+    {
+        var border = folder?.Template?.FindName("ItemBorder", folder) as Border;
+        if (_dropFolder == border) return;
+        _dropFolder?.ClearValue(Border.BackgroundProperty);
+        _dropFolder = border;
+        // 格内模板的背景由圆角边框绘制，直接标记边框才能覆盖普通悬停与选中样式。
+        if (border != null) border.Background = SystemParameters.HighContrast ? SystemColors.HighlightBrush :
+            new SolidColorBrush(Color.FromArgb(150, 48, 128, 222));
     }
 
     private ContextMenu BuildNewMenu()

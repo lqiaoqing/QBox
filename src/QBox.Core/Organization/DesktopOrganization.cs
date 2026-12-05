@@ -19,9 +19,8 @@ public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = 
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);
 public sealed record DesktopLoosePosition(string Target, string Monitor, int GridCol, int GridRow, int X, int Y, DesktopAnchor? Anchor = null);
-public readonly record struct DesktopNativeBounds(FenceBounds Icon, FenceBounds Label);
 public sealed record DesktopIcon(string Name, string Target, bool IsDirectory, bool IsShellItem, DesktopIconPosition Position,
-    long Length = 0, DateTimeOffset? CreatedUtc = null, DateTimeOffset? ModifiedUtc = null, bool HasNativePosition = true, DesktopNativeBounds? NativeBounds = null)
+    long Length = 0, DateTimeOffset? CreatedUtc = null, DateTimeOffset? ModifiedUtc = null, bool HasNativePosition = true)
 {
     public string Extension => Path.GetExtension(Target);
     public bool IsShortcut => !IsDirectory && (Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)
@@ -39,6 +38,8 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
     DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true)
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
+
+    public bool NeedsDesktopCanvas(bool hidden) => Assignments.Length > 0 || hidden || !LooseIconsVisible;
 
     public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout);
 
