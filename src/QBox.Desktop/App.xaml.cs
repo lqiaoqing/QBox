@@ -42,7 +42,7 @@ public partial class App : System.Windows.Application
             _instance = new(true, @"Local\QBox.Desktop." + suffix, out _ownsMutex);
             if (!_ownsMutex)
             {
-                if (options.OrganizerAction is { } action) _desktopActions[(int)action].Set();
+                if (options.OrganizerAction is { } action) _desktopActions[Array.FindIndex(DesktopActions.Commands, command => command.Action == action)].Set();
                 // Windows 可能延后启动登录项，此时交给已运行的 QBox，避免把主窗口唤出。
                 else if (!options.StartHidden) _show.Set();
                 Shutdown();

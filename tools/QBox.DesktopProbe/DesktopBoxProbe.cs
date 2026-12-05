@@ -45,6 +45,8 @@ internal static class DesktopBoxProbe
             (Action<DesktopAction>)(_ => { }), (Action)(() => { }), (Action)(() => { }), guide, (Action<Guid, bool>)((_, _) => { }));
         T Field<T>(string name) => (T)ownType.GetField(name, local)!.GetValue(box)!;
         void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
+        Check(DesktopOptions.Parse(["--desktop-action", "collect-loose"]).OrganizerAction == DesktopAction.Organize,
+            "旧收纳命令必须转到一键整理");
         void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         Present(fence, [icon]);
         var items = Field<ListBox>("_items");

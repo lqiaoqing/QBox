@@ -194,17 +194,17 @@ public partial class MainWindow
         AddSettingsRow(p, "应用", Button("退出 QBox", (_, _) => Quit()));
         var desktopMenu = new WrapPanel();
         var menuToggle = SettingsSwitch(DesktopOrganization.ContextMenuEnabled);
-        var repairMenu = Button("更新程序路径", (_, _) => DesktopOrganization.SetContextMenu(true));
-        repairMenu.IsEnabled = DesktopOrganization.ContextMenuEnabled;
+        var repairMenu = Button("更新程序路径", (_, _) => DesktopOrganization.SyncDesktopMenu());
+        repairMenu.IsEnabled = DesktopOrganization.ContextMenuAvailable;
         menuToggle.Click += (_, _) =>
         {
             DesktopOrganization.SetContextMenu(menuToggle.IsChecked == true);
             menuToggle.IsChecked = DesktopOrganization.ContextMenuEnabled;
-            repairMenu.IsEnabled = DesktopOrganization.ContextMenuEnabled;
+            repairMenu.IsEnabled = DesktopOrganization.ContextMenuAvailable;
         };
         desktopMenu.Children.Add(menuToggle);
         desktopMenu.Children.Add(repairMenu);
-        AddSettingsRow(p, "添加到 Windows 桌面右键菜单", desktopMenu, "Windows 11 可在「显示更多选项」中打开");
+        AddSettingsRow(p, "关闭整理后仍显示桌面右键入口", desktopMenu, "整理开启时始终显示。Windows 11 可在「显示更多选项」中打开");
 
         // 直接读取构建版本，保留预览版后缀并隐藏 Git 构建元数据。
         var assembly = typeof(MainWindow).Assembly;

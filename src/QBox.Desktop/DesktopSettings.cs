@@ -82,7 +82,8 @@ public sealed record DesktopOptions(string StateDirectory, string? IndexDirector
             else if (key == "--search-engine") engine = args[i];
             else if (key == "--desktop-action")
             {
-                var command = DesktopActions.Commands.FirstOrDefault(item => item.Argument == args[i]);
+                var argument = args[i] == "collect-loose" ? "organize" : args[i];
+                var command = DesktopActions.Commands.FirstOrDefault(item => item.Argument == argument);
                 if (command.Argument == null || organizerAction != null) throw new ArgumentException("无效的桌面整理命令");
                 organizerAction = command.Action;
             }

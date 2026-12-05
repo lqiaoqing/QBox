@@ -517,7 +517,6 @@ internal sealed class DesktopBoxWindow : Window
 
             menu.Items.Add(new Separator());
             AddMenuItem(menu, "新建空白格子", () => _command(DesktopAction.NewBox));
-            AddMenuItem(menu, "整理图标到格子", () => _command(DesktopAction.CollectLoose));
             AddMenuItem(menu, "恢复初始格子", () => _command(DesktopAction.ResetInitial));
             AddMenuItem(menu, "恢复桌面（退出整理）", () => _command(DesktopAction.Restore));
         };

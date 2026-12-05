@@ -25,16 +25,18 @@ internal sealed partial class DesktopOrganizer
     private void SetWidget(DesktopWidgetKind kind, bool enabled)
     {
         var current = Widgets;
+        if (enabled && kind == DesktopWidgetKind.Notes && current.Notes.Length == 0) { AddNote(); return; }
+        if (enabled && kind == DesktopWidgetKind.Todo && current.Todos.Length == 0) { AddTodo(); return; }
         var next = kind switch
         {
             DesktopWidgetKind.Assistant => current with { ShowAssistant = enabled,
-                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(0, 320, 298) },
+                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(320, 298) },
             DesktopWidgetKind.ClockWeather => current with { ShowClockWeather = enabled,
-                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(0, 320, 298) },
+                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(320, 298) },
             DesktopWidgetKind.Notes => current with { ShowNotes = enabled, Notes = !enabled ? current.Notes :
-                current.Notes.Length == 0 ? [NewNote(0)] : current.Notes.Select(note => note with { Visible = true }).ToArray() },
+                current.Notes.Select(note => note with { Visible = true }).ToArray() },
             DesktopWidgetKind.Todo => current with { ShowTodo = enabled, Todos = !enabled ? current.Todos :
-                current.Todos.Length == 0 ? [NewTodo(0)] : current.Todos.Select(todo => todo with { Visible = true }).ToArray() },
+                current.Todos.Select(todo => todo with { Visible = true }).ToArray() },
             _ => current
         };
         if (SaveWidgets(next)) SyncWidgets();
@@ -48,36 +50,72 @@ internal sealed partial class DesktopOrganizer
         Save(_state with { Widgets = widgets });
     }
 
-    private static DesktopStickyNote NewNote(int index) =>
-        new(Guid.NewGuid(), "", "", NoteColor.Sand, DefaultPlacement(index + 1, 242, 235), DateTimeOffset.UtcNow);
-
-    private static DesktopTodoList NewTodo(int index) =>
-        new(Guid.NewGuid(), "桌面待办", [], DefaultPlacement(index + 2, 260, 230));
-
-    private static DesktopWidgetPlacement DefaultPlacement(int index, int width, int height)
+    private static DesktopWidgetPlacement DefaultPlacement(int width, int height)
     {
         var screen = Screen.PrimaryScreen!;
+        var left = screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - width - 376;
+        return new(screen.DeviceName, Math.Max(0, left), 40, width, height);
+    }
+
+    private DesktopWidgetPlacement? PlaceWidget(int width, int height, DesktopWidgetKind kind)
+    {
+        var screen = Screen.FromPoint(System.Windows.Forms.Cursor.Position);
         var dpi = DesktopDisplay.Dpi(screen);
         var area = screen.WorkingArea;
-        var offset = index / 3 * 28;
-        var left = (index % 3) switch
+        var workWidth = (int)(area.Width / dpi);
+        var workHeight = (int)(area.Height / dpi);
+        var displays = Screen.AllScreens.Select(item => item.DeviceName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var primary = Screen.PrimaryScreen!.DeviceName;
+
+        // 按窗口显示时的屏幕回退和工作区夹取规则投影已有位置。
+        bool OnScreen(string? monitor) => string.Equals(
+            monitor is not null && displays.Contains(monitor) ? monitor : primary,
+            screen.DeviceName, StringComparison.OrdinalIgnoreCase);
+        FenceBounds Bounds(double left, double top, double w, double h)
         {
-            0 => area.Width / dpi - width - 376,
-            1 => area.Width / dpi - width - 376,
-            _ => area.Width / dpi - width - 24
-        };
-        var top = (index % 3) switch { 0 => 40, 1 => 338, _ => 472 };
-        return new(screen.DeviceName, Math.Max(0, left - offset), Math.Max(0, top + offset), width, height);
+            w = Math.Min(w, workWidth);
+            h = Math.Min(h, workHeight);
+            left = Math.Clamp(left, 0, workWidth - w);
+            top = Math.Clamp(top, 0, workHeight - h);
+            return new((int)Math.Floor(left), (int)Math.Floor(top), (int)Math.Ceiling(left + w), (int)Math.Ceiling(top + h));
+        }
+
+        var config = Widgets;
+        var fences = _state.Enabled ? _state.Fences.Where(fence => OnScreen(fence.Monitor)).ToArray() : [];
+        var occupied = fences.Select(fence => Bounds(fence.Left, fence.Top, fence.Width, fence.Height)).ToList();
+        IEnumerable<DesktopWidgetPlacement> placements = [];
+        if (config.ShowNotes || kind == DesktopWidgetKind.Notes)
+            placements = placements.Concat(config.Notes.Where(note => note.Visible).Select(note => note.Placement));
+        if (config.ShowTodo || kind == DesktopWidgetKind.Todo)
+            placements = placements.Concat(config.Todos.Where(todo => todo.Visible).Select(todo => todo.Placement));
+        if (config.ShowAssistant || config.ShowClockWeather)
+            placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(320, 298));
+        occupied.AddRange(placements.Where(item => OnScreen(item.Monitor))
+            .Select(item => Bounds(item.Left, item.Top, item.Width, item.Height)));
+
+        var recent = fences.FirstOrDefault(fence => fence.Kind == DesktopFenceKind.RecentFiles);
+        int? recentLeft = recent is null ? null : Bounds(recent.Left, recent.Top, recent.Width, recent.Height).Left;
+        if (DesktopBoxLayout.FindWidgetSlot(workWidth, workHeight, occupied, width, height, recentLeft) is { } slot)
+            return new(screen.DeviceName, slot.Left, slot.Top, slot.Width, slot.Height);
+
+        const string message = "当前屏幕没有可用的便签或待办位置。";
+        Report(message);
+        _owner.ShowDesktopOrganizerError(message);
+        return null;
     }
 
     private void AddNote()
     {
-        if (SaveWidgets(Widgets with { ShowNotes = true, Notes = [.. Widgets.Notes, NewNote(Widgets.Notes.Length)] })) SyncWidgets();
+        if (PlaceWidget(242, 235, DesktopWidgetKind.Notes) is not { } placement) return;
+        var note = new DesktopStickyNote(Guid.NewGuid(), "", "", NoteColor.Sand, placement, DateTimeOffset.UtcNow);
+        if (SaveWidgets(Widgets with { ShowNotes = true, Notes = [.. Widgets.Notes, note] })) SyncWidgets();
     }
 
     private void AddTodo()
     {
-        if (SaveWidgets(Widgets with { ShowTodo = true, Todos = [.. Widgets.Todos, NewTodo(Widgets.Todos.Length)] })) SyncWidgets();
+        if (PlaceWidget(260, 230, DesktopWidgetKind.Todo) is not { } placement) return;
+        var todo = new DesktopTodoList(Guid.NewGuid(), "桌面待办", [], placement);
+        if (SaveWidgets(Widgets with { ShowTodo = true, Todos = [.. Widgets.Todos, todo] })) SyncWidgets();
     }
 
     private void EditNote(Guid id, Func<DesktopStickyNote, DesktopStickyNote> edit) =>
@@ -97,7 +135,7 @@ internal sealed partial class DesktopOrganizer
             if (config.ShowAssistant || config.ShowClockWeather)
             {
                 const string key = "assistant";
-                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config, config.AssistantPlacement ?? DefaultPlacement(0, 320, 298),
+                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config, config.AssistantPlacement ?? DefaultPlacement(320, 298),
                     new WeatherService(Path.GetDirectoryName(_statePath)!),
                     position => SaveWidgetsSilent(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
                     () => { if (SaveWidgets(Widgets with { ShowAssistant = false, ShowClockWeather = false })) SyncWidgets(); },
@@ -174,7 +212,11 @@ internal sealed partial class DesktopOrganizer
         foreach (var widget in DesktopActions.WidgetCommands)
         {
             var toggle = new CheckBox { Content = widget.Label, IsChecked = IsWidgetEnabled(widget.Widget), Margin = new(0, 4, 18, 4) };
-            toggle.Click += (_, _) => SetWidget(widget.Widget, toggle.IsChecked == true);
+            toggle.Click += (_, _) =>
+            {
+                SetWidget(widget.Widget, toggle.IsChecked == true);
+                toggle.IsChecked = IsWidgetEnabled(widget.Widget);
+            };
             _widgetToggles.Add(widget.Widget, toggle);
             toggles.Children.Add(toggle);
         }

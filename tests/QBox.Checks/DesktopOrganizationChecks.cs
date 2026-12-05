@@ -138,7 +138,7 @@ internal static class DesktopOrganizationChecks
             Equal(.68, defaultFence.Opacity);
         });
 
-        checks.Run("最近格自动收纳普通文件和目录，按类别及时间段划分", () =>
+        checks.Run("手动整理收纳普通文件和目录，按类别及时间段划分", () =>
         {
             var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
             DesktopIcon Icon(string name, DateTimeOffset time, bool folder = false, bool system = false) =>
@@ -152,12 +152,11 @@ internal static class DesktopOrganizationChecks
             var recent = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles);
             var custom = new DesktopFence(Guid.NewGuid(), "手动");
             var state = DesktopOrganizerState.Empty with { Fences = [recent, custom], Assignments = [new(old.Target, custom.Id)] };
-            var updated = DesktopItemOrganizer.AutoCollect(state, [doc, zip, folder, shortcut, system, old]);
+            var candidates = DesktopItemOrganizer.PendingCollection(state, [doc, zip, folder, shortcut, system, old, doc]);
+            var updated = state.Assign(candidates, recent.Id);
             Equal(4, updated.Assignments.Length);
             Equal(custom.Id, updated.Assignments.Single(item => item.Target == old.Target).BoxId);
             Equal(3, updated.Assignments.Count(item => item.BoxId == recent.Id));
-            Equal(state, DesktopItemOrganizer.AutoCollect(state with { AutoCollectNewFilesToRecent = false }, [doc])
-                with { AutoCollectNewFilesToRecent = true });
             True(DesktopItemOrganizer.Matches(doc, DesktopRecentCategoryFilter.Documents));
             True(DesktopItemOrganizer.Matches(zip, DesktopRecentCategoryFilter.Archives));
             True(DesktopItemOrganizer.Matches(folder, DesktopRecentCategoryFilter.Folders));
@@ -179,8 +178,10 @@ internal static class DesktopOrganizationChecks
                 var original = DesktopOrganizerState.Empty with { Enabled = true, StartWithWindows = true,
                     Fences = [recent], Assignments = [new("z:/test.zip", recent.Id)],
                     LooseLayout = [new("z:/app.lnk", "screen", 4, 0, 327, 2)] };
-                var current = original.CaptureLayout("当前");
-                var prior = original.CaptureLayout("保存布局");
+                var previous = recent with { Name = "文件" };
+                var custom = new DesktopFence(Guid.NewGuid(), "文件");
+                var current = original.CaptureLayout("当前") with { Fences = [previous] };
+                var prior = original.CaptureLayout("保存布局") with { Fences = [previous, custom] };
                 File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, current, [prior], UsesFileBoxRules: true), Json));
                 var loaded = DesktopOrganizerStateFile.ReadExport(path);
                 var restored = DesktopOrganizerState.Empty.WithLayout(loaded.Current);
@@ -188,6 +189,7 @@ internal static class DesktopOrganizationChecks
                 True(restored.Fences.SequenceEqual(original.Fences));
                 True(restored.Assignments.SequenceEqual(original.Assignments));
                 True(restored.LooseLayout.SequenceEqual(original.LooseLayout));
+                True(loaded.SavedLayouts.Single().Fences.SequenceEqual([recent, custom]));
                 True(loaded.SavedLayouts.Single().Assignments.SequenceEqual(prior.Assignments));
                 True(loaded.SavedLayouts.Single().LooseLayout.SequenceEqual(prior.LooseLayout));
             }
@@ -264,7 +266,7 @@ internal static class DesktopOrganizationChecks
             True(eligible.SequenceEqual(["folder.lnk", "a.png", "report.txt", "archive.zip", "app.exe"]));
             var fileBox = new DesktopFence(Guid.NewGuid(), "文件", DesktopFenceKind.RecentFiles);
             var state = DesktopOrganizerState.Empty with { Fences = [fileBox] };
-            True(DesktopItemOrganizer.AutoCollect(state, icons).Assignments.Select(item => item.Target).SequenceEqual(eligible));
+            True(DesktopItemOrganizer.PendingCollection(state, icons).SequenceEqual(eligible));
             True(DesktopItemOrganizer.Matches(icons[4], DesktopRecentCategoryFilter.Images));
             True(!DesktopItemOrganizer.Matches(icons[5], DesktopRecentCategoryFilter.Images));
         });
@@ -284,7 +286,7 @@ internal static class DesktopOrganizationChecks
             var migrated = state.WithLayout(DesktopBoxLayout.MergeLegacy(state.CaptureLayout("当前")));
             Equal(2, migrated.Fences.Length);
             var file = migrated.Fences.Single(box => box.Kind == DesktopFenceKind.RecentFiles);
-            Equal("文件", file.Name);
+            Equal("最近", file.Name);
             Equal(640d, file.Left);
             Equal(3, migrated.Assignments.Length);
             Equal(2, migrated.Assignments.Count(item => item.BoxId == file.Id));
@@ -315,7 +317,7 @@ internal static class DesktopOrganizationChecks
                 void Save(string target, DesktopOrganizerState state) => File.WriteAllText(target, JsonSerializer.Serialize(state, Json));
                 var migrated = DesktopOrganizerStateFile.Read(path, Save);
                 True(!migrated.Enabled && migrated.HasLayout && migrated.UsesFileBoxRules);
-                Equal("文件", migrated.Fences.Single().Name);
+                Equal("最近", migrated.Fences.Single().Name);
                 Equal(file.Id, migrated.Assignments.Single().BoxId);
                 Equal(source, File.ReadAllText(path + ".pre-file-box.bak"));
                 Equal(file.Id, DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException()).Fences.Single().Id);
@@ -334,11 +336,22 @@ internal static class DesktopOrganizationChecks
             finally { directory.Delete(recursive: true); }
         });
 
+        checks.Run("便签和待办使用同一列并复用空位", () =>
+        {
+            var recent = DesktopBoxLayout.FindSlot(1300, 830, [], fileBox: true)!.Value;
+            var note = DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent], 242, 235, recent.Left)!.Value;
+            var todo = DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent, note], 260, 230, recent.Left)!.Value;
+            Equal(note.Left, todo.Left);
+            Equal(10, todo.Top - note.Bottom);
+            Equal(note, DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent, todo], 242, 235, recent.Left));
+            Equal(null, DesktopBoxLayout.FindWidgetSlot(520, 380, [new(0, 0, 520, 380)], 242, 235, null));
+        });
+
         checks.Run("整理恢复后阻止格子操作，格位按列对齐并能复用", () =>
         {
             True(DesktopActions.CanUseArrangement(DesktopAction.Organize, false));
             True(!DesktopActions.CanUseArrangement(DesktopAction.NewBox, false));
-            True(!DesktopActions.CanUseArrangement(DesktopAction.CollectLoose, false));
+            True(DesktopActions.Commands.All(command => command.Argument != "collect-loose"));
             True(!DesktopActions.CanUseArrangement(DesktopAction.ResetInitial, false));
             True(DesktopActions.CanUseArrangement(DesktopAction.NewBox, true));
             var file = DesktopBoxLayout.FindSlot(1300, 830, [], fileBox: true)!.Value;

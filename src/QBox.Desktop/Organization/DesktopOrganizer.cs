@@ -48,7 +48,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private bool _hidden, _busy, _queued, _disposed;
     private bool _hostInterrupted, _replaceHost;
     private int _hostRetries;
-    private DesktopAction? _queuedAction;
+    private (DesktopAction Action, bool RestoreOnly)? _queuedAction;
     private nint _interactingHandle;
 
     internal DesktopOrganizer(MainWindow owner, string directory, Action<Exception> log, Func<string, bool> setHotkey)
@@ -83,18 +83,26 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (!_setHotkey(_state.Hotkey)) Report("桌面整理快捷键不可用。");
         SyncDesktopMenu();
         SyncWidgets();
-        if (restoreOnLaunch && _state.Enabled) _ = RunCommandAsync(DesktopAction.Organize);
+        if (restoreOnLaunch && _state.Enabled) _ = RunCommandAsync(DesktopAction.Organize, restoreOnly: true);
     }
 
     internal bool ContextMenuEnabled => _state.DesktopContextMenu;
     internal bool CanUseArrangement(DesktopAction action) => DesktopActions.CanUseArrangement(action, _state.Enabled);
     internal bool ArrangementActive => _state.Enabled;
 
-    private void SyncDesktopMenu()
+    internal bool ContextMenuAvailable => _state.Enabled || _state.DesktopContextMenu;
+
+    internal void SyncDesktopMenu() => SyncDesktopMenu(_state.Enabled);
+
+    private void SyncDesktopMenu(bool arrangementActive)
     {
-        if (!IsRegularState || !_state.DesktopContextMenu || Environment.ProcessPath is not { } path) return;
-        try { DesktopOrganizerMenu.SetEnabled(true, path, _state.Enabled); }
-        catch (Exception error) when (IsFileError(error) || error is ArgumentException) { _log(error); }
+        if (!IsRegularState || _loadFailure != null || Environment.ProcessPath is not { } path) return;
+        try { DesktopOrganizerMenu.SetEnabled(arrangementActive || _state.DesktopContextMenu, path, arrangementActive); }
+        catch (Exception error) when (IsFileError(error) || error is ArgumentException)
+        {
+            _log(error);
+            if (!_disposed) Report("无法更新 QBox 桌面右键入口。");
+        }
     }
 
     internal void SetContextMenu(bool enabled)
@@ -103,9 +111,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
         var exe = Environment.ProcessPath ?? "";
         try
         {
-            DesktopOrganizerMenu.SetEnabled(enabled, exe, _state.Enabled);
+            DesktopOrganizerMenu.SetEnabled(enabled || _state.Enabled, exe, _state.Enabled);
             if (!Save(_state with { DesktopContextMenu = enabled }))
-                DesktopOrganizerMenu.SetEnabled(_state.DesktopContextMenu, exe, _state.Enabled);
+                DesktopOrganizerMenu.SetEnabled(ContextMenuAvailable, exe, _state.Enabled);
         }
         catch (Exception error) when (IsFileError(error) || error is ArgumentException)
         {
@@ -117,7 +125,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     internal void Toggle()
     {
         // 快捷键本身也是开启入口，已开启时才切换桌面可见性。
-        if (_snapshot == null) { _ = RunCommandAsync(DesktopAction.Organize); return; }
+        if (_snapshot == null) { _ = RunCommandAsync(DesktopAction.Organize, restoreOnly: _state.Enabled); return; }
         _hidden = !_hidden;
         SyncNativeOverlay(_state);
         Present();
@@ -161,15 +169,21 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _nativePoll.Start();
     }
 
-    internal async Task RunCommandAsync(DesktopAction action, bool hostRecovery = false)
+    internal async Task RunCommandAsync(DesktopAction action, bool restoreOnly = false)
     {
         if (_disposed) return;
         if (_loadFailure is { } failure)
         {
-            if (!hostRecovery) _owner.ShowDesktopOrganizerError(failure);
+            if (!restoreOnly) _owner.ShowDesktopOrganizerError(failure);
             return;
         }
-        if (_busy) { _queuedAction = action; return; }
+        if (_busy)
+        {
+            // 主动整理优先于后台恢复，排队时保留命令来源。
+            if (!restoreOnly || _queuedAction == null) _queuedAction = (action, restoreOnly);
+            return;
+        }
+        if (restoreOnly && !_state.Enabled) return;
         var widgetAction = DesktopActions.WidgetCommands.FirstOrDefault(command => command.Action == action);
         if (widgetAction.Argument != null) { ToggleWidget(widgetAction.Widget); return; }
         if (!CanUseArrangement(action))
@@ -192,10 +206,14 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 return;
             }
 
-            var snapshot = _snapshot ?? await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
+            var collect = !restoreOnly && action is (DesktopAction.Organize or DesktopAction.ResetInitial);
+            var snapshot = !collect && _snapshot is { } cached ? cached :
+                await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_disposed) return;
             var next = _state;
-            var previouslyEnabled = next.Enabled;
+            var renames = collect ? ReadPendingRenames(snapshot.Icons) : [];
+            foreach (var (before, after) in renames) next = DesktopItemOrganizer.RenameTarget(next, before, after);
+            var assignmentsBeforeCollect = next.Assignments.Length;
             var screen = action == DesktopAction.NewBox
                 ? Screen.FromPoint(System.Windows.Forms.Cursor.Position) : Screen.PrimaryScreen!;
             Guid? newBox = null;
@@ -205,18 +223,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 next = next with { Fences = [], Assignments = [], LooseLayout = [] };
                 next = CollectFiles(next, snapshot.Icons, screen, createEmpty: true);
             }
-            else if (action == DesktopAction.Organize && !hostRecovery && (!next.HasLayout || next.Fences.Length == 0))
+            else if (collect)
             {
-                next = CollectFiles(next, snapshot.Icons, screen, createEmpty: true);
-            }
-            else if (action == DesktopAction.CollectLoose ||
-                action == DesktopAction.Organize && !hostRecovery && _snapshot != null)
-            {
-                next = CollectFiles(next, snapshot.Icons, screen);
-            }
-            else if (action == DesktopAction.Organize && _snapshot == null && next.HasLayout)
-            {
-                next = CollectNewItems(next, snapshot.Icons);
+                next = CollectFiles(next, snapshot.Icons, screen, createEmpty: !next.HasLayout || next.Fences.Length == 0);
             }
             else if (action == DesktopAction.NewBox)
             {
@@ -233,13 +242,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (newBox == null || _snapshot == null)
                 next = next with { LooseLayout = CompleteLooseLayout(next, snapshot) };
 
-            if (!hostRecovery) _hidden = false;
+            if (!restoreOnly) _hidden = false;
 
             if (_snapshot == null)
             {
                 _images = await LoadImagesAsync(snapshot.Icons, next.Assignments);
                 if (_disposed) return;
-                _snapshot = snapshot;
                 _watcher = new((before, after) => _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
                 {
                     if (_disposed || _snapshot == null) return;
@@ -248,8 +256,15 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 }));
             }
 
-            if (!Save(next)) { Detach(resetVisibility: !hostRecovery); return; }
-            if (!previouslyEnabled) SyncDesktopMenu();
+            var newlyEnabled = !_state.Enabled;
+            if (!Save(next))
+            {
+                if (_snapshot == null) Detach(resetVisibility: !restoreOnly);
+                return;
+            }
+            _renames.RemoveRange(0, renames.Length);
+            _snapshot = snapshot;
+            if (newlyEnabled) SyncDesktopMenu();
             SyncNativeOverlay(_state);
             Present();
             Arrange();
@@ -257,20 +272,23 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (newBox is { } id && _windows.TryGetValue(id, out var window))
                 window.BeginRename();
             _hostInterrupted = false;
-            Report($"已整理桌面 · {_state.Fences.Length} 个格子");
+            var count = _state.Assignments.Length - assignmentsBeforeCollect;
+            Report(action == DesktopAction.Organize && collect ?
+                (count == 0 ? "没有待收纳的文件或文件夹。" : $"已收纳 {count} 项到「最近」格。") :
+                $"已整理桌面 · {_state.Fences.Length} 个格子");
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (DesktopPlacementException error)
         {
             Report(error.Message);
-            if (!hostRecovery) _owner.ShowDesktopOrganizerError(error.Message);
+            if (!restoreOnly) _owner.ShowDesktopOrganizerError(error.Message);
         }
         catch (Exception error) when (IsFileError(error) || error is COMException or InvalidOperationException or Win32Exception or TimeoutException)
         {
             _log(error);
-            Detach(resetVisibility: !hostRecovery);
+            if (_snapshot == null) Detach(resetVisibility: !restoreOnly);
             Report(error.Message);
-            if (!hostRecovery) _owner.ShowDesktopOrganizerError(error.Message);
+            if (!restoreOnly) _owner.ShowDesktopOrganizerError(error.Message);
         }
         finally { FinishActivity(); }
     }
@@ -308,26 +326,16 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private DesktopOrganizerState CollectFiles(DesktopOrganizerState state, DesktopIcon[] icons, Screen screen, bool createEmpty = false)
     {
-        var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var targets = icons.Where(icon => DesktopItemOrganizer.CanCollect(icon) && !assigned.Contains(icon.Target))
-            .Select(icon => icon.Target).ToArray();
+        var targets = DesktopItemOrganizer.PendingCollection(state, icons);
         if (targets.Length == 0 && !createEmpty) return state;
         var fence = state.Fences.FirstOrDefault(item => item.Kind == DesktopFenceKind.RecentFiles);
         if (fence == null)
         {
-            fence = PlaceNewFence(state, screen, "文件", fileBox: true);
-            if (fence == null) throw new DesktopPlacementException("当前屏幕没有可放置「文件」格的空位。");
+            fence = PlaceNewFence(state, screen, DesktopBoxLayout.RecentName, fileBox: true);
+            if (fence == null) throw new DesktopPlacementException("当前屏幕没有可放置「最近」格的空位。");
             state = state with { Fences = [.. state.Fences, fence] };
         }
         return state.Assign(targets, fence.Id);
-    }
-
-    private static DesktopOrganizerState CollectNewItems(DesktopOrganizerState state, DesktopIcon[] icons)
-    {
-        // 散放位置同样代表用户已经处理过该图标，监听器只收纳首次出现的项目。
-        var known = state.Assignments.Select(item => item.Target).Concat(state.LooseLayout.Select(item => item.Target))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return DesktopItemOrganizer.AutoCollect(state, icons.Where(item => !known.Contains(item.Target)));
     }
 
     private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot)
@@ -561,16 +569,11 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_guard != guard || _disposed || current.NativeView != nativeView) return;
-            var renames = _renames.ToArray();
-            if (renames.Any(rename => File.Exists(rename.New) || Directory.Exists(rename.New)) &&
-                renames.Any(rename => current.Icons.Any(item => item.Target.Equals(rename.Old, StringComparison.Ordinal)) &&
-                    !current.Icons.Any(item => item.Target.Equals(rename.New, StringComparison.Ordinal))))
-                throw new IOException("Explorer 尚未应用桌面重命名通知。");
+            var renames = ReadPendingRenames(current.Icons);
 
             // 图标读取期间用户仍可拖放和改尺寸，合并事件时以最新布局为准。
             var next = _state;
             foreach (var (before, after) in renames) next = DesktopItemOrganizer.RenameTarget(next, before, after);
-            next = CollectNewItems(next, current.Icons);
             var identical = renames.Length == 0 && ReferenceEquals(next, _state) &&
                 current.Metrics == _snapshot.Metrics && current.NativeItemCount == _snapshot.NativeItemCount &&
                 current.Icons.SequenceEqual(_snapshot.Icons);
@@ -601,12 +604,23 @@ internal sealed partial class DesktopOrganizer : IDisposable
         finally { FinishActivity(); }
     }
 
+    private (string Old, string New)[] ReadPendingRenames(DesktopIcon[] icons)
+    {
+        var renames = _renames.ToArray();
+        // 避免在资源管理器仍返回旧路径时，重复收纳同一个改名项目。
+        if (renames.Any(rename => (File.Exists(rename.New) || Directory.Exists(rename.New)) &&
+            icons.Any(item => item.Target.Equals(rename.Old, StringComparison.Ordinal)) &&
+            !icons.Any(item => item.Target.Equals(rename.New, StringComparison.Ordinal))))
+            throw new IOException("Explorer 尚未应用桌面重命名通知。");
+        return renames;
+    }
+
     private void FinishActivity()
     {
         _busy = false;
         if (_disposed || _queuedAction is not { } action) return;
         _queuedAction = null;
-        _ = RunCommandAsync(action);
+        _ = RunCommandAsync(action.Action, action.RestoreOnly);
     }
 
     private async void DropOnCanvas(string[] targets, Point point)
@@ -755,7 +769,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             // Explorer 重启后广播可能早于图标视图就绪，只对当前宿主变更做有限重试。
             _hostInterrupted = true;
-            if (target != 0) await RunCommandAsync(DesktopAction.Organize, hostRecovery: true);
+            if (target != 0) await RunCommandAsync(DesktopAction.Organize, restoreOnly: true);
             if (_hostInterrupted && ++_hostRetries < 8 && !_disposed) _hostDebounce.Start();
         }
         else Arrange();
@@ -822,15 +836,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
             else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
         }));
         mainGroup.Children.Add(settings);
-
-        var automatic = new CheckBox { Content = "新文件和文件夹自动进入「文件」格", IsChecked = _state.AutoCollectNewFilesToRecent,
-            Margin = new Thickness(0, 6, 0, 6) };
-        automatic.Click += (_, _) =>
-        {
-            if (!Save(_state with { AutoCollectNewFilesToRecent = automatic.IsChecked == true }))
-                automatic.IsChecked = _state.AutoCollectNewFilesToRecent;
-        };
-        mainGroup.Children.Add(automatic);
 
         var doubleClick = new CheckBox { Content = "双击桌面空白处隐藏或恢复图标、格子和小组件",
             IsChecked = _state.DoubleClickHideDesktop, Margin = new(0, 4, 0, 2) };
@@ -999,6 +1004,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _source?.RemoveHook(HandleHostMessage);
         _layer.Dispose();
         Detach();
+        SyncDesktopMenu(arrangementActive: false);
         _guides.Close();
         foreach (var widget in _widgetWindows.Values) widget.Close();
         _widgetWindows.Clear();

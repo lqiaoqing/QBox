@@ -14,8 +14,7 @@ public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = 
     bool Collapsed = false, bool Locked = false, DesktopFenceViewMode ViewMode = DesktopFenceViewMode.CompactList,
     DesktopFenceSortMode SortMode = DesktopFenceSortMode.Manual, bool ShowCategoryTabs = true,
     DesktopRecentCategoryFilter CategoryFilter = DesktopRecentCategoryFilter.All, DesktopFenceSurface Surface = DesktopFenceSurface.GlassDark,
-    double Opacity = .68, string[]? ManualOrder = null, bool AutoCollectNewFiles = true,
-    string[]? PinnedTargets = null, string? ColorHex = null);
+    double Opacity = .68, string[]? ManualOrder = null, string[]? PinnedTargets = null, string? ColorHex = null);
 
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);
@@ -37,7 +36,7 @@ public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Curre
 public sealed record DesktopOrganizerState(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts, bool DoubleClickHideDesktop = true,
-    bool AutoCollectNewFilesToRecent = true, DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true)
+    DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true)
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 
@@ -84,7 +83,12 @@ public static class DesktopOrganizerStateFile
                 widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
                 widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
                 throw new InvalidDataException("桌面小组件配置不完整。");
-            if (state.UsesFileBoxRules) return state;
+            if (state.UsesFileBoxRules)
+                return state with
+                {
+                    Fences = DesktopBoxLayout.RenameDefaultRecent(state.Fences),
+                    SavedLayouts = state.SavedLayouts.Select(DesktopBoxLayout.RenameDefaultRecent).ToArray()
+                };
             // 先保存旧配置原文，保存失败时下一次读取仍可重试迁移。
             var backup = path + ".pre-file-box.bak";
             // 回退版本或重测后当前配置可能已有变化，保留原备份并为本次源内容另存一份。
@@ -148,12 +152,16 @@ public static class DesktopOrganizerStateFile
             throw new InvalidDataException("无法识别此 QBox 布局。");
         ValidateSnapshots(layout.SavedLayouts);
         ValidateSnapshots([layout.Current]);
-        return layout.UsesFileBoxRules ? layout : layout with
+        // 先完成旧分类合并，再改默认标题，避免迁移误判已经自定义名称的格子。
+        return layout with
         {
-            Current = DesktopBoxLayout.MergeLegacy(layout.Current),
-            SavedLayouts = layout.SavedLayouts.Select(DesktopBoxLayout.MergeLegacy).ToArray(),
+            Current = Normalize(layout.Current),
+            SavedLayouts = layout.SavedLayouts.Select(Normalize).ToArray(),
             UsesFileBoxRules = true
         };
+
+        DesktopSavedSnapshot Normalize(DesktopSavedSnapshot snapshot) => layout.UsesFileBoxRules
+            ? DesktopBoxLayout.RenameDefaultRecent(snapshot) : DesktopBoxLayout.MergeLegacy(snapshot);
     }
 
     private static void ValidatePositions(DesktopLoosePosition[] positions)
@@ -197,7 +205,7 @@ public static class DesktopOrganizerStateFile
         bool ListView = false, int Sort = 0, int Surface = 0);
 }
 
-public enum DesktopAction { Organize, NewBox, Restore, CollectLoose, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo }
+public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo }
 
 public static class DesktopActions
 {
@@ -205,7 +213,7 @@ public static class DesktopActions
 
     public static readonly (DesktopAction Action, string Argument, string Label)[] ArrangementCommands =
         [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建空白格子"),
-         (DesktopAction.Restore, "restore", "恢复桌面"), (DesktopAction.CollectLoose, "collect-loose", "整理图标到格子"),
+         (DesktopAction.Restore, "restore", "恢复桌面"),
          (DesktopAction.ResetInitial, "reset-initial", "恢复初始格子")];
 
     public static readonly (DesktopWidgetKind Widget, DesktopAction Action, string Argument, string Label)[] WidgetCommands =

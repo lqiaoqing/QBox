@@ -24,7 +24,7 @@ public static class DesktopItemOrganizer
     private static readonly StringComparer Names = StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
         System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.NumericOrdering);
 
-    // 手动整理和文件监听使用同一个准入条件，时间只影响格内展示。
+    // 手动整理只收纳普通文件和目录，时间只影响格内展示。
     public static bool CanCollect(DesktopIcon icon) => !icon.IsShellItem && !icon.IsShortcut;
 
     public static bool Matches(DesktopIcon icon, DesktopRecentCategoryFilter filter) => filter switch
@@ -45,14 +45,11 @@ public static class DesktopItemOrganizer
         return time >= now.AddMonths(-1) ? DesktopTimeBand.Month : DesktopTimeBand.Older;
     }
 
-    public static DesktopOrganizerState AutoCollect(DesktopOrganizerState state, IEnumerable<DesktopIcon> incoming)
+    public static string[] PendingCollection(DesktopOrganizerState state, IEnumerable<DesktopIcon> icons)
     {
-        if (!state.AutoCollectNewFilesToRecent ||
-            state.Fences.FirstOrDefault(fence => fence.Kind == DesktopFenceKind.RecentFiles && fence.AutoCollectNewFiles) is not { } recent)
-            return state;
         var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var collected = incoming.Where(icon => CanCollect(icon) && !assigned.Contains(icon.Target)).Select(icon => icon.Target).ToArray();
-        return collected.Length == 0 ? state : state.Assign(collected, recent.Id);
+        return icons.Where(icon => CanCollect(icon) && !assigned.Contains(icon.Target)).Select(icon => icon.Target)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     public static DesktopIcon[] Sort(IEnumerable<DesktopIcon> icons, DesktopFence fence)
