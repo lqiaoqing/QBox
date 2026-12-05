@@ -83,6 +83,8 @@ public static class DesktopOrganizerStateFile
                 widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
                 widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
                 throw new InvalidDataException("桌面小组件配置不完整。");
+            if (state.Widgets is { } storedWidgets)
+                state = state with { Widgets = storedWidgets.WithIndividualVisibility() };
             if (state.UsesFileBoxRules)
                 return state with
                 {

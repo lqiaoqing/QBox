@@ -196,6 +196,23 @@ internal static class DesktopOrganizationChecks
             finally { File.Delete(path); directory.Delete(); }
         });
 
+        checks.Run("旧便签和待办批量开关转换为单项可见性", () =>
+        {
+            var position = new DesktopWidgetPlacement("screen", 10, 20, 242, 235);
+            var note = new DesktopStickyNote(Guid.NewGuid(), "", "内容", NoteColor.Sand, position, DateTimeOffset.UnixEpoch);
+            var todo = new DesktopTodoList(Guid.NewGuid(), "待办", [], position, Visible: false);
+            var migrated = (DesktopWidgetsConfig.Empty with
+            {
+                ShowAssistant = false, ShowClockWeather = true, ShowNotes = false,
+                Notes = [note], Todos = [todo]
+            }).WithIndividualVisibility();
+            True(!migrated.ShowAssistant && migrated.ShowClockWeather);
+            Equal(note with { Visible = false }, migrated.Notes.Single());
+            Equal(todo, migrated.Todos.Single());
+            var restored = migrated with { Notes = [note] };
+            Equal(note, restored.WithIndividualVisibility().Notes.Single());
+        });
+
         checks.Run("离线农历处理春节、闰月和日期范围", () =>
         {
             Equal("正月初一", DesktopLunarDate.Format(new DateTime(2024, 2, 10)));
@@ -203,18 +220,18 @@ internal static class DesktopOrganizationChecks
             Equal("", DesktopLunarDate.Format(new DateTime(1900, 1, 1)));
         });
 
-        checks.Run("小组件独立开关并完整保存便签和待办", () =>
+        checks.Run("助手偏好与便签待办独立保存", () =>
         {
             var time = new DateTimeOffset(2026, 12, 3, 13, 0, 0, TimeSpan.Zero);
             var placement = new DesktopWidgetPlacement("screen-2", 210, 90, 240, 185, Locked: true);
             var note = new DesktopStickyNote(Guid.NewGuid(), "短标题", "测试\n第二行", NoteColor.Sky, placement, time);
             var item = new DesktopTodoItem(Guid.NewGuid(), "已完成", true, time, time.AddMinutes(2));
             var todo = new DesktopTodoList(Guid.NewGuid(), "待办", [item], placement with { Collapsed = true }, false, false);
-            var original = DesktopWidgetsConfig.Empty with { ShowNotes = true, ShowClockWeather = true,
+            var original = DesktopWidgetsConfig.Empty with { ShowClockWeather = true,
                 WeatherEnabled = false, AssistantPlacement = placement, Notes = [note], Todos = [todo] };
             var state = DesktopOrganizerState.Empty with { Widgets = original };
             var loaded = JsonSerializer.Deserialize<DesktopOrganizerState>(JsonSerializer.Serialize(state, Json), Json)!.Widgets!;
-            True(!loaded.ShowAssistant && loaded.ShowClockWeather && !loaded.WeatherEnabled && loaded.ShowNotes && !loaded.ShowTodo);
+            True(!loaded.ShowAssistant && loaded.ShowClockWeather && !loaded.WeatherEnabled);
             Equal(note, loaded.Notes.Single());
             Equal(placement, loaded.AssistantPlacement);
             True(loaded.Todos.Single().Placement.Collapsed && !loaded.Todos.Single().Visible);

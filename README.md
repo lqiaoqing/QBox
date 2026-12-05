@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.1.7**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.1.8**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -56,7 +56,7 @@ pwsh -File scripts/dev.ps1
 
 ### 桌面小组件
 
-- 桌面助手、时钟天气、便签和待办可独立开关。桌面助手直达全盘搜索、截图、剪贴板和翻译，并提供整理、锁屏、计算器、新建便签和待办入口。
+- 桌面助手下可单独设置时钟和联网天气。便签和待办独立于桌面助手，隐藏后可在整理页逐项恢复。桌面助手直达全盘搜索、截图、剪贴板和翻译，并提供整理、锁屏、计算器、新建便签和待办入口。
 - 时钟、日期和农历可离线显示。天气可单独启用，按填写的城市查询，无需 API Key。便签与待办内容保存在本机。
 
 ### 搜索与索引
@@ -76,7 +76,7 @@ pwsh -File scripts/dev.ps1
 ```powershell
 pwsh -File scripts/check-repository.ps1
 pwsh -File scripts/verify.ps1
-.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.1.7
+.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.1.8
 ```
 
 普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、3,002 项行为检查。

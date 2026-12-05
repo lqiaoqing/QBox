@@ -19,7 +19,16 @@ public sealed record DesktopTodoList(Guid Id, string Title, DesktopTodoItem[] It
 public sealed record DesktopWidgetsConfig(bool ShowAssistant, bool ShowClockWeather, bool WeatherEnabled, string WeatherCity,
     DesktopWidgetPlacement? AssistantPlacement, bool ShowNotes, bool ShowTodo, DesktopStickyNote[] Notes, DesktopTodoList[] Todos)
 {
-    public static DesktopWidgetsConfig Empty => new(false, false, false, "", null, false, false, [], []);
+    public static DesktopWidgetsConfig Empty => new(false, false, false, "", null, true, true, [], []);
+
+    // 旧类型开关关闭时，逐项保留隐藏状态，避免升级后突然显示原有内容。
+    public DesktopWidgetsConfig WithIndividualVisibility() => this with
+    {
+        Notes = ShowNotes ? Notes : Notes.Select(note => note with { Visible = false }).ToArray(),
+        Todos = ShowTodo ? Todos : Todos.Select(todo => todo with { Visible = false }).ToArray(),
+        ShowNotes = true,
+        ShowTodo = true
+    };
 }
 
 public static class DesktopLunarDate

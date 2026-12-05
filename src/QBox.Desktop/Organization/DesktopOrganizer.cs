@@ -809,11 +809,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _message.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         page.Children.Add(_message);
 
-        // 分组卡片 1：桌面整理总控与交互选项
-        var mainGroup = CreateGroupCard(page, "桌面整理");
+        var mainGroup = CreateGroupCard(page, "桌面操作");
         var commands = new WrapPanel { Margin = new(0, 0, 0, 8) };
         _arrangementButtons.Clear();
-        foreach (var (action, _, label) in DesktopActions.ArrangementCommands)
+        foreach (var (action, _, label) in DesktopActions.ArrangementCommands.Where(command => command.Action != DesktopAction.ResetInitial))
         {
             var button = Button(label, () => _ = RunCommandAsync(action));
             _arrangementButtons.Add(action, button);
@@ -821,21 +820,36 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
         mainGroup.Children.Add(commands);
 
+        CreateGroupCard(page, "便签与待办").Children.Add(BuildNoteTodoControls());
+        CreateGroupCard(page, "桌面助手").Children.Add(BuildAssistantControls());
+
+        var layoutCard = CreateGroupCard(page, "布局与备份");
+        layoutCard.Children.Add(BuildLayoutControls());
+        var reset = Button("恢复初始格子", () => _ = RunCommandAsync(DesktopAction.ResetInitial));
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        _arrangementButtons.Add(DesktopAction.ResetInitial, reset);
+        layoutCard.Children.Add(reset);
+
+        _boxControls = new StackPanel { Margin = new(12, 6, 0, 0) };
+        layoutCard.Children.Add(new Expander { Header = "管理桌面格子", Content = _boxControls, Margin = new(0, 6, 0, 0) });
+
+        var advanced = new StackPanel { Margin = new(12, 8, 0, 0) };
         var settings = new WrapPanel { Margin = new(0, 2, 0, 6) };
         var startup = new CheckBox { Content = "登录 Windows 时启动 QBox", IsChecked = _state.StartWithWindows,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 16, 4) };
         startup.Click += (_, _) => { SetStartup(startup.IsChecked == true); startup.IsChecked = _state.StartWithWindows; };
-        settings.Children.Add(startup);
+        advanced.Children.Add(startup);
+        settings.Children.Add(new TextBlock { Text = "整理快捷键", VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 8, 0) });
         var key = new TextBox { Text = _state.Hotkey, MinWidth = 150, ToolTip = "例如 Ctrl+Shift+D，留空禁用", Margin = new(0, 2, 8, 2) };
         settings.Children.Add(key);
-        settings.Children.Add(Button("保存整理快捷键", () =>
+        settings.Children.Add(Button("保存快捷键", () =>
         {
             var old = _state.Hotkey;
             var value = key.Text.Trim();
             if (!HotkeyRegistration.IsValidTranslateSetting(value) || !_setHotkey(value)) Report("快捷键不可用。");
             else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
         }));
-        mainGroup.Children.Add(settings);
+        advanced.Children.Add(settings);
 
         var doubleClick = new CheckBox { Content = "双击桌面空白处隐藏或恢复图标、格子和小组件",
             IsChecked = _state.DoubleClickHideDesktop, Margin = new(0, 4, 0, 2) };
@@ -844,21 +858,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (!Save(_state with { DoubleClickHideDesktop = doubleClick.IsChecked == true }))
                 doubleClick.IsChecked = _state.DoubleClickHideDesktop;
         };
-        mainGroup.Children.Add(doubleClick);
+        advanced.Children.Add(doubleClick);
 
-        // 分组卡片 2：当前桌面格子管理
-        var boxCard = CreateGroupCard(page, "桌面格子");
-        _boxControls = new StackPanel();
-        boxCard.Children.Add(_boxControls);
-
-        // 分组卡片 3：桌面小组件开关
-        var widgetCard = CreateGroupCard(page, "桌面小组件");
-        widgetCard.Children.Add(BuildWidgetControls());
-
-        // 分组卡片 4：布局快照与导入导出
-        var layoutCard = CreateGroupCard(page, "布局与备份");
-        layoutCard.Children.Add(BuildLayoutControls());
-
+        page.Children.Add(new Expander { Header = "高级设置", Content = advanced });
         UpdateBoxControls();
         return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }

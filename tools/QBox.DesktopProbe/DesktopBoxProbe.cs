@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using QBox.Core.Organization;
@@ -42,7 +43,7 @@ internal static class DesktopBoxProbe
         box = (Window)Create("DesktopBoxWindow", fence, save, save, (Action<Guid, string[]>)((_, _) => { }),
             (Action<DesktopIcon>)(_ => { }), (Action<Guid, string[]>)((_, _) => { }), (Action<Guid>)(_ => { }),
             (Action<Guid>)(_ => deletes++), (Action<string[], Point>)((_, _) => { }), files, (Func<Guid, IReadOnlyList<FenceBounds>>)(_ => []),
-            (Action<DesktopAction>)(_ => { }), (Action)(() => { }), (Action)(() => { }), guide, (Action<Guid, bool>)((_, _) => { }));
+            (Action<DesktopAction>)(_ => { }), (Action)(() => { }), (Action)(() => { }), guide, (Action<Guid, bool>)((_, _) => { }), false);
         T Field<T>(string name) => (T)ownType.GetField(name, local)!.GetValue(box)!;
         void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
         Check(DesktopOptions.Parse(["--desktop-action", "collect-loose"]).OrganizerAction == DesktopAction.Organize,
@@ -65,6 +66,42 @@ internal static class DesktopBoxProbe
         Check(fence.ViewMode == DesktopFenceViewMode.MediumIcons, "列表未切到图标模式");
         Click(view);
         Check(fence.ViewMode == DesktopFenceViewMode.CompactList, "图标未切到列表模式");
+        // 独立 HWND 测实际高度，不挂靠 Explorer 或修改当前桌面的格子。
+        var handle = new WindowInteropHelper(box).EnsureHandle();
+        var bounds = TypeOf("DesktopDisplay").GetMethod("Bounds", BindingFlags.Static | BindingFlags.NonPublic)!;
+        int Height() => ((FenceBounds)bounds.Invoke(null, [handle])!).Height;
+        var originalHeight = Height();
+        Check(originalHeight > 100, "测试格的原生窗口未正常展开");
+        var collapse = Field<Button>("_collapseButton");
+        var savePlacement = ownType.GetMethod("SavePlacementSilent", local)!;
+        for (var i = 0; i < 3; i++)
+        {
+            savePlacement.Invoke(box, null);
+            Click(collapse);
+            Check(fence.Collapsed && Height() < originalHeight / 2 &&
+                Field<Grid>("_body").Visibility == Visibility.Collapsed &&
+                (string)collapse.ToolTip == "展开格子", "拖动后收起未同步实际窗口和内容");
+            savePlacement.Invoke(box, null);
+            Click(collapse);
+            Check(!fence.Collapsed && Height() == originalHeight &&
+                Field<Grid>("_body").Visibility == Visibility.Visible &&
+                (string)collapse.ToolTip == "收起格子", "拖动收起的格子后展开未还原");
+        }
+
+        var caption = Field<Grid>("_captionGrid");
+        var title = Field<TextBlock>("_title");
+        var tools = ownType.GetMethod("DisplayTools", local)!;
+        double Center()
+        {
+            caption.Measure(new Size(320, 34));
+            caption.Arrange(new Rect(0, 0, 320, 34));
+            return title.TranslatePoint(new Point(title.ActualWidth / 2, 0), caption).X;
+        }
+        tools.Invoke(box, [false]);
+        var idle = Center();
+        tools.Invoke(box, [true]);
+        Check(Math.Abs(idle - 160) <= 1 && Math.Abs(idle - Center()) <= 1, "标题悬停时应保持居中");
+
         ownType.GetMethod("BeginRename", local)!.Invoke(box, null);
         var editor = Field<TextBox>("_captionEditor");
         Check(editor.SelectedText == fence.Name, "内联改名未选中原有名称");

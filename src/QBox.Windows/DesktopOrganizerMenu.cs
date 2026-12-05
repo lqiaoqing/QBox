@@ -42,7 +42,9 @@ public static class DesktopOrganizerMenu
         menu.SetValue("Icon", "\"" + executable + "\",0");
         using var commands = menu.CreateSubKey(@"ExtendedSubCommandsKey\Shell");
         // 清除上一状态留下的格子命令，保留 QBox 自己的注册表菜单所有权。
-        var visible = DesktopActions.Commands.Where(item => DesktopActions.CanUseArrangement(item.Action, arrangementActive)).ToArray();
+        var visible = DesktopActions.Commands.Where(item =>
+            DesktopActions.CanUseArrangement(item.Action, arrangementActive) &&
+            item.Action is not (DesktopAction.ToggleClockWeather or DesktopAction.ToggleNotes or DesktopAction.ToggleTodo)).ToArray();
         foreach (var name in commands.GetSubKeyNames()) commands.DeleteSubKeyTree(name);
         for (var index = 0; index < visible.Length; index++)
         {

@@ -11,7 +11,9 @@ internal sealed partial class DesktopOrganizer
     private FrameworkElement BuildLayoutControls()
     {
         var panel = new StackPanel();
+        var saveRow = new WrapPanel();
         var actions = new WrapPanel();
+        var transfer = new WrapPanel();
         var layouts = new ComboBox { DisplayMemberPath = nameof(DesktopSavedSnapshot.Name), MinWidth = 140,
             Margin = new Thickness(0, 4, 8, 4) };
         var name = new TextBox { MinWidth = 120, MaxLength = 80, ToolTip = "输入要保存的布局名称",
@@ -21,10 +23,11 @@ internal sealed partial class DesktopOrganizer
         {
             layouts.ItemsSource = _state.SavedLayouts;
             layouts.SelectedIndex = layouts.Items.Count - 1;
+            actions.Visibility = layouts.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         Refresh();
-        actions.Children.Add(name);
-        actions.Children.Add(Button("保存当前布局", () =>
+        saveRow.Children.Add(name);
+        saveRow.Children.Add(Button("保存当前布局", () =>
         {
             if (!_state.HasLayout) { Report("先完成一次桌面整理再保存布局。"); return; }
             if (name.Text.Trim() is not { Length: > 0 } label) { Report("请输入布局名称。"); return; }
@@ -51,12 +54,14 @@ internal sealed partial class DesktopOrganizer
                 Save(_state with { SavedLayouts = _state.SavedLayouts.Where(item => item != selected).ToArray() }))
                 Refresh();
         }));
-        actions.Children.Add(Button("导出布局…", ExportLayout));
-        actions.Children.Add(Button("导入布局…", () =>
+        transfer.Children.Add(Button("导出布局…", ExportLayout));
+        transfer.Children.Add(Button("导入布局…", () =>
         {
             if (ImportLayout()) Refresh();
         }));
+        panel.Children.Add(saveRow);
         panel.Children.Add(actions);
+        panel.Children.Add(transfer);
         return panel;
     }
 

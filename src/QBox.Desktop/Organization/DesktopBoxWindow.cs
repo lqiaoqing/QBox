@@ -18,7 +18,8 @@ namespace QBox.Desktop.Organization;
 /// </summary>
 internal sealed class DesktopBoxWindow : Window
 {
-    private const double CollapsedTitleHeight = 34;
+    private const double CaptionHeight = 34;
+    private const double CollapsedHeight = CaptionHeight + 2;
 
     private DesktopFence _fence;
     private readonly TextBlock _title = new()
@@ -36,6 +37,8 @@ internal sealed class DesktopBoxWindow : Window
         Padding = new(4, 2, 4, 2)
     };
     private readonly Border _frame = new() { BorderThickness = new(1), CornerRadius = new(10) };
+    private readonly Grid _body = new();
+    private readonly Grid _footerWrap = new();
     private readonly Border _captionSeparator = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Border _footerSeparator = new() { Height = 1, VerticalAlignment = VerticalAlignment.Top };
     private readonly StackPanel _top = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 0, 5, 0) };
@@ -72,7 +75,6 @@ internal sealed class DesktopBoxWindow : Window
     private TextBox? _captionEditor;
     private bool _closing;
     private bool _placing;
-    private bool _suppressNextPlace;
     private bool _geometryChanged;
     private bool _menuOpen;
     private (Point ScreenCursor, FenceBounds StartRect)? _moveDrag;
@@ -92,7 +94,7 @@ internal sealed class DesktopBoxWindow : Window
     internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<DesktopFence> saveSilent,
         Action<Guid, string[]> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty, Action<string[], Point> blankDrop,
         DesktopItemCommands files, Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command,
-        Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting)
+        Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting, bool attachToDesktop = true)
     {
         _fence = fence;
         _files = files;
@@ -117,12 +119,18 @@ internal sealed class DesktopBoxWindow : Window
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
         MinWidth = 190;
-        MinHeight = CollapsedTitleHeight;
+        MinHeight = CollapsedHeight;
 
-        _captionGrid = new Grid { Height = CollapsedTitleHeight, Background = Brushes.Transparent };
-        _title.Margin = new Thickness(12, 0, 12, 0);
+        _captionGrid = new Grid { Height = CaptionHeight, Background = Brushes.Transparent };
+        var leftColumn = new ColumnDefinition { Width = new GridLength(83) };
+        var rightColumn = new ColumnDefinition { Width = new GridLength(83) };
+        _captionGrid.ColumnDefinitions.Add(leftColumn);
+        _captionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _captionGrid.ColumnDefinitions.Add(rightColumn);
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
-        _title.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(_title, 1);
+        Grid.SetColumn(_top, 2);
+        Grid.SetColumnSpan(_captionSeparator, 3);
         _captionGrid.Children.Add(_title);
         _captionGrid.Children.Add(_leftTools);
         _captionGrid.Children.Add(_top);
@@ -133,7 +141,15 @@ internal sealed class DesktopBoxWindow : Window
         _leftTools.Children.Add(_collapseButton);
         _leftTools.Children.Add(_lockButton);
         _top.Children.Add(MenuIconButton(GlyphPlus, "新建", () => BuildNewMenu()));
-        _top.Children.Add(MenuIconButton(GlyphPalette, "更改格子外观与透明度", () => BuildAppearanceMenu()));
+        var appearance = MenuIconButton(GlyphPalette, "更改格子外观与透明度", BuildAppearanceMenu);
+        _top.Children.Add(appearance);
+        SizeChanged += (_, e) =>
+        {
+            // 只在格子宽度变化时调整预留空间，悬停和菜单打开不会移动标题。
+            var compact = e.NewSize.Width < 230;
+            leftColumn.Width = rightColumn.Width = new GridLength(compact ? 57 : 83);
+            appearance.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        };
         _moreButton = MenuIconButton(GlyphMore, "格子设置", BuildMoreMenu);
         _top.Children.Add(_moreButton);
         _deleteEmptyButton = IconButton(GlyphClose, "删除空格子", () => deleteEmpty(_fence.Id));
@@ -156,22 +172,20 @@ internal sealed class DesktopBoxWindow : Window
         _footer.Children.Add(footerLeft);
         _footer.Children.Add(footerRight);
 
-        var footerWrap = new Grid();
-        footerWrap.Children.Add(_footerSeparator);
-        footerWrap.Children.Add(_footer);
+        _footerWrap.Children.Add(_footerSeparator);
+        _footerWrap.Children.Add(_footer);
 
         var root = new DockPanel();
         DockPanel.SetDock(_captionGrid, Dock.Top);
         root.Children.Add(_captionGrid);
         DockPanel.SetDock(_categories, Dock.Top);
         root.Children.Add(_categories);
-        DockPanel.SetDock(footerWrap, Dock.Bottom);
-        root.Children.Add(footerWrap);
+        DockPanel.SetDock(_footerWrap, Dock.Bottom);
+        root.Children.Add(_footerWrap);
 
-        var body = new Grid();
-        body.Children.Add(_items);
-        body.Children.Add(_selectionCanvas);
-        root.Children.Add(body);
+        _body.Children.Add(_items);
+        _body.Children.Add(_selectionCanvas);
+        root.Children.Add(_body);
         _frame.Child = root;
         Content = _frame;
 
@@ -216,8 +230,8 @@ internal sealed class DesktopBoxWindow : Window
 
         SourceInitialized += (_, _) =>
         {
-            ((HwndSource)PresentationSource.FromVisual(this)).AddHook(WindowMessage);
-            DesktopDisplay.Attach(Handle);
+            HwndSource.FromHwnd(Handle)?.AddHook(WindowMessage);
+            if (attachToDesktop) DesktopDisplay.Attach(Handle);
             DesktopDisplay.UpdateFrame(Handle);
             Place();
             ApplySurface();
@@ -547,7 +561,7 @@ internal sealed class DesktopBoxWindow : Window
             MaxLength = 80,
             VerticalContentAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            Margin = new(36, 3, 36, 3),
+            Margin = new(0, 3, 0, 3),
             Padding = new(4, 1, 4, 1),
             Foreground = _foregroundBrush,
             CaretBrush = _foregroundBrush,
@@ -557,9 +571,13 @@ internal sealed class DesktopBoxWindow : Window
         };
         _captionEditor = editor;
         _title.Visibility = Visibility.Hidden;
+        Grid.SetColumn(editor, 1);
         caption.Children.Add(editor);
-        Activate();
-        Keyboard.Focus(editor);
+        if (IsVisible)
+        {
+            Activate();
+            Keyboard.Focus(editor);
+        }
         editor.SelectAll();
         void Finish(bool saveName)
         {
@@ -710,7 +728,7 @@ internal sealed class DesktopBoxWindow : Window
         var show = visible || _menuOpen;
         _top.Opacity = _leftTools.Opacity = show ? 1 : 0;
         _top.IsHitTestVisible = _leftTools.IsHitTestVisible = show;
-        _title.Margin = show ? new Thickness(58, 0, 84, 0) : new Thickness(12, 0, 12, 0);
+        _footerWrap.Visibility = _fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
         _footer.Visibility = _fence.Collapsed ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
         _footerSeparator.Visibility = _fence.Collapsed ? Visibility.Collapsed : show ? Visibility.Visible : Visibility.Hidden;
         _captionSeparator.Visibility = _fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
@@ -730,12 +748,14 @@ internal sealed class DesktopBoxWindow : Window
         var toolStateChanged = _fence.Collapsed != fence.Collapsed || _fence.Locked != fence.Locked;
         _fence = fence;
         _title.Text = fence.Name;
+        _title.ToolTip = fence.Name;
         // 用筛选前的图标数决定能否显示删除入口。
         _deleteEmptyButton.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         _moreButton.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         SetButtonGlyph(_viewButton, fence.ViewMode == DesktopFenceViewMode.CompactList ? GlyphList : GlyphGrid,
             fence.ViewMode == DesktopFenceViewMode.CompactList ? "切换到图标模式" : "切换到列表模式");
-        _items.Visibility = fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
+        if (fence.Collapsed) EndFrameSelection();
+        _body.Visibility = fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
 
         if (surface || toolStateChanged) ApplySurface();
         if (categoryChanged || _categories.Children.Count == 0) PresentCategories();
@@ -764,8 +784,7 @@ internal sealed class DesktopBoxWindow : Window
         }
 
         UpdatePinButton();
-        if (move && !_suppressNextPlace) Place();
-        _suppressNextPlace = false;
+        if (move) Place();
     }
 
     private void PresentCategories()
@@ -1099,10 +1118,9 @@ internal sealed class DesktopBoxWindow : Window
             Left = (rect.Left - screen.WorkingArea.Left) / dpi,
             Top = (rect.Top - screen.WorkingArea.Top) / dpi,
             Width = rect.Width / dpi,
-            Height = _fence.Collapsed ? _fence.Height : rect.Height / dpi
+            Height = _fence.Collapsed || rect.Height / dpi < 114 ? _fence.Height : rect.Height / dpi
         };
         _fence = updated;
-        _suppressNextPlace = true;
         _saveSilent(updated);
     }
 
@@ -1113,7 +1131,7 @@ internal sealed class DesktopBoxWindow : Window
         var dpi = DesktopDisplay.Dpi(screen);
         var area = screen.WorkingArea;
         var width = (int)Math.Round(Math.Min(_fence.Width * dpi, area.Width));
-        var height = (int)Math.Round(Math.Min((_fence.Collapsed ? CollapsedTitleHeight : _fence.Height) * dpi, area.Height));
+        var height = (int)Math.Round(Math.Min((_fence.Collapsed ? CollapsedHeight : _fence.Height) * dpi, area.Height));
         var x = area.Left + (int)Math.Clamp(Math.Round(_fence.Left * dpi), 0, Math.Max(0, area.Width - width));
         var y = area.Top + (int)Math.Clamp(Math.Round(_fence.Top * dpi), 0, Math.Max(0, area.Height - height));
         _placing = true;

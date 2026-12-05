@@ -183,7 +183,6 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Tick();
         Closed += (_, _) => { _closed = true; _timer.Stop(); _weatherRequest?.Cancel(); };
-        _timer.Start();
         Present(config);
     }
 
@@ -221,7 +220,12 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
             _weatherTemp.Text = "--°C";
             _weatherCity.Text = string.IsNullOrWhiteSpace(config.WeatherCity) ? "未设城市" : config.WeatherCity;
         }
-        Tick();
+        if (config.ShowClockWeather)
+        {
+            _timer.Start();
+            Tick();
+        }
+        else _timer.Stop();
     }
 
     private void Tick()

@@ -192,15 +192,10 @@ public partial class MainWindow : Window
             var item = menu.Items.Add(command.Label, null, (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action)));
             menu.Opening += (_, _) => item.Available = DesktopOrganization.CanUseArrangement(command.Action);
         }
-        var widgets = new System.Windows.Forms.ToolStripMenuItem("桌面小组件");
-        foreach (var command in QBox.Core.Organization.DesktopActions.WidgetCommands)
-        {
-            var entry = new System.Windows.Forms.ToolStripMenuItem(command.Label);
-            widgets.DropDownOpening += (_, _) => entry.Checked = DesktopOrganization.IsWidgetEnabled(command.Widget);
-            entry.Click += (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(command.Action));
-            widgets.DropDownItems.Add(entry);
-        }
-        menu.Items.Add(widgets);
+        var assistant = (System.Windows.Forms.ToolStripMenuItem)menu.Items.Add("桌面助手", null,
+            (_, _) => Dispatcher.BeginInvoke(() => DispatchDesktopAction(QBox.Core.Organization.DesktopAction.ToggleAssistant)));
+        menu.Opening += (_, _) => assistant.Checked =
+            DesktopOrganization.IsWidgetEnabled(QBox.Core.Organization.DesktopWidgetKind.Assistant);
         menu.Items.Add("更新索引", null, (_, _) => Dispatcher.BeginInvoke(async () => await UpdateAsync()));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("退出 QBox", null, (_, _) => Dispatcher.BeginInvoke(Quit));
