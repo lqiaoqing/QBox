@@ -307,21 +307,81 @@ internal static class DesktopOrganizationChecks
             finally { File.Delete(path); directory.Delete(); }
         });
 
-        checks.Run("旧便签和待办批量开关转换为单项可见性", () =>
+        checks.Run("读取旧桌面配置时删除隐藏空项目并恢复有内容的便签和待办", () =>
         {
-            var position = new DesktopWidgetPlacement("screen", 10, 20, 242, 235);
-            var note = new DesktopStickyNote(Guid.NewGuid(), "", "内容", NoteColor.Sand, position, DateTimeOffset.UnixEpoch);
-            var todo = new DesktopTodoList(Guid.NewGuid(), "待办", [], position, Visible: false);
-            var migrated = (DesktopWidgetsConfig.Empty with
+            var placement = new DesktopWidgetPlacement("screen", 10, 20, 242, 235);
+            var note = new DesktopStickyNote(Guid.NewGuid(), "", "第一行\n正文", NoteColor.Sand, placement, DateTimeOffset.UnixEpoch, false);
+            var titled = note with { Id = Guid.NewGuid(), Title = "有标题", Content = "" };
+            var hiddenEmpty = note with { Id = Guid.NewGuid(), Title = " ", Content = " \r\n " };
+            var visibleEmpty = hiddenEmpty with { Id = Guid.NewGuid(), Visible = true };
+            var todo = new DesktopTodoList(Guid.NewGuid(), "待办", [], placement, Visible: false);
+            var done = new DesktopTodoItem(Guid.NewGuid(), "完成项仍是用户数据", true, DateTimeOffset.UnixEpoch);
+            var populated = todo with { Id = Guid.NewGuid(), Items = [done] };
+            var widgets = DesktopWidgetsConfig.Empty with
             {
-                ShowAssistant = false, ShowClockWeather = true, ShowNotes = false,
-                Notes = [note], Todos = [todo]
-            }).WithIndividualVisibility();
-            True(!migrated.ShowAssistant && migrated.ShowClockWeather);
-            Equal(note with { Visible = false }, migrated.Notes.Single());
-            Equal(todo, migrated.Todos.Single());
-            var restored = migrated with { Notes = [note] };
-            Equal(note, restored.WithIndividualVisibility().Notes.Single());
+                ShowClockWeather = true, Notes = [note, titled, hiddenEmpty, visibleEmpty], Todos = [todo, populated]
+            };
+            var root = Directory.CreateTempSubdirectory("qbox-widget-migration-");
+            var path = Path.Combine(root.FullName, "desktop-organization.json");
+            try
+            {
+                File.WriteAllText(path, JsonSerializer.Serialize(DesktopOrganizerState.Empty with { Widgets = widgets }, Json));
+                var writes = 0;
+                void Save(string file, DesktopOrganizerState state) { writes++; File.WriteAllText(file, JsonSerializer.Serialize(state, Json)); }
+                var migrated = DesktopOrganizerStateFile.Read(path, Save).Widgets!;
+                Equal(1, writes);
+                True(!migrated.ShowAssistant && migrated.ShowClockWeather);
+                True(migrated.Notes.SequenceEqual([note with { Visible = true }, titled with { Visible = true }, visibleEmpty]));
+                Equal(populated with { Visible = true }, migrated.Todos.Single() with { Items = populated.Items });
+                Equal(done, migrated.Todos.Single().Items.Single());
+                Equal(3, DesktopOrganizerStateFile.Read(path, Save).Widgets!.Notes.Length);
+                Equal(1, writes);
+                var formerlyDisabled = (widgets with { ShowNotes = false }).NormalizeLegacyVisibility();
+                True(formerlyDisabled.Notes.All(item => item.Visible) && formerlyDisabled.Notes.Length == 2);
+            }
+            finally { File.Delete(path); root.Delete(); }
+        });
+
+        checks.Run("桌面一级菜单保留核心命令并归拢扩展，清除空分隔组", () =>
+        {
+            DesktopShellMenuItem Separator() => new("", Separator: true);
+            DesktopShellMenuItem[] items =
+            [
+                Separator(), new("查看(&V)"), new("护眼卫士"), Separator(), Separator(),
+                new("粘贴(&P)"), new("撤消 移动(&U)"), new("新建(&W)"), new("Open Git GUI here"),
+                Separator(), new("TortoiseGit"), new("Terminal", "OpenInTerminal"), Separator(),
+                new("显示设置(&D)"), new("个性化(&R)"), new("QBox 桌面整理"), Separator()
+            ];
+            var plan = DesktopBackgroundMenu.Plan(items);
+            Equal(5, plan.Primary[DesktopMenuSlot.Paste]);
+            Equal(6, plan.Primary[DesktopMenuSlot.Undo]);
+            Equal(7, plan.Primary[DesktopMenuSlot.New]);
+            Equal(11, plan.Primary[DesktopMenuSlot.Terminal]);
+            Equal(13, plan.Primary[DesktopMenuSlot.Display]);
+            Equal(14, plan.Primary[DesktopMenuSlot.Personalize]);
+            True(plan.More.SequenceEqual([2, null, 8, null, 10]));
+            True(DesktopBackgroundMenu.Plan([Separator(), new("排序方式(&O)"), new("Paste"), Separator()]).More.Length == 0);
+        });
+
+        checks.Run("统一项目列表的新增、改名和删除同步到各类项目及归属", () =>
+        {
+            var fence = new DesktopFence(Guid.NewGuid(), "工作区");
+            var placement = new DesktopWidgetPlacement(null, 4, 2, 240, 220);
+            var note = new DesktopStickyNote(Guid.NewGuid(), "", "\n摘要\n后续", NoteColor.Sand, placement, DateTimeOffset.UnixEpoch);
+            var todo = new DesktopTodoList(Guid.NewGuid(), "待办", [], placement);
+            var state = (DesktopOrganizerState.Empty with { Fences = [fence] }).Assign(["file.txt"], fence.Id);
+            state = state with { Widgets = DesktopWidgetsConfig.Empty with { Notes = [note], Todos = [todo] } };
+            var listed = DesktopProjects.List(state);
+            True(listed.Select(item => item.Kind).SequenceEqual([DesktopProjectKind.Fence, DesktopProjectKind.Note, DesktopProjectKind.Todo]));
+            Equal("摘要", listed[1].Hint);
+            foreach (var item in listed) state = DesktopProjects.Rename(state, item.Kind, item.Id, "新 " + item.Kind);
+            Equal("新 Fence", state.Fences.Single().Name);
+            Equal("新 Note", state.Widgets!.Notes.Single().Title);
+            Equal(note.Content, state.Widgets.Notes.Single().Content);
+            Equal("新 Todo", state.Widgets.Todos.Single().Title);
+            foreach (var item in listed) state = DesktopProjects.Remove(state, item.Kind, item.Id);
+            Equal(0, DesktopProjects.List(state).Length);
+            Equal(0, state.Assignments.Length);
         });
 
         checks.Run("离线农历处理春节、闰月和日期范围", () =>

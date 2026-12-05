@@ -14,21 +14,40 @@ internal sealed class ShellIconLoader : IDisposable
     private long _version;
     private readonly Dictionary<IconKey, ImageSource?> _cache = new();
     private const int MaxCacheEntries = 2048;
-    public ShellIconLoader()
+    public ShellIconLoader(int workers = 1)
     {
-        var thread = new Thread(Work) { IsBackground = true, Name = "QBox icons" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
+        for (var index = 0; index < workers; index++)
+        {
+            var thread = new Thread(Work) { IsBackground = true, Name = "QBox icons" };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+        }
     }
-    public bool TryGetCached(string path, out ImageSource? image, int size = 0)
+    public bool TryGetCached(string path, out ImageSource? image, int size = 0, bool desktop = false)
     {
-        lock (_gate) return _cache.TryGetValue(new(path, size), out image);
+        lock (_gate) return _cache.TryGetValue(new(path, size, desktop), out image);
     }
     public void Load(string path, Action<ImageSource?> done, int size = 0, bool desktop = false)
     {
         lock (_gate)
             if (!_pending.IsAddingCompleted) _pending.Add((new(path, size, desktop), done, _version));
     }
+    public async Task PreloadBatchAsync(IEnumerable<string> paths, int pixelSize, bool desktop, TimeSpan timeout, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var pending = new List<Task>();
+        foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (TryGetCached(path, out _, pixelSize, desktop)) continue;
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Add(ready.Task);
+            Load(path, _ => ready.TrySetResult(), pixelSize, desktop);
+        }
+        // 等待有上限，慢速 Shell 请求仍在后台填充同一个缓存。
+        try { await Task.WhenAll(pending).WaitAsync(timeout, token).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
     public void CancelPending()
     {
         lock (_gate)
@@ -75,83 +94,67 @@ internal sealed class ShellIconLoader : IDisposable
         }
         finally { if (initialized) CoUninitialize(); }
     }
+    private static readonly Guid ImageListId = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
+    private static readonly int[] DesktopImageLists = [1, 0, 2];
+
     private static ImageSource? ReadDesktopIcon(IconKey key)
     {
         var info = new ShellFileInfo();
-        nint icon = 0, badge = 0, list = 0, pidl = 0;
+        nint pidl = 0;
         try
         {
             if (SHParseDisplayName(key.Path, 0, out pidl, 0, out _) < 0 || pidl == 0) return Read(key.Path);
-            // 保留 Shell 返回的覆盖层索引，从对应尺寸的系统图标集中取得带角标的图形。
-            const uint flags = 0x0008 | 0x0100 | 0x0040 | 0x0020;
+            const uint flags = 0x4000 | 0x0100 | 0x0040 | 0x0020 | 0x0008;
             if (SHGetFileInfoItem(pidl, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), flags) == 0)
                 return Read(key.Path);
-            var hints = key.Size <= 24 ? 1 : key.Size <= 36 ? 0 : key.Size <= 72 ? 2 : 4;
-            var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
-            if (SHGetImageList(hints, in iid, out list) == 0)
-            {
-                var table = Marshal.ReadIntPtr(list);
-                var getIcon = Marshal.GetDelegateForFunctionPointer<GetImageListIcon>(Marshal.ReadIntPtr(table, 10 * nint.Size));
-                var overlay = (int)((uint)info.IconIndex >> 24);
-                getIcon(list, info.IconIndex & 0xffffff, 1, out icon);
-                if (icon != 0 && overlay != 0)
-                {
-                    var readOverlay = Marshal.GetDelegateForFunctionPointer<GetOverlayImage>(Marshal.ReadIntPtr(table, 31 * nint.Size));
-                    if (readOverlay(list, overlay, out var index) == 0) getIcon(list, index, 1, out badge);
-                }
-            }
-            var sourceIcon = icon != 0 ? icon : info.Icon;
-            if (sourceIcon == 0) return null;
-            var source = Imaging.CreateBitmapSourceFromHIcon(sourceIcon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-            source.Freeze();
-            if (badge == 0) return source;
-            return ComposeBadge(source, badge, key.Size);
+
+            var overlay = (uint)info.IconIndex >> 24;
+            var index = info.IconIndex & 0xffffff;
+            var style = 1u | (overlay << 8); // ILD_TRANSPARENT 与 INDEXTOOVERLAYMASK 在 Shell 内部合成角标。
+            foreach (var kind in DesktopImageLists)
+                if (ReadImageListIcon(kind, index, style, key.Size) is { } image) return image;
+
+            // 普通项目优先按请求尺寸提取，避免使用包含大量留白的 256 像素系统槽位。
+            if (overlay == 0 && ReadAtSize(key) is { } sized) return sized;
+            return ReadImageListIcon(4, index, style, key.Size) ??
+                ReadImageListIcon(2, index, style, 0) ?? FromIcon(info.Icon);
         }
         catch (Exception error) when (error is COMException or ArgumentException) { return Read(key.Path); }
         finally
         {
-            if (list != 0) Marshal.Release(list);
-            if (icon != 0) DestroyIcon(icon);
-            if (badge != 0) DestroyIcon(badge);
             if (info.Icon != 0) DestroyIcon(info.Icon);
             if (pidl != 0) Marshal.FreeCoTaskMem(pidl);
         }
     }
 
-    private static ImageSource ComposeBadge(BitmapSource source, nint badge, int size)
+    private static BitmapSource? ReadImageListIcon(int kind, int index, uint flags, int minimumSize)
     {
-        var glyph = Imaging.CreateBitmapSourceFromHIcon(badge, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-        var pixels = new FormatConvertedBitmap(glyph, PixelFormats.Bgra32, null, 0);
-        var width = pixels.PixelWidth;
-        var height = pixels.PixelHeight;
-        var stride = width * 4;
-        var values = new byte[stride * height];
-        pixels.CopyPixels(values, stride, 0);
-        var left = width;
-        var top = height;
-        var right = -1;
-        var bottom = -1;
-        for (var y = 0; y < height; y++)
-            for (var x = 0; x < width; x++)
-            {
-                if (values[y * stride + x * 4 + 3] == 0) continue;
-                left = Math.Min(left, x);
-                top = Math.Min(top, y);
-                right = Math.Max(right, x);
-                bottom = Math.Max(bottom, y);
-            }
-        if (right < left || bottom < top) return source;
-        var cropped = new CroppedBitmap(pixels, new(left, top, right - left + 1, bottom - top + 1));
-        cropped.Freeze();
-        // 按 Windows 11 桌面原生比例绘制左下角快捷方式角标，避免在缩放屏下显得过小或失真。
-        var edge = Math.Max(10, Math.Round(size * 0.33));
-        var group = new DrawingGroup();
-        group.Children.Add(new ImageDrawing(source, new Rect(0, 0, size, size)));
-        group.Children.Add(new ImageDrawing(cropped, new Rect(0, size - edge, edge, edge)));
-        var image = new DrawingImage(group);
-        image.Freeze();
-        return image;
+        if (SHGetImageList(kind, in ImageListId, out var list) < 0 || list == 0) return null;
+        nint icon = 0;
+        try
+        {
+            var table = Marshal.ReadIntPtr(list);
+            // 图像列表会跟随系统 DPI，先查真实槽位尺寸再决定是否使用。
+            var getSize = Marshal.GetDelegateForFunctionPointer<GetImageListSize>(Marshal.ReadIntPtr(table, 16 * nint.Size));
+            if (getSize(list, out var width, out var height) < 0 || Math.Min(width, height) < minimumSize) return null;
+            var getIcon = Marshal.GetDelegateForFunctionPointer<GetImageListIcon>(Marshal.ReadIntPtr(table, 10 * nint.Size));
+            return getIcon(list, index, flags, out icon) >= 0 ? FromIcon(icon) : null;
+        }
+        finally
+        {
+            if (icon != 0) DestroyIcon(icon);
+            Marshal.Release(list);
+        }
     }
+
+    private static BitmapSource? FromIcon(nint icon)
+    {
+        if (icon == 0) return null;
+        var source = Imaging.CreateBitmapSourceFromHIcon(icon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+        source.Freeze();
+        return source;
+    }
+
     private static ImageSource? ReadAtSize(IconKey key)
     {
         var iid = typeof(IShellItemImageFactory).GUID;
@@ -205,7 +208,7 @@ internal sealed class ShellIconLoader : IDisposable
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetImageListIcon(nint imageList, int index, uint flags, out nint icon);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int GetOverlayImage(nint imageList, int overlay, out int index);
+    private delegate int GetImageListSize(nint imageList, out int width, out int height);
     [DllImport("shell32.dll")]
     private static extern int SHGetImageList(int size, in Guid iid, out nint imageList);
     [StructLayout(LayoutKind.Sequential)] private readonly record struct BitmapSize(int Width, int Height);

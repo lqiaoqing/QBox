@@ -19,19 +19,17 @@ internal sealed class StickyNoteWindow : DesktopWidgetWindow
     private readonly TextBox _content;
     private readonly TextBlock _contentHint;
     private readonly Action<DesktopStickyNote> _save;
-    private readonly Action _delete;
     private readonly StackPanel _colorDots = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    private Button? _deleteButton;
+    private bool _settingTitle;
     private DesktopStickyNote _note;
 
     internal StickyNoteWindow(DesktopStickyNote note, Action<DesktopStickyNote> save,
-        Action<DesktopWidgetPlacement> position, Func<IReadOnlyList<FenceBounds>> neighbors, Action hide, Action delete,
+        Action<DesktopWidgetPlacement> position, Func<IReadOnlyList<FenceBounds>> neighbors, Action delete,
         SnapGuideWindow? guides = null)
-        : base("桌面便签", note.Placement, Tint(note.Color), position, neighbors, hide, guides)
+        : base(DisplayTitle(note.Title), note.Placement, Tint(note.Color), position, neighbors, delete, guides, "删除便签")
     {
         _note = note;
         _save = save;
-        _delete = delete;
 
         var root = new DockPanel();
 
@@ -55,7 +53,7 @@ internal sealed class StickyNoteWindow : DesktopWidgetWindow
         DockPanel.SetDock(titleGrid, Dock.Top);
         root.Children.Add(titleGrid);
 
-        // 底部色点选择器 + 删除按钮。
+        // 空出便签底部，让正文编辑和选色保留原有位置。
         var footer = new DockPanel { Margin = new(0, 6, 0, 0) };
         foreach (var theme in new[] { NoteColor.Sand, NoteColor.Sky, NoteColor.Gray, NoteColor.Dark })
         {
@@ -79,16 +77,6 @@ internal sealed class StickyNoteWindow : DesktopWidgetWindow
             };
             _colorDots.Children.Add(dot);
         }
-        _deleteButton = CreateVectorButton("M 2.5,3.5 H 11.5 M 5,3.5 V 2 H 9 V 3.5 M 4,3.5 L 4.5,12 H 9.5 L 10,3.5", "删除便签", () =>
-        {
-            if (MessageBox.Show(this, "删除这张便签？", "桌面便签", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            {
-                _debounce.Stop();
-                _delete();
-            }
-        });
-        DockPanel.SetDock(_deleteButton, Dock.Right);
-        footer.Children.Add(_deleteButton);
         footer.Children.Add(_colorDots);
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(footer);
@@ -118,7 +106,8 @@ internal sealed class StickyNoteWindow : DesktopWidgetWindow
         _title.TextChanged += (_, _) =>
         {
             _titleHint.Visibility = string.IsNullOrEmpty(_title.Text) ? Visibility.Visible : Visibility.Collapsed;
-            Schedule();
+            SetWidgetTitle(DisplayTitle(_title.Text));
+            if (!_settingTitle) Schedule();
         };
         _content.TextChanged += (_, _) =>
         {
@@ -139,7 +128,6 @@ internal sealed class StickyNoteWindow : DesktopWidgetWindow
         _content.Foreground = InkBrush;
         _content.CaretBrush = InkBrush;
         _contentHint.Foreground = MutedInkBrush;
-        if (_deleteButton != null) _deleteButton.Foreground = MutedInkBrush;
         foreach (var dot in _colorDots.Children.OfType<Ellipse>())
         {
             var selected = dot.Tag is NoteColor c && c == _note.Color;
@@ -147,6 +135,19 @@ internal sealed class StickyNoteWindow : DesktopWidgetWindow
             dot.StrokeThickness = selected ? 2 : 1;
         }
     }
+
+    internal bool HasUserContent => !string.IsNullOrWhiteSpace(_title.Text) || !string.IsNullOrWhiteSpace(_content.Text);
+
+    internal void PresentTitle(string title)
+    {
+        if (_title.Text == title) return;
+        _note = _note with { Title = title };
+        _settingTitle = true;
+        try { _title.Text = title; }
+        finally { _settingTitle = false; }
+    }
+
+    private static string DisplayTitle(string title) => string.IsNullOrWhiteSpace(title) ? "桌面便签" : title;
 
     private void Schedule()
     {

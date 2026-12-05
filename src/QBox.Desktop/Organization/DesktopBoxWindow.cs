@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -803,7 +804,8 @@ internal sealed class DesktopBoxWindow : Window
         var pins = (fence.PinnedTargets ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var entries = items.Where(icon => _fence.Kind != DesktopFenceKind.RecentFiles || DesktopItemOrganizer.Matches(icon, _fence.CategoryFilter))
             .Select(icon => new FenceEntry(icon, images.GetValueOrDefault(icon.Target), DesktopItemOrganizer.TimeBand(icon, now), pins.Contains(icon.Target))).ToArray();
-        if (!_entries.SequenceEqual(entries) || _grouped != group || view)
+        if (_grouped != group || view || _entries.Length != entries.Length ||
+            !_entries.Zip(entries).All(pair => pair.First.SameItem(pair.Second)))
         {
             _entries = entries;
             _grouped = group;
@@ -819,6 +821,7 @@ internal sealed class DesktopBoxWindow : Window
             foreach (var entry in entries.Where(item => selected.Contains(item.Icon.Target))) _items.SelectedItems.Add(entry);
         }
 
+        PresentImages(images, null);
         UpdatePinButton();
         if (move) Place();
     }
@@ -943,10 +946,12 @@ internal sealed class DesktopBoxWindow : Window
             _fence.ViewMode == DesktopFenceViewMode.CompactList ? typeof(StackPanel) : typeof(WrapPanel))) };
     }
 
+    internal static double IconSize(DesktopFenceViewMode mode) => mode == DesktopFenceViewMode.CompactList ? 18 : 40;
+
     private void SetItemTemplate()
     {
         var compact = _fence.ViewMode == DesktopFenceViewMode.CompactList;
-        var size = compact ? 18.0 : 40.0;
+        var size = IconSize(_fence.ViewMode);
         var tiles = new FrameworkElementFactory(typeof(StackPanel));
         tiles.SetValue(StackPanel.OrientationProperty, compact ? Orientation.Horizontal : Orientation.Vertical);
         if (!compact) tiles.SetValue(WidthProperty, size + 42);
@@ -1191,8 +1196,30 @@ internal sealed class DesktopBoxWindow : Window
     private const string GlyphClose = "M 3,3 L 11,11 M 11,3 L 3,11";
     private const string GlyphList = "M 2,3.5 H 3 M 5,3.5 H 12 M 2,7 H 3 M 5,7 H 12 M 2,10.5 H 3 M 5,10.5 H 12";
 
-    private sealed record FenceEntry(DesktopIcon Icon, ImageSource? Image, DesktopTimeBand Band, bool Pinned)
+    internal void PresentImages(IReadOnlyDictionary<string, ImageSource?> images, IReadOnlySet<string>? changed)
     {
+        foreach (var entry in _entries)
+            if (changed == null || changed.Contains(entry.Icon.Target)) entry.SetImage(images.GetValueOrDefault(entry.Icon.Target));
+    }
+
+    private sealed class FenceEntry(DesktopIcon icon, ImageSource? image, DesktopTimeBand band, bool pinned) : INotifyPropertyChanged
+    {
+        public DesktopIcon Icon { get; } = icon;
+        public ImageSource? Image { get; private set; } = image;
+        public DesktopTimeBand Band { get; } = band;
+        public bool Pinned { get; } = pinned;
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        internal bool SameItem(FenceEntry other) => Icon == other.Icon && Band == other.Band && Pinned == other.Pinned;
+
+        internal void SetImage(ImageSource? image)
+        {
+            if (ReferenceEquals(Image, image)) return;
+            Image = image;
+            // 图标补齐时更新绑定，保留当前容器、选择及滚动位置。
+            PropertyChanged?.Invoke(this, new(nameof(Image)));
+        }
+
         public string GroupTitle => Pinned ? "置顶" : Band switch
         {
             DesktopTimeBand.ThreeDays => "最近三天",

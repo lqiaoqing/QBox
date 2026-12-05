@@ -17,31 +17,31 @@ internal sealed partial class DesktopOrganizer
     private FrameworkElement? _assistantOptions;
     private FrameworkElement? _clockOptions;
     private FrameworkElement? _cityOptions;
-    private Button? _restoreWidgets;
     private DesktopWidgetsConfig Widgets => _state.Widgets ?? DesktopWidgetsConfig.Empty;
 
     internal bool IsWidgetEnabled(DesktopWidgetKind kind) => kind switch
     {
         DesktopWidgetKind.Assistant => Widgets.ShowAssistant, DesktopWidgetKind.ClockWeather => Widgets.ShowAssistant && Widgets.ShowClockWeather,
-        DesktopWidgetKind.Notes => Widgets.Notes.Any(note => note.Visible),
-        DesktopWidgetKind.Todo => Widgets.Todos.Any(todo => todo.Visible), _ => false
+        DesktopWidgetKind.Notes => Widgets.Notes.Length != 0,
+        DesktopWidgetKind.Todo => Widgets.Todos.Length != 0, _ => false
     };
 
-    internal void ToggleWidget(DesktopWidgetKind kind) => SetWidget(kind, !IsWidgetEnabled(kind));
+    internal void ToggleWidget(DesktopWidgetKind kind)
+    {
+        // 历史命令仍可启动便签或待办，删除由具体项目的关闭按钮和管理列表负责。
+        if (kind == DesktopWidgetKind.Notes) AddNote();
+        else if (kind == DesktopWidgetKind.Todo) AddTodo();
+        else SetWidget(kind, !IsWidgetEnabled(kind));
+    }
 
     private void SetWidget(DesktopWidgetKind kind, bool enabled)
     {
         var current = Widgets;
-        if (enabled && kind == DesktopWidgetKind.Notes && current.Notes.Length == 0) { AddNote(); return; }
-        if (enabled && kind == DesktopWidgetKind.Todo && current.Todos.Length == 0) { AddTodo(); return; }
         var next = kind switch
         {
             DesktopWidgetKind.Assistant => current with { ShowAssistant = enabled,
                 AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(320, 298) },
             DesktopWidgetKind.ClockWeather when current.ShowAssistant => current with { ShowClockWeather = enabled },
-            // 兼容旧命令。新界面只提供逐个隐藏和恢复。
-            DesktopWidgetKind.Notes => current with { Notes = current.Notes.Select(note => note with { Visible = enabled }).ToArray() },
-            DesktopWidgetKind.Todo => current with { Todos = current.Todos.Select(todo => todo with { Visible = enabled }).ToArray() },
             _ => current
         };
         if (!ReferenceEquals(current, next)) SaveWidgets(next);
@@ -89,8 +89,8 @@ internal sealed partial class DesktopOrganizer
         var config = Widgets;
         var fences = _state.Enabled ? _state.Fences.Where(fence => OnScreen(fence.Monitor)).ToArray() : [];
         var occupied = fences.Select(fence => Bounds(fence.Left, fence.Top, fence.Width, fence.Height)).ToList();
-        var placements = config.Notes.Where(note => note.Visible).Select(note => note.Placement)
-            .Concat(config.Todos.Where(todo => todo.Visible).Select(todo => todo.Placement));
+        var placements = config.Notes.Select(note => note.Placement)
+            .Concat(config.Todos.Select(todo => todo.Placement));
         if (config.ShowAssistant)
             placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(320, 298));
         occupied.AddRange(placements.Where(item => OnScreen(item.Monitor))
@@ -121,17 +121,25 @@ internal sealed partial class DesktopOrganizer
         if (SaveWidgets(Widgets with { Todos = [.. Widgets.Todos, todo] })) SyncWidgets();
     }
 
-    private void EditNote(Guid id, Func<DesktopStickyNote, DesktopStickyNote> edit) =>
-        SaveWidgets(Widgets with { Notes = Widgets.Notes.Select(note => note.Id == id ? edit(note) : note).ToArray() });
+    private void EditNote(Guid id, Func<DesktopStickyNote, DesktopStickyNote> edit)
+    {
+        if (Widgets.Notes.All(note => note.Id != id)) return;
+        if (SaveWidgets(Widgets with { Notes = Widgets.Notes.Select(note => note.Id == id ? edit(note) : note).ToArray() }))
+            UpdateProjectControls();
+    }
 
-    private void EditTodo(Guid id, Func<DesktopTodoList, DesktopTodoList> edit) =>
+    private void EditTodo(Guid id, Func<DesktopTodoList, DesktopTodoList> edit)
+    {
+        if (Widgets.Todos.All(todo => todo.Id != id)) return;
         SaveWidgets(Widgets with { Todos = Widgets.Todos.Select(todo => todo.Id == id ? edit(todo) : todo).ToArray() });
+    }
 
     private void SyncWidgets()
     {
         if (_disposed) return;
         var config = Widgets;
         UpdateWidgetControls(config);
+        UpdateProjectControls();
         var desired = new HashSet<string>(StringComparer.Ordinal);
         if (!_hidden)
         {
@@ -150,26 +158,22 @@ internal sealed partial class DesktopOrganizer
                     ], _guides));
                 ((DesktopAssistantWindow)window).Present(config);
             }
-            foreach (var note in config.Notes.Where(note => note.Visible))
+            foreach (var note in config.Notes)
             {
                 var key = "note-" + note.Id;
                 _ = FindOrCreate(key, () => new StickyNoteWindow(note,
                     next => EditNote(note.Id, current => current with { Title = next.Title, Content = next.Content,
                         Color = next.Color, UpdatedUtc = next.UpdatedUtc }),
                     placement => EditNote(note.Id, current => current with { Placement = placement }), () => WidgetNeighbors(key),
-                    () => { EditNote(note.Id, current => current with { Visible = false }); SyncWidgets(); },
-                    () =>
-                    {
-                        if (SaveWidgets(Widgets with { Notes = Widgets.Notes.Where(item => item.Id != note.Id).ToArray() })) SyncWidgets();
-                    }, _guides));
+                    () => DeleteProject(DesktopProjectKind.Note, note.Id), _guides));
             }
-            foreach (var todo in config.Todos.Where(list => list.Visible))
+            foreach (var todo in config.Todos)
             {
                 var key = "todo-" + todo.Id;
                 _ = FindOrCreate(key, () => new TodoWidgetWindow(todo,
                     next => EditTodo(todo.Id, current => current with { Items = next.Items, ShowCompleted = next.ShowCompleted }),
                     placement => EditTodo(todo.Id, current => current with { Placement = placement }), () => WidgetNeighbors(key),
-                    () => { EditTodo(todo.Id, current => current with { Visible = false }); SyncWidgets(); }, _guides));
+                    () => DeleteProject(DesktopProjectKind.Todo, todo.Id), _guides));
             }
         }
 
@@ -201,53 +205,10 @@ internal sealed partial class DesktopOrganizer
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { Report(error.Message); }
     }
 
-    private FrameworkElement BuildNoteTodoControls()
-    {
-        var row = new WrapPanel();
-        row.Children.Add(Button("新建便签", AddNote));
-        row.Children.Add(Button("新建待办", AddTodo));
-        var restore = Button("恢复已隐藏", () => ShowHiddenWidgets(_restoreWidgets!));
-        _restoreWidgets = restore;
-        row.Children.Add(restore);
-        UpdateWidgetControls(Widgets);
-        return row;
-    }
-
-    private void ShowHiddenWidgets(Button anchor)
-    {
-        var menu = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        void Add(string label, Action restore)
-        {
-            var entry = new MenuItem { Header = label };
-            entry.Click += (_, _) =>
-            {
-                restore();
-                SyncWidgets();
-            };
-            menu.Items.Add(entry);
-        }
-
-        foreach (var note in Widgets.Notes.Where(item => !item.Visible))
-            Add("便签 · " + WidgetLabel(note.Title, note.Content, "空白便签"),
-                () => EditNote(note.Id, item => item with { Visible = true }));
-        foreach (var todo in Widgets.Todos.Where(item => !item.Visible))
-            Add("待办 · " + WidgetLabel(todo.Items.FirstOrDefault()?.Text, todo.Title, "空白待办"),
-                () => EditTodo(todo.Id, item => item with { Visible = true }));
-
-        if (menu.Items.Count > 0) menu.IsOpen = true;
-
-        static string WidgetLabel(string? primary, string? secondary, string empty)
-        {
-            var text = !string.IsNullOrWhiteSpace(primary) ? primary : secondary;
-            var line = text?.Trim().Split(['\r', '\n'], 2)[0];
-            return string.IsNullOrWhiteSpace(line) ? empty : line.Length <= 32 ? line : line[..32] + "…";
-        }
-    }
-
     private FrameworkElement BuildAssistantControls()
     {
         var panel = new StackPanel();
-        var assistant = new CheckBox { Content = "显示桌面助手", Margin = new(0, 4, 0, 4) };
+        var assistant = new CheckBox { Content = "显示桌面助手（含时钟与天气）", Margin = new(0, 4, 0, 4) };
         _assistantToggle = assistant;
         assistant.Click += (_, _) => SetWidget(DesktopWidgetKind.Assistant, assistant.IsChecked == true);
         panel.Children.Add(assistant);
@@ -293,8 +254,7 @@ internal sealed partial class DesktopOrganizer
         if (_assistantOptions != null) _assistantOptions.Visibility = config.ShowAssistant ? Visibility.Visible : Visibility.Collapsed;
         if (_clockOptions != null) _clockOptions.Visibility = config.ShowClockWeather ? Visibility.Visible : Visibility.Collapsed;
         if (_cityOptions != null) _cityOptions.Visibility = config.WeatherEnabled ? Visibility.Visible : Visibility.Collapsed;
-        if (_restoreWidgets != null) _restoreWidgets.Visibility =
-            config.Notes.Any(note => !note.Visible) || config.Todos.Any(todo => !todo.Visible) ? Visibility.Visible : Visibility.Collapsed;
+
     }
 
     [DllImport("user32.dll")]

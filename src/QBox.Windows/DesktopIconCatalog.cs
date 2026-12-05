@@ -74,8 +74,9 @@ public static class DesktopIconCatalog
             var logicalSize = ReadIconSize(view!);
             if (count < 0 || spacing.X <= 0 || spacing.Y <= 0 || logicalSize <= 0)
                 throw new IOException("Explorer 未返回有效的桌面图标布局");
-            // IFolderView2 返回 96 DPI 的图标尺寸，IFolderView 的落点和间距已经是物理像素。
-            var dpi = GetDpiForWindow(iconList);
+            // 切换显示缩放后，Explorer 列表句柄可能仍报告进程启动时的 DPI，网格却已按主屏重排。
+            var monitor = MonitorFromPoint(default, 1);
+            var dpi = GetDpiForMonitor(monitor, 0, out var desktopDpi, out _) >= 0 ? desktopDpi : GetDpiForWindow(iconList);
             var dpiScale = (dpi == 0 ? 96 : dpi) / 96.0;
             var size = (int)Math.Round(logicalSize * dpiScale, MidpointRounding.AwayFromZero);
             Marshal.ThrowExceptionForHR(SHGetSpecialFolderLocation(0, 0, out desktop));
@@ -303,6 +304,8 @@ public static class DesktopIconCatalog
     private static extern bool ReadIconTitleWrap(uint action, uint size, out int wrap, uint flags);
     [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref Point point);
     [DllImport("user32.dll")] private static extern nint SendMessageTimeoutW(nint window, uint message, nint wp, nint lp, uint flags, uint timeout, out nint result);

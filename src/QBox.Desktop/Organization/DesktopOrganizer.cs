@@ -22,10 +22,13 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private readonly Action<Exception> _log;
     private readonly Func<string, bool> _setHotkey;
     private readonly DesktopWindowLayer _layer;
-    private readonly ShellIconLoader _icons = new();
+    private readonly ShellIconLoader _icons = new(workers: 3);
     private readonly DesktopItemCommands _fileCommands;
     private readonly DispatcherTimer _desktopDebounce;
     private readonly DispatcherTimer _hostDebounce;
+    private readonly DispatcherTimer _imageRefreshTimer;
+    private Task<bool>? _takeover;
+    private CancellationTokenSource? _takeoverCancellation;
     private readonly List<(string Old, string New)> _renames = [];
     private readonly HashSet<string> _removed = new(StringComparer.OrdinalIgnoreCase);
     private DesktopFileWatcher? _watcher;
@@ -39,9 +42,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private DesktopOrganizerState _state = DesktopOrganizerState.Empty;
     private NativeDesktopGuard? _guard;
     private DesktopIconSnapshot? _snapshot;
-    private Dictionary<string, ImageSource?> _images = new(StringComparer.OrdinalIgnoreCase);
-    private StackPanel? _boxControls;
-    private CheckBox? _looseVisibility;
     private readonly Dictionary<DesktopAction, Button> _arrangementButtons = [];
     private TextBlock? _message;
     private string? _loadFailure;
@@ -63,6 +63,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _desktopDebounce.Tick += (_, _) => _ = RefreshIconCatalogAsync();
         _hostDebounce = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(360) };
         _hostDebounce.Tick += (_, _) => _ = RecoverDesktopHostAsync();
+        _imageRefreshTimer = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(32) };
+        _imageRefreshTimer.Tick += (_, _) => RefreshImages();
         try { _state = DesktopOrganizerStateFile.Read(_statePath, DesktopStore.WriteJson); }
         catch (Exception error) when (IsFileError(error) || error is JsonException or InvalidOperationException or FormatException)
         {
@@ -132,11 +134,15 @@ internal sealed partial class DesktopOrganizer : IDisposable
             { _log(error); Report(error.Message); return; }
         }
         _hidden = !_hidden;
-        ApplyDesktopPresentation();
+        _ = ApplyDesktopPresentationAsync();
     }
 
     private void ReleaseDesktopCanvas()
     {
+        var cancellation = _takeoverCancellation;
+        _takeoverCancellation = null;
+        _takeover = null;
+        cancellation?.Cancel();
         var canvases = _canvases.Values.ToArray();
         _canvases.Clear();
         foreach (var canvas in canvases)
@@ -148,31 +154,61 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _guard = null;
     }
 
-    private bool SyncNativeOverlay(DesktopOrganizerState state)
+    private async Task<bool> SyncNativeOverlayAsync()
     {
         if (_snapshot == null) return false;
-        if (!state.NeedsDesktopCanvas(_hidden))
+        if (!_state.NeedsDesktopCanvas(_hidden))
         {
             ReleaseDesktopCanvas();
             return true;
         }
+        if (_takeover is { } active) return await active;
         if (_canvases.Count != 0) return true;
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _takeoverCancellation = cancellation;
+        var takeover = StartDesktopCanvasAsync(_snapshot.NativeView, cancellation.Token);
+        if (ReferenceEquals(_takeoverCancellation, cancellation)) _takeover = takeover;
+        try { return await takeover; }
+        finally
+        {
+            if (ReferenceEquals(_takeoverCancellation, cancellation))
+            {
+                _takeoverCancellation = null;
+                _takeover = null;
+            }
+        }
+    }
+
+    private async Task<bool> StartDesktopCanvasAsync(nint nativeView, CancellationToken cancellation)
+    {
         try
         {
-            // 先挂好每屏画布并准备图标，再交接可见性；任何一步失败都退回 Explorer。
             foreach (var screen in Screen.AllScreens)
             {
                 var canvas = new DesktopCanvasWindow(screen, _fileCommands, Open, HandleCanvasDrop, PlanCanvasDrop,
                     ShowBackgroundMenu, () => { if (_state.DoubleClickHideDesktop) Toggle(); });
                 _canvases.Add(screen.DeviceName, canvas);
-                canvas.Show();
             }
+
+            // Windows 继续显示旧桌面，待所有屏幕共享的预热预算用完再交接。
+            await Task.WhenAll(ImageRequests(looseOnly: true).GroupBy(item => item.PixelSize).Select(group =>
+                _icons.PreloadBatchAsync(group.Select(item => item.Target), group.Key, true, TimeSpan.FromMilliseconds(350), cancellation)));
+            cancellation.ThrowIfCancellationRequested();
+            LoadMissingImages();
             PresentCanvases();
+            foreach (var canvas in _canvases.Values)
+            {
+                canvas.Show();
+                canvas.UpdateLayout();
+            }
             if (!Arrange()) throw new IOException("无法挂载桌面画布。");
-            if (NativeDesktopGuard.FindIconList() != _snapshot.NativeView) throw new IOException("Explorer 已更换桌面视图。");
-            if (NativeDesktopGuard.IsIconListVisible(_snapshot.NativeView)) _guard = NativeDesktopGuard.Start(_snapshot.NativeView);
+            await _owner.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, cancellation);
+            if (NativeDesktopGuard.FindIconList() != nativeView) throw new IOException("Explorer 已更换桌面视图。");
+            if (NativeDesktopGuard.IsIconListVisible(nativeView)) _guard = NativeDesktopGuard.Start(nativeView);
             return true;
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
         catch (Exception error) when (IsFileError(error) || error is Win32Exception or InvalidOperationException)
         {
             ReleaseDesktopCanvas();
@@ -182,12 +218,13 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
     }
 
-    private bool ApplyDesktopPresentation()
+    private async Task<bool> ApplyDesktopPresentationAsync()
     {
-        var ready = SyncNativeOverlay(_state);
+        var ready = await SyncNativeOverlayAsync();
+        if (_disposed || _snapshot == null) return false;
+        LoadMissingImages();
         Present();
         Arrange();
-        LoadMissingImages();
         return ready;
     }
 
@@ -234,7 +271,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 _hostInterrupted = false;
                 Detach();
                 SyncDesktopMenu();
-                UpdateBoxControls();
+                UpdateProjectControls();
                 SyncWidgets();
                 Report("已恢复 Windows 桌面，整理布局已保存。");
                 return;
@@ -298,7 +335,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             _renames.RemoveRange(0, renames.Length);
             _snapshot = snapshot;
             if (newlyEnabled) SyncDesktopMenu();
-            var presented = ApplyDesktopPresentation();
+            var presented = await ApplyDesktopPresentationAsync();
             if (newBox is { } id && _windows.TryGetValue(id, out var window))
                 window.BeginRename();
             _hostInterrupted = false;
@@ -369,28 +406,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
         return state.Assign(targets, fence.Id);
     }
 
-    private void LoadMissingImages()
-    {
-        if (_snapshot == null) return;
-        var assigned = _state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var wanted = _snapshot.Icons.Where(icon => !_hidden && (assigned.Contains(icon.Target) ||
-            (_canvases.Count != 0 && _state.LooseIconsVisible))).ToArray();
-        var live = wanted.Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in _images.Keys.Where(path => !live.Contains(path)).ToArray()) _images.Remove(path);
-        foreach (var icon in wanted.Where(icon => !_images.ContainsKey(icon.Target)))
-        {
-            var generation = _images;
-            generation.Add(icon.Target, null);
-            // Shell 大图标集保留快捷方式角标，避免直接缩放超大图标集里的透明留白。
-            _icons.Load(icon.Target, image => _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
-            {
-                if (_disposed || !ReferenceEquals(_images, generation) || !generation.ContainsKey(icon.Target)) return;
-                generation[icon.Target] = image;
-                Present();
-            }), 48, desktop: true);
-        }
-    }
-
     private void PresentCanvases()
     {
         if (_snapshot == null || _canvases.Count == 0) return;
@@ -432,7 +447,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 assigned.TryGetValue(item.Target, out var id) && id == fence.Id), fence), _images);
         }
         SyncWidgets();
-        UpdateBoxControls();
     }
 
     private void SetInteractingFence(Guid id, bool active)
@@ -445,7 +459,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (!_state.Enabled || !_state.Fences.Any(item => item.Id == fence.Id)) return;
         // 只更新格子本身，不重建散放图标画布，避免调整格子配置时桌面闪跳。
         if (Save(_state with { Fences = _state.Fences.Select(item => item.Id == fence.Id ? fence : item).ToArray() }))
+        {
+            LoadMissingImages();
             Present();
+        }
     }
 
     private void SaveFenceSilent(DesktopFence fence)
@@ -453,7 +470,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (!_state.Enabled || !_state.Fences.Any(item => item.Id == fence.Id)) return;
         // 拖动位置、缩放尺寸或滑块调节透明度后仅持久化，不再重复刷新窗体或 Z-Order。
         if (Save(_state with { Fences = _state.Fences.Select(item => item.Id == fence.Id ? fence : item).ToArray() }))
-            UpdateBoxControls();
+        {
+            LoadMissingImages();
+            UpdateProjectControls();
+        }
     }
 
     private string[] AvailableTargets(string[] targets)
@@ -472,7 +492,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             : item).ToArray() };
         if (_snapshot != null) next = next with { LooseLayout = CompleteLooseLayout(next, _snapshot) };
         if (!Save(next)) return false;
-        ApplyDesktopPresentation();
+        _ = ApplyDesktopPresentationAsync();
         return true;
     }
 
@@ -501,12 +521,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private void Dissolve(Guid id)
     {
-        if (!_state.Enabled) return;
-        var next = _state with { Fences = _state.Fences.Where(item => item.Id != id).ToArray(),
-            Assignments = _state.Assignments.Where(item => item.BoxId != id).ToArray() };
+        if (!_state.Fences.Any(fence => fence.Id == id)) return;
+        var next = DesktopProjects.Remove(_state, DesktopProjectKind.Fence, id);
         if (_snapshot != null) next = next with { LooseLayout = CompleteLooseLayout(next, _snapshot) };
         if (!Save(next)) return;
-        ApplyDesktopPresentation();
+        if (_snapshot != null) _ = ApplyDesktopPresentationAsync();
+        else UpdateProjectControls();
     }
 
     private void RenameDesktopIcon(string before, string after)
@@ -554,7 +574,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (identical)
             {
                 _removed.Clear();
-                if (_canvases.Count == 0 && _state.NeedsDesktopCanvas(_hidden)) ApplyDesktopPresentation();
+                if (_canvases.Count == 0 && _state.NeedsDesktopCanvas(_hidden)) _ = ApplyDesktopPresentationAsync();
                 return;
             }
 
@@ -565,7 +585,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 if (Save(next)) _renames.RemoveRange(0, renames.Length);
             }
             _snapshot = current;
-            ApplyDesktopPresentation();
+            _ = ApplyDesktopPresentationAsync();
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
@@ -699,8 +719,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _windows.Clear();
         foreach (var window in windows) window.Close();
         _snapshot = null;
-        _images = new(StringComparer.OrdinalIgnoreCase);
-        _icons.ReleaseIdleCache();
+        ResetImages();
+        _icons.CancelPending();
         if (resetVisibility) _hidden = false;
     }
 
@@ -718,38 +738,33 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _message.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         page.Children.Add(_message);
 
-        var mainGroup = CreateGroupCard(page, "桌面操作");
-        var commands = new WrapPanel { Margin = new(0, 0, 0, 8) };
+        var commands = new WrapPanel { Margin = new(0, 0, 0, 10) };
         _arrangementButtons.Clear();
-        foreach (var (action, _, label) in DesktopActions.ArrangementCommands.Where(command => command.Action != DesktopAction.ResetInitial))
+        void AddCommand(DesktopAction action)
         {
+            var label = DesktopActions.ArrangementCommands.First(item => item.Action == action).Label;
             var button = Button(label, () => _ = RunCommandAsync(action));
             _arrangementButtons.Add(action, button);
             commands.Children.Add(button);
         }
-        mainGroup.Children.Add(commands);
-        _looseVisibility = new CheckBox { Content = "显示散放图标", Margin = new(0, 1, 0, 4) };
-        _looseVisibility.Click += (_, _) =>
-        {
-            SetLooseIconsVisible(_looseVisibility.IsChecked == true);
-            _looseVisibility.IsChecked = _state.LooseIconsVisible;
-        };
-        mainGroup.Children.Add(_looseVisibility);
+        AddCommand(DesktopAction.Organize);
+        AddCommand(DesktopAction.NewBox);
+        commands.Children.Add(Button("新建便签", AddNote));
+        commands.Children.Add(Button("新建待办", AddTodo));
+        AddCommand(DesktopAction.Restore);
+        page.Children.Add(commands);
 
-        CreateGroupCard(page, "便签与待办").Children.Add(BuildNoteTodoControls());
+        _projectList = CreateGroupCard(page, "桌面项目管理");
+        _projectRows.Clear();
+        _emptyProjects = null;
         CreateGroupCard(page, "桌面助手").Children.Add(BuildAssistantControls());
+        CreateGroupCard(page, "布局与备份").Children.Add(BuildLayoutControls());
 
-        var layoutCard = CreateGroupCard(page, "布局与备份");
-        layoutCard.Children.Add(BuildLayoutControls());
+        var advanced = new StackPanel { Margin = new(12, 8, 0, 0) };
         var reset = Button("恢复初始格子", () => _ = RunCommandAsync(DesktopAction.ResetInitial));
         reset.HorizontalAlignment = HorizontalAlignment.Left;
         _arrangementButtons.Add(DesktopAction.ResetInitial, reset);
-        layoutCard.Children.Add(reset);
-
-        _boxControls = new StackPanel { Margin = new(12, 6, 0, 0) };
-        layoutCard.Children.Add(new Expander { Header = "管理桌面格子", Content = _boxControls, Margin = new(0, 6, 0, 0) });
-
-        var advanced = new StackPanel { Margin = new(12, 8, 0, 0) };
+        advanced.Children.Add(reset);
         var settings = new WrapPanel { Margin = new(0, 2, 0, 6) };
         var startup = new CheckBox { Content = "登录 Windows 时启动 QBox", IsChecked = _state.StartWithWindows,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 16, 4) };
@@ -777,8 +792,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
         advanced.Children.Add(doubleClick);
 
         page.Children.Add(new Expander { Header = "高级设置", Content = advanced });
-        UpdateBoxControls();
-        return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        UpdateProjectControls();
+        return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
 
     private StackPanel CreateGroupCard(Panel host, string heading)
@@ -800,39 +816,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
         card.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         host.Children.Add(card);
         return inner;
-    }
-
-    private void UpdateBoxControls()
-    {
-        foreach (var (action, button) in _arrangementButtons)
-            button.Visibility = CanUseArrangement(action) ? Visibility.Visible : Visibility.Collapsed;
-        if (_looseVisibility != null)
-        {
-            _looseVisibility.IsEnabled = _state.Enabled && _snapshot != null;
-            _looseVisibility.IsChecked = _state.LooseIconsVisible;
-        }
-        if (_boxControls == null) return;
-        _boxControls.Children.Clear();
-        if (!_state.Enabled || _state.Fences.Length == 0)
-        {
-            var empty = new TextBlock { Text = _state.Enabled ? "当前没有格子。" : "开启桌面整理后可管理格子。", FontSize = 13 };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
-            _boxControls.Children.Add(empty);
-            return;
-        }
-        foreach (var fence in _state.Fences)
-        {
-            var row = new WrapPanel { Margin = new(0, 2, 0, 2) };
-            var title = new TextBox { Text = fence.Name, MinWidth = 160, MaxLength = 80, Margin = new(0, 4, 8, 4) };
-            row.Children.Add(title);
-            row.Children.Add(Button("改名", () =>
-            {
-                var current = _state.Fences.FirstOrDefault(item => item.Id == fence.Id);
-                if (current != null && title.Text.Trim() is { Length: > 0 } name) SaveFence(current with { Name = name });
-            }));
-            row.Children.Add(Button("解散", () => Dissolve(fence.Id)));
-            _boxControls.Children.Add(row);
-        }
     }
 
     private static Button Button(string label, Action action)

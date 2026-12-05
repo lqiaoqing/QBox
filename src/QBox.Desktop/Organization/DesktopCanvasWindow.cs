@@ -268,6 +268,12 @@ internal sealed class DesktopCanvasWindow : Window
         }
     }
 
+    internal void PresentImages(IReadOnlyDictionary<string, ImageSource?> images, IEnumerable<string> changed)
+    {
+        foreach (var target in changed)
+            if (_tiles.TryGetValue(target, out var tile)) tile.SetImage(images.GetValueOrDefault(target));
+    }
+
     private static void Position(FrameworkElement element, double x, double y)
     {
         Canvas.SetLeft(element, x);
@@ -332,12 +338,16 @@ internal sealed class DesktopCanvasWindow : Window
         internal void Present(DesktopIcon icon, DesktopIconMetrics metrics, double scale, ImageSource? image)
         {
             Icon = icon;
-            Width = Math.Max(24, metrics.CellWidth / scale - 6);
+            Width = Math.Max(24, metrics.CellWidth / scale - 2);
             _image.Width = _image.Height = metrics.IconSize / scale;
-            _image.Source = image;
+            SetImage(image);
             System.Windows.Automation.AutomationProperties.SetName(this, icon.Name);
             _title.Present(icon.Name, metrics, scale, _selected);
         }
+
+        // 慢速快捷方式超出预热预算时，首帧仍有文件类型图标。
+        internal void SetImage(ImageSource? image) =>
+            _image.Source = image ?? TryFindResource(Icon.IsDirectory ? "FolderIcon" : "FileIcon") as ImageSource;
 
         internal void SetSelected(bool selected)
         {
@@ -367,7 +377,22 @@ internal sealed class DesktopCanvasWindow : Window
         private DesktopIconMetrics? _metrics;
         private double _scale;
         private bool _expanded;
-        private FormattedText? _text, _shadow;
+        private static readonly Brush Shadow = Shade(145);
+        private static readonly Brush Feather = Shade(80);
+        private FormattedText? _text, _shadow, _feather;
+
+        internal IconTitle()
+        {
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
+        }
+
+        private static Brush Shade(byte alpha)
+        {
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, 0, 0, 0));
+            brush.Freeze();
+            return brush;
+        }
 
         internal void Present(string name, DesktopIconMetrics metrics, double scale, bool expanded)
         {
@@ -389,20 +414,26 @@ internal sealed class DesktopCanvasWindow : Window
             var face = new Typeface(new FontFamily(metrics.FontFamily), metrics.Italic ? FontStyles.Italic : FontStyles.Normal,
                 FontWeight.FromOpenTypeWeight(Math.Clamp(metrics.FontWeight, 1, 999)), FontStretches.Normal);
             // 完整名称只展开选中的标题；图标本身始终锚定在同一个网格位置。
-            FormattedText Format(Brush brush) => new(_name, CultureInfo.CurrentUICulture, FlowDirection, face, metrics.FontSize, brush, _scale)
+            FormattedText Format(Brush brush) => new(_name, CultureInfo.CurrentUICulture, FlowDirection, face, metrics.FontSize, brush, null, TextFormattingMode.Display, _scale)
             {
                 MaxTextWidth = width, TextAlignment = TextAlignment.Center,
                 MaxLineCount = _expanded ? int.MaxValue : metrics.Wrap ? 2 : 1,
                 Trimming = _expanded ? TextTrimming.None : TextTrimming.CharacterEllipsis
             };
             _text = Format(SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White);
-            _shadow = SystemParameters.HighContrast ? null : Format(Brushes.Black);
+            _shadow = SystemParameters.HighContrast ? null : Format(Shadow);
+            _feather = SystemParameters.HighContrast ? null : Format(Feather);
             return new(width, _text.Height);
         }
 
         protected override void OnRender(DrawingContext dc)
         {
-            if (_shadow != null) dc.DrawText(_shadow, new Point(0.75, 1));
+            if (_feather != null)
+            {
+                dc.DrawText(_feather, new Point(-0.5, 0.8));
+                dc.DrawText(_feather, new Point(0.8, 1.2));
+            }
+            if (_shadow != null) dc.DrawText(_shadow, new Point(0, 1));
             if (_text != null) dc.DrawText(_text, default);
         }
     }

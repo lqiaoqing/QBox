@@ -23,9 +23,9 @@ internal sealed class TodoWidgetWindow : DesktopWidgetWindow
     private Button? _clearBtn;
 
     internal TodoWidgetWindow(DesktopTodoList list, Action<DesktopTodoList> save,
-        Action<DesktopWidgetPlacement> position, Func<IReadOnlyList<FenceBounds>> neighbors, Action hide,
+        Action<DesktopWidgetPlacement> position, Func<IReadOnlyList<FenceBounds>> neighbors, Action delete,
         SnapGuideWindow? guides = null)
-        : base(list.Title, list.Placement, Color.FromRgb(26, 32, 42), position, neighbors, hide, guides)
+        : base(list.Title, list.Placement, Color.FromRgb(26, 32, 42), position, neighbors, delete, guides, "删除待办")
     {
         _list = list;
         _save = save;
@@ -94,6 +94,14 @@ internal sealed class TodoWidgetWindow : DesktopWidgetWindow
         if (_addBtn != null) _addBtn.Foreground = InkBrush;
         if (_clearBtn != null) _clearBtn.Foreground = MutedInkBrush;
         Refresh();
+    }
+
+    internal bool HasUserContent => _list.Items.Length != 0 || !string.IsNullOrWhiteSpace(_input.Text);
+
+    internal void PresentTitle(string title)
+    {
+        _list = _list with { Title = title };
+        SetWidgetTitle(title);
     }
 
     private void Edit(DesktopTodoList next)

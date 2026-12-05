@@ -14,9 +14,9 @@ internal sealed partial class DesktopOrganizer
         var saveRow = new WrapPanel();
         var actions = new WrapPanel();
         var transfer = new WrapPanel();
-        var layouts = new ComboBox { DisplayMemberPath = nameof(DesktopSavedSnapshot.Name), MinWidth = 140,
+        var layouts = new ComboBox { DisplayMemberPath = nameof(DesktopSavedSnapshot.Name), Width = 154,
             Margin = new Thickness(0, 4, 8, 4) };
-        var name = new TextBox { MinWidth = 120, MaxLength = 80, ToolTip = "输入要保存的布局名称",
+        var name = new TextBox { Width = 148, MaxLength = 80, ToolTip = "输入要保存的布局名称",
             Margin = new Thickness(0, 4, 8, 4) };
         System.Windows.Automation.AutomationProperties.SetName(name, "布局名称");
         void Refresh()
@@ -42,7 +42,7 @@ internal sealed partial class DesktopOrganizer
         actions.Children.Add(Button("切换布局", () =>
         {
             if (!CanApplyLayout() || layouts.SelectedItem is not DesktopSavedSnapshot selected || !Save(WithLivePositions(_state.WithLayout(selected)))) return;
-            ApplyDesktopPresentation();
+            _ = ApplyDesktopPresentationAsync();
             Report($"已切换到「{selected.Name}」。");
         }));
         actions.Children.Add(Button("删除快照", () =>
@@ -91,7 +91,7 @@ internal sealed partial class DesktopOrganizer
             var imported = DesktopOrganizerStateFile.ReadExport(dialog.FileName);
             // 布局文件只有桌面视图数据，保留当前电脑的登录启动、快捷键和自动整理开关。
             if (!Save(WithLivePositions(_state.WithLayout(imported.Current)) with { SavedLayouts = imported.SavedLayouts })) return false;
-            ApplyDesktopPresentation();
+            _ = ApplyDesktopPresentationAsync();
             Report("已导入格子、图标归属和散放位置。");
             return true;
         }

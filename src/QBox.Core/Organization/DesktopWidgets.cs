@@ -21,14 +21,23 @@ public sealed record DesktopWidgetsConfig(bool ShowAssistant, bool ShowClockWeat
 {
     public static DesktopWidgetsConfig Empty => new(false, false, false, "", null, true, true, [], []);
 
-    // 旧类型开关关闭时，逐项保留隐藏状态，避免升级后突然显示原有内容。
-    public DesktopWidgetsConfig WithIndividualVisibility() => this with
+    public DesktopWidgetsConfig NormalizeLegacyVisibility()
     {
-        Notes = ShowNotes ? Notes : Notes.Select(note => note with { Visible = false }).ToArray(),
-        Todos = ShowTodo ? Todos : Todos.Select(todo => todo with { Visible = false }).ToArray(),
-        ShowNotes = true,
-        ShowTodo = true
-    };
+        if (ShowNotes && ShowTodo && Notes.All(note => note.Visible) && Todos.All(todo => todo.Visible)) return this;
+        // 历史总开关也表示隐藏。保留有实际内容的项目，清理过去关窗留下的空白项。
+        return this with
+        {
+            Notes = Notes.Where(note => (ShowNotes && note.Visible) || HasNoteContent(note))
+                .Select(note => note with { Visible = true }).ToArray(),
+            Todos = Todos.Where(todo => (ShowTodo && todo.Visible) || todo.Items.Length != 0)
+                .Select(todo => todo with { Visible = true }).ToArray(),
+            ShowNotes = true,
+            ShowTodo = true
+        };
+    }
+
+    public static bool HasNoteContent(DesktopStickyNote note) =>
+        !string.IsNullOrWhiteSpace(note.Title) || !string.IsNullOrWhiteSpace(note.Content);
 }
 
 public static class DesktopLunarDate

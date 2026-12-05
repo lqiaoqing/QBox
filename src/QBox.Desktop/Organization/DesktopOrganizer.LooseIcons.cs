@@ -128,7 +128,7 @@ internal sealed partial class DesktopOrganizer
         var added = accepted.Zip(placements, (target, slot) =>
             DesktopPlacement.Capture(target, monitor, slot.Column, slot.Row, slot.X, slot.Y));
         if (!Save(_state.Assign(accepted, null) with { LooseLayout = [.. layout, .. added] })) return false;
-        ApplyDesktopPresentation();
+        _ = ApplyDesktopPresentationAsync();
         return true;
     }
 
@@ -196,14 +196,18 @@ internal sealed partial class DesktopOrganizer
             sorted.AddRange(items.Zip(slots, (icon, slot) =>
                 DesktopPlacement.Capture(icon.Target, monitor, slot.Column, slot.Row, slot.X, slot.Y)));
         }
-        if (Save(next with { LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) PresentCanvases();
+        if (!Save(next with { LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) return;
+        LoadMissingImages();
+        PresentCanvases();
     }
 
     private void ResizeLooseIcons(int size)
     {
         if (_snapshot == null) return;
         var next = _state with { LooseIconSize = size };
-        if (Save(next with { LooseLayout = CompleteLooseLayout(next, _snapshot) })) PresentCanvases();
+        if (!Save(next with { LooseLayout = CompleteLooseLayout(next, _snapshot) })) return;
+        LoadMissingImages();
+        PresentCanvases();
     }
 
     private void ToggleLooseIcons()
@@ -222,6 +226,6 @@ internal sealed partial class DesktopOrganizer
             catch (Exception error) when (IsFileError(error) || error is COMException or InvalidOperationException)
             { _log(error); Report(error.Message); return; }
         }
-        if (Save(_state with { LooseIconsVisible = visible })) ApplyDesktopPresentation();
+        if (Save(_state with { LooseIconsVisible = visible })) _ = ApplyDesktopPresentationAsync();
     }
 }

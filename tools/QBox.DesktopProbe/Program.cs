@@ -57,6 +57,7 @@ internal static class Program
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
             [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
+        DesktopProjectProbe.Run(window);
 #if QBOX_GLOBAL_NAME_SHARING
         if (!window.Title.Contains("全局共享试用", StringComparison.Ordinal)) throw new InvalidDataException("试用窗口未标识构建类型");
         var resolved = (string)store.GetType().GetMethod("ResolveIndexDirectory")!.Invoke(store,

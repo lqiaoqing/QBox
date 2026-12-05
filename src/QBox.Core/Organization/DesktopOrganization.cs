@@ -84,14 +84,19 @@ public static class DesktopOrganizerStateFile
                 widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
                 widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
                 throw new InvalidDataException("桌面小组件配置不完整。");
-            if (state.Widgets is { } storedWidgets)
-                state = state with { Widgets = storedWidgets.WithIndividualVisibility() };
+            var normalized = state.Widgets?.NormalizeLegacyVisibility();
+            var widgetsMigrated = !ReferenceEquals(normalized, state.Widgets);
+            if (widgetsMigrated) state = state with { Widgets = normalized };
             if (state.UsesFileBoxRules)
-                return state with
+            {
+                state = state with
                 {
                     Fences = DesktopBoxLayout.RenameDefaultRecent(state.Fences),
                     SavedLayouts = state.SavedLayouts.Select(DesktopBoxLayout.RenameDefaultRecent).ToArray()
                 };
+                if (widgetsMigrated) save(path, state);
+                return state;
+            }
             // 先保存旧配置原文，保存失败时下一次读取仍可重试迁移。
             var backup = path + ".pre-file-box.bak";
             // 回退版本或重测后当前配置可能已有变化，保留原备份并为本次源内容另存一份。

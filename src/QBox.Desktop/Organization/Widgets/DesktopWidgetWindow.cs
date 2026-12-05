@@ -47,8 +47,8 @@ internal abstract class DesktopWidgetWindow : Window
     protected Brush SubtleBorderBrush { get; private set; } = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
 
     protected DesktopWidgetWindow(string title, DesktopWidgetPlacement placement, Color tint,
-        Action<DesktopWidgetPlacement> save, Func<IReadOnlyList<FenceBounds>> neighbors, Action hide,
-        SnapGuideWindow? guides = null)
+        Action<DesktopWidgetPlacement> save, Func<IReadOnlyList<FenceBounds>> neighbors, Action closeRequested,
+        SnapGuideWindow? guides = null, string closeLabel = "隐藏小组件")
     {
         Placement = placement;
         _save = save;
@@ -68,12 +68,12 @@ internal abstract class DesktopWidgetWindow : Window
         MinWidth = 176;
         MinHeight = CollapsedTitleHeight;
 
-        _titleText.Text = title;
+        SetWidgetTitle(title);
         var tools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 0, 6, 0) };
         _collapse = CreateVectorButton("M 3,5 L 7,9 L 11,5", "折叠或展开", () => Apply(Placement with { Collapsed = !Placement.Collapsed }));
         _lock = CreateVectorButton("M 4.5,6.5 V 4.5 A 2.5,2.5 0 0 1 9.3,3.6 M 3.5,6.5 H 10.5 V 12 H 3.5 Z", "锁定或解锁位置",
             () => Apply(Placement with { Locked = !Placement.Locked }));
-        _close = CreateVectorButton("M 3.5,3.5 L 10.5,10.5 M 10.5,3.5 L 3.5,10.5", "隐藏小组件", hide);
+        _close = CreateVectorButton("M 3.5,3.5 L 10.5,10.5 M 10.5,3.5 L 3.5,10.5", closeLabel, closeRequested);
         tools.Children.Add(_collapse);
         tools.Children.Add(_lock);
         tools.Children.Add(_close);
@@ -136,6 +136,12 @@ internal abstract class DesktopWidgetWindow : Window
     internal DesktopWidgetPlacement Placement { get; private set; }
     internal nint Handle => new WindowInteropHelper(this).Handle;
     protected UIElement? Body { set => _body.Child = value; }
+
+    protected void SetWidgetTitle(string title)
+    {
+        _titleText.Text = title;
+        _titleText.ToolTip = title;
+    }
 
     private void EndDrag()
     {
