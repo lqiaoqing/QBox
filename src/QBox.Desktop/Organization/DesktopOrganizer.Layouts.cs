@@ -8,58 +8,72 @@ namespace QBox.Desktop.Organization;
 
 internal sealed partial class DesktopOrganizer
 {
+    private Button? _switchLayoutButton;
+
     private FrameworkElement BuildLayoutControls()
     {
-        var panel = new StackPanel();
-        var saveRow = new WrapPanel();
-        var actions = new WrapPanel();
-        var transfer = new WrapPanel();
-        var layouts = new ComboBox { DisplayMemberPath = nameof(DesktopSavedSnapshot.Name), Width = 154,
-            Margin = new Thickness(0, 4, 8, 4) };
-        var name = new TextBox { Width = 148, MaxLength = 80, ToolTip = "输入要保存的布局名称",
-            Margin = new Thickness(0, 4, 8, 4) };
-        System.Windows.Automation.AutomationProperties.SetName(name, "布局名称");
-        void Refresh()
+        var panel = new WrapPanel { Margin = new(14, 4, 6, 4) };
+        _switchLayoutButton = MenuButton("切换布局 ▾", "切换布局", () =>
+            _state.SavedLayouts.Select(layout => MenuAction(layout.Name, () => ApplySavedLayout(layout))).ToArray());
+        panel.Children.Add(_switchLayoutButton);
+        panel.Children.Add(Button("保存当前布局", SaveCurrentLayout));
+        panel.Children.Add(MenuButton("···", "布局与备份的更多操作", () =>
         {
-            layouts.ItemsSource = _state.SavedLayouts;
-            layouts.SelectedIndex = layouts.Items.Count - 1;
-            actions.Visibility = layouts.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        }
-        Refresh();
-        saveRow.Children.Add(name);
-        saveRow.Children.Add(Button("保存当前布局", () =>
-        {
-            if (!_state.HasLayout) { Report("先完成一次桌面整理再保存布局。"); return; }
-            if (name.Text.Trim() is not { Length: > 0 } label) { Report("请输入布局名称。"); return; }
-            if (_state.SavedLayouts.Any(item => item.Name.Equals(label, StringComparison.OrdinalIgnoreCase)))
-            { Report("已有同名布局。"); return; }
-            if (!Save(_state with { SavedLayouts = [.. _state.SavedLayouts, _state.CaptureLayout(label)] })) return;
-            Refresh();
-            name.Clear();
-            Report($"已保存「{label}」。");
+            var remove = new MenuItem { Header = "删除快照", IsEnabled = _state.SavedLayouts.Length > 0 };
+            foreach (var layout in _state.SavedLayouts)
+                remove.Items.Add(MenuAction(layout.Name, () => DeleteSavedLayout(layout)));
+            return
+            [
+                MenuAction("导入布局…", () => { if (ImportLayout()) UpdateLayoutControls(); }),
+                MenuAction("导出布局…", ExportLayout),
+                remove,
+                MenuAction("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize), _state.Enabled),
+                MenuAction("恢复初始格子", ResetInitialLayout, _state.Enabled)
+            ];
         }));
-        actions.Children.Add(layouts);
-        actions.Children.Add(Button("切换布局", () =>
-        {
-            if (!CanApplyLayout() || layouts.SelectedItem is not DesktopSavedSnapshot selected || !Save(WithLivePositions(_state.WithLayout(selected)))) return;
-            _ = ApplyDesktopPresentationAsync();
-            Report($"已切换到「{selected.Name}」。");
-        }));
-        actions.Children.Add(Button("删除快照", () =>
-        {
-            if (layouts.SelectedItem is DesktopSavedSnapshot selected &&
-                Save(_state with { SavedLayouts = _state.SavedLayouts.Where(item => item != selected).ToArray() }))
-                Refresh();
-        }));
-        transfer.Children.Add(Button("导出布局…", ExportLayout));
-        transfer.Children.Add(Button("导入布局…", () =>
-        {
-            if (ImportLayout()) Refresh();
-        }));
-        panel.Children.Add(saveRow);
-        panel.Children.Add(actions);
-        panel.Children.Add(transfer);
         return panel;
+    }
+
+    private void UpdateLayoutControls()
+    {
+        if (_switchLayoutButton != null)
+            _switchLayoutButton.IsEnabled = _state.Enabled && _state.SavedLayouts.Length > 0;
+    }
+
+    private void SaveCurrentLayout()
+    {
+        if (!_state.HasLayout) { Report("先完成一次桌面整理再保存布局。"); return; }
+        var label = AskName("保存当前布局", "布局名称");
+        if (label == null) return;
+        if (label.Length == 0) { Report("请输入布局名称。"); return; }
+        if (_state.SavedLayouts.Any(item => item.Name.Equals(label, StringComparison.OrdinalIgnoreCase)))
+        { Report("已有同名布局。"); return; }
+        if (!Save(_state with { SavedLayouts = [.. _state.SavedLayouts, _state.CaptureLayout(label)] })) return;
+        UpdateLayoutControls();
+        Report($"已保存「{label}」。");
+    }
+
+    private void ApplySavedLayout(DesktopSavedSnapshot layout)
+    {
+        if (!CanApplyLayout() || !_state.SavedLayouts.Contains(layout) ||
+            !Save(WithLivePositions(_state.WithLayout(layout)))) return;
+        _ = ApplyDesktopPresentationAsync();
+        Report($"已切换到「{layout.Name}」。");
+    }
+
+    private void DeleteSavedLayout(DesktopSavedSnapshot layout)
+    {
+        if (MessageBox.Show(_owner, $"删除布局快照「{layout.Name}」？", "删除快照",
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (Save(_state with { SavedLayouts = _state.SavedLayouts.Where(item => item != layout).ToArray() }))
+            UpdateLayoutControls();
+    }
+
+    private void ResetInitialLayout()
+    {
+        if (MessageBox.Show(_owner, "恢复初始格子会替换当前格子和文件归属。继续？", "恢复初始格子",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+            _ = RunCommandAsync(DesktopAction.ResetInitial);
     }
 
     private void ExportLayout()

@@ -8,21 +8,31 @@ namespace QBox.Desktop.Organization;
 internal sealed partial class DesktopOrganizer
 {
     private StackPanel? _projectList;
+    private TextBlock? _projectCount;
     private TextBlock? _emptyProjects;
     private readonly Dictionary<(DesktopProjectKind Kind, Guid Id), ProjectRow> _projectRows = [];
 
     private void UpdateProjectControls()
     {
-        foreach (var (action, button) in _arrangementButtons) button.IsEnabled = CanUseArrangement(action);
         if (_projectList == null) return;
+        var active = _state.Enabled;
+        _organizeButton!.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
+        _newProjectButton!.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        _restoreButton!.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        _inactiveWidgetButton!.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
+        _arrangementStatus!.Text = active ? "● 已整理" : _state.HasLayout ? "● 已还原 · 布局已保存" : "● 未整理";
+        UpdateLayoutControls();
+
         var projects = DesktopProjects.List(_state);
+        _projectCount!.Text = $"{projects.Length} 项";
+        var counts = _state.Assignments.CountBy(item => item.BoxId).ToDictionary();
         var live = projects.Select(project => (project.Kind, project.Id)).ToHashSet();
         foreach (var key in _projectRows.Keys.Where(key => !live.Contains(key)).ToArray())
         {
             _projectList.Children.Remove(_projectRows[key].Panel);
             _projectRows.Remove(key);
         }
-        _emptyProjects ??= new TextBlock { Text = "暂无格子、便签或待办。", Margin = new(2, 3, 0, 3) };
+        _emptyProjects ??= new TextBlock { Text = "暂无格子、便签或待办。", Margin = new(14, 12, 14, 12) };
         _emptyProjects.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         if (!_projectList.Children.Contains(_emptyProjects)) _projectList.Children.Add(_emptyProjects);
         _emptyProjects.Visibility = projects.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -36,55 +46,64 @@ internal sealed partial class DesktopOrganizer
                 row = CreateProjectRow(project);
                 _projectRows.Add(key, row);
             }
-            // 保留正在编辑的输入框，另一行增删或便签正文变化时不丢失草稿和焦点。
+            // 原位更新已有行，保留当前操作按钮的焦点。
             if (_projectList.Children.IndexOf(row.Panel) != index)
             {
                 _projectList.Children.Remove(row.Panel);
                 _projectList.Children.Insert(index, row.Panel);
             }
-            if (row.Project.Title != project.Title) row.Title.Text = project.Title;
-            if (row.Project.Hint != project.Hint) row.Hint.Text = project.Hint;
-            row.Project = project;
+            row.Title.Text = string.IsNullOrWhiteSpace(project.Title) ? "未命名便签" : project.Title;
+            row.Hint.Text = project.Kind switch
+            {
+                DesktopProjectKind.Fence => $"格子 · {counts.GetValueOrDefault(project.Id)} 个项目",
+                DesktopProjectKind.Note => "便签",
+                _ => "待办"
+            };
+            DescribeButton(row.Actions, $"管理{row.Title.Text}");
         }
     }
 
     private ProjectRow CreateProjectRow(DesktopProject project)
     {
-        var type = project.Kind switch { DesktopProjectKind.Fence => "格子", DesktopProjectKind.Note => "便签", _ => "待办" };
-        var row = new Grid { Margin = new(0, 1, 0, 1) };
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new());
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        void Add(UIElement child, int column)
+        var row = new DockPanel { Margin = new(14, 6, 6, 6), MinHeight = 42 };
+        var glyph = new TextBlock
         {
-            Grid.SetColumn(child, column);
-            row.Children.Add(child);
-        }
-
-        var badgeLabel = new TextBlock { Text = $"[{type}]", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-        badgeLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
-        Add(new Border { CornerRadius = new(4), Child = badgeLabel, Padding = new(3, 0, 8, 0) }, 0);
-
-        var title = new TextBox { Text = project.Title, MaxLength = 80, Margin = new(0, 3, 8, 3) };
-        var hint = new TextBlock { Text = project.Hint, TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new(8, 0, 15, 0), IsHitTestVisible = false };
-        hint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
-        void ShowHint() => hint.Visibility = title.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        title.TextChanged += (_, _) => ShowHint();
-        ShowHint();
-        System.Windows.Automation.AutomationProperties.SetName(title, type + "标题");
-        Add(new Grid { Children = { title, hint } }, 1);
-        void Rename() => RenameProject(project.Kind, project.Id, title.Text.Trim());
-        Add(Button("改名", Rename), 2);
-        Add(Button(project.Kind == DesktopProjectKind.Fence ? "解散" : "删除", () => DeleteProject(project.Kind, project.Id)), 3);
-        title.KeyDown += (_, args) =>
-        {
-            if (args.Key != System.Windows.Input.Key.Enter) return;
-            args.Handled = true;
-            Rename();
+            Text = project.Kind switch { DesktopProjectKind.Fence => "\uE8B7", DesktopProjectKind.Note => "\uE70B", _ => "\uE73A" },
+            FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets"),
+            FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
-        return new(project, row, title, hint);
+        glyph.SetResourceReference(TextBlock.ForegroundProperty, "WarmAccent");
+        var icon = new Border { Width = 34, Height = 34, CornerRadius = new(7), Child = glyph,
+            Margin = new(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        icon.SetResourceReference(Border.BackgroundProperty, "WarmShell");
+        row.Children.Add(icon);
+
+        var actions = MenuButton("···", "管理桌面项目", () =>
+        [
+            MenuAction("改名…", () =>
+            {
+                // 打开菜单时项目可能已被桌面窗口改名，使用最新标题作为初始值。
+                var current = DesktopProjects.List(_state).FirstOrDefault(item => item.Kind == project.Kind && item.Id == project.Id);
+                if (current != null && AskName("改名", "项目名称", current.Title) is { } name)
+                    RenameProject(current.Kind, current.Id, name);
+            }),
+            MenuAction(project.Kind == DesktopProjectKind.Fence ? "解散格子" : "删除",
+                () => DeleteProject(project.Kind, project.Id))
+        ]);
+        DockPanel.SetDock(actions, Dock.Right);
+        row.Children.Add(actions);
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var title = new TextBlock { FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+        var hint = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        labels.Children.Add(title);
+        labels.Children.Add(hint);
+        row.Children.Add(labels);
+
+        var border = new Border { Child = row, BorderThickness = new(0, 1, 0, 0) };
+        border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        return new(border, title, hint, actions);
     }
 
     private void RenameProject(DesktopProjectKind kind, Guid id, string name)
@@ -113,11 +132,5 @@ internal sealed partial class DesktopOrganizer
         if (Save(DesktopProjects.Remove(_state, kind, id))) SyncWidgets();
     }
 
-    private sealed class ProjectRow(DesktopProject project, Grid panel, TextBox title, TextBlock hint)
-    {
-        internal DesktopProject Project { get; set; } = project;
-        internal Grid Panel { get; } = panel;
-        internal TextBox Title { get; } = title;
-        internal TextBlock Hint { get; } = hint;
-    }
+    private sealed record ProjectRow(Border Panel, TextBlock Title, TextBlock Hint, Button Actions);
 }

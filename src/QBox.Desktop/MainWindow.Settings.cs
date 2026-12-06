@@ -11,9 +11,15 @@ namespace QBox.Desktop;
 
 public partial class MainWindow
 {
-    private enum SettingsCategory { General, Search, Clipboard, Capture, Translation }
+    private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation }
 
     private SettingsCategory _settingsCategory;
+
+    internal void OpenDesktopSettings()
+    {
+        _settingsCategory = SettingsCategory.Desktop;
+        SetPage("Settings");
+    }
 
     private UIElement BuildSettings()
     {
@@ -44,6 +50,7 @@ public partial class MainWindow
             (SettingsCategory.Search, "搜索", AddSearchSettings),
             (SettingsCategory.Clipboard, "剪贴板", AddClipboardSettings),
             (SettingsCategory.Capture, "截图与贴图", AddCaptureSettings),
+            (SettingsCategory.Desktop, "桌面整理", page => DesktopOrganization.BuildSettings(page)),
             (SettingsCategory.Translation, "翻译", AddTranslationSettings)
         };
         // 同一次打开设置时保留已编辑但尚未保存的内容，切换分类只更换显示区域。
@@ -81,18 +88,26 @@ public partial class MainWindow
         return page;
     }
 
-    private StackPanel AddSettingsGroup(Panel page, string heading)
+    internal StackPanel AddSettingsGroup(Panel page, string heading, FrameworkElement? summary = null)
     {
         var group = new StackPanel();
         var title = Text(heading, 15, (Brush)FindResource("WarmInk"));
         title.FontWeight = FontWeights.SemiBold;
         title.Padding = new Thickness(14, 9, 14, 9);
         title.Margin = new Thickness(0);
+        var header = new DockPanel();
+        if (summary != null)
+        {
+            summary.Margin = new Thickness(0, 0, 14, 0);
+            DockPanel.SetDock(summary, Dock.Right);
+            header.Children.Add(summary);
+        }
+        header.Children.Add(title);
         group.Children.Add(new Border
         {
             Background = (Brush)FindResource("WarmShell"),
             CornerRadius = new CornerRadius(9, 9, 0, 0),
-            Child = title
+            Child = header
         });
         page.Children.Add(new Border
         {
@@ -106,7 +121,7 @@ public partial class MainWindow
         return group;
     }
 
-    private void AddSettingsRow(Panel group, string title, FrameworkElement control, string? detail = null)
+    internal Border AddSettingsRow(Panel group, string title, FrameworkElement control, string? detail = null)
     {
         var row = new Grid { MinHeight = 42, Margin = new Thickness(14, 5, 14, 5) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
@@ -133,12 +148,14 @@ public partial class MainWindow
             AutomationProperties.SetName(control, title);
         Grid.SetColumn(control, 1);
         row.Children.Add(control);
-        group.Children.Add(new Border
+        var container = new Border
         {
             BorderBrush = (Brush)FindResource("WarmBorder"),
             BorderThickness = new Thickness(0, 1, 0, 0),
             Child = row
-        });
+        };
+        group.Children.Add(container);
+        return container;
     }
 
     private TextBlock SettingsValue(string value) => new()
@@ -149,7 +166,7 @@ public partial class MainWindow
         Foreground = (Brush)FindResource("WarmMuted")
     };
 
-    private CheckBox SettingsSwitch(bool value) => new()
+    internal CheckBox SettingsSwitch(bool value) => new()
     {
         IsChecked = value,
         Style = (Style)FindResource("WarmSettingsSwitch")

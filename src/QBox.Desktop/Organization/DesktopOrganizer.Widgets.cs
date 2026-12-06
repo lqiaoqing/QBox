@@ -205,45 +205,39 @@ internal sealed partial class DesktopOrganizer
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { Report(error.Message); }
     }
 
-    private FrameworkElement BuildAssistantControls()
+    private void AddAssistantSettings(Panel group)
     {
-        var panel = new StackPanel();
-        var assistant = new CheckBox { Content = "显示桌面助手（含时钟与天气）", Margin = new(0, 4, 0, 4) };
+        var assistant = _owner.SettingsSwitch(Widgets.ShowAssistant);
         _assistantToggle = assistant;
         assistant.Click += (_, _) => SetWidget(DesktopWidgetKind.Assistant, assistant.IsChecked == true);
-        panel.Children.Add(assistant);
+        _owner.AddSettingsRow(group, "显示桌面助手", assistant);
 
-        var options = new StackPanel { Margin = new(18, 4, 0, 0) };
-        _assistantOptions = options;
-        var clock = new CheckBox { Content = "显示时钟天气", Margin = new(0, 4, 0, 4) };
+        var clock = _owner.SettingsSwitch(Widgets.ShowClockWeather);
         _clockToggle = clock;
         clock.Click += (_, _) => SetWidget(DesktopWidgetKind.ClockWeather, clock.IsChecked == true);
-        options.Children.Add(clock);
+        _assistantOptions = _owner.AddSettingsRow(group, "显示时钟天气", clock);
 
-        var weatherOptions = new StackPanel { Margin = new(18, 4, 0, 0) };
-        _clockOptions = weatherOptions;
-        var weather = new CheckBox { Content = "联网天气", Margin = new(0, 4, 0, 4) };
+        var weather = _owner.SettingsSwitch(Widgets.WeatherEnabled);
         _weatherToggle = weather;
         weather.Click += (_, _) =>
         {
             SaveWidgets(Widgets with { WeatherEnabled = weather.IsChecked == true });
             SyncWidgets();
         };
-        weatherOptions.Children.Add(weather);
+        _clockOptions = _owner.AddSettingsRow(group, "联网天气", weather);
         var cityRow = new WrapPanel();
-        _cityOptions = cityRow;
-        var city = new TextBox { Text = Widgets.WeatherCity, MinWidth = 130, MaxLength = 80, Margin = new(0, 4, 8, 4) };
+        var city = new TextBox { Text = Widgets.WeatherCity, Width = 110, MaxLength = 80, Margin = new(0, 4, 8, 4) };
         System.Windows.Automation.AutomationProperties.SetName(city, "天气城市");
         cityRow.Children.Add(city);
-        cityRow.Children.Add(Button("保存天气城市", () =>
+        cityRow.Children.Add(Button("保存", () =>
         {
-            if (SaveWidgets(Widgets with { WeatherCity = city.Text.Trim() })) SyncWidgets();
+            if (!SaveWidgets(Widgets with { WeatherCity = city.Text.Trim() })) return;
+            SyncWidgets();
+            city.Text = Widgets.WeatherCity;
+            Report("已保存天气城市。", settingsOnly: true);
         }));
-        weatherOptions.Children.Add(cityRow);
-        options.Children.Add(weatherOptions);
-        panel.Children.Add(options);
+        _cityOptions = _owner.AddSettingsRow(group, "天气城市", cityRow);
         UpdateWidgetControls(Widgets);
-        return panel;
     }
 
     private void UpdateWidgetControls(DesktopWidgetsConfig config)
@@ -251,9 +245,10 @@ internal sealed partial class DesktopOrganizer
         if (_assistantToggle != null) _assistantToggle.IsChecked = config.ShowAssistant;
         if (_clockToggle != null) _clockToggle.IsChecked = config.ShowClockWeather;
         if (_weatherToggle != null) _weatherToggle.IsChecked = config.WeatherEnabled;
-        if (_assistantOptions != null) _assistantOptions.Visibility = config.ShowAssistant ? Visibility.Visible : Visibility.Collapsed;
-        if (_clockOptions != null) _clockOptions.Visibility = config.ShowClockWeather ? Visibility.Visible : Visibility.Collapsed;
-        if (_cityOptions != null) _cityOptions.Visibility = config.WeatherEnabled ? Visibility.Visible : Visibility.Collapsed;
+        // 保留配置的位置，并用父级开关决定各行能否编辑。
+        if (_assistantOptions != null) _assistantOptions.IsEnabled = config.ShowAssistant;
+        if (_clockOptions != null) _clockOptions.IsEnabled = config.ShowAssistant && config.ShowClockWeather;
+        if (_cityOptions != null) _cityOptions.IsEnabled = config.ShowAssistant && config.ShowClockWeather && config.WeatherEnabled;
 
     }
 

@@ -42,7 +42,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private DesktopOrganizerState _state = DesktopOrganizerState.Empty;
     private DesktopWallpaperSnapshot? _wallpaper;
     private DesktopIconSnapshot? _snapshot;
-    private readonly Dictionary<DesktopAction, Button> _arrangementButtons = [];
+    private Button? _inactiveWidgetButton;
     private TextBlock? _message;
     private string? _loadFailure;
     private string _status = "";
@@ -775,98 +775,167 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (resetVisibility) _hidden = false;
     }
 
+    private Button? _organizeButton;
+    private Button? _newProjectButton;
+    private Button? _restoreButton;
+    private TextBlock? _arrangementStatus;
+    private TextBlock? _settingsMessage;
+
     internal FrameworkElement Build()
     {
-        var page = new StackPanel { Margin = new Thickness(28, 22, 28, 28) };
+        var page = new StackPanel { Margin = new Thickness(24, 18, 24, 24) };
         page.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
         page.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
 
-        var title = new TextBlock { Text = "桌面整理", FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
+        var header = new DockPanel();
+        var settings = Button("⚙", _owner.OpenDesktopSettings);
+        DescribeButton(settings, "桌面整理设置");
+        DockPanel.SetDock(settings, Dock.Right);
+        header.Children.Add(settings);
+        var title = new TextBlock { Text = "桌面整理", FontSize = 24, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center };
         title.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
-        page.Children.Add(title);
+        header.Children.Add(title);
+        page.Children.Add(header);
 
-        _message = new TextBlock { Text = _loadFailure ?? _status, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) };
-        _message.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        _arrangementStatus = new TextBlock { Margin = new(0, 4, 0, 8) };
+        _arrangementStatus.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        page.Children.Add(_arrangementStatus);
+        _message = CreateStatusMessage(_loadFailure ?? _status);
         page.Children.Add(_message);
 
-        var commands = new WrapPanel { Margin = new(0, 0, 0, 10) };
-        _arrangementButtons.Clear();
-        void AddCommand(DesktopAction action)
+        var commands = new WrapPanel { Margin = new(0, 0, 0, 12) };
+        _organizeButton = Button("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize));
+        _newProjectButton = MenuButton("＋ 新建 ▾", "新建桌面项目", () =>
+        [
+            MenuAction("新建空白格子", () => _ = RunCommandAsync(DesktopAction.NewBox)),
+            MenuAction("新建便签", AddNote),
+            MenuAction("新建待办", AddTodo)
+        ]);
+        foreach (var primary in new[] { _organizeButton, _newProjectButton })
         {
-            var label = DesktopActions.ArrangementCommands.First(item => item.Action == action).Label;
-            var button = Button(label, () => _ = RunCommandAsync(action));
-            _arrangementButtons.Add(action, button);
-            commands.Children.Add(button);
+            primary.SetResourceReference(FrameworkElement.StyleProperty, "WarmPrimaryButton");
+            commands.Children.Add(primary);
         }
-        AddCommand(DesktopAction.Organize);
-        AddCommand(DesktopAction.NewBox);
-        commands.Children.Add(Button("新建便签", AddNote));
-        commands.Children.Add(Button("新建待办", AddTodo));
-        AddCommand(DesktopAction.Restore);
+        _restoreButton = Button("还原桌面", () => _ = RunCommandAsync(DesktopAction.Restore));
+        commands.Children.Add(_restoreButton);
+        // 关闭整理时仍可编辑已保存的项目，也可直接创建便签或待办。
+        _inactiveWidgetButton = MenuButton("新建小组件 ▾", "新建小组件", () =>
+            [MenuAction("新建便签", AddNote), MenuAction("新建待办", AddTodo)]);
+        commands.Children.Add(_inactiveWidgetButton);
         page.Children.Add(commands);
 
-        _projectList = CreateGroupCard(page, "桌面项目管理");
+        _projectCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        _projectCount.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        _projectList = new StackPanel();
+        _owner.AddSettingsGroup(page, "桌面项目", _projectCount).Children.Add(_projectList);
         _projectRows.Clear();
         _emptyProjects = null;
-        CreateGroupCard(page, "桌面助手").Children.Add(BuildAssistantControls());
-        CreateGroupCard(page, "布局与备份").Children.Add(BuildLayoutControls());
-
-        var advanced = new StackPanel { Margin = new(12, 8, 0, 0) };
-        var reset = Button("恢复初始格子", () => _ = RunCommandAsync(DesktopAction.ResetInitial));
-        reset.HorizontalAlignment = HorizontalAlignment.Left;
-        _arrangementButtons.Add(DesktopAction.ResetInitial, reset);
-        advanced.Children.Add(reset);
-        var settings = new WrapPanel { Margin = new(0, 2, 0, 6) };
-        var startup = new CheckBox { Content = "登录 Windows 时启动 QBox", IsChecked = _state.StartWithWindows,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 16, 4) };
-        startup.Click += (_, _) => { SetStartup(startup.IsChecked == true); startup.IsChecked = _state.StartWithWindows; };
-        advanced.Children.Add(startup);
-        settings.Children.Add(new TextBlock { Text = "整理快捷键", VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 8, 0) });
-        var key = new TextBox { Text = _state.Hotkey, MinWidth = 150, ToolTip = "例如 Ctrl+Shift+D，留空禁用", Margin = new(0, 2, 8, 2) };
-        settings.Children.Add(key);
-        settings.Children.Add(Button("保存快捷键", () =>
-        {
-            var old = _state.Hotkey;
-            var value = key.Text.Trim();
-            if (!HotkeyRegistration.IsValidTranslateSetting(value) || !_setHotkey(value)) Report("快捷键不可用。");
-            else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
-        }));
-        advanced.Children.Add(settings);
-
-        var doubleClick = new CheckBox { Content = "双击桌面空白处隐藏或恢复图标、格子和小组件",
-            IsChecked = _state.DoubleClickHideDesktop, Margin = new(0, 4, 0, 2) };
-        doubleClick.Click += (_, _) =>
-        {
-            if (!Save(_state with { DoubleClickHideDesktop = doubleClick.IsChecked == true }))
-                doubleClick.IsChecked = _state.DoubleClickHideDesktop;
-        };
-        advanced.Children.Add(doubleClick);
-
-        page.Children.Add(new Expander { Header = "高级设置", Content = advanced });
+        _owner.AddSettingsGroup(page, "布局与备份").Children.Add(BuildLayoutControls());
         UpdateProjectControls();
         return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
 
-    private StackPanel CreateGroupCard(Panel host, string heading)
+    internal void BuildSettings(Panel page)
     {
-        var label = new TextBlock { Text = heading, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new(2, 0, 0, 8) };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
-        host.Children.Add(label);
+        _settingsMessage = CreateStatusMessage(_loadFailure ?? "");
+        page.Children.Add(_settingsMessage);
+        var interaction = _owner.AddSettingsGroup(page, "启动与交互");
+        var startup = _owner.SettingsSwitch(_state.StartWithWindows);
+        startup.Click += (_, _) => { SetStartup(startup.IsChecked == true); startup.IsChecked = _state.StartWithWindows; };
+        _owner.AddSettingsRow(interaction, "登录 Windows 时启动 QBox", startup);
 
-        var inner = new StackPanel();
-        var card = new Border
+        var hotkey = new WrapPanel();
+        var key = new TextBox { Text = _state.Hotkey, Width = 126, ToolTip = "例如 Ctrl+Shift+D，留空禁用",
+            Margin = new(0, 2, 8, 2) };
+        System.Windows.Automation.AutomationProperties.SetName(key, "整理快捷键");
+        hotkey.Children.Add(key);
+        hotkey.Children.Add(Button("保存", () =>
         {
-            CornerRadius = new CornerRadius(10),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 12, 14, 12),
-            Margin = new Thickness(0, 0, 0, 16),
-            Child = inner
+            var old = _state.Hotkey;
+            var value = key.Text.Trim();
+            if (!HotkeyRegistration.IsValidTranslateSetting(value) || !_setHotkey(value)) Report("快捷键不可用。");
+            else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
+            else Report("已保存整理快捷键。", settingsOnly: true);
+        }));
+        _owner.AddSettingsRow(interaction, "整理快捷键", hotkey, "留空可禁用");
+
+        var doubleClick = _owner.SettingsSwitch(_state.DoubleClickHideDesktop);
+        doubleClick.Click += (_, _) =>
+        {
+            if (!Save(_state with { DoubleClickHideDesktop = doubleClick.IsChecked == true }))
+                doubleClick.IsChecked = _state.DoubleClickHideDesktop;
         };
-        card.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
-        card.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
-        host.Children.Add(card);
-        return inner;
+        _owner.AddSettingsRow(interaction, "双击桌面空白处隐藏或显示项目", doubleClick);
+        AddAssistantSettings(_owner.AddSettingsGroup(page, "桌面助手"));
+    }
+
+    private static TextBlock CreateStatusMessage(string text)
+    {
+        var message = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 8) };
+        message.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        SetStatusText(message, text);
+        return message;
+    }
+
+    private static void SetStatusText(TextBlock message, string text)
+    {
+        message.Text = text;
+        message.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private static void DescribeButton(Button button, string label)
+    {
+        button.ToolTip = label;
+        System.Windows.Automation.AutomationProperties.SetName(button, label);
+    }
+
+    private static Button MenuButton(string label, string description, Func<MenuItem[]> buildItems)
+    {
+        var button = new Button { Content = label, Margin = new(0, 5, 8, 5), Padding = new(10, 4, 10, 4) };
+        DescribeButton(button, description);
+        // 每次展开读取当前项目与快照，避免菜单引用已被删除的条目。
+        button.Click += (_, _) =>
+        {
+            var menu = new ContextMenu { PlacementTarget = button,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            foreach (var item in buildItems()) menu.Items.Add(item);
+            button.ContextMenu = menu;
+            menu.IsOpen = true;
+        };
+        return button;
+    }
+
+    private static MenuItem MenuAction(string label, Action action, bool enabled = true)
+    {
+        var item = new MenuItem { Header = label, IsEnabled = enabled };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private string? AskName(string heading, string label, string initial = "")
+    {
+        var dialog = new Window { Owner = _owner, Title = heading, Width = 350,
+            SizeToContent = SizeToContent.Height, ShowInTaskbar = false,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        dialog.SetResourceReference(Window.BackgroundProperty, "WarmSurface");
+        dialog.SetResourceReference(Window.ForegroundProperty, "WarmInk");
+        var panel = new StackPanel { Margin = new(18) };
+        panel.Resources[typeof(Button)] = _owner.FindResource("WarmButton");
+        panel.Resources[typeof(TextBox)] = _owner.FindResource("WarmSettingsTextBox");
+        var input = new TextBox { Text = initial, MaxLength = 80, Margin = new(0, 6, 0, 10) };
+        panel.Children.Add(new Label { Content = label, Target = input, Padding = new(0) });
+        panel.Children.Add(input);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var save = Button("保存", () => dialog.DialogResult = true);
+        save.IsDefault = true;
+        actions.Children.Add(save);
+        actions.Children.Add(new Button { Content = "取消", IsCancel = true, Margin = new(0, 5, 0, 5) });
+        panel.Children.Add(actions);
+        dialog.Content = panel;
+        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
+        return dialog.ShowDialog() == true ? input.Text.Trim() : null;
     }
 
     private static Button Button(string label, Action action)
@@ -944,10 +1013,17 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private static bool IsFileError(Exception error) => error is IOException or UnauthorizedAccessException or System.Security.SecurityException;
 
-    private void Report(string message)
+    private void Report(string message) => Report(message, settingsOnly: false);
+
+    private void Report(string message, bool settingsOnly)
     {
-        _status = message;
-        if (_message != null) _message.Text = message;
+        if (!settingsOnly)
+        {
+            _status = message;
+            if (_message != null) SetStatusText(_message, message);
+        }
+        if (_settingsMessage is { IsVisible: true } settingsMessage)
+            SetStatusText(settingsMessage, message);
     }
 
     public void Dispose()

@@ -29,6 +29,8 @@ internal static class Program
             Console.WriteLine("Application resources passed");
             return 0;
         }
+        var organizationOnly = args is ["--desktop-organization-only"];
+        if (organizationOnly) args = ["work/desktop-ui-125/state"];
         var defaults = DesktopOptions.Parse([]);
 #if QBOX_GLOBAL_NAME_SHARING
         if (!defaults.StateDirectory.EndsWith("QBox.GlobalTrial", StringComparison.OrdinalIgnoreCase) ||
@@ -59,8 +61,42 @@ internal static class Program
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
             [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
-        DesktopVisualProbe.Run();
+        if (!organizationOnly) DesktopVisualProbe.Run();
         DesktopProjectProbe.Run(window);
+        if (organizationOnly)
+        {
+            // 使用屏幕外的实际工作台导航，不加载托盘及监听桌面的正式会话。
+            typeof(MainWindow).GetField("_loaded", Private)!.SetValue(window, true);
+            window.ShowActivated = false;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.Show();
+            typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
+            CheckDesktopNavigation();
+            typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
+            Console.WriteLine("Desktop organization UI passed");
+            return 0;
+        }
+
+        void CheckDesktopNavigation()
+        {
+            typeof(MainWindow).GetMethod("SetPage", Private)!.Invoke(window, ["Desktop"]);
+            Capture("desktop-organization");
+            var host = (ContentControl)window.FindName("ToolHost");
+            IEnumerable<T> FindInTool<T>(DependencyObject node) where T : DependencyObject
+            {
+                if (node is T item) yield return item;
+                foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+                    foreach (var descendant in FindInTool<T>(child)) yield return descendant;
+            }
+            // 从主页面点击齿轮，验证设置直接打开桌面整理分类。
+            var gear = FindInTool<Button>(host).Single(button =>
+                System.Windows.Automation.AutomationProperties.GetName(button) == "桌面整理设置");
+            gear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            if (!FindInTool<RadioButton>(host).Any(tab => Equals(tab.Content, "桌面整理") && tab.IsChecked == true))
+                throw new InvalidDataException("桌面整理设置没有打开对应分类");
+            Capture("desktop-organization-settings");
+        }
 #if QBOX_GLOBAL_NAME_SHARING
         if (!window.Title.Contains("全局共享试用", StringComparison.Ordinal)) throw new InvalidDataException("试用窗口未标识构建类型");
         var resolved = (string)store.GetType().GetMethod("ResolveIndexDirectory")!.Invoke(store,

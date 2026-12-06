@@ -36,31 +36,53 @@ internal static class DesktopProjectProbe
                 foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
                     foreach (var matchChild in Find<T>(child)) yield return matchChild;
             }
-            TextBox Title(string kind) => Find<TextBox>(panel).Single(input => AutomationProperties.GetName(input) == kind + "标题");
-            Button ActionInRow(TextBox input, string label) =>
-                Find<Button>(LogicalTreeHelper.GetParent(LogicalTreeHelper.GetParent(input))).Single(button => Equals(button.Content, label));
-            void Click(TextBox input, string label) => ActionInRow(input, label).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Button Row(string title) => Find<Button>(panel).Single(button => AutomationProperties.GetName(button) == $"管理{title}");
+            Button Action(string label) => Find<Button>(panel).Single(button => Equals(button.Content, label));
+            ContextMenu OpenMenu(Button button)
+            {
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                var menu = button.ContextMenu!;
+                menu.IsOpen = false;
+                return menu;
+            }
+            void ClickMenu(Button button, string label)
+            {
+                var item = OpenMenu(button).Items.OfType<MenuItem>().Single(entry => Equals(entry.Header, label));
+                item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            }
             void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
-            var editor = Title("便签");
-            editor.Text = "便签改名";
-            Click(editor, "改名");
-            Check(Current().Widgets!.Notes.Single().Title == "便签改名" && ReferenceEquals(editor, Title("便签")), "便签改名没有同步到原行和配置");
-            editor.Text = "待保存的草稿";
-            Click(Title("待办"), "删除");
-            Check(Current().Widgets!.Todos.Length == 0 && editor.Text == "待保存的草稿", "删除待办时重建了其他编辑行");
+
+            Check(Action("一键整理桌面").Visibility == Visibility.Collapsed &&
+                Action("＋ 新建 ▾").Visibility == Visibility.Visible, "开启整理后未切换主操作");
+            Check(OpenMenu(Action("＋ 新建 ▾")).Items.Count == 3, "新建菜单缺少项目类型");
+            var noteRow = Row("未命名便签");
+            Check(OpenMenu(noteRow).Items.OfType<MenuItem>().Any(item => Equals(item.Header, "改名…")), "项目菜单缺少改名入口");
+            type.GetMethod("RenameProject", members)!.Invoke(organizer, [DesktopProjectKind.Note, note.Id, "便签改名"]);
+            Check(Current().Widgets!.Notes.Single().Title == "便签改名" && ReferenceEquals(noteRow, Row("便签改名")),
+                "便签改名没有同步到原行和配置");
+            ClickMenu(Row("空待办"), "删除");
+            Check(Current().Widgets!.Todos.Length == 0 && ReferenceEquals(noteRow, Row("便签改名")), "删除待办时重建了其他项目行");
 
             stateField.SetValue(organizer, Current() with
             {
                 Widgets = Current().Widgets! with { Todos = [todo with { Title = "新待办" }] }
             });
             type.GetMethod("UpdateProjectControls", members)!.Invoke(organizer, null);
-            Check(Title("待办").Text == "新待办", "新增待办未进入统一管理列表");
-            Click(Title("格子"), "解散");
-            Check(Current().Fences.Length == 0 && Title("待办").Text == "新待办", "解散格子影响了别的项目");
+            var todoRow = Row("新待办");
+            ClickMenu(Row("第一个格子"), "解散格子");
+            Check(Current().Fences.Length == 0 && ReferenceEquals(todoRow, Row("新待办")), "解散格子影响了别的项目");
+            var backups = OpenMenu(Find<Button>(panel).Single(button => AutomationProperties.GetName(button) == "布局与备份的更多操作"));
+            Check(backups.Items.OfType<MenuItem>().Count(item => Equals(item.Header, "导出布局…") || Equals(item.Header, "导入布局…")) == 2,
+                "布局菜单缺少导入或导出入口");
+            var settings = new StackPanel();
+            type.GetMethod("BuildSettings", members)!.Invoke(organizer, [settings]);
+            foreach (var label in new[] { "登录 Windows 时启动 QBox", "整理快捷键", "显示桌面助手", "天气城市" })
+                Check(Find<TextBlock>(settings).Any(item => item.Text == label) &&
+                    !Find<TextBlock>(panel).Any(item => item.Text == label), "桌面整理设置迁移失败：" + label);
             panel.Measure(new Size(410, 520));
             panel.Arrange(new Rect(0, 0, 410, 520));
             panel.UpdateLayout();
-            foreach (var label in new[] { "保存当前布局", "导出布局…", "导入布局…" })
+            foreach (var label in new[] { "保存当前布局", "切换布局 ▾" })
             {
                 var button = Find<Button>(panel).Single(item => Equals(item.Content, label));
                 Check(button.ActualWidth > 0 && button.TranslatePoint(new Point(button.ActualWidth, 0), panel).X <= 410,
