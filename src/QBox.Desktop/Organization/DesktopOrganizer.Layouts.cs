@@ -41,7 +41,7 @@ internal sealed partial class DesktopOrganizer
         actions.Children.Add(layouts);
         actions.Children.Add(Button("切换布局", () =>
         {
-            if (!CanApplyLayout() || layouts.SelectedItem is not DesktopSavedSnapshot selected || !Save(WithLivePositions(_state.WithLayout(selected)))) return;
+            if (!CanApplyLayout() || layouts.SelectedItem is not DesktopSavedSnapshot selected || !Save(_state.WithLayout(selected))) return;
             _ = ApplyDesktopPresentationAsync();
             Report($"已切换到「{selected.Name}」。");
         }));
@@ -90,7 +90,7 @@ internal sealed partial class DesktopOrganizer
         {
             var imported = DesktopOrganizerStateFile.ReadExport(dialog.FileName);
             // 布局文件只有桌面视图数据，保留当前电脑的登录启动、快捷键和自动整理开关。
-            if (!Save(WithLivePositions(_state.WithLayout(imported.Current)) with { SavedLayouts = imported.SavedLayouts })) return false;
+            if (!Save(_state.WithLayout(imported.Current) with { SavedLayouts = imported.SavedLayouts })) return false;
             _ = ApplyDesktopPresentationAsync();
             Report("已导入格子、图标归属和散放位置。");
             return true;
@@ -104,7 +104,4 @@ internal sealed partial class DesktopOrganizer
         Report("请先开启桌面整理。");
         return false;
     }
-
-    private DesktopOrganizerState WithLivePositions(DesktopOrganizerState state) =>
-        _snapshot == null ? state : state with { LooseLayout = CompleteLooseLayout(state, _snapshot) };
 }

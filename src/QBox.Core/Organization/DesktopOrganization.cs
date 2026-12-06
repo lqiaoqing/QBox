@@ -39,8 +39,6 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 
-    public bool NeedsDesktopCanvas(bool hidden) => Assignments.Length > 0 || hidden || !LooseIconsVisible;
-
     public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout);
 
     public DesktopOrganizerState WithLayout(DesktopSavedSnapshot layout) =>

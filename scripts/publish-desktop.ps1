@@ -38,6 +38,15 @@ try {
         if (-not (Test-Path -LiteralPath $engineDll)) { throw 'Rust 搜索引擎 DLL 不存在' }
         # 单文件发布只打包托管程序，sidecar 必须与 QBox.exe 同级供 LibraryImport 加载。
         Copy-Item -LiteralPath $engineDll -Destination (Join-Path $OutputDirectory 'qbox_engine.dll') -Force
+
+        Push-Location (Join-Path $workspace 'rust\qbox-desktop-hook')
+        try {
+            cargo build --release --lib
+            if ($LASTEXITCODE -ne 0) { throw 'Rust 桌面钩子 DLL 构建失败' }
+        } finally { Pop-Location }
+        $hookDll = Join-Path $workspace 'work\rust-target\release\qbox_desktop_hook.dll'
+        if (-not (Test-Path -LiteralPath $hookDll)) { throw 'Rust 桌面钩子 DLL 不存在' }
+        Copy-Item -LiteralPath $hookDll -Destination (Join-Path $OutputDirectory 'qbox_desktop_hook.dll') -Force
     }
     & (Join-Path $PSScriptRoot 'copy-notices.ps1') -OutputDirectory $OutputDirectory
 } finally { Pop-Location }

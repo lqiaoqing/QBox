@@ -93,10 +93,13 @@ internal sealed class DesktopBoxWindow : Window
     private Brush _selectionBrush = new SolidColorBrush(Color.FromArgb(95, 58, 134, 240));
     private readonly HashSet<string> _collapsedGroups = [];
 
+    private readonly Func<Guid, string[], int, int, bool>? _releaseToDesktop;
+
     internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<DesktopFence> saveSilent,
         Func<DesktopDrop, Guid, nint, bool> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty,
         DesktopItemCommands files, Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command,
-        Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting, bool attachToDesktop = true)
+        Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting, bool attachToDesktop = true,
+        Func<Guid, string[], int, int, bool>? releaseToDesktop = null)
     {
         _fence = fence;
         _files = files;
@@ -110,6 +113,7 @@ internal sealed class DesktopBoxWindow : Window
         _newTodo = newTodo;
         _guides = guides;
         _setInteracting = setInteracting;
+        _releaseToDesktop = releaseToDesktop;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -325,15 +329,17 @@ internal sealed class DesktopBoxWindow : Window
                 UpdateFrameSelection(new Rect(frameStart, point));
                 return;
             }
-            if (_rowForDrag is not ListBoxItem { Content: FenceEntry entry }) return;
+            if (_rowForDrag is not ListBoxItem { Content: FenceEntry entry } draggedRow) return;
             _itemClick.ObserveTarget((RowAt(_items.InputHitTest(point))?.Content as FenceEntry)?.Icon.Target);
             if (!DesktopItemCommands.DragThreshold(_itemClick, point)) return;
+            var offset = e.GetPosition(draggedRow);
             _itemClick.Cancel();
             _rowForDrag = null;
             _selectOnRelease = null;
             var selection = Selection();
             if (selection.Length != 0 && selection.Any(icon => icon.Target == entry.Icon.Target))
-                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), _rowForDrag, e.GetPosition(_rowForDrag));
+                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), draggedRow, offset,
+                    (paths, sx, sy) => _releaseToDesktop?.Invoke(_fence.Id, paths, sx, sy) ?? false);
         };
         _items.LostMouseCapture += (_, _) =>
         {

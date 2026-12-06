@@ -71,6 +71,17 @@ public sealed class DesktopWindowLayer : IDisposable
         var defView = NativeDesktopGuard.FindDefView();
         if (defView == 0 || !IsWindowVisible(defView)) return false;
 
+        var listView = FindWindowExW(defView, 0, "SysListView32", null);
+        if (listView != 0)
+        {
+            var lvStyle = (long)GetWindowLongPtrW(listView, GwlStyle);
+            if ((lvStyle & WsClipSiblings) == 0)
+            {
+                SetWindowLongPtrW(listView, GwlStyle, (nint)(lvStyle | WsClipSiblings));
+                SetWindowPos(listView, 0, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+            }
+        }
+
         var targets = orderedChildren.Where(handle => handle != 0 && IsWindow(handle)).ToArray();
         if (targets.Length == 0) return true;
 
@@ -135,6 +146,7 @@ public sealed class DesktopWindowLayer : IDisposable
 
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32.dll")] private static extern nint GetParent(nint window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindowExW(nint parent, nint after, string className, string? name);
     [DllImport("user32.dll")] private static extern nint SetParent(nint child, nint newParent);
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]

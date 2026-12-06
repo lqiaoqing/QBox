@@ -11,30 +11,19 @@ internal sealed partial class DesktopOrganizer
     private readonly Dictionary<string, int> _imageSizes = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _changedImages = new(StringComparer.OrdinalIgnoreCase);
 
-    private IEnumerable<(string Target, int PixelSize)> ImageRequests(bool looseOnly = false)
+    private IEnumerable<(string Target, int PixelSize)> ImageRequests()
     {
         if (_snapshot is not { } snapshot || _hidden) yield break;
         var screens = Screen.AllScreens.ToDictionary(screen => screen.DeviceName, StringComparer.OrdinalIgnoreCase);
         var primary = Screen.PrimaryScreen!;
         Screen ScreenFor(string? name) => name != null ? screens.GetValueOrDefault(name) ?? primary : primary;
-        var loose = _state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var assigned = _state.Assignments.ToDictionary(item => item.Target, item => item.BoxId, StringComparer.OrdinalIgnoreCase);
         var sizes = _state.Fences.ToDictionary(fence => fence.Id, fence =>
             (int)Math.Round(DesktopBoxWindow.IconSize(fence.ViewMode) * DesktopDisplay.Dpi(ScreenFor(fence.Monitor))));
-        var canvasSizes = screens.Values.Where(screen => _canvases.ContainsKey(screen.DeviceName)).ToDictionary(
-            screen => screen.DeviceName, screen => ScreenMetrics(screen, snapshot, _state.LooseIconSize).IconSize,
-            StringComparer.OrdinalIgnoreCase);
         foreach (var icon in snapshot.Icons)
         {
-            if (assigned.TryGetValue(icon.Target, out var box))
-            {
-                if (!looseOnly && sizes.TryGetValue(box, out var size)) yield return (icon.Target, size);
-            }
-            else if (_state.LooseIconsVisible && loose.TryGetValue(icon.Target, out var position) &&
-                canvasSizes.TryGetValue(position.Monitor, out var size))
-            {
+            if (assigned.TryGetValue(icon.Target, out var box) && sizes.TryGetValue(box, out var size))
                 yield return (icon.Target, size);
-            }
         }
     }
 
@@ -78,7 +67,6 @@ internal sealed partial class DesktopOrganizer
     private void RefreshImages()
     {
         _imageRefreshTimer.Stop();
-        foreach (var canvas in _canvases.Values) canvas.PresentImages(_images, _changedImages);
         foreach (var box in _windows.Values) box.PresentImages(_images, _changedImages);
         _changedImages.Clear();
     }

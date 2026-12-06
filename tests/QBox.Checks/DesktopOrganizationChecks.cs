@@ -50,18 +50,13 @@ internal static class DesktopOrganizationChecks
             True(Up("", 14, 10, 1700));
         });
 
-        checks.Run("仅空格不接管，归格、隐藏桌面、隐藏散放分别需要画布", () =>
+        checks.Run("原生桌面钩子 IPC 协议转义与还原保持无损", () =>
         {
-            var box = new DesktopFence(Guid.NewGuid(), "空白");
-            var empty = DesktopOrganizerState.Empty with { Enabled = true, Fences = [box] };
-            True(!empty.NeedsDesktopCanvas(false));
-            True(empty.NeedsDesktopCanvas(true));
-            True((empty with { LooseIconsVisible = false }).NeedsDesktopCanvas(false));
-            var assigned = empty.Assign(["test.txt"], box.Id);
-            True(assigned.NeedsDesktopCanvas(false));
-            True(!assigned.Assign(["test.txt"], null).NeedsDesktopCanvas(false));
-            True(!(assigned with { Fences = [], Assignments = [] }).NeedsDesktopCanvas(false));
-            True(!assigned.WithLayout(empty.CaptureLayout("空白布局")).NeedsDesktopCanvas(false));
+            if (!OperatingSystem.IsWindows()) return;
+            var raw = @"C:\Users\demo\Desktop\测试	文件\a\n1.txt";
+            var escaped = DesktopHookClient.Escape(raw);
+            True(!escaped.Contains('\t') && !escaped.Contains('\n'));
+            True(DesktopHookClient.Unescape(escaped) == raw);
         });
 
         checks.Run("散放自然排序与多选落点稳定，物理网格保留负屏坐标及 DPI", () =>

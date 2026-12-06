@@ -1,0 +1,15 @@
+[package]
+name = "qbox-desktop-hook"
+version = "0.1.0"
+edition = "2021"
+description = "In-process Explorer desktop SysListView32 subclass hook for QBox."
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "symbols"
+panic = "unwind"

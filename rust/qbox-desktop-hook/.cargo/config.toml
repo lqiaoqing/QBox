@@ -1,0 +1,7 @@
+[build]
+# 构建产物放到已忽略的 work 目录，避免污染工作区。
+target-dir = "../../work/rust-target"
+
+[target.x86_64-pc-windows-gnu]
+linker = "./gnu-linker.cmd"
+rustflags = ["-C", "link-self-contained=yes"]

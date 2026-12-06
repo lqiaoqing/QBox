@@ -15,7 +15,6 @@ using QBox.Windows;
 namespace QBox.Desktop.Organization;
 
 internal readonly record struct DesktopDrop(string[] Paths, bool Internal, string? Folder, DragDropEffects Effect);
-internal sealed record DragGhostInfo(BitmapSource Bitmap, Point Offset, int Count);
 
 internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<string, string> renamed,
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
@@ -33,27 +32,41 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         return data;
     }
 
-    internal static DragGhostInfo? ActiveDrag { get; private set; }
-
-    internal static void DragIcons(UIElement source, string[] targets, FrameworkElement? dragVisual = null, Point? offset = null)
+    internal static void DragIcons(UIElement source, string[] targets, FrameworkElement? dragVisual = null,
+        Point? offset = null, Func<string[], int, int, bool>? tryDropOnDesktopBlank = null)
     {
         var data = CreateDragData(targets);
-        var ghost = AttachDragImage(data, dragVisual, offset);
-        ActiveDrag = ghost is { } bmp ? new(bmp, offset ?? new(dragVisual!.ActualWidth / 2, dragVisual.ActualHeight / 2), targets.Length) : null;
+        AttachDragImage(data, dragVisual, offset);
+        var intercepted = false;
+        void OnQueryContinueDrag(object? _, QueryContinueDragEventArgs e)
+        {
+            if (e.Action != DragAction.Drop || tryDropOnDesktopBlank == null || !GetCursorPos(out var pt)) return;
+            var under = WindowFromPoint(pt);
+            if (under != 0 && under == NativeDesktopGuard.FindIconList() && tryDropOnDesktopBlank(targets, pt.X, pt.Y))
+            {
+                // 拖回原生桌面空白处时取消 Shell 默认 FileDrop，避免触发“源和目标相同”提示，直接由钩子落位到原生网格。
+                intercepted = true;
+                e.Action = DragAction.Cancel;
+                e.Handled = true;
+            }
+        }
+        DragDrop.AddQueryContinueDragHandler(source, OnQueryContinueDrag);
         try { DragDrop.DoDragDrop(source, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link); }
-        finally { ActiveDrag = null; }
+        finally
+        {
+            DragDrop.RemoveQueryContinueDragHandler(source, OnQueryContinueDrag);
+            _ = intercepted;
+        }
     }
 
-    // 通过 Windows Shell IDragSourceHelper 生成跟随鼠标的半透明图标幽灵图，并返回冻结位图供画布内部实时跟随渲染。
-    private static BitmapSource? AttachDragImage(DataObject data, FrameworkElement? visual, Point? offset)
+    // 通过 Windows Shell IDragSourceHelper 生成跟随鼠标的半透明图标幽灵图。
+    private static void AttachDragImage(DataObject data, FrameworkElement? visual, Point? offset)
     {
-        if (visual == null || visual.ActualWidth < 1 || visual.ActualHeight < 1) return null;
+        if (visual == null || visual.ActualWidth < 1 || visual.ActualHeight < 1) return;
         nint hbmp = 0;
         IDragSourceHelper? helper = null;
-        BitmapSource? frozen = null;
         try
         {
-            // 桌面图标 Tile 外层 Border 带有选中底框；优先截取其内部内容以还原原生纯净半透明幽灵图。
             var capture = visual is Border { Child: FrameworkElement inner } && inner.ActualWidth >= 1 && inner.ActualHeight >= 1
                 ? inner
                 : visual;
@@ -61,7 +74,6 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             var width = Math.Clamp((int)Math.Ceiling(capture.ActualWidth * dpi.DpiScaleX), 1, 512);
             var height = Math.Clamp((int)Math.Ceiling(capture.ActualHeight * dpi.DpiScaleY), 1, 512);
             var rtb = new RenderTargetBitmap(width, height, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
-            // 通过独立 DrawingVisual + VisualBrush 剥离父级 Canvas 的 VisualOffset，避免位图画到目标区域外变成全透明。
             var drawing = new DrawingVisual();
             using (var ctx = drawing.RenderOpen())
             {
@@ -75,7 +87,6 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             }
             rtb.Render(drawing);
             rtb.Freeze();
-            frozen = rtb;
             var stride = width * 4;
             var pixels = new byte[stride * height];
             rtb.CopyPixels(pixels, stride, 0);
@@ -84,7 +95,7 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             var dc = GetDC(0);
             try { hbmp = CreateDIBSection(dc, in header, 0, out var bits, 0, 0); }
             finally { if (dc != 0) ReleaseDC(0, dc); }
-            if (hbmp == 0) return frozen;
+            if (hbmp == 0) return;
 
             var dibHeader = new BitmapInfoHeader { Size = 40, Width = width, Height = -height, Planes = 1, Bits = 32 };
             var screenDc = GetDC(0);
@@ -108,12 +119,12 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
                 if (memDc != 0) DeleteDC(memDc);
                 if (screenDc != 0) ReleaseDC(0, screenDc);
             }
-            if (!ok) { DeleteObject(hbmp); hbmp = 0; return frozen; }
+            if (!ok) { DeleteObject(hbmp); hbmp = 0; return; }
 
             var helperType = Type.GetTypeFromCLSID(new Guid("4657278A-411B-11D2-839A-00C04F991962"));
-            if (helperType == null) { DeleteObject(hbmp); hbmp = 0; return frozen; }
+            if (helperType == null) { DeleteObject(hbmp); hbmp = 0; return; }
             helper = Activator.CreateInstance(helperType) as IDragSourceHelper;
-            if (helper == null) { DeleteObject(hbmp); hbmp = 0; return frozen; }
+            if (helper == null) { DeleteObject(hbmp); hbmp = 0; return; }
 
             var ox = Math.Clamp((int)Math.Round((offset?.X ?? visual.ActualWidth / 2) * dpi.DpiScaleX), 0, width - 1);
             var oy = Math.Clamp((int)Math.Round((offset?.Y ?? visual.ActualHeight / 2) * dpi.DpiScaleY), 0, height - 1);
@@ -137,7 +148,6 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             if (hbmp != 0) DeleteObject(hbmp);
             if (helper != null) Marshal.ReleaseComObject(helper);
         }
-        return frozen;
     }
 
     internal static DesktopDrop? ReadDrop(DragEventArgs e, DesktopIcon? hit)
@@ -149,6 +159,12 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
                 return new(own, true, null, DragDropEffects.Move & e.AllowedEffects);
             var paths = (e.Data.GetData(DataFormats.FileDrop, false) as string[] ?? [])
                 .Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (paths.Length == 0 && hit is not { IsDirectory: true, IsShellItem: false })
+            {
+                var shellTargets = ReadShellIdList(e.Data);
+                if (shellTargets.Length != 0)
+                    return new(shellTargets, false, null, DragDropEffects.Move & e.AllowedEffects);
+            }
             if (paths.Length == 0 || (own != null && own.Length != paths.Length)) return null;
             var folder = hit is { IsDirectory: true, IsShellItem: false } ? hit.Target : null;
             var target = folder ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -337,6 +353,43 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         [PreserveSig] int InitializeFromWindow(nint hwnd, ref int point, System.Runtime.InteropServices.ComTypes.IDataObject dataObject);
     }
 
+    private static string[] ReadShellIdList(IDataObject data)
+    {
+        if (!data.GetDataPresent("Shell IDList Array")) return [];
+        if (data.GetData("Shell IDList Array") is not MemoryStream stream) return [];
+        var bytes = stream.ToArray();
+        if (bytes.Length < 8) return [];
+        var count = BitConverter.ToInt32(bytes, 0);
+        if (count <= 0 || bytes.Length < (count + 2) * 4) return [];
+        var parentOffset = BitConverter.ToInt32(bytes, 4);
+        var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+        try
+        {
+            var basePtr = handle.AddrOfPinnedObject();
+            var parentPidl = basePtr + parentOffset;
+            var results = new List<string>(count);
+            for (var i = 0; i < count; i++)
+            {
+                var childOffset = BitConverter.ToInt32(bytes, (i + 2) * 4);
+                var full = ILCombine(parentPidl, basePtr + childOffset);
+                if (full == 0) continue;
+                try
+                {
+                    if (SHGetNameFromIDList(full, 0x80028000, out var parsing) >= 0 && !string.IsNullOrEmpty(parsing))
+                        results.Add(parsing);
+                }
+                finally { Marshal.FreeCoTaskMem(full); }
+            }
+            return [.. results];
+        }
+        finally { handle.Free(); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(NativePoint point);
+    [DllImport("shell32.dll")] private static extern nint ILCombine(nint parent, nint child);
+    [DllImport("shell32.dll")] private static extern int SHGetNameFromIDList(nint pidl, uint style, [MarshalAs(UnmanagedType.LPWStr)] out string name);
     [DllImport("user32.dll")] private static extern nint GetDC(nint hwnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint hwnd, nint dc);
     [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);

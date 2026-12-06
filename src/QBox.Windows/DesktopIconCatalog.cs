@@ -108,8 +108,7 @@ public static class DesktopIconCatalog
             }
             if (NativeDesktopGuard.FindIconList() != iconList || NativeDesktopGuard.ReadIconCount(iconList) != count)
                 throw new IOException("读取期间 Explorer 桌面视图发生了变化");
-            var (offsetX, offsetY) = ReadIconOffset(iconList, firstPosition, spacing.X, size, dpiScale);
-            var metrics = ReadSystemIconMetrics(spacing, size, origin, offsetX, offsetY);
+            var metrics = ReadSystemIconMetrics(spacing, size, origin, 0, 0);
             if (includePendingFiles) MergePendingFiles(results, paths, metrics);
             return new(iconList, metrics with { Scale = dpiScale }, [.. results], count);
         }
