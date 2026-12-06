@@ -40,7 +40,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private readonly int _taskbarCreated = DesktopWindowLayer.TaskbarCreatedMessage;
     private HwndSource? _source;
     private DesktopOrganizerState _state = DesktopOrganizerState.Empty;
-    private NativeDesktopGuard? _guard;
+    private DesktopWallpaperSnapshot? _wallpaper;
     private DesktopIconSnapshot? _snapshot;
     private readonly Dictionary<DesktopAction, Button> _arrangementButtons = [];
     private TextBlock? _message;
@@ -150,8 +150,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (canvas.IsVisible) canvas.Hide();
             canvas.Close();
         }
-        _guard?.Dispose();
-        _guard = null;
     }
 
     private async Task<bool> SyncNativeOverlayAsync()
@@ -184,10 +182,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         try
         {
+            _wallpaper = DesktopWallpaperProvider.Capture();
             foreach (var screen in Screen.AllScreens)
             {
                 var canvas = new DesktopCanvasWindow(screen, _fileCommands, Open, HandleCanvasDrop, PlanCanvasDrop,
                     ShowBackgroundMenu, () => { if (_state.DoubleClickHideDesktop) Toggle(); });
+                canvas.SetWallpaper(_wallpaper);
                 _canvases.Add(screen.DeviceName, canvas);
             }
 
@@ -205,7 +205,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (!Arrange()) throw new IOException("无法挂载桌面画布。");
             await _owner.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded, cancellation);
             if (NativeDesktopGuard.FindIconList() != nativeView) throw new IOException("Explorer 已更换桌面视图。");
-            if (NativeDesktopGuard.IsIconListVisible(nativeView)) _guard = NativeDesktopGuard.Start(nativeView);
+            // 对齐元气桌面：保持原生 SysListView32 可见，由不透明壁纸画布直接覆盖其上，不再启动 Guard 隐藏原生桌面。
             return true;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
@@ -414,6 +414,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         foreach (var screen in Screen.AllScreens)
         {
             if (!_canvases.TryGetValue(screen.DeviceName, out var canvas)) continue;
+            canvas.SetWallpaper(_wallpaper);
             var entries = !_hidden && _state.LooseIconsVisible
                 ? _state.LooseLayout.Where(item => item.Monitor == screen.DeviceName && icons.ContainsKey(item.Target))
                     .Select(item => (icons[item.Target], item)) : [];
@@ -548,13 +549,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _desktopDebounce.Stop();
         if (_disposed || _snapshot == null) return;
         if (_busy || _transferring) { _desktopDebounce.Start(); return; }
-        var guard = _guard;
         var priorSnapshot = _snapshot;
         _busy = true;
         try
         {
             var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
-            if (_guard != guard || _disposed) return;
+            if (_disposed || _snapshot == null) return;
             if (current.NativeView != priorSnapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }
             if (!ReferenceEquals(priorSnapshot, _snapshot)) { QueueIconUpdate(); return; }
             var renames = ReadPendingRenames(current.Icons);
@@ -591,7 +591,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
         {
             // Explorer 和文件监听器没有固定的派发先后，仅对本次事件做有限重试。
-            if (!_disposed && _guard == guard && ++_refreshRetries <= 3) _desktopDebounce.Start();
+            if (!_disposed && _snapshot == priorSnapshot && ++_refreshRetries <= 3) _desktopDebounce.Start();
             else _log(error);
         }
         finally { FinishActivity(); }
@@ -639,13 +639,13 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             _queued = false;
             if (_disposed || _busy) return;
-            if (_guard == null)
+            if (_snapshot == null)
             {
                 if (_hostInterrupted) ScheduleHostRefresh();
                 else Arrange();
                 return;
             }
-            if (_guard.Alive && _guard.Target == NativeDesktopGuard.FindIconList()) { Arrange(); return; }
+            if (_snapshot.NativeView == NativeDesktopGuard.FindIconList()) { Arrange(); return; }
             _hostInterrupted = _state.Enabled;
             Detach(resetVisibility: false);
             ScheduleHostRefresh();
@@ -656,6 +656,16 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         if (message == _taskbarCreated) ScheduleHostRefresh(replace: true);
         else if (message is 0x007E or 0x02E0) ScheduleHostRefresh(replace: true);
+        else if (message == 0x001A && (wp == 0x0014 || wp == 0) && _canvases.Count != 0)
+        {
+            // 系统切换壁纸或幻灯片轮播时同步更新画布壁纸。
+            _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (_disposed || _canvases.Count == 0) return;
+                _wallpaper = DesktopWallpaperProvider.Capture();
+                foreach (var canvas in _canvases.Values) canvas.SetWallpaper(_wallpaper);
+            });
+        }
         return 0;
     }
 
@@ -686,7 +696,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         var replace = _replaceHost;
         _replaceHost = false;
         var target = NativeDesktopGuard.FindIconList();
-        if (_snapshot != null && (replace || (_guard != null && (!_guard.Alive || _guard.Target != target)) || _snapshot.NativeView != target))
+        if (_snapshot != null && (replace || _snapshot.NativeView != target))
         {
             _hostInterrupted = _state.Enabled;
             Detach(resetVisibility: false);

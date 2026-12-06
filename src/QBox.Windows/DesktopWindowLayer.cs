@@ -80,7 +80,8 @@ public sealed class DesktopWindowLayer : IDisposable
             if (!IsWindowVisible(child)) ShowWindow(child, 4); // SW_SHOWNOACTIVATE
         }
 
-        if (IsAlreadyOrderedInDefView(defView, targets)) return true;
+        var iconList = NativeDesktopGuard.FindIconList();
+        if (IsAlreadyOrderedInDefView(defView, targets, iconList)) return true;
 
         nint anchor = 0; // 在 WS_CHILD 子窗口作用域内，HWND_TOP(0) 仅代表 DefView 内部最顶层，绝不会越过普通应用窗口。
         foreach (var child in targets)
@@ -113,22 +114,38 @@ public sealed class DesktopWindowLayer : IDisposable
         if (next != exStyle) SetWindowLongPtrW(hwnd, GwlExStyle, (nint)next);
     }
 
-    private static bool IsAlreadyOrderedInDefView(nint defView, nint[] targets)
+    /// <summary>
+    /// 校验 SHELLDLL_DefView 内的 Z-Order：所有 QBox 窗口必须按目标顺序位于原生 SysListView32 之上。
+    /// </summary>
+    public static bool IsZOrderValid(IReadOnlyList<(nint Handle, bool Visible)> childOrder, IReadOnlyList<nint> targets, nint iconList)
     {
         var index = 0;
-        var cursor = GetWindow(defView, 5); // GW_CHILD
-        var seen = new HashSet<nint>();
         var targetSet = targets.ToHashSet();
-        while (cursor != 0 && seen.Add(cursor) && index < targets.Length)
+        foreach (var (cursor, visible) in childOrder)
         {
-            if (targetSet.Contains(cursor) && IsWindowVisible(cursor))
+            if (index >= targets.Count) break;
+            // 原生桌面列表若保持可见且出现在任意 QBox 子窗口之前，说明已被 Explorer 顶到前面，必须重排。
+            if (iconList != 0 && cursor == iconList && visible) return false;
+            if (targetSet.Contains(cursor) && visible)
             {
                 if (cursor != targets[index]) return false;
                 index++;
             }
+        }
+        return index == targets.Count;
+    }
+
+    private static bool IsAlreadyOrderedInDefView(nint defView, nint[] targets, nint iconList)
+    {
+        var children = new List<(nint Handle, bool Visible)>();
+        var cursor = GetWindow(defView, 5); // GW_CHILD
+        var seen = new HashSet<nint>();
+        while (cursor != 0 && seen.Add(cursor))
+        {
+            children.Add((cursor, IsWindowVisible(cursor)));
             cursor = GetWindow(cursor, 2); // GW_HWNDNEXT
         }
-        return index == targets.Length;
+        return IsZOrderValid(children, targets, iconList);
     }
 
     public void Dispose() { }

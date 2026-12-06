@@ -553,5 +553,60 @@ internal static class DesktopOrganizationChecks
             Equal(first, DesktopBoxLayout.FindSlot(1300, 830, [file, second, third], fileBox: false));
             Equal(null, DesktopBoxLayout.FindSlot(480, 280, [new(0, 0, 480, 280)], fileBox: false));
         });
+
+        checks.Run("壁纸坐标对齐、多屏匹配与原生桌面 Z-Order 覆盖检查", () =>
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            // 125% DPI 下，顶部有 60px 任务栏时，壁纸顶部相对工作区应上移 -48 DIP，确保与系统桌面 1:1 对齐。
+            var fill = DesktopWallpaperProvider.ComputePlacement(
+                DesktopWallpaperPosition.Fill, 1800, 1125,
+                0, 0, 1800, 1125,
+                0, 60,
+                0, 0, 1800, 1125, 1.25);
+            Equal(0.0, fill.Left);
+            Equal(-48.0, fill.Top);
+            Equal(1440.0, fill.Width);
+            Equal(900.0, fill.Height);
+
+            // Fit 模式下宽屏图片保持比例并垂直居中。
+            var fit = DesktopWallpaperProvider.ComputePlacement(
+                DesktopWallpaperPosition.Fit, 1000, 500,
+                0, 0, 1000, 1000,
+                0, 0,
+                0, 0, 1000, 1000, 1.0);
+            Equal(0.0, fit.Left);
+            Equal(250.0, fit.Top);
+            Equal(1000.0, fit.Width);
+            Equal(500.0, fit.Height);
+
+            // Span 模式下副屏偏移相对虚拟桌面起点。
+            var span = DesktopWallpaperProvider.ComputePlacement(
+                DesktopWallpaperPosition.Span, 3840, 1080,
+                1920, 0, 1920, 1080,
+                1920, 0,
+                0, 0, 3840, 1080, 1.0);
+            Equal(-1920.0, span.Left);
+            Equal(0.0, span.Top);
+            Equal(3840.0, span.Width);
+
+            // 多屏壁纸按最大交集面积匹配。
+            var snapshot = new DesktopWallpaperSnapshot(
+                [
+                    new("M1", new(0, 0, 1800, 1125), @"C:\wp1.jpg"),
+                    new("M2", new(1800, 0, 3720, 1080), @"C:\wp2.jpg")
+                ],
+                DesktopWallpaperPosition.Fill, 0x00112233, new(0, 0, 3720, 1125));
+            Equal(@"C:\wp2.jpg", snapshot.FindImageForMonitor(1800, 0, 3720, 1080));
+            Equal((byte)0x33, snapshot.BackgroundRgb.R);
+            Equal((byte)0x22, snapshot.BackgroundRgb.G);
+            Equal((byte)0x11, snapshot.BackgroundRgb.B);
+
+            // Z-Order 校验：可见 SysListView32 出现在任意 QBox 窗口之上时必须判定为无效并触发重排。
+            nint box = 0x101, canvas = 0x102, nativeList = 0x200;
+            True(DesktopWindowLayer.IsZOrderValid([(box, true), (canvas, true), (nativeList, true)], [box, canvas], nativeList));
+            True(!DesktopWindowLayer.IsZOrderValid([(box, true), (nativeList, true), (canvas, true)], [box, canvas], nativeList));
+            True(!DesktopWindowLayer.IsZOrderValid([(nativeList, true), (box, true), (canvas, true)], [box, canvas], nativeList));
+            True(DesktopWindowLayer.IsZOrderValid([(nativeList, false), (box, true), (canvas, true)], [box, canvas], nativeList));
+        });
     }
 }

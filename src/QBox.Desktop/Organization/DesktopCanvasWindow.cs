@@ -16,7 +16,10 @@ internal sealed class DesktopCanvasWindow : Window
     private static readonly Brush Selected = new SolidColorBrush(Color.FromArgb(100, 58, 126, 209));
     private static readonly Brush Outline = new SolidColorBrush(Color.FromArgb(175, 166, 210, 255));
     private static readonly Brush DropFill = new SolidColorBrush(Color.FromArgb(85, 55, 147, 232));
-    private readonly Canvas _canvas = new() { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), Focusable = true };
+    private readonly Grid _root = new();
+    private readonly Canvas _wallpaperLayer = new() { ClipToBounds = true, IsHitTestVisible = false };
+    private readonly Canvas _canvas = new() { Background = Brushes.Transparent, Focusable = true };
+    private string? _wallpaperKey;
     private readonly Canvas _preview = new() { IsHitTestVisible = false };
     private readonly Image _ghostImage = new() { Opacity = 0.78, IsHitTestVisible = false };
     private readonly TextBlock _ghostCountText = new() { Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold };
@@ -46,8 +49,6 @@ internal sealed class DesktopCanvasWindow : Window
     {
         _screen = screen;
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
         ShowActivated = false;
         ShowInTaskbar = false;
         ResizeMode = ResizeMode.NoResize;
@@ -59,7 +60,9 @@ internal sealed class DesktopCanvasWindow : Window
         var scale = DesktopDisplay.Dpi(screen);
         Width = area.Width / scale;
         Height = area.Height / scale;
-        Content = _canvas;
+        _root.Children.Add(_wallpaperLayer);
+        _root.Children.Add(_canvas);
+        Content = _root;
         _ghostCountBadge = new Border
         {
             Background = new SolidColorBrush(Color.FromRgb(22, 118, 224)),
@@ -87,7 +90,7 @@ internal sealed class DesktopCanvasWindow : Window
                 if (_closing || source.CompositionTarget is not { } target) return;
                 var effective = target.TransformToDevice.M11;
                 // 子窗继承 Explorer 宿主的 DPI 时，内容仍使用画布所在屏幕的 DIP。
-                _canvas.LayoutTransform = new ScaleTransform(scale / effective, scale / effective);
+                _root.LayoutTransform = new ScaleTransform(scale / effective, scale / effective);
             }
             source.DpiChanged += (_, _) => Dispatcher.BeginInvoke((Action)ApplyMonitorScale);
             DesktopDisplay.Attach(Handle);
@@ -343,6 +346,83 @@ internal sealed class DesktopCanvasWindow : Window
     {
         foreach (var target in changed)
             if (_tiles.TryGetValue(target, out var tile)) tile.SetImage(images.GetValueOrDefault(target));
+    }
+
+    internal void SetWallpaper(DesktopWallpaperSnapshot? wallpaper)
+    {
+        var bounds = _screen.Bounds;
+        var area = _screen.WorkingArea;
+        var scale = DesktopDisplay.Dpi(_screen);
+        var (r, g, b) = wallpaper?.BackgroundRgb ?? (0, 0, 0);
+        var bgBrush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        bgBrush.Freeze();
+        Background = bgBrush;
+        _wallpaperLayer.Background = bgBrush;
+
+        var imagePath = wallpaper?.FindImageForMonitor(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        var position = wallpaper?.Position ?? DesktopWallpaperPosition.Fill;
+        var virtualBounds = wallpaper?.VirtualBounds ?? new WallpaperRect(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        var stamp = imagePath != null && File.Exists(imagePath) ? File.GetLastWriteTimeUtc(imagePath).Ticks : 0L;
+        var key = $"{imagePath}|{stamp}|{position}|{wallpaper?.BackgroundColorRef ?? 0}|{virtualBounds}|{bounds}|{area}|{scale:0.###}";
+        if (_wallpaperKey == key) return;
+        _wallpaperKey = key;
+        _wallpaperLayer.Children.Clear();
+
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath)) return;
+        BitmapImage? bitmap = null;
+        try
+        {
+            bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.UriSource = new Uri(imagePath, UriKind.Absolute);
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.EndInit();
+            bitmap.Freeze();
+        }
+        catch (Exception) { return; }
+
+        if (bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0) return;
+
+        if (position == DesktopWallpaperPosition.Tile)
+        {
+            var tileBrush = new ImageBrush(bitmap)
+            {
+                TileMode = TileMode.Tile,
+                ViewportUnits = BrushMappingMode.Absolute,
+                Viewport = new Rect((bounds.Left - area.Left) / scale, (bounds.Top - area.Top) / scale,
+                    bitmap.PixelWidth / scale, bitmap.PixelHeight / scale),
+                Stretch = Stretch.Fill
+            };
+            tileBrush.Freeze();
+            var rect = new System.Windows.Shapes.Rectangle
+            {
+                Width = area.Width / scale,
+                Height = area.Height / scale,
+                Fill = tileBrush
+            };
+            Position(rect, 0, 0);
+            _wallpaperLayer.Children.Add(rect);
+            return;
+        }
+
+        var placement = DesktopWallpaperProvider.ComputePlacement(
+            position,
+            bitmap.PixelWidth,
+            bitmap.PixelHeight,
+            bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+            area.Left, area.Top,
+            virtualBounds.Left, virtualBounds.Top, virtualBounds.Width, virtualBounds.Height,
+            scale);
+        var image = new Image
+        {
+            Source = bitmap,
+            Width = placement.Width,
+            Height = placement.Height,
+            Stretch = Stretch.Fill
+        };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        Position(image, placement.Left, placement.Top);
+        _wallpaperLayer.Children.Add(image);
     }
 
     private static void Position(FrameworkElement element, double x, double y)

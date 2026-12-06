@@ -1,5 +1,10 @@
 # 版本说明
 
+## 1.2.1
+
+- 基于 1.1.14 独立画布基线，将桌面接管方式升级为**不透明壁纸画布全屏覆盖**：通过 Windows `IDesktopWallpaper` 按屏幕像素对齐绘制系统壁纸，直接覆盖原生桌面而不隐藏 `SysListView32`（不再启动 `QBox.DesktopGuard.exe` 执行 `SW_HIDE`，也不注入 `explorer.exe`）。
+- 修复 `DesktopWindowLayer` Z-Order 校验：当原生 `SysListView32` 保持可见时，确保 QBox 小组件、格子与画布始终位于其上方，并在系统切换壁纸或幻灯片轮播时自动刷新画布背景。
+
 ## 1.1.14
 
 - 对齐原生桌面拖动体验：在散放画布内实时绘制跟随鼠标的半透明图标幽灵图（多选带数量角标），并保留 Windows Shell `IDragSourceHelper` 给外部应用；桌面与格子内部拖动统一使用移动语义（去除快捷方式弯箭头光标），多选散放拖动保持相对队形。
