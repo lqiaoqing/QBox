@@ -17,6 +17,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--desktop-visuals-only"]) { DesktopVisualProbe.Run(); return 0; }
         if (args is ["--desktop-boxes-only"]) return DesktopBoxProbe.Run();
         if (args.Length == 1 && args[0] == "--resources-only")
         {
@@ -52,6 +53,7 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         if (args.Length > 1) throw new ArgumentException("用法：QBox.DesktopProbe [独立状态目录]");
         var root = Path.GetFullPath(args.Length == 1 ? args[0] : "work/desktop-lifecycle/state");
+        DesktopVisualProbe.Run();
         Directory.CreateDirectory(root);
         var store = Activator.CreateInstance(typeof(MainWindow).Assembly.GetType("QBox.Desktop.DesktopStore")!,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;

@@ -1,9 +1,9 @@
-using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using QBox.Core.Organization;
 using QBox.Windows;
 using Screen = System.Windows.Forms.Screen;
@@ -253,6 +253,8 @@ internal sealed class DesktopCanvasWindow : Window
             _selected.Remove(path);
         }
         var monitor = DesktopDisplay.Geometry(_screen);
+        // Explorer 的 IFolderView 间距以桌面宿主的 DPI 表示。标签宽度以物理网格为准，不扣除选中框的内边距。
+        var titleWidth = Math.Max(1, (int)Math.Round(metrics.CellWidth * DesktopDisplay.Dpi(Screen.PrimaryScreen!) - 4 * monitor.Scale));
         foreach (var (icon, position) in entries)
         {
             if (!_tiles.TryGetValue(icon.Target, out var tile))
@@ -261,7 +263,7 @@ internal sealed class DesktopCanvasWindow : Window
                 _tiles.Add(icon.Target, tile);
                 _canvas.Children.Add(tile);
             }
-            tile.Present(icon, metrics, monitor.Scale, images.GetValueOrDefault(icon.Target));
+            tile.Present(icon, metrics, monitor.Scale, titleWidth, images.GetValueOrDefault(icon.Target));
             var point = DesktopPlacement.ToLocal(monitor, position.X + metrics.IconOffsetX, position.Y + metrics.IconOffsetY);
             Position(tile, point.X + (metrics.IconSize / monitor.Scale - tile.Width) / 2, point.Y - 2);
             tile.SetSelected(_selected.Contains(icon.Target));
@@ -319,6 +321,8 @@ internal sealed class DesktopCanvasWindow : Window
     {
         private readonly Image _image = new() { HorizontalAlignment = HorizontalAlignment.Center };
         private readonly IconTitle _title = new() { Margin = new(0, 3, 0, 1), IsHitTestVisible = false };
+        private BitmapSource? _sourceBitmap, _monitorBitmap;
+        private double _scale;
         private bool _selected, _drop;
         internal DesktopIcon Icon { get; private set; }
 
@@ -335,19 +339,34 @@ internal sealed class DesktopCanvasWindow : Window
             ApplySurface();
         }
 
-        internal void Present(DesktopIcon icon, DesktopIconMetrics metrics, double scale, ImageSource? image)
+        internal void Present(DesktopIcon icon, DesktopIconMetrics metrics, double scale, int titleWidth, ImageSource? image)
         {
             Icon = icon;
             Width = Math.Max(24, metrics.CellWidth / scale - 2);
             _image.Width = _image.Height = metrics.IconSize / scale;
+            _scale = scale;
             SetImage(image);
             System.Windows.Automation.AutomationProperties.SetName(this, icon.Name);
-            _title.Present(icon.Name, metrics, scale, _selected);
+            _title.Present(icon.Name, metrics, scale, titleWidth, _selected);
         }
 
         // 慢速快捷方式超出预热预算时，首帧仍有文件类型图标。
-        internal void SetImage(ImageSource? image) =>
+        internal void SetImage(ImageSource? image)
+        {
+            if (image is BitmapSource source)
+            {
+                var dpi = 96 * _scale;
+                if (!ReferenceEquals(_sourceBitmap, source) || _monitorBitmap?.DpiX != dpi)
+                {
+                    _sourceBitmap = source;
+                    _monitorBitmap = ShellIconLoader.AtDpi(source, dpi);
+                }
+                _image.Source = _monitorBitmap;
+                return;
+            }
+            _sourceBitmap = _monitorBitmap = null;
             _image.Source = image ?? TryFindResource(Icon.IsDirectory ? "FolderIcon" : "FileIcon") as ImageSource;
+        }
 
         internal void SetSelected(bool selected)
         {
@@ -376,28 +395,17 @@ internal sealed class DesktopCanvasWindow : Window
         private string _name = "";
         private DesktopIconMetrics? _metrics;
         private double _scale;
+        private int _width;
         private bool _expanded;
-        private static readonly Brush Shadow = Shade(145);
-        private static readonly Brush Feather = Shade(80);
-        private FormattedText? _text, _shadow, _feather;
+        private (string Name, int Width, bool Expanded, double Scale, bool Wrap, bool HighContrast)? _rendered;
+        private BitmapSource? _text;
 
-        internal IconTitle()
+        internal void Present(string name, DesktopIconMetrics metrics, double scale, int width, bool expanded)
         {
-            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
-            TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
-        }
-
-        private static Brush Shade(byte alpha)
-        {
-            var brush = new SolidColorBrush(Color.FromArgb(alpha, 0, 0, 0));
-            brush.Freeze();
-            return brush;
-        }
-
-        internal void Present(string name, DesktopIconMetrics metrics, double scale, bool expanded)
-        {
-            if (_name == name && _metrics == metrics && _scale == scale && _expanded == expanded) return;
-            (_name, _metrics, _scale, _expanded) = (name, metrics, scale, expanded);
+            if (_name == name && _metrics == metrics && _scale == scale && _width == width && _expanded == expanded) return;
+            if (_metrics is { } previous && (previous.FontFamily != metrics.FontFamily || previous.FontSize != metrics.FontSize ||
+                previous.FontWeight != metrics.FontWeight || previous.Italic != metrics.Italic)) _rendered = null;
+            (_name, _metrics, _scale, _width, _expanded) = (name, metrics, scale, width, expanded);
             InvalidateMeasure();
         }
 
@@ -409,32 +417,26 @@ internal sealed class DesktopCanvasWindow : Window
 
         protected override Size MeasureOverride(Size available)
         {
-            if (_metrics is not { } metrics || _name.Length == 0) return default;
-            var width = Math.Max(1, available.Width);
-            var face = new Typeface(new FontFamily(metrics.FontFamily), metrics.Italic ? FontStyles.Italic : FontStyles.Normal,
-                FontWeight.FromOpenTypeWeight(Math.Clamp(metrics.FontWeight, 1, 999)), FontStretches.Normal);
-            // 完整名称只展开选中的标题；图标本身始终锚定在同一个网格位置。
-            FormattedText Format(Brush brush) => new(_name, CultureInfo.CurrentUICulture, FlowDirection, face, metrics.FontSize, brush, null, TextFormattingMode.Display, _scale)
+            if (_metrics is not { } metrics) return default;
+            // 选中后长标签在高亮框内重新换行，整张原生位图都落在可见宽度内。
+            var width = _expanded ? Math.Min(_width, Math.Max(1, (int)Math.Floor(available.Width * _scale))) : _width;
+            var key = (_name, width, _expanded, _scale, metrics.Wrap, SystemParameters.HighContrast);
+            if (_rendered != key)
             {
-                MaxTextWidth = width, TextAlignment = TextAlignment.Center,
-                MaxLineCount = _expanded ? int.MaxValue : metrics.Wrap ? 2 : 1,
-                Trimming = _expanded ? TextTrimming.None : TextTrimming.CharacterEllipsis
-            };
-            _text = Format(SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.White);
-            _shadow = SystemParameters.HighContrast ? null : Format(Shadow);
-            _feather = SystemParameters.HighContrast ? null : Format(Feather);
-            return new(width, _text.Height);
+                _text = DesktopTitleRenderer.Render(_name, width, _expanded, _scale, metrics.Wrap, key.HighContrast);
+                _rendered = key;
+                InvalidateVisual();
+            }
+            return new(Math.Min(available.Width, width / _scale), _text?.Height ?? 0);
         }
 
         protected override void OnRender(DrawingContext dc)
         {
-            if (_feather != null)
+            if (_text != null)
             {
-                dc.DrawText(_feather, new Point(-0.5, 0.8));
-                dc.DrawText(_feather, new Point(0.8, 1.2));
+                var left = Math.Round((ActualWidth - _text.Width) * _scale / 2) / _scale;
+                dc.DrawImage(_text, new Rect(left, 0, _text.Width, _text.Height));
             }
-            if (_shadow != null) dc.DrawText(_shadow, new Point(0, 1));
-            if (_text != null) dc.DrawText(_text, default);
         }
     }
 }
