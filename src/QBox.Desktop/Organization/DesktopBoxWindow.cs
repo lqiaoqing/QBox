@@ -333,7 +333,7 @@ internal sealed class DesktopBoxWindow : Window
             _selectOnRelease = null;
             var selection = Selection();
             if (selection.Length != 0 && selection.Any(icon => icon.Target == entry.Icon.Target))
-                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray());
+                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), _rowForDrag, e.GetPosition(_rowForDrag));
         };
         _items.LostMouseCapture += (_, _) =>
         {

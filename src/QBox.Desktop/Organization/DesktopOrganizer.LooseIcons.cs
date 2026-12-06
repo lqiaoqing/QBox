@@ -28,8 +28,7 @@ internal sealed partial class DesktopOrganizer
         };
     }
 
-    private static IEnumerable<DesktopGridSlot> FindLooseSlots(Screen screen, DesktopIconSnapshot snapshot, int? iconSize,
-        IEnumerable<DesktopLoosePosition> occupied, Point? preferred)
+    private static (int OriginX, int OriginY, DesktopIconMetrics Metrics) GridGeometry(Screen screen, DesktopIconSnapshot snapshot, int? iconSize)
     {
         var monitor = DesktopDisplay.Geometry(screen);
         var metrics = ScreenMetrics(screen, snapshot, iconSize);
@@ -37,6 +36,22 @@ internal sealed partial class DesktopOrganizer
         var anchors = snapshot.Icons.Where(icon => icon.HasNativePosition && area.Contains(icon.Position.X, icon.Position.Y)).ToArray();
         var originX = anchors.Length == 0 ? area.Left + (int)Math.Round(15 * monitor.Scale) : anchors.Min(icon => icon.Position.X);
         var originY = anchors.Length == 0 ? area.Top + (int)Math.Round(2 * monitor.Scale) : anchors.Min(icon => icon.Position.Y);
+        return (originX, originY, metrics);
+    }
+
+    private static bool IsOnGrid(Screen screen, DesktopIconSnapshot snapshot, int? iconSize, int x, int y)
+    {
+        var (originX, originY, metrics) = GridGeometry(screen, snapshot, iconSize);
+        return x >= originX && y >= originY &&
+            (x - originX) % metrics.CellWidth == 0 &&
+            (y - originY) % metrics.CellHeight == 0;
+    }
+
+    private static IEnumerable<DesktopGridSlot> FindLooseSlots(Screen screen, DesktopIconSnapshot snapshot, int? iconSize,
+        IEnumerable<DesktopLoosePosition> occupied, Point? preferred)
+    {
+        var monitor = DesktopDisplay.Geometry(screen);
+        var (originX, originY, metrics) = GridGeometry(screen, snapshot, iconSize);
         // 鼠标瞄准的是可见图标，网格记录的是原生落点，两者相差原生图标偏移。
         return DesktopPlacement.FreeSlots(monitor, originX, originY, metrics.CellWidth, metrics.CellHeight,
             metrics.IconSize, occupied, preferred is { } point ? (point.X - metrics.IconOffsetX, point.Y - metrics.IconOffsetY) : null);
@@ -61,7 +76,9 @@ internal sealed partial class DesktopOrganizer
             var candidate = known ? DesktopPlacement.Project(prior!, monitors, monitor, metrics.IconSize, metrics.CellHeight) :
                 DesktopPlacement.Capture(icon.Target, monitor, 0, 0, native.X, native.Y);
             var area = screen.WorkingArea;
+            // 确保所有散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
             if ((!known && !icon.HasNativePosition) || !area.Contains(candidate.X, candidate.Y) ||
+                !IsOnGrid(screen, snapshot, state.LooseIconSize, candidate.X, candidate.Y) ||
                 accepted.Any(item => item.Monitor == candidate.Monitor &&
                     DesktopPlacement.Overlaps(item.X, item.Y, candidate.X, candidate.Y, metrics.CellWidth, metrics.CellHeight)))
             {
@@ -105,14 +122,30 @@ internal sealed partial class DesktopOrganizer
 
     private DesktopGridSlot[] PlanCanvasDrop(string[] targets, Point point)
     {
-        if (_snapshot == null || _hidden) return [];
+        if (_snapshot == null || _hidden || targets.Length == 0) return [];
         var paths = targets.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var live = _snapshot.Icons.Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var occupied = _state.LooseLayout.Where(item => live.Contains(item.Target) && !paths.Contains(item.Target) &&
-            !_state.Assignments.Any(assignment => assignment.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase)));
+            !_state.Assignments.Any(assignment => assignment.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase))).ToList();
         var screen = Screen.FromPoint(new((int)point.X, (int)point.Y));
-        var slots = FindLooseSlots(screen, _snapshot, _state.LooseIconSize, occupied, point).Take(paths.Count).ToArray();
-        return slots.Length == paths.Count ? slots : [];
+        var monitor = DesktopDisplay.Geometry(screen);
+        var prior = _state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
+        var anchor = prior.GetValueOrDefault(targets[0]);
+        var planned = new List<DesktopGridSlot>(targets.Length);
+        foreach (var target in targets)
+        {
+            // 多选拖动散放图标时保持相对于主拖拽项的行列偏移，避免聚拢成一团。
+            var preferred = point;
+            if (anchor != null && prior.TryGetValue(target, out var entry) &&
+                entry.Monitor.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase))
+                preferred = new Point(point.X + (entry.X - anchor.X), point.Y + (entry.Y - anchor.Y));
+            var slot = FindLooseSlots(screen, _snapshot, _state.LooseIconSize, occupied, preferred).Cast<DesktopGridSlot?>().FirstOrDefault()
+                ?? FindLooseSlots(screen, _snapshot, _state.LooseIconSize, occupied, point).Cast<DesktopGridSlot?>().FirstOrDefault();
+            if (slot is not { } picked) return [];
+            planned.Add(picked);
+            occupied.Add(DesktopPlacement.Capture(target, monitor, picked.Column, picked.Row, picked.X, picked.Y));
+        }
+        return [.. planned];
     }
 
     private bool DropOnCanvas(string[] targets, Point point)

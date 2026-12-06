@@ -7,12 +7,15 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using QBox.Core.Organization;
 using QBox.Windows;
 
 namespace QBox.Desktop.Organization;
 
 internal readonly record struct DesktopDrop(string[] Paths, bool Internal, string? Folder, DragDropEffects Effect);
+internal sealed record DragGhostInfo(BitmapSource Bitmap, Point Offset, int Count);
 
 internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<string, string> renamed,
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
@@ -30,8 +33,112 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         return data;
     }
 
-    internal static void DragIcons(UIElement source, string[] targets) =>
-        DragDrop.DoDragDrop(source, CreateDragData(targets), DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
+    internal static DragGhostInfo? ActiveDrag { get; private set; }
+
+    internal static void DragIcons(UIElement source, string[] targets, FrameworkElement? dragVisual = null, Point? offset = null)
+    {
+        var data = CreateDragData(targets);
+        var ghost = AttachDragImage(data, dragVisual, offset);
+        ActiveDrag = ghost is { } bmp ? new(bmp, offset ?? new(dragVisual!.ActualWidth / 2, dragVisual.ActualHeight / 2), targets.Length) : null;
+        try { DragDrop.DoDragDrop(source, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link); }
+        finally { ActiveDrag = null; }
+    }
+
+    // 通过 Windows Shell IDragSourceHelper 生成跟随鼠标的半透明图标幽灵图，并返回冻结位图供画布内部实时跟随渲染。
+    private static BitmapSource? AttachDragImage(DataObject data, FrameworkElement? visual, Point? offset)
+    {
+        if (visual == null || visual.ActualWidth < 1 || visual.ActualHeight < 1) return null;
+        nint hbmp = 0;
+        IDragSourceHelper? helper = null;
+        BitmapSource? frozen = null;
+        try
+        {
+            // 桌面图标 Tile 外层 Border 带有选中底框；优先截取其内部内容以还原原生纯净半透明幽灵图。
+            var capture = visual is Border { Child: FrameworkElement inner } && inner.ActualWidth >= 1 && inner.ActualHeight >= 1
+                ? inner
+                : visual;
+            var dpi = VisualTreeHelper.GetDpi(capture);
+            var width = Math.Clamp((int)Math.Ceiling(capture.ActualWidth * dpi.DpiScaleX), 1, 512);
+            var height = Math.Clamp((int)Math.Ceiling(capture.ActualHeight * dpi.DpiScaleY), 1, 512);
+            var rtb = new RenderTargetBitmap(width, height, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+            // 通过独立 DrawingVisual + VisualBrush 剥离父级 Canvas 的 VisualOffset，避免位图画到目标区域外变成全透明。
+            var drawing = new DrawingVisual();
+            using (var ctx = drawing.RenderOpen())
+            {
+                var brush = new VisualBrush(capture)
+                {
+                    Stretch = Stretch.None,
+                    AlignmentX = AlignmentX.Left,
+                    AlignmentY = AlignmentY.Top
+                };
+                ctx.DrawRectangle(brush, null, new Rect(0, 0, capture.ActualWidth, capture.ActualHeight));
+            }
+            rtb.Render(drawing);
+            rtb.Freeze();
+            frozen = rtb;
+            var stride = width * 4;
+            var pixels = new byte[stride * height];
+            rtb.CopyPixels(pixels, stride, 0);
+
+            var header = new BitmapInfoHeader { Size = 40, Width = width, Height = height, Planes = 1, Bits = 32 };
+            var dc = GetDC(0);
+            try { hbmp = CreateDIBSection(dc, in header, 0, out var bits, 0, 0); }
+            finally { if (dc != 0) ReleaseDC(0, dc); }
+            if (hbmp == 0) return frozen;
+
+            var dibHeader = new BitmapInfoHeader { Size = 40, Width = width, Height = -height, Planes = 1, Bits = 32 };
+            var screenDc = GetDC(0);
+            nint memDc = 0;
+            nint old = 0;
+            var ok = false;
+            try
+            {
+                memDc = CreateCompatibleDC(screenDc);
+                old = memDc != 0 ? SelectObject(memDc, hbmp) : 0;
+                if (old != 0)
+                {
+                    // SetDIBitsToDevice 写入 bottom-up HBITMAP，保证与所有 Windows 版本的 DragDropHelper 兼容。
+                    ok = SetDIBitsToDevice(memDc, 0, 0, (uint)width, (uint)height, 0, 0, 0, (uint)height,
+                        pixels, in dibHeader, 0) > 0;
+                }
+            }
+            finally
+            {
+                if (memDc != 0 && old != 0) SelectObject(memDc, old);
+                if (memDc != 0) DeleteDC(memDc);
+                if (screenDc != 0) ReleaseDC(0, screenDc);
+            }
+            if (!ok) { DeleteObject(hbmp); hbmp = 0; return frozen; }
+
+            var helperType = Type.GetTypeFromCLSID(new Guid("4657278A-411B-11D2-839A-00C04F991962"));
+            if (helperType == null) { DeleteObject(hbmp); hbmp = 0; return frozen; }
+            helper = Activator.CreateInstance(helperType) as IDragSourceHelper;
+            if (helper == null) { DeleteObject(hbmp); hbmp = 0; return frozen; }
+
+            var ox = Math.Clamp((int)Math.Round((offset?.X ?? visual.ActualWidth / 2) * dpi.DpiScaleX), 0, width - 1);
+            var oy = Math.Clamp((int)Math.Round((offset?.Y ?? visual.ActualHeight / 2) * dpi.DpiScaleY), 0, height - 1);
+            var image = new ShDragImage
+            {
+                Width = width,
+                Height = height,
+                OffsetX = ox,
+                OffsetY = oy,
+                HbmpDragImage = hbmp,
+                ColorKey = unchecked((int)0xFFFFFFFF)
+            };
+            if (helper.InitializeFromBitmap(ref image, (System.Runtime.InteropServices.ComTypes.IDataObject)data) >= 0)
+                hbmp = 0; // InitializeFromBitmap 成功后由 Shell 接管 HBITMAP 生命周期。
+        }
+        catch (Exception error) when (error is COMException or ExternalException or ArgumentException or InvalidOperationException)
+        {
+        }
+        finally
+        {
+            if (hbmp != 0) DeleteObject(hbmp);
+            if (helper != null) Marshal.ReleaseComObject(helper);
+        }
+        return frozen;
+    }
 
     internal static DesktopDrop? ReadDrop(DragEventArgs e, DesktopIcon? hit)
     {
@@ -39,7 +146,7 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         {
             var own = e.Data.GetData(IconDragFormat, false) as string[];
             if (own is { Length: > 0 } && hit is not { IsDirectory: true, IsShellItem: false })
-                return new(own, true, null, DragDropEffects.Link & e.AllowedEffects);
+                return new(own, true, null, DragDropEffects.Move & e.AllowedEffects);
             var paths = (e.Data.GetData(DataFormats.FileDrop, false) as string[] ?? [])
                 .Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (paths.Length == 0 || (own != null && own.Length != paths.Length)) return null;
@@ -94,6 +201,10 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             else if (key == System.Windows.Input.Key.X) PutClipboard(selection, true);
             else if (key == System.Windows.Input.Key.V) Paste(window);
             else return;
+        }
+        else if (modifiers == ModifierKeys.Alt && key == System.Windows.Input.Key.Enter && selection.Count > 0)
+        {
+            Try(() => DesktopShellActions.ShowProperties(new WindowInteropHelper(window).Handle, selection[0].Target));
         }
         else
         {
@@ -199,4 +310,40 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             return false;
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShDragImage
+    {
+        public int Width, Height, OffsetX, OffsetY;
+        public nint HbmpDragImage;
+        public int ColorKey;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint Size;
+        public int Width, Height;
+        public ushort Planes, Bits;
+        public uint Compression, ImageSize;
+        public int X, Y;
+        public uint Colors, ImportantColors;
+    }
+
+    [ComImport, Guid("DE5BF786-477A-11D2-839D-00C04F991962"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDragSourceHelper
+    {
+        [PreserveSig] int InitializeFromBitmap(ref ShDragImage dragImage, System.Runtime.InteropServices.ComTypes.IDataObject dataObject);
+        [PreserveSig] int InitializeFromWindow(nint hwnd, ref int point, System.Runtime.InteropServices.ComTypes.IDataObject dataObject);
+    }
+
+    [DllImport("user32.dll")] private static extern nint GetDC(nint hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(nint hwnd, nint dc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern nint SelectObject(nint dc, nint obj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint obj);
+    [DllImport("gdi32.dll")] private static extern nint CreateDIBSection(nint dc, in BitmapInfoHeader header, uint usage, out nint bits, nint section, uint offset);
+    [DllImport("gdi32.dll")] private static extern int SetDIBitsToDevice(nint dc, int xDest, int yDest, uint width, uint height,
+        int xSrc, int ySrc, uint startScan, uint scanLines, byte[] bits, in BitmapInfoHeader info, uint usage);
 }

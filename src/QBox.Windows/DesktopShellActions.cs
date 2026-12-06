@@ -52,6 +52,25 @@ public static class DesktopShellActions
     public static void Paste(nint owner, IEnumerable<string> paths, bool cut) =>
         Operate(owner, paths, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), cut);
 
+    /// <summary>
+    /// 调用 Windows Shell 打开文件、目录、快捷方式或虚拟桌面项目的「属性」对话框。
+    /// </summary>
+    public static void ShowProperties(nint owner, string target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return;
+        var info = new ShellExecuteInfo
+        {
+            Size = Marshal.SizeOf<ShellExecuteInfo>(),
+            Mask = 0x0000000C | 0x00000400, // SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI
+            Window = owner,
+            Verb = "properties",
+            File = target.StartsWith("::{", StringComparison.Ordinal) ? "shell:" + target : target,
+            Show = 1
+        };
+        if (!ShellExecuteExW(ref info))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+
     public static bool ContainsFolder(string source, string destination)
     {
         var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
@@ -246,6 +265,29 @@ public static class DesktopShellActions
         [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShellExecuteInfo
+    {
+        public int Size;
+        public uint Mask;
+        public nint Window;
+        public string? Verb;
+        public string? File;
+        public string? Parameters;
+        public string? Directory;
+        public int Show;
+        public nint InstApp;
+        public nint IdList;
+        public string? Class;
+        public nint KeyClass;
+        public uint HotKey;
+        public nint IconOrMonitor;
+        public nint Process;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShellExecuteExW(ref ShellExecuteInfo info);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHCreateItemFromParsingName(string path, nint binding, in Guid iid,
         [MarshalAs(UnmanagedType.Interface)] out IDesktopShellItem item);

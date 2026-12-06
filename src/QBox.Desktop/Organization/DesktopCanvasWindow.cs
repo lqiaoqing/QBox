@@ -18,6 +18,10 @@ internal sealed class DesktopCanvasWindow : Window
     private static readonly Brush DropFill = new SolidColorBrush(Color.FromArgb(85, 55, 147, 232));
     private readonly Canvas _canvas = new() { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), Focusable = true };
     private readonly Canvas _preview = new() { IsHitTestVisible = false };
+    private readonly Image _ghostImage = new() { Opacity = 0.78, IsHitTestVisible = false };
+    private readonly TextBlock _ghostCountText = new() { Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold };
+    private readonly Border _ghostCountBadge;
+    private readonly Grid _ghostHost = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Border _marquee = new() { Background = DropFill, BorderBrush = Outline, BorderThickness = new(1), IsHitTestVisible = false };
     private readonly DesktopClickGesture _gesture = new();
     private readonly Dictionary<string, Tile> _tiles = new(StringComparer.OrdinalIgnoreCase);
@@ -26,6 +30,8 @@ internal sealed class DesktopCanvasWindow : Window
     private Tile? _pressed, _dropFolder;
     private Point? _marqueeStart;
     private string? _anchor;
+    private string _typeAhead = "";
+    private long _typeAheadAt;
     private bool _collapseOnRelease;
     private string[] _marqueeBefore = [];
     private DesktopGridSlot[] _previewSlots = [];
@@ -54,9 +60,24 @@ internal sealed class DesktopCanvasWindow : Window
         Width = area.Width / scale;
         Height = area.Height / scale;
         Content = _canvas;
+        _ghostCountBadge = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(22, 118, 224)),
+            CornerRadius = new(9),
+            Padding = new(5, 1, 5, 1),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new(0, 2, 2, 0),
+            Visibility = Visibility.Collapsed,
+            Child = _ghostCountText
+        };
+        _ghostHost.Children.Add(_ghostImage);
+        _ghostHost.Children.Add(_ghostCountBadge);
         Panel.SetZIndex(_preview, 3);
         Panel.SetZIndex(_marquee, 4);
+        Panel.SetZIndex(_ghostHost, 5);
         _canvas.Children.Add(_preview);
+        _canvas.Children.Add(_ghostHost);
         SourceInitialized += (_, _) =>
         {
             var source = HwndSource.FromHwnd(Handle)!;
@@ -121,9 +142,10 @@ internal sealed class DesktopCanvasWindow : Window
             var dragging = DesktopItemCommands.DragThreshold(_gesture, point);
             if (_pressed is { } tile && dragging && _selected.Contains(tile.Icon.Target))
             {
+                var offset = e.GetPosition(tile);
                 _gesture.Cancel();
                 EndPress();
-                DesktopItemCommands.DragIcons(_canvas, [tile.Icon.Target, .. _selected.Where(path => path != tile.Icon.Target)]);
+                DesktopItemCommands.DragIcons(_canvas, [tile.Icon.Target, .. _selected.Where(path => path != tile.Icon.Target)], tile, offset);
             }
             else if (_marqueeStart is { } start && (dragging || _canvas.Children.Contains(_marquee)))
             {
@@ -173,9 +195,25 @@ internal sealed class DesktopCanvasWindow : Window
         };
         PreviewKeyDown += (_, e) =>
         {
+            if (e.OriginalSource is TextBox) return;
+            var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+            if (key is Key.Left or Key.Right or Key.Up or Key.Down &&
+                Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift)
+            {
+                NavigateByArrow(key, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+                e.Handled = true;
+                return;
+            }
             var selected = Selection();
-            FrameworkElement anchor = selected.Length == 1 ? _tiles[selected[0].Target] : _canvas;
+            FrameworkElement anchor = selected.Length == 1 && _tiles.TryGetValue(selected[0].Target, out var tile) ? tile : _canvas;
             files.Key(this, e, selected, () => Select(_tiles.Keys), anchor);
+        };
+        _canvas.TextInput += (_, e) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.None || string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0]) || char.IsWhiteSpace(e.Text[0]))
+                return;
+            SelectByTypeAhead(e.Text);
+            e.Handled = true;
         };
 
         AllowDrop = true;
@@ -188,6 +226,10 @@ internal sealed class DesktopCanvasWindow : Window
             var slots = request is { Effect: not DragDropEffects.None, Folder: null } valid
                 ? plan(valid.Paths, PointToScreen(e.GetPosition(this))) : [];
             ShowPreview(slots);
+            if (request is { Effect: not DragDropEffects.None })
+                ShowDragGhost(e.GetPosition(_canvas));
+            else
+                _ghostHost.Visibility = Visibility.Collapsed;
             if (request is { Folder: null } && slots.Length == 0) e.Effects = DragDropEffects.None;
             e.Handled = true;
         };
@@ -205,8 +247,35 @@ internal sealed class DesktopCanvasWindow : Window
         };
     }
 
+    private void ShowDragGhost(Point cursorInCanvas)
+    {
+        if (DesktopItemCommands.ActiveDrag is not { } drag)
+        {
+            _ghostHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (!ReferenceEquals(_ghostImage.Source, drag.Bitmap))
+        {
+            _ghostImage.Source = drag.Bitmap;
+            _ghostImage.Width = drag.Bitmap.Width;
+            _ghostImage.Height = drag.Bitmap.Height;
+        }
+        if (drag.Count > 1)
+        {
+            _ghostCountText.Text = drag.Count.ToString();
+            _ghostCountBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _ghostCountBadge.Visibility = Visibility.Collapsed;
+        }
+        Position(_ghostHost, cursorInCanvas.X - drag.Offset.X, cursorInCanvas.Y - drag.Offset.Y);
+        _ghostHost.Visibility = Visibility.Visible;
+    }
+
     private void ResetDrop()
     {
+        _ghostHost.Visibility = Visibility.Collapsed;
         SetDropFolder(null);
         ShowPreview([]);
     }
@@ -298,6 +367,83 @@ internal sealed class DesktopCanvasWindow : Window
         foreach (var (path, tile) in _tiles) tile.SetSelected(_selected.Contains(path));
     }
 
+    private void NavigateByArrow(Key direction, bool extend)
+    {
+        if (_tiles.Count == 0) return;
+        var ordered = _tiles.Values
+            .OrderBy(t => Math.Round(Canvas.GetLeft(t)))
+            .ThenBy(t => Math.Round(Canvas.GetTop(t)))
+            .ToArray();
+        var current = (_anchor != null && _tiles.TryGetValue(_anchor, out var anchorTile) ? anchorTile : null)
+            ?? ordered.FirstOrDefault(t => _selected.Contains(t.Icon.Target));
+        if (current == null)
+        {
+            var first = ordered[0].Icon.Target;
+            _anchor = first;
+            Select([first]);
+            return;
+        }
+        var cx = Canvas.GetLeft(current);
+        var cy = Canvas.GetTop(current);
+        Tile? best = null;
+        var bestScore = double.MaxValue;
+        foreach (var candidate in ordered)
+        {
+            if (ReferenceEquals(candidate, current)) continue;
+            var dx = Canvas.GetLeft(candidate) - cx;
+            var dy = Canvas.GetTop(candidate) - cy;
+            var valid = direction switch
+            {
+                Key.Left => dx < -8,
+                Key.Right => dx > 8,
+                Key.Up => dy < -8,
+                Key.Down => dy > 8,
+                _ => false
+            };
+            if (!valid) continue;
+            // 主方向距离权重 1，垂直偏离权重 2.5，贴近 Windows Explorer 空间就近跳转手感。
+            var score = direction is Key.Left or Key.Right
+                ? Math.Abs(dx) + Math.Abs(dy) * 2.5
+                : Math.Abs(dy) + Math.Abs(dx) * 2.5;
+            if (score < bestScore) { bestScore = score; best = candidate; }
+        }
+        if (best == null) return;
+        _anchor = best.Icon.Target;
+        Select(extend ? [.. _selected, best.Icon.Target] : [best.Icon.Target]);
+    }
+
+    private void SelectByTypeAhead(string text)
+    {
+        if (_tiles.Count == 0) return;
+        var now = Environment.TickCount64;
+        var ordered = _tiles.Values
+            .OrderBy(t => Math.Round(Canvas.GetLeft(t)))
+            .ThenBy(t => Math.Round(Canvas.GetTop(t)))
+            .ToArray();
+        var sameCharCycle = text.Length == 1 && _typeAhead.Length >= 1 &&
+            now - _typeAheadAt <= 850 &&
+            _typeAhead.All(ch => char.ToUpperInvariant(ch) == char.ToUpperInvariant(text[0]));
+        _typeAhead = now - _typeAheadAt > 850 ? text : (sameCharCycle ? text : _typeAhead + text);
+        _typeAheadAt = now;
+
+        var prefix = _typeAhead;
+        var matches = ordered.Where(t => t.Icon.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length == 0 && prefix.Length > 1)
+        {
+            _typeAhead = text;
+            matches = ordered.Where(t => t.Icon.Name.StartsWith(text, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+        if (matches.Length == 0) return;
+        var pick = matches[0];
+        if (sameCharCycle && _anchor != null)
+        {
+            var idx = Array.FindIndex(matches, t => t.Icon.Target.Equals(_anchor, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0) pick = matches[(idx + 1) % matches.Length];
+        }
+        _anchor = pick.Icon.Target;
+        Select([pick.Icon.Target]);
+    }
+
     private void EndPress()
     {
         _pressed = null;
@@ -336,8 +482,30 @@ internal sealed class DesktopCanvasWindow : Window
             RenderOptions.SetBitmapScalingMode(_image, BitmapScalingMode.HighQuality);
             MouseEnter += (_, _) => ApplySurface();
             MouseLeave += (_, _) => ApplySurface();
+            ToolTip = "";
+            ToolTipOpening += (_, _) => ToolTip = BuildTooltip(Icon);
             ApplySurface();
         }
+
+        private static string BuildTooltip(DesktopIcon icon)
+        {
+            if (icon.IsShellItem) return icon.Name;
+            var lines = new List<string>(3);
+            if (icon.IsDirectory) lines.Add("类型: 文件夹");
+            else if (icon.IsShortcut) lines.Add("类型: 快捷方式");
+            else lines.Add($"大小: {FormatSize(icon.Length)}");
+            if (icon.ModifiedUtc is { } modified)
+                lines.Add($"修改日期: {modified.ToLocalTime():yyyy/MM/dd HH:mm}");
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        private static string FormatSize(long bytes) => bytes switch
+        {
+            < 1024 => $"{bytes} 字节",
+            < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+            < 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024):0.##} MB",
+            _ => $"{bytes / (1024.0 * 1024 * 1024):0.##} GB"
+        };
 
         internal void Present(DesktopIcon icon, DesktopIconMetrics metrics, double scale, int titleWidth, ImageSource? image)
         {

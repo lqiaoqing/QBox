@@ -110,6 +110,11 @@ internal sealed class ShellIconLoader : IDisposable
     }
     private static readonly Guid ImageListId = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
     private static readonly object ImageListGate = new();
+    private static readonly HashSet<string> MediaThumbnailExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".avif",
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm"
+    };
     private const int SmallImageList = 1;
     private const int LargeImageList = 0;
     private static readonly int[] DesktopImageLists = [SmallImageList, LargeImageList, 2];
@@ -130,6 +135,11 @@ internal sealed class ShellIconLoader : IDisposable
             var index = info.IconIndex & 0xffffff;
             var style = 1u | (overlay << 8); // ILD_TRANSPARENT 与 INDEXTOOVERLAYMASK 在 Shell 内部合成角标。
             var dpi = 96 * DesktopDisplay.Dpi(Screen.PrimaryScreen!);
+            // 图片与视频文件优先尝试系统缩略图预览（SIIGBF_THUMBNAILONLY），无缩略图时回退文件类型图标。
+            if (overlay == 0 && key.Size > 0 && !Directory.Exists(key.Path) &&
+                MediaThumbnailExtensions.Contains(Path.GetExtension(key.Path)) &&
+                ReadAtSize(key, 0x0008) is { } thumbnail)
+                return AtDpi(thumbnail, dpi);
             // 实测缩放后的系统槽位能精确匹配底图，但槽内的快捷方式角标大于 Explorer。
             var separateBadge = overlay != 0 && dpi > 96;
             foreach (var kind in DesktopImageLists)
