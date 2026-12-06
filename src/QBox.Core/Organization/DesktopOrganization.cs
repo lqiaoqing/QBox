@@ -35,7 +35,8 @@ public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Curre
 public sealed record DesktopOrganizerState(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts, bool DoubleClickHideDesktop = true,
-    DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true)
+    DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true,
+    DesktopFenceSortMode? LooseSortMode = null)
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 

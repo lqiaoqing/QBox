@@ -160,7 +160,7 @@ internal sealed partial class DesktopOrganizer
         var layout = _state.LooseLayout.Where(item => !changed.Contains(item.Target));
         var added = accepted.Zip(placements, (target, slot) =>
             DesktopPlacement.Capture(target, monitor, slot.Column, slot.Row, slot.X, slot.Y));
-        if (!Save(_state.Assign(accepted, null) with { LooseLayout = [.. layout, .. added] })) return false;
+        if (!Save(_state.Assign(accepted, null) with { LooseSortMode = null, LooseLayout = [.. layout, .. added] })) return false;
         _ = ApplyDesktopPresentationAsync();
         return true;
     }
@@ -168,8 +168,8 @@ internal sealed partial class DesktopOrganizer
     private bool HandleCanvasDrop(DesktopDrop drop, Point point, nint handle) =>
         HandleDrop(drop, handle, paths => DropOnCanvas(paths, point));
 
-    private bool HandleFenceDrop(DesktopDrop drop, Guid fence, nint handle) =>
-        HandleDrop(drop, handle, paths => DropOnFence(fence, paths));
+    private bool HandleFenceDrop(DesktopDrop drop, Guid fence, nint handle, string? insertTarget, bool insertAfter) =>
+        HandleDrop(drop, handle, paths => DropOnFence(fence, paths, insertTarget, insertAfter));
 
     private bool HandleDrop(DesktopDrop drop, nint handle, Func<string[], bool> place)
     {
@@ -229,7 +229,7 @@ internal sealed partial class DesktopOrganizer
             sorted.AddRange(items.Zip(slots, (icon, slot) =>
                 DesktopPlacement.Capture(icon.Target, monitor, slot.Column, slot.Row, slot.X, slot.Y)));
         }
-        if (!Save(next with { LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) return;
+        if (!Save(next with { LooseSortMode = mode, LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) return;
         LoadMissingImages();
         PresentCanvases();
     }

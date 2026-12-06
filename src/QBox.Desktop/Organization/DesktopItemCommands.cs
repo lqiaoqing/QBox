@@ -9,13 +9,14 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using QBox.Core.Organization;
 using QBox.Windows;
 
 namespace QBox.Desktop.Organization;
 
 internal readonly record struct DesktopDrop(string[] Paths, bool Internal, string? Folder, DragDropEffects Effect);
-internal sealed record DragGhostInfo(BitmapSource Bitmap, Point Offset, int Count);
+internal sealed record DragGhostInfo(BitmapSource Bitmap, Point Offset, int Count, string[] Targets);
 
 internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<string, string> renamed,
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
@@ -34,14 +35,22 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     }
 
     internal static DragGhostInfo? ActiveDrag { get; private set; }
+    internal static event Action<string[]?>? ActiveDragChanged;
 
     internal static void DragIcons(UIElement source, string[] targets, FrameworkElement? dragVisual = null, Point? offset = null)
     {
         var data = CreateDragData(targets);
         var ghost = AttachDragImage(data, dragVisual, offset);
-        ActiveDrag = ghost is { } bmp ? new(bmp, offset ?? new(dragVisual!.ActualWidth / 2, dragVisual.ActualHeight / 2), targets.Length) : null;
+        var ghostOffset = offset ?? (dragVisual != null ? new(dragVisual.ActualWidth / 2, dragVisual.ActualHeight / 2) : new(24, 24));
+        ActiveDrag = ghost is { } bmp ? new(bmp, ghostOffset, targets.Length, targets) : null;
+        ActiveDragChanged?.Invoke(targets);
+        using var overlay = ghost is { } overlayBmp ? new DragGhostOverlay(overlayBmp, ghostOffset, targets.Length) : null;
         try { DragDrop.DoDragDrop(source, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link); }
-        finally { ActiveDrag = null; }
+        finally
+        {
+            ActiveDrag = null;
+            ActiveDragChanged?.Invoke(null);
+        }
     }
 
     // 通过 Windows Shell IDragSourceHelper 生成跟随鼠标的半透明图标幽灵图，并返回冻结位图供画布内部实时跟随渲染。
@@ -346,4 +355,96 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     [DllImport("gdi32.dll")] private static extern nint CreateDIBSection(nint dc, in BitmapInfoHeader header, uint usage, out nint bits, nint section, uint offset);
     [DllImport("gdi32.dll")] private static extern int SetDIBitsToDevice(nint dc, int xDest, int yDest, uint width, uint height,
         int xSrc, int ySrc, uint startScan, uint scanLines, byte[] bits, in BitmapInfoHeader info, uint usage);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint hwnd, int index);
+    [DllImport("user32.dll")] private static extern nint SetWindowLongPtrW(nint hwnd, int index, nint value);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
+
+    /// <summary>
+    /// 跨窗口鼠标穿透拖拽幽灵窗：保证图标在桌面画布、格子之间及跨屏拖动时全程连续显示，不挡住底层命中测试。
+    /// </summary>
+    private sealed class DragGhostOverlay : IDisposable
+    {
+        private readonly Window _window;
+        private readonly DispatcherTimer _timer;
+        private readonly Point _offsetDip;
+        private nint _hwnd;
+
+        public DragGhostOverlay(BitmapSource bitmap, Point offsetDip, int count)
+        {
+            _offsetDip = offsetDip;
+            var host = new Grid { IsHitTestVisible = false };
+            host.Children.Add(new Image
+            {
+                Source = bitmap,
+                Width = bitmap.Width,
+                Height = bitmap.Height,
+                Opacity = 0.82,
+                IsHitTestVisible = false
+            });
+            if (count > 1)
+            {
+                host.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(22, 118, 224)),
+                    CornerRadius = new(9),
+                    Padding = new(5, 1, 5, 1),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new(0, 2, 2, 0),
+                    Child = new TextBlock
+                    {
+                        Text = count.ToString(),
+                        Foreground = Brushes.White,
+                        FontSize = 11,
+                        FontWeight = FontWeights.SemiBold
+                    }
+                });
+            }
+            _window = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                Topmost = true,
+                ResizeMode = ResizeMode.NoResize,
+                SizeToContent = SizeToContent.WidthAndHeight,
+                IsHitTestVisible = false,
+                Focusable = false,
+                Content = host
+            };
+            _window.SourceInitialized += (_, _) =>
+            {
+                _hwnd = new WindowInteropHelper(_window).Handle;
+                var ex = (long)GetWindowLongPtrW(_hwnd, -20);
+                // WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                SetWindowLongPtrW(_hwnd, -20, (nint)(ex | 0x00000020L | 0x00000080L | 0x08000000L));
+                FollowCursor();
+            };
+            _window.Show();
+            _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(14) };
+            _timer.Tick += (_, _) => FollowCursor();
+            _timer.Start();
+        }
+
+        private void FollowCursor()
+        {
+            if (_hwnd == 0 || !GetCursorPos(out var pt)) return;
+            var dpi = VisualTreeHelper.GetDpi(_window);
+            var x = pt.X - (int)Math.Round(_offsetDip.X * dpi.DpiScaleX);
+            var y = pt.Y - (int)Math.Round(_offsetDip.Y * dpi.DpiScaleY);
+            SetWindowPos(_hwnd, -1, x, y, 0, 0, 0x0001 | 0x0010 | 0x0200); // SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        }
+
+        public void Dispose()
+        {
+            _timer.Stop();
+            _window.Close();
+        }
+    }
 }

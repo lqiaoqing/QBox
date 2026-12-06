@@ -117,7 +117,7 @@ internal static class DesktopFileContextMenu
 
     internal static bool ShowDesktopBackground(HwndSource source, int x, int y, Action refresh,
         Action<DesktopAction> command, Func<DesktopWidgetKind, bool> widgetEnabled, Action<DesktopFenceSortMode> sort,
-        Action<int> resize, Action toggleIcons, bool iconsVisible, int? iconSize, Action paste,
+        DesktopFenceSortMode? currentSort, Action<int> resize, Action toggleIcons, bool iconsVisible, int? iconSize, Action paste,
         Action newFolder, Action newTextFile, Action displaySettings, Action personalization, Action addNote, Action addTodo)
     {
         const uint populateCascades = 0x00001000; // CMF_SYNCCASCADEMENU，要求 Shell 在搬移之前填充级联命令。
@@ -208,7 +208,7 @@ internal static class DesktopFileContextMenu
                     (DesktopFenceSortMode.NameAscending, "名称"), (DesktopFenceSortMode.SizeAscending, "大小"),
                     (DesktopFenceSortMode.Type, "项目类型"), (DesktopFenceSortMode.ModifiedTime, "修改日期")
                 })
-                    Add(order, label, () => sort(mode));
+                    Add(order, label, () => sort(mode), currentSort == mode ? MfChecked : MfString);
             });
             Add(popup, "刷新(&E)", () =>
             {

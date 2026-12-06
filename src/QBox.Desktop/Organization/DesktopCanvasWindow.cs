@@ -21,11 +21,8 @@ internal sealed class DesktopCanvasWindow : Window
     private readonly Canvas _canvas = new() { Background = Brushes.Transparent, Focusable = true };
     private string? _wallpaperKey;
     private readonly Canvas _preview = new() { IsHitTestVisible = false };
-    private readonly Image _ghostImage = new() { Opacity = 0.78, IsHitTestVisible = false };
-    private readonly TextBlock _ghostCountText = new() { Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold };
-    private readonly Border _ghostCountBadge;
-    private readonly Grid _ghostHost = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Border _marquee = new() { Background = DropFill, BorderBrush = Outline, BorderThickness = new(1), IsHitTestVisible = false };
+    private readonly System.Windows.Threading.DispatcherTimer _flashTimer;
     private readonly DesktopClickGesture _gesture = new();
     private readonly Dictionary<string, Tile> _tiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _selected = new(StringComparer.OrdinalIgnoreCase);
@@ -45,9 +42,11 @@ internal sealed class DesktopCanvasWindow : Window
 
     internal DesktopCanvasWindow(Screen screen, DesktopItemCommands files, Action<DesktopIcon> open,
         Func<DesktopDrop, Point, nint, bool> drop, Func<string[], Point, DesktopGridSlot[]> plan,
-        Action<HwndSource, Point> backgroundMenu, Action doubleClick)
+        Action<HwndSource, Point> backgroundMenu, Action doubleClick, Action refresh)
     {
         _screen = screen;
+        _flashTimer = new(System.Windows.Threading.DispatcherPriority.Render, Dispatcher) { Interval = TimeSpan.FromMilliseconds(60) };
+        _flashTimer.Tick += (_, _) => { _flashTimer.Stop(); _canvas.Opacity = 1.0; };
         WindowStyle = WindowStyle.None;
         ShowActivated = false;
         ShowInTaskbar = false;
@@ -63,24 +62,10 @@ internal sealed class DesktopCanvasWindow : Window
         _root.Children.Add(_wallpaperLayer);
         _root.Children.Add(_canvas);
         Content = _root;
-        _ghostCountBadge = new Border
-        {
-            Background = new SolidColorBrush(Color.FromRgb(22, 118, 224)),
-            CornerRadius = new(9),
-            Padding = new(5, 1, 5, 1),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new(0, 2, 2, 0),
-            Visibility = Visibility.Collapsed,
-            Child = _ghostCountText
-        };
-        _ghostHost.Children.Add(_ghostImage);
-        _ghostHost.Children.Add(_ghostCountBadge);
         Panel.SetZIndex(_preview, 3);
         Panel.SetZIndex(_marquee, 4);
-        Panel.SetZIndex(_ghostHost, 5);
         _canvas.Children.Add(_preview);
-        _canvas.Children.Add(_ghostHost);
+        DesktopItemCommands.ActiveDragChanged += OnActiveDragChanged;
         SourceInitialized += (_, _) =>
         {
             var source = HwndSource.FromHwnd(Handle)!;
@@ -100,6 +85,8 @@ internal sealed class DesktopCanvasWindow : Window
         Closing += (_, _) =>
         {
             _closing = true;
+            _flashTimer.Stop();
+            DesktopItemCommands.ActiveDragChanged -= OnActiveDragChanged;
             DesktopDisplay.Detach(Handle);
         };
 
@@ -200,6 +187,12 @@ internal sealed class DesktopCanvasWindow : Window
         {
             if (e.OriginalSource is TextBox) return;
             var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+            if (key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                refresh();
+                e.Handled = true;
+                return;
+            }
             if (key is Key.Left or Key.Right or Key.Up or Key.Down &&
                 Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift)
             {
@@ -229,10 +222,6 @@ internal sealed class DesktopCanvasWindow : Window
             var slots = request is { Effect: not DragDropEffects.None, Folder: null } valid
                 ? plan(valid.Paths, PointToScreen(e.GetPosition(this))) : [];
             ShowPreview(slots);
-            if (request is { Effect: not DragDropEffects.None })
-                ShowDragGhost(e.GetPosition(_canvas));
-            else
-                _ghostHost.Visibility = Visibility.Collapsed;
             if (request is { Folder: null } && slots.Length == 0) e.Effects = DragDropEffects.None;
             e.Handled = true;
         };
@@ -250,35 +239,22 @@ internal sealed class DesktopCanvasWindow : Window
         };
     }
 
-    private void ShowDragGhost(Point cursorInCanvas)
+    internal void FlashRefresh()
     {
-        if (DesktopItemCommands.ActiveDrag is not { } drag)
-        {
-            _ghostHost.Visibility = Visibility.Collapsed;
-            return;
-        }
-        if (!ReferenceEquals(_ghostImage.Source, drag.Bitmap))
-        {
-            _ghostImage.Source = drag.Bitmap;
-            _ghostImage.Width = drag.Bitmap.Width;
-            _ghostImage.Height = drag.Bitmap.Height;
-        }
-        if (drag.Count > 1)
-        {
-            _ghostCountText.Text = drag.Count.ToString();
-            _ghostCountBadge.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            _ghostCountBadge.Visibility = Visibility.Collapsed;
-        }
-        Position(_ghostHost, cursorInCanvas.X - drag.Offset.X, cursorInCanvas.Y - drag.Offset.Y);
-        _ghostHost.Visibility = Visibility.Visible;
+        _flashTimer.Stop();
+        _canvas.Opacity = 0.25;
+        _flashTimer.Start();
+    }
+
+    private void OnActiveDragChanged(string[]? targets)
+    {
+        var dragging = targets is { Length: > 0 } ? targets.ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        foreach (var (path, tile) in _tiles)
+            tile.Opacity = dragging != null && dragging.Contains(path) ? 0.42 : 1.0;
     }
 
     private void ResetDrop()
     {
-        _ghostHost.Visibility = Visibility.Collapsed;
         SetDropFolder(null);
         ShowPreview([]);
     }

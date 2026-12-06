@@ -58,6 +58,13 @@ internal sealed class DesktopBoxWindow : Window
     private readonly Action _newNote;
     private readonly Action _newTodo;
     private readonly Canvas _selectionCanvas = new() { IsHitTestVisible = false };
+    private readonly Border _insertLine = new()
+    {
+        Background = new SolidColorBrush(Color.FromRgb(78, 161, 255)),
+        CornerRadius = new(1),
+        IsHitTestVisible = false,
+        Visibility = Visibility.Collapsed
+    };
     private readonly Border _selectionBorder = new()
     {
         Background = new SolidColorBrush(Color.FromArgb(65, 58, 134, 240)),
@@ -94,7 +101,7 @@ internal sealed class DesktopBoxWindow : Window
     private readonly HashSet<string> _collapsedGroups = [];
 
     internal DesktopBoxWindow(DesktopFence fence, Action<DesktopFence> save, Action<DesktopFence> saveSilent,
-        Func<DesktopDrop, Guid, nint, bool> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty,
+        Func<DesktopDrop, Guid, nint, string?, bool, bool> drop, Action<DesktopIcon> open, Action<Guid, string[]> release, Action<Guid> dissolve, Action<Guid> deleteEmpty,
         DesktopItemCommands files, Func<Guid, IReadOnlyList<FenceBounds>> neighbors, Action<DesktopAction> command,
         Action newNote, Action newTodo, SnapGuideWindow guides, Action<Guid, bool> setInteracting, bool attachToDesktop = true)
     {
@@ -186,6 +193,7 @@ internal sealed class DesktopBoxWindow : Window
         root.Children.Add(_footerWrap);
 
         _body.Children.Add(_items);
+        _selectionCanvas.Children.Add(_insertLine);
         _body.Children.Add(_selectionCanvas);
         root.Children.Add(_body);
         _frame.Child = root;
@@ -260,7 +268,7 @@ internal sealed class DesktopBoxWindow : Window
         SavePlacementSilent();
     }
 
-    private void InitializeListInteraction(Func<DesktopDrop, Guid, nint, bool> drop, Action<Guid, string[]> release)
+    private void InitializeListInteraction(Func<DesktopDrop, Guid, nint, string?, bool, bool> drop, Action<Guid, string[]> release)
     {
         ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_items, ScrollBarVisibility.Auto);
@@ -329,11 +337,12 @@ internal sealed class DesktopBoxWindow : Window
             _itemClick.ObserveTarget((RowAt(_items.InputHitTest(point))?.Content as FenceEntry)?.Icon.Target);
             if (!DesktopItemCommands.DragThreshold(_itemClick, point)) return;
             _itemClick.Cancel();
+            var dragRow = _rowForDrag;
             _rowForDrag = null;
             _selectOnRelease = null;
             var selection = Selection();
             if (selection.Length != 0 && selection.Any(icon => icon.Target == entry.Icon.Target))
-                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), _rowForDrag, e.GetPosition(_rowForDrag));
+                DesktopItemCommands.DragIcons(_items, selection.Select(icon => icon.Target).ToArray(), dragRow, e.GetPosition(dragRow));
         };
         _items.LostMouseCapture += (_, _) =>
         {
@@ -365,23 +374,78 @@ internal sealed class DesktopBoxWindow : Window
             var request = DesktopItemCommands.ReadDrop(e, (row?.Content as FenceEntry)?.Icon);
             e.Effects = request?.Effect ?? DragDropEffects.None;
             SetDropFolder(e.Effects != DragDropEffects.None && request?.Folder != null ? row : null);
+            UpdateInsertIndicator(e, request, row);
             e.Handled = true;
         };
-        DragLeave += (_, _) => SetDropFolder(null);
+        DragLeave += (_, _) => { SetDropFolder(null); ClearInsertIndicator(); };
         Drop += (_, e) =>
         {
-            var entry = RowAt(e.OriginalSource)?.Content as FenceEntry;
+            var row = RowAt(e.OriginalSource);
+            var entry = row?.Content as FenceEntry;
             var request = DesktopItemCommands.ReadDrop(e, entry?.Icon);
+            var (insertTarget, insertAfter) = ResolveInsertTarget(e, row);
             SetDropFolder(null);
+            ClearInsertIndicator();
             e.Effects = request?.Effect ?? DragDropEffects.None;
             e.Handled = true;
             if (request is not { Effect: not DragDropEffects.None } valid) return;
-            if (valid is { Internal: true, Folder: null } && _fence.SortMode == DesktopFenceSortMode.Manual && entry != null &&
+            if (valid is { Internal: true, Folder: null } && _fence.SortMode == DesktopFenceSortMode.Manual && insertTarget != null &&
                 valid.Paths.All(path => _items.Items.OfType<FenceEntry>().Any(item => item.Icon.Target.Equals(path, StringComparison.OrdinalIgnoreCase))))
-                Reorder(valid.Paths, entry.Icon.Target);
-            else if (!drop(valid, _fence.Id, Handle)) e.Effects = DragDropEffects.None;
+                Reorder(valid.Paths, insertTarget, insertAfter);
+            else if (!drop(valid, _fence.Id, Handle, insertTarget, insertAfter)) e.Effects = DragDropEffects.None;
         };
     }
+
+    private (string? Target, bool InsertAfter) ResolveInsertTarget(DragEventArgs e, ListBoxItem? row)
+    {
+        if (row?.Content is FenceEntry entry)
+        {
+            var pos = e.GetPosition(row);
+            var after = _fence.ViewMode == DesktopFenceViewMode.CompactList
+                ? pos.Y >= row.ActualHeight / 2
+                : pos.X >= row.ActualWidth / 2;
+            return (entry.Icon.Target, after);
+        }
+        var last = _items.Items.OfType<FenceEntry>().LastOrDefault();
+        return last != null ? (last.Icon.Target, true) : (null, false);
+    }
+
+    private void UpdateInsertIndicator(DragEventArgs e, DesktopDrop? request, ListBoxItem? row)
+    {
+        if (request is not { Effect: not DragDropEffects.None, Folder: null } ||
+            _fence.SortMode != DesktopFenceSortMode.Manual || _items.Items.Count == 0)
+        {
+            ClearInsertIndicator();
+            return;
+        }
+        var targetRow = row ?? (_items.ItemContainerGenerator.ContainerFromIndex(_items.Items.Count - 1) as ListBoxItem);
+        if (targetRow == null || targetRow.ActualWidth < 1 || targetRow.ActualHeight < 1)
+        {
+            ClearInsertIndicator();
+            return;
+        }
+        var (_, insertAfter) = ResolveInsertTarget(e, row);
+        var origin = targetRow.TranslatePoint(new Point(0, 0), _selectionCanvas);
+        if (_fence.ViewMode == DesktopFenceViewMode.CompactList)
+        {
+            var y = origin.Y + (insertAfter ? targetRow.ActualHeight - 1 : -1);
+            _insertLine.Width = Math.Max(12, targetRow.ActualWidth - 8);
+            _insertLine.Height = 2;
+            Canvas.SetLeft(_insertLine, origin.X + 4);
+            Canvas.SetTop(_insertLine, Math.Max(0, y));
+        }
+        else
+        {
+            var x = origin.X + (insertAfter ? targetRow.ActualWidth - 1 : -1);
+            _insertLine.Width = 2;
+            _insertLine.Height = Math.Max(12, targetRow.ActualHeight - 8);
+            Canvas.SetLeft(_insertLine, Math.Max(0, x));
+            Canvas.SetTop(_insertLine, origin.Y + 4);
+        }
+        _insertLine.Visibility = Visibility.Visible;
+    }
+
+    private void ClearInsertIndicator() => _insertLine.Visibility = Visibility.Collapsed;
 
     private void SetDropFolder(ListBoxItem? folder)
     {
@@ -682,13 +746,14 @@ internal sealed class DesktopBoxWindow : Window
 
     private DesktopIcon[] Selection() => _items.SelectedItems.OfType<FenceEntry>().Select(entry => entry.Icon).ToArray();
 
-    private void Reorder(string[] paths, string before)
+    private void Reorder(string[] paths, string target, bool insertAfter)
     {
         var set = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (set.Contains(before)) return;
+        if (set.Contains(target)) return;
         var order = _items.Items.OfType<FenceEntry>().Select(item => item.Icon.Target).Where(path => !set.Contains(path)).ToList();
-        var insert = order.FindIndex(path => path.Equals(before, StringComparison.OrdinalIgnoreCase));
-        order.InsertRange(insert < 0 ? order.Count : insert, paths);
+        var insert = order.FindIndex(path => path.Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (insert < 0) order.AddRange(paths);
+        else order.InsertRange(insertAfter ? insert + 1 : insert, paths);
         _save(_fence with { ManualOrder = [.. order] });
     }
 

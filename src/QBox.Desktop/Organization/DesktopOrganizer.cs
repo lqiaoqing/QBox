@@ -186,7 +186,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             foreach (var screen in Screen.AllScreens)
             {
                 var canvas = new DesktopCanvasWindow(screen, _fileCommands, Open, HandleCanvasDrop, PlanCanvasDrop,
-                    ShowBackgroundMenu, () => { if (_state.DoubleClickHideDesktop) Toggle(); });
+                    ShowBackgroundMenu, () => { if (_state.DoubleClickHideDesktop) Toggle(); }, () => _ = ForceRefreshAsync());
                 canvas.SetWallpaper(_wallpaper);
                 _canvases.Add(screen.DeviceName, canvas);
             }
@@ -233,8 +233,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (_snapshot == null) return;
         var size = _state.LooseIconSize ?? (int)Math.Round(_snapshot.Metrics.IconSize / _snapshot.Metrics.Scale);
         var canvas = _canvases.Values.First(item => item.Handle == source.Handle);
-        DesktopFileContextMenu.ShowDesktopBackground(source, (int)point.X, (int)point.Y, QueueIconUpdate,
-            action => _ = RunCommandAsync(action), IsWidgetEnabled, SortLooseIcons, ResizeLooseIcons, ToggleLooseIcons,
+        DesktopFileContextMenu.ShowDesktopBackground(source, (int)point.X, (int)point.Y, () => _ = ForceRefreshAsync(),
+            action => _ = RunCommandAsync(action), IsWidgetEnabled, SortLooseIcons, _state.LooseSortMode, ResizeLooseIcons, ToggleLooseIcons,
             _state.LooseIconsVisible && !_hidden, size, () => _fileCommands.Paste(canvas),
             () => _fileCommands.Create(true), () => _fileCommands.Create(false), _fileCommands.DisplaySettings,
             _fileCommands.PersonalizationSettings, AddNote, AddTodo);
@@ -483,14 +483,28 @@ internal sealed partial class DesktopOrganizer : IDisposable
         return targets.Where(target => available?.Contains(target) == true).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private bool DropOnFence(Guid fence, string[] targets)
+    private bool DropOnFence(Guid fence, string[] targets, string? insertTarget = null, bool insertAfter = false)
     {
         var accepted = AvailableTargets(targets);
         if (accepted.Length == 0 || !_state.Fences.Any(item => item.Id == fence)) return false;
         var next = _state.Assign(accepted, fence);
-        next = next with { Fences = next.Fences.Select(item => item.Id == fence
-            ? item with { ManualOrder = (item.ManualOrder ?? []).Concat(accepted).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() }
-            : item).ToArray() };
+        next = next with { Fences = next.Fences.Select(item =>
+        {
+            if (item.Id != fence) return item;
+            var acceptedSet = accepted.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var existing = (item.ManualOrder ?? []).Where(path => !acceptedSet.Contains(path)).ToList();
+            if (insertTarget != null)
+            {
+                var idx = existing.FindIndex(path => path.Equals(insertTarget, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0)
+                {
+                    existing.InsertRange(insertAfter ? idx + 1 : idx, accepted);
+                    return item with { ManualOrder = [.. existing] };
+                }
+            }
+            existing.AddRange(accepted);
+            return item with { ManualOrder = [.. existing] };
+        }).ToArray() };
         if (_snapshot != null) next = next with { LooseLayout = CompleteLooseLayout(next, _snapshot) };
         if (!Save(next)) return false;
         _ = ApplyDesktopPresentationAsync();
@@ -542,6 +556,33 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _refreshRetries = 0;
         _desktopDebounce.Stop();
         _desktopDebounce.Start();
+    }
+
+    private async Task ForceRefreshAsync()
+    {
+        if (_disposed || _snapshot == null || _busy || _transferring) return;
+        _desktopDebounce.Stop();
+        _busy = true;
+        try
+        {
+            foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
+            _icons.ReleaseIdleCache();
+            ResetImages();
+            _wallpaper = DesktopWallpaperProvider.Capture();
+            var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
+            if (_disposed) return;
+            if (current.NativeView != _snapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }
+            var next = _state with { LooseLayout = CompleteLooseLayout(_state, current) };
+            Save(next);
+            _snapshot = current;
+            _ = ApplyDesktopPresentationAsync();
+        }
+        catch (OperationCanceledException) when (_disposed) { }
+        catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
+        {
+            _log(error);
+        }
+        finally { FinishActivity(); }
     }
 
     private async Task RefreshIconCatalogAsync()
