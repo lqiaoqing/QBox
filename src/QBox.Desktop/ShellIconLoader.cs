@@ -85,12 +85,23 @@ internal sealed class ShellIconLoader : IDisposable
                     if (request.Version == Volatile.Read(ref _version)) request.Done(image);
                     continue;
                 }
-                image = request.Key.Desktop ? ReadDesktopIcon(request.Key) :
-                    (request.Key.Size > 0 ? ReadAtSize(request.Key) : null) ?? Read(request.Key.Path);
-                lock (_gate)
+                try
                 {
-                    if (_cache.Count >= MaxCacheEntries) _cache.Clear();
-                    _cache[request.Key] = image;
+                    image = request.Key.Desktop ? ReadDesktopIcon(request.Key) :
+                        (request.Key.Size > 0 ? ReadAtSize(request.Key) : null) ?? Read(request.Key.Path, request.Key.Size);
+                }
+                catch (Exception error) when (error is COMException or ArgumentException or ExternalException or
+                    System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    image = null;
+                }
+                if (image != null)
+                {
+                    lock (_gate)
+                    {
+                        if (_cache.Count >= MaxCacheEntries) _cache.Clear();
+                        _cache[request.Key] = image;
+                    }
                 }
                 if (request.Version == Volatile.Read(ref _version)) request.Done(image);
             }
@@ -98,6 +109,7 @@ internal sealed class ShellIconLoader : IDisposable
         finally { if (initialized) CoUninitialize(); }
     }
     private static readonly Guid ImageListId = new("46EB5926-582E-4017-9FDF-E8998DAA0950");
+    private static readonly object ImageListGate = new();
     private const int SmallImageList = 1;
     private const int LargeImageList = 0;
     private static readonly int[] DesktopImageLists = [SmallImageList, LargeImageList, 2];
@@ -108,10 +120,11 @@ internal sealed class ShellIconLoader : IDisposable
         nint pidl = 0;
         try
         {
-            if (SHParseDisplayName(key.Path, 0, out pidl, 0, out _) < 0 || pidl == 0) return Read(key.Path);
+            if (SHParseDisplayName(key.Path, 0, out pidl, 0, out _) < 0 || pidl == 0)
+                return ReadAtSize(key) ?? Read(key.Path, key.Size);
             const uint flags = 0x4000 | 0x0100 | 0x0040 | 0x0020 | 0x0008;
             if (SHGetFileInfoItem(pidl, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), flags) == 0)
-                return Read(key.Path);
+                return ReadAtSize(key) ?? Read(key.Path, key.Size);
 
             var overlay = (uint)info.IconIndex >> 24;
             var index = info.IconIndex & 0xffffff;
@@ -132,7 +145,10 @@ internal sealed class ShellIconLoader : IDisposable
             }
             return ReadImageListIcon(2, index, style, 0) ?? FromIcon(info.Icon);
         }
-        catch (Exception error) when (error is COMException or ArgumentException) { return Read(key.Path); }
+        catch (Exception error) when (error is COMException or ArgumentException or ExternalException or System.ComponentModel.Win32Exception)
+        {
+            return ReadAtSize(key) ?? Read(key.Path, key.Size);
+        }
         finally
         {
             if (info.Icon != 0) DestroyIcon(info.Icon);
@@ -149,21 +165,25 @@ internal sealed class ShellIconLoader : IDisposable
 
     private static nint GetListIcon(int kind, int index, uint flags, int exactSize, uint overlay = 0)
     {
-        if (SHGetImageList(kind, in ImageListId, out var list) < 0 || list == 0) return 0;
-        try
+        // SHGetImageList 返回进程级共享 IImageList COM 对象，非多 STA 线程安全，必须串行访问。
+        lock (ImageListGate)
         {
-            var table = Marshal.ReadIntPtr(list);
-            var getSize = Marshal.GetDelegateForFunctionPointer<GetImageListSize>(Marshal.ReadIntPtr(table, 16 * nint.Size));
-            if (exactSize > 0 && (getSize(list, out var width, out var height) < 0 || width != exactSize || height != exactSize)) return 0;
-            if (overlay != 0)
+            if (SHGetImageList(kind, in ImageListId, out var list) < 0 || list == 0) return 0;
+            try
             {
-                var getOverlay = Marshal.GetDelegateForFunctionPointer<GetOverlayImage>(Marshal.ReadIntPtr(table, 31 * nint.Size));
-                if (getOverlay(list, (int)overlay, out index) < 0 || index < 0) return 0;
+                var table = Marshal.ReadIntPtr(list);
+                var getSize = Marshal.GetDelegateForFunctionPointer<GetImageListSize>(Marshal.ReadIntPtr(table, 16 * nint.Size));
+                if (exactSize > 0 && (getSize(list, out var width, out var height) < 0 || width != exactSize || height != exactSize)) return 0;
+                if (overlay != 0)
+                {
+                    var getOverlay = Marshal.GetDelegateForFunctionPointer<GetOverlayImage>(Marshal.ReadIntPtr(table, 31 * nint.Size));
+                    if (getOverlay(list, (int)overlay, out index) < 0 || index < 0) return 0;
+                }
+                var getIcon = Marshal.GetDelegateForFunctionPointer<GetImageListIcon>(Marshal.ReadIntPtr(table, 10 * nint.Size));
+                return getIcon(list, index, flags, out var icon) >= 0 ? icon : 0;
             }
-            var getIcon = Marshal.GetDelegateForFunctionPointer<GetImageListIcon>(Marshal.ReadIntPtr(table, 10 * nint.Size));
-            return getIcon(list, index, flags, out var icon) >= 0 ? icon : 0;
+            finally { Marshal.Release(list); }
         }
-        finally { Marshal.Release(list); }
     }
 
     private static BitmapSource ComposeDesktopIcon(BitmapSource source, IconKey key, uint overlay, double dpi)
@@ -241,7 +261,7 @@ internal sealed class ShellIconLoader : IDisposable
         catch (Exception error) when (error is ArgumentException or COMException) { return null; }
         finally { Marshal.ReleaseComObject(factory); }
     }
-    private static ImageSource? Read(string path)
+    private static ImageSource? Read(string path, int size = 0)
     {
         var info = new ShellFileInfo();
         nint item = 0;
@@ -256,11 +276,12 @@ internal sealed class ShellIconLoader : IDisposable
             }
             else result = SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf<ShellFileInfo>(), 0x101);
             if (result == 0 || info.Icon == 0) return null;
-            var source = Imaging.CreateBitmapSourceFromHIcon(info.Icon, Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(32, 32));
+            var sizing = size > 0 ? BitmapSizeOptions.FromWidthAndHeight(size, size) : BitmapSizeOptions.FromWidthAndHeight(32, 32);
+            var source = Imaging.CreateBitmapSourceFromHIcon(info.Icon, Int32Rect.Empty, sizing);
             source.Freeze();
             return source;
         }
-        catch (Exception error) when (error is ArgumentException or System.Runtime.InteropServices.COMException) { return null; }
+        catch (Exception error) when (error is ArgumentException or ExternalException or System.ComponentModel.Win32Exception) { return null; }
         finally
         {
             if (info.Icon != 0) DestroyIcon(info.Icon);

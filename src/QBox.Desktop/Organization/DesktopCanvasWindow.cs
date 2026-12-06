@@ -253,8 +253,8 @@ internal sealed class DesktopCanvasWindow : Window
             _selected.Remove(path);
         }
         var monitor = DesktopDisplay.Geometry(_screen);
-        // Explorer 的 IFolderView 间距以桌面宿主的 DPI 表示。标签宽度以物理网格为准，不扣除选中框的内边距。
-        var titleWidth = Math.Max(1, (int)Math.Round(metrics.CellWidth * DesktopDisplay.Dpi(Screen.PrimaryScreen!) - 4 * monitor.Scale));
+        // metrics.CellWidth 已是当前屏幕物理像素，不可再重复乘以 DPI；仅扣除 4 DIP 边距避免相邻列文字碰撞。
+        var titleWidth = Math.Max(1, metrics.CellWidth - (int)Math.Round(4 * monitor.Scale));
         foreach (var (icon, position) in entries)
         {
             if (!_tiles.TryGetValue(icon.Target, out var tile))
