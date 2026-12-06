@@ -71,6 +71,7 @@ public partial class MainWindow : Window
     private int _indexPathCount;
     private HashSet<string> _failedIndexes = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _idleReclaim = new() { Interval = IdleWorkingSetReclaim.Delay };
+    private readonly DispatcherTimer _deactivatedReclaim = new() { Interval = TimeSpan.FromSeconds(15) };
     private readonly DispatcherTimer _autoFillTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private long _autoFillVersion;
     private string _autoFillQuery = "";
@@ -111,6 +112,16 @@ public partial class MainWindow : Window
         IsVisibleChanged += OnVisibilityChanged;
         SizeChanged += OnWindowSizeChanged;
         _idleReclaim.Tick += OnIdleReclaim;
+        _deactivatedReclaim.Tick += OnDeactivatedReclaim;
+        Activated += (_, _) => _deactivatedReclaim.Stop();
+        Deactivated += (_, _) =>
+        {
+            if (!_quitting && IsVisible)
+            {
+                _deactivatedReclaim.Stop();
+                _deactivatedReclaim.Start();
+            }
+        };
         _autoFillTimer.Tick += OnAutoFillTick;
         Icon = WindowIconHelper.TaskbarIcon;
         _startupWarning = store.LoadError;
@@ -167,6 +178,7 @@ public partial class MainWindow : Window
         await ReloadAsync();
         // 静默启动时窗口从未显示，Hide 不会产生可见性变化事件。
         if (!_quitting && !IsVisible) _idleReclaim.Start();
+        else if (!_quitting && IsVisible && !IsActive) _deactivatedReclaim.Start();
         _ = MonitorIndexesAsync();
         if (_settings.AutoUpdate) await UpdateAsync();
     }
@@ -402,6 +414,23 @@ public partial class MainWindow : Window
         // 剪贴板面板可见或前台任务正在执行时延后裁剪，保留定时器等待下一轮重试。
         if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
         _idleReclaim.Stop();
+        ReclaimIdleMemory();
+    }
+
+    private void OnDeactivatedReclaim(object? sender, EventArgs e)
+    {
+        if (_quitting || !IsVisible || IsActive)
+        {
+            _deactivatedReclaim.Stop();
+            return;
+        }
+        if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        _deactivatedReclaim.Stop();
+        ReclaimIdleMemory();
+    }
+
+    private void ReclaimIdleMemory()
+    {
         _searchWarmup.Cancel();
         foreach (var live in _liveIndexes) live.View.ReleaseIdleCaches();
         _icons.ReleaseIdleCache();

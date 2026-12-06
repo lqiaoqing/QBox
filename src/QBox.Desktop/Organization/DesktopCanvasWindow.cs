@@ -45,8 +45,8 @@ internal sealed class DesktopCanvasWindow : Window
         Action<HwndSource, Point> backgroundMenu, Action doubleClick, Action refresh)
     {
         _screen = screen;
-        _flashTimer = new(System.Windows.Threading.DispatcherPriority.Render, Dispatcher) { Interval = TimeSpan.FromMilliseconds(60) };
-        _flashTimer.Tick += (_, _) => { _flashTimer.Stop(); _canvas.Opacity = 1.0; };
+        _flashTimer = new(System.Windows.Threading.DispatcherPriority.Render, Dispatcher) { Interval = TimeSpan.FromMilliseconds(18) };
+        _flashTimer.Tick += (_, _) => { _flashTimer.Stop(); _canvas.Visibility = Visibility.Visible; };
         WindowStyle = WindowStyle.None;
         ShowActivated = false;
         ShowInTaskbar = false;
@@ -242,7 +242,8 @@ internal sealed class DesktopCanvasWindow : Window
     internal void FlashRefresh()
     {
         _flashTimer.Stop();
-        _canvas.Opacity = 0.25;
+        // 仅隐去图标层 1 帧（~18ms），还原原生桌面刷新清脆感，底层壁纸保持不动。
+        _canvas.Visibility = Visibility.Hidden;
         _flashTimer.Start();
     }
 
@@ -352,6 +353,10 @@ internal sealed class DesktopCanvasWindow : Window
             bitmap.BeginInit();
             bitmap.UriSource = new Uri(imagePath, UriKind.Absolute);
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            if (position is DesktopWallpaperPosition.Fill or DesktopWallpaperPosition.Fit or DesktopWallpaperPosition.Stretch)
+                bitmap.DecodePixelWidth = Math.Clamp(bounds.Width, 1, 3840);
+            else if (position == DesktopWallpaperPosition.Span && virtualBounds.Width > 0)
+                bitmap.DecodePixelWidth = Math.Clamp(virtualBounds.Width, 1, 5120);
             bitmap.EndInit();
             bitmap.Freeze();
         }
