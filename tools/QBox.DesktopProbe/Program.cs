@@ -18,6 +18,7 @@ internal static class Program
     public static int Main(string[] args)
     {
         if (args is ["--desktop-visuals-only"]) { DesktopVisualProbe.Run(); return 0; }
+        if (args is ["--desktop-visuals-125"]) { DesktopVisualProbe.Run(require125: true); return 0; }
         if (args is ["--desktop-boxes-only"]) return DesktopBoxProbe.Run();
         if (args.Length == 1 && args[0] == "--resources-only")
         {
@@ -53,12 +54,12 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         if (args.Length > 1) throw new ArgumentException("用法：QBox.DesktopProbe [独立状态目录]");
         var root = Path.GetFullPath(args.Length == 1 ? args[0] : "work/desktop-lifecycle/state");
-        DesktopVisualProbe.Run();
         Directory.CreateDirectory(root);
         var store = Activator.CreateInstance(typeof(MainWindow).Assembly.GetType("QBox.Desktop.DesktopStore")!,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
             [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
+        DesktopVisualProbe.Run();
         DesktopProjectProbe.Run(window);
 #if QBOX_GLOBAL_NAME_SHARING
         if (!window.Title.Contains("全局共享试用", StringComparison.Ordinal)) throw new InvalidDataException("试用窗口未标识构建类型");
