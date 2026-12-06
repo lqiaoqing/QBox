@@ -545,7 +545,7 @@ internal sealed class DesktopCanvasWindow : Window
 
     private sealed class Tile : Border
     {
-        private readonly Image _image = new() { HorizontalAlignment = HorizontalAlignment.Center };
+        private readonly Image _image = new() { HorizontalAlignment = HorizontalAlignment.Center, Stretch = Stretch.Uniform };
         private readonly IconTitle _title = new() { Margin = new(0, 3, 0, 1), IsHitTestVisible = false };
         private BitmapSource? _sourceBitmap, _monitorBitmap;
         private double _scale;
@@ -590,7 +590,7 @@ internal sealed class DesktopCanvasWindow : Window
         internal void Present(DesktopIcon icon, DesktopIconMetrics metrics, double scale, int titleWidth, ImageSource? image)
         {
             Icon = icon;
-            Width = Math.Max(24, metrics.CellWidth / scale - 2);
+            Width = Math.Max(metrics.IconSize / scale + 4, metrics.CellWidth / scale - 2);
             _image.Width = _image.Height = metrics.IconSize / scale;
             _scale = scale;
             SetImage(image);

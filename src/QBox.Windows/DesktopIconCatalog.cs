@@ -80,7 +80,7 @@ public static class DesktopIconCatalog
             var dpiScale = (dpi == 0 ? 96 : dpi) / 96.0;
             var size = (int)Math.Round(logicalSize * dpiScale, MidpointRounding.AwayFromZero);
             Marshal.ThrowExceptionForHR(SHGetSpecialFolderLocation(0, 0, out desktop));
-            var results = new List<DesktopIcon>(count);
+            var results = new List<(string Name, string Target, bool Physical, int X, int Y)>(count);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             (int X, int Y)? firstPosition = null;
             for (var index = 0; index < count; index++)
@@ -99,8 +99,7 @@ public static class DesktopIconCatalog
                         Marshal.ThrowExceptionForHR(SHGetNameFromIDList(full, DisplayName, out var name));
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(target) || !paths.Add(target))
                             throw new IOException("Explorer 返回了无法唯一识别的桌面图标");
-                        var position = new DesktopIconPosition(point.X + origin.X, point.Y + origin.Y, spacing.X, spacing.Y, size);
-                        results.Add(ReadIcon(name, target, physical, position));
+                        results.Add((name, target, physical, point.X + origin.X, point.Y + origin.Y));
                     }
                     finally { Marshal.FreeCoTaskMem(full); }
                 }
@@ -108,10 +107,14 @@ public static class DesktopIconCatalog
             }
             if (NativeDesktopGuard.FindIconList() != iconList || NativeDesktopGuard.ReadIconCount(iconList) != count)
                 throw new IOException("读取期间 Explorer 桌面视图发生了变化");
-            var (offsetX, offsetY) = ReadIconOffset(iconList, firstPosition, spacing.X, size, dpiScale);
-            var metrics = ReadSystemIconMetrics(spacing, size, origin, offsetX, offsetY);
-            if (includePendingFiles) MergePendingFiles(results, paths, metrics);
-            return new(iconList, metrics with { Scale = dpiScale }, [.. results], count);
+            var (cellWidth, cellHeight) = NormalizeSpacing(spacing.X, spacing.Y, size, dpiScale,
+                results.Select(item => (item.X, item.Y)).ToArray());
+            var icons = results.Select(item => ReadIcon(item.Name, item.Target, item.Physical,
+                new DesktopIconPosition(item.X, item.Y, cellWidth, cellHeight, size))).ToList();
+            var (offsetX, offsetY) = ReadIconOffset(iconList, firstPosition, cellWidth, size, dpiScale);
+            var metrics = ReadSystemIconMetrics(new Point { X = cellWidth, Y = cellHeight }, size, origin, offsetX, offsetY);
+            if (includePendingFiles) MergePendingFiles(icons, paths, metrics);
+            return new(iconList, metrics with { Scale = dpiScale }, [.. icons], count);
         }
         finally
         {
@@ -172,6 +175,44 @@ public static class DesktopIconCatalog
         {
             return new(name, path, Directory.Exists(path), false, position);
         }
+    }
+
+    /// <summary>
+    /// 部分高 DPI 环境下 IFolderView.GetSpacing 返回未缩放的 96-DPI 值（如 200% 缩放仍返回 75×102），
+    /// 结合实际图标坐标间距与图标像素尺寸校准为真实物理网格步长，避免格子过窄导致图标被压扁。
+    /// </summary>
+    public static (int CellWidth, int CellHeight) NormalizeSpacing(
+        int spacingX, int spacingY, int iconSize, double dpiScale, IReadOnlyList<(int X, int Y)> positions)
+    {
+        if (dpiScale <= 1.05 || spacingX <= 0 || spacingY <= 0) return (spacingX, spacingY);
+        var scaledX = (int)Math.Round(spacingX * dpiScale, MidpointRounding.AwayFromZero);
+        var scaledY = (int)Math.Round(spacingY * dpiScale, MidpointRounding.AwayFromZero);
+
+        var observedDx = MinPositiveStep(positions.Select(p => p.X));
+        var observedDy = MinPositiveStep(positions.Select(p => p.Y));
+
+        // 若实际坐标步长明显更接近放大后的值，或原值连图标本身都放不下，则判定 GetSpacing 未缩放。
+        var unscaledByX = observedDx > 0
+            ? Math.Abs(observedDx - scaledX) < Math.Abs(observedDx - spacingX) && scaledX >= iconSize
+            : spacingX <= iconSize && scaledX > iconSize;
+        var unscaledByY = observedDy > 0
+            ? Math.Abs(observedDy - scaledY) < Math.Abs(observedDy - spacingY) && scaledY >= iconSize
+            : unscaledByX && spacingY <= iconSize + 20;
+
+        var useScaled = unscaledByX || unscaledByY;
+        return useScaled ? (scaledX, scaledY) : (spacingX, spacingY);
+    }
+
+    private static int MinPositiveStep(IEnumerable<int> values)
+    {
+        var sorted = values.Distinct().OrderBy(v => v).ToArray();
+        var min = int.MaxValue;
+        for (var i = 1; i < sorted.Length; i++)
+        {
+            var diff = sorted[i] - sorted[i - 1];
+            if (diff > 16 && diff < min) min = diff;
+        }
+        return min == int.MaxValue ? 0 : min;
     }
 
     private static DesktopIconMetrics ReadSystemIconMetrics(Point spacing, int size, Point origin, int offsetX, int offsetY)

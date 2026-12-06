@@ -608,5 +608,26 @@ internal static class DesktopOrganizationChecks
             True(!DesktopWindowLayer.IsZOrderValid([(nativeList, true), (box, true), (canvas, true)], [box, canvas], nativeList));
             True(DesktopWindowLayer.IsZOrderValid([(nativeList, false), (box, true), (canvas, true)], [box, canvas], nativeList));
         });
+
+        checks.Run("200% DPI 未缩放 GetSpacing 网格步长校准", () =>
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            // 200% DPI 下 GetSpacing 返回未缩放的 75×102，实际图标坐标间距为 150×204，必须校准为 150×204。
+            var (cw200, ch200) = DesktopIconCatalog.NormalizeSpacing(75, 102, 96, 2.0,
+                [(27, 2), (27, 206), (177, 2), (327, 2)]);
+            Equal(150, cw200);
+            Equal(204, ch200);
+
+            // 单图标兜底：无多列坐标但 75 <= 96 时，仍校准为 150×204。
+            var (cwSingle, chSingle) = DesktopIconCatalog.NormalizeSpacing(75, 102, 96, 2.0, [(27, 2)]);
+            Equal(150, cwSingle);
+            Equal(204, chSingle);
+
+            // 125% DPI 下 GetSpacing 已返回缩放后的 95×122，实际间距也是 95×122，绝不能重复乘。
+            var (cw125, ch125) = DesktopIconCatalog.NormalizeSpacing(95, 122, 60, 1.25,
+                [(19, 3), (19, 125), (114, 3)]);
+            Equal(95, cw125);
+            Equal(122, ch125);
+        });
     }
 }
