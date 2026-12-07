@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -36,7 +37,7 @@ internal abstract class DesktopWidgetWindow : Window
     };
     private readonly Button _lock;
     private readonly Button _collapse;
-    private readonly Button _close;
+    private readonly Button _actionsButton;
     private bool _moving;
     private bool _suppressNextPlace;
     private (Point ScreenCursor, FenceBounds StartRect)? _drag;
@@ -48,7 +49,7 @@ internal abstract class DesktopWidgetWindow : Window
 
     protected DesktopWidgetWindow(string title, DesktopWidgetPlacement placement, Color tint,
         Action<DesktopWidgetPlacement> save, Func<IReadOnlyList<FenceBounds>> neighbors, Action closeRequested,
-        SnapGuideWindow? guides = null, string closeLabel = "隐藏小组件")
+        SnapGuideWindow? guides = null, string closeLabel = "隐藏小组件", Action? openSettings = null)
     {
         Placement = placement;
         _save = save;
@@ -73,10 +74,14 @@ internal abstract class DesktopWidgetWindow : Window
         _collapse = CreateVectorButton("M 3,5 L 7,9 L 11,5", "折叠或展开", () => Apply(Placement with { Collapsed = !Placement.Collapsed }));
         _lock = CreateVectorButton("M 4.5,6.5 V 4.5 A 2.5,2.5 0 0 1 9.3,3.6 M 3.5,6.5 H 10.5 V 12 H 3.5 Z", "锁定或解锁位置",
             () => Apply(Placement with { Locked = !Placement.Locked }));
-        _close = CreateVectorButton("M 3.5,3.5 L 10.5,10.5 M 10.5,3.5 L 3.5,10.5", closeLabel, closeRequested);
+        _actionsButton = openSettings == null
+            ? CreateVectorButton("M 3.5,3.5 L 10.5,10.5 M 10.5,3.5 L 3.5,10.5", closeLabel, closeRequested)
+            : CreateVectorButton("M 2.5,7 H 3.2 M 6.6,7 H 7.4 M 10.8,7 H 11.5", "桌面助手设置",
+                () => OpenActions(openSettings, closeRequested, closeLabel));
         tools.Children.Add(_collapse);
         tools.Children.Add(_lock);
-        tools.Children.Add(_close);
+        _actionsButton.Focusable = openSettings != null;
+        tools.Children.Add(_actionsButton);
 
         _header.Children.Add(_titleText);
         _header.Children.Add(tools);
@@ -189,11 +194,30 @@ internal abstract class DesktopWidgetWindow : Window
         _titleText.Foreground = InkBrush;
         _collapse.Foreground = InkBrush;
         _lock.Foreground = Placement.Locked ? new SolidColorBrush(Color.FromRgb(114, 184, 255)) : InkBrush;
-        _close.Foreground = InkBrush;
+        _actionsButton.Foreground = InkBrush;
         OnTintApplied();
     }
 
     protected virtual void OnTintApplied() { }
+
+    private void OpenActions(Action openSettings, Action hide, string hideLabel)
+    {
+        var menu = new ContextMenu { PlacementTarget = _actionsButton, Placement = PlacementMode.Bottom };
+        AddItem(Placement.Collapsed ? "展开助手" : "收起助手", () => Apply(Placement with { Collapsed = !Placement.Collapsed }));
+        AddItem(Placement.Locked ? "解锁位置" : "锁定位置", () => Apply(Placement with { Locked = !Placement.Locked }), Placement.Locked);
+        AddItem("打开桌面整理", openSettings);
+        menu.Items.Add(new Separator());
+        AddItem(hideLabel, hide);
+        _actionsButton.ContextMenu = menu;
+        menu.IsOpen = true;
+
+        void AddItem(string label, Action action, bool? isChecked = null)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = isChecked.HasValue, IsChecked = isChecked == true };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+    }
 
     private void Apply(DesktopWidgetPlacement placement)
     {

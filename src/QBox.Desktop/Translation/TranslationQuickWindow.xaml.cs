@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using QBox.Windows.Clipboard;
+using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Translation;
 
@@ -27,36 +28,38 @@ public partial class TranslationQuickWindow : Window
         EditorHost.Content = editor;
     }
 
-    internal void Present(nint target, string text, double? savedLeft, double? savedTop)
+    internal static Screen InvocationScreen(nint target, System.Drawing.Point cursor) =>
+        target == 0 ? Screen.FromPoint(cursor) : Screen.FromHandle(target);
+
+    internal void Present(nint target, string text, Screen screen, System.Drawing.Point cursor, double? savedLeft, double? savedTop)
     {
         _target = target;
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
-        Position(hwnd, savedLeft, savedTop);
+        Position(hwnd, screen.WorkingArea, cursor, savedLeft, savedTop);
         if (!IsVisible) Show();
-        Position(hwnd, savedLeft, savedTop);
+        Position(hwnd, screen.WorkingArea, cursor, savedLeft, savedTop);
         if (!Activate()) ClipboardTargetPaster.RestoreFocus(hwnd);
         _editor.RefreshOptions();
         _editor.SetSource(text, translate: !string.IsNullOrWhiteSpace(text));
     }
 
-    private static void Position(nint hwnd, double? left, double? top)
+    private static void Position(nint hwnd, System.Drawing.Rectangle work, System.Drawing.Point cursor, double? left, double? top)
     {
-        var cursor = System.Windows.Forms.Cursor.Position;
-        var work = System.Windows.Forms.Screen.FromPoint(cursor).WorkingArea;
         if (!GetWindowRect(hwnd, out var rect)) return;
-        var origin = new System.Drawing.Point(cursor.X + 12, cursor.Y + 14);
+        var width = rect.Right - rect.Left;
+        var height = rect.Bottom - rect.Top;
+        var origin = work.Contains(cursor)
+            ? new System.Drawing.Point(cursor.X + 12, cursor.Y + 14)
+            : new System.Drawing.Point(work.Left + (work.Width - width) / 2, work.Top + (work.Height - height) / 2);
+        // 记住的拖动位置只对同一块屏有效，避免下次唤起跨屏。
         if (left is double x && top is double y && double.IsFinite(x) && double.IsFinite(y)
             && x is >= int.MinValue and <= int.MaxValue && y is >= int.MinValue and <= int.MaxValue)
         {
             var saved = new System.Drawing.Point((int)x, (int)y);
-            if (System.Windows.Forms.Screen.AllScreens.FirstOrDefault(screen => screen.WorkingArea.Contains(saved)) is { } screen)
-            {
-                work = screen.WorkingArea;
-                origin = saved;
-            }
+            if (work.Contains(saved)) origin = saved;
         }
-        var maxX = Math.Max(work.Left, work.Right - (rect.Right - rect.Left));
-        var maxY = Math.Max(work.Top, work.Bottom - (rect.Bottom - rect.Top));
+        var maxX = Math.Max(work.Left, work.Right - width);
+        var maxY = Math.Max(work.Top, work.Bottom - height);
         _ = SetWindowPos(hwnd, 0, Math.Clamp(origin.X, work.Left, maxX), Math.Clamp(origin.Y, work.Top, maxY), 0, 0, NoSizeNoZOrderNoActivate);
     }
 

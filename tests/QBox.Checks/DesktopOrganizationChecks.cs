@@ -409,6 +409,27 @@ internal static class DesktopOrganizationChecks
             Equal(item, loaded.Todos.Single().Items.Single());
         });
 
+        checks.Run("旧版双击隐藏与手填城市字段不妨碍读取偏好", () =>
+        {
+            var root = Directory.CreateTempSubdirectory("qbox-widget-legacy-");
+            var path = Path.Combine(root.FullName, "desktop-organization.json");
+            try
+            {
+                const string legacy = """
+                    {"version":2,"hotkey":"Ctrl+Shift+D","startWithWindows":true,"fences":[],"assignments":[],
+                    "looseLayout":[],"savedLayouts":[],"usesFileBoxRules":true,"doubleClickHideDesktop":true,
+                    "widgets":{"showAssistant":true,"showClockWeather":true,"weatherEnabled":true,
+                    "weatherCity":"深圳","showNotes":true,"showTodo":true,"notes":[],"todos":[]}}
+                    """;
+                File.WriteAllText(path, legacy);
+                var loaded = DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException("不需要重写旧配置"));
+                Equal("Ctrl+Shift+D", loaded.Hotkey);
+                True(loaded.StartWithWindows && loaded.Widgets is { ShowAssistant: true, ShowClockWeather: true, WeatherEnabled: true });
+                Equal("", DesktopOrganizerState.Empty.Hotkey);
+            }
+            finally { File.Delete(path); root.Delete(); }
+        });
+
         checks.Run("桌面落点跨 DPI 与负屏幕原点换算，拔屏回退后可恢复原锚点", () =>
         {
             var primary = new DesktopMonitorGeometry("primary", new(0, 0, 1920, 1040), 1);

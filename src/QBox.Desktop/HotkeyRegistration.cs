@@ -16,6 +16,7 @@ internal sealed class HotkeyRegistration : IDisposable
     private readonly Action? _pinClipboardTrigger;
     private readonly Action? _translateTrigger;
     private readonly Action? _desktopBoxesToggle;
+    private readonly Func<string, bool>? _captureRegisteredHotkey;
     private int _id, _clipboardId, _captureId, _pinClipboardId, _translateId, _desktopBoxesId;
     private int _nextId = 0x5140;
     private nint _keyboardHook;
@@ -42,7 +43,8 @@ internal sealed class HotkeyRegistration : IDisposable
         Action? captureTrigger = null,
         Action? pinClipboardTrigger = null,
         Action? translateTrigger = null,
-        Action? desktopBoxesToggle = null)
+        Action? desktopBoxesToggle = null,
+        Func<string, bool>? captureRegisteredHotkey = null)
     {
         _handle = new WindowInteropHelper(window).Handle;
         _source = HwndSource.FromHwnd(_handle)!;
@@ -52,6 +54,7 @@ internal sealed class HotkeyRegistration : IDisposable
         _pinClipboardTrigger = pinClipboardTrigger;
         _translateTrigger = translateTrigger;
         _desktopBoxesToggle = desktopBoxesToggle;
+        _captureRegisteredHotkey = captureRegisteredHotkey;
         _keyboardCallback = OnKeyboard;
         _source.AddHook(Hook);
     }
@@ -342,15 +345,21 @@ internal sealed class HotkeyRegistration : IDisposable
 
     private nint Hook(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == 0x0312)
+        if (message != 0x0312 || wParam == 0) return 0;
+        (string Setting, Action? Invoke)? slot = wParam switch
         {
-            if (wParam == _id) { handled = true; _toggle(); }
-            else if (wParam == _clipboardId) { handled = true; _clipboardToggle?.Invoke(); }
-            else if (wParam == _captureId) { handled = true; _captureTrigger?.Invoke(); }
-            else if (wParam == _pinClipboardId) { handled = true; _pinClipboardTrigger?.Invoke(); }
-            else if (wParam == _translateId) { handled = true; _translateTrigger?.Invoke(); }
-            else if (wParam == _desktopBoxesId) { handled = true; _desktopBoxesToggle?.Invoke(); }
-        }
+            var id when id == _id => (Setting, _toggle),
+            var id when id == _clipboardId => (ClipboardSetting, _clipboardToggle),
+            var id when id == _captureId => (CaptureSetting, _captureTrigger),
+            var id when id == _pinClipboardId => (PinClipboardSetting, _pinClipboardTrigger),
+            var id when id == _translateId => (TranslateSetting, _translateTrigger),
+            var id when id == _desktopBoxesId => (DesktopBoxesSetting, _desktopBoxesToggle),
+            _ => null
+        };
+        if (slot is not { } registered) return 0;
+        handled = true;
+        // Windows 会优先投递注册键消息，录入时交给当前设置项判断是否冲突。
+        if (_captureRegisteredHotkey?.Invoke(registered.Setting) != true) registered.Invoke?.Invoke();
         return 0;
     }
 

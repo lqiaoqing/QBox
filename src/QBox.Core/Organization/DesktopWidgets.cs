@@ -16,10 +16,10 @@ public sealed record DesktopTodoItem(Guid Id, string Text, bool Completed, DateT
 public sealed record DesktopTodoList(Guid Id, string Title, DesktopTodoItem[] Items,
     DesktopWidgetPlacement Placement, bool ShowCompleted = true, bool Visible = true);
 
-public sealed record DesktopWidgetsConfig(bool ShowAssistant, bool ShowClockWeather, bool WeatherEnabled, string WeatherCity,
+public sealed record DesktopWidgetsConfig(bool ShowAssistant, bool ShowClockWeather, bool WeatherEnabled,
     DesktopWidgetPlacement? AssistantPlacement, bool ShowNotes, bool ShowTodo, DesktopStickyNote[] Notes, DesktopTodoList[] Todos)
 {
-    public static DesktopWidgetsConfig Empty => new(false, false, false, "", null, true, true, [], []);
+    public static DesktopWidgetsConfig Empty => new(false, false, false, null, true, true, [], []);
 
     public DesktopWidgetsConfig NormalizeLegacyVisibility()
     {

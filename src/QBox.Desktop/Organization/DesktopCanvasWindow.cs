@@ -42,7 +42,7 @@ internal sealed class DesktopCanvasWindow : Window
 
     internal DesktopCanvasWindow(Screen screen, DesktopItemCommands files, Action<DesktopIcon> open,
         Func<DesktopDrop, Point, nint, bool> drop, Func<string[], Point, DesktopGridSlot[]> plan,
-        Action<HwndSource, Point> backgroundMenu, Action doubleClick, Action refresh)
+        Action<HwndSource, Point> backgroundMenu, Action refresh)
     {
         _screen = screen;
         _flashTimer = new(System.Windows.Threading.DispatcherPriority.Render, Dispatcher) { Interval = TimeSpan.FromMilliseconds(18) };
@@ -158,9 +158,7 @@ internal sealed class DesktopCanvasWindow : Window
             if (_collapseOnRelease && hit == _pressed && hit != null) Select([hit.Icon.Target]);
             EndPress();
             e.Handled = true;
-            if (Keyboard.Modifiers != ModifierKeys.None || !activate) return;
-            if (hit == null) doubleClick();
-            else open(hit.Icon);
+            if (Keyboard.Modifiers == ModifierKeys.None && activate && hit != null) open(hit.Icon);
         };
         _canvas.LostMouseCapture += (_, _) =>
         {

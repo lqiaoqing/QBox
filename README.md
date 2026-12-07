@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.5**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.6**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,12 +43,12 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/1.2.5/QBox.exe`](releases/1.2.5/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
+运行 [`releases/1.2.6/QBox.exe`](releases/1.2.6/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
 
 ### 桌面整理
 
 - 桌面整理页集中管理格子、便签、待办和布局快照。整理后可通过「新建」菜单添加项目，项目行的「···」提供改名、解散或删除。
-- 登录启动、整理快捷键、双击隐藏和桌面助手偏好移至「设置 → 桌面整理」。也可用整理页右上角的齿轮直达。
+- 登录启动在「设置 → 通用」。整理快捷键在「设置 → 桌面整理」，默认禁用，可用「录入自定义…」直接按键设置。首次按下启用整理，之后收起或恢复桌面项目。
 
 - 「一键整理桌面」将散放的普通文件和文件夹收进「最近」格，快捷方式与系统图标留在桌面。「恢复桌面」关闭整理并保存布局。再次开启时恢复格子与已有图标归属。
 - 开启整理后，Windows 桌面右键的「QBox 桌面整理」与系统菜单项一同显示。新格从「最近」列左侧逐列补位，创建后直接编辑标题。便签和待办使用同一套落位规则，空格可点右上角删除。
@@ -59,8 +59,8 @@ pwsh -File scripts/dev.ps1
 
 ### 桌面小组件
 
-- 桌面助手下可单独设置时钟和联网天气。便签和待办独立于桌面助手，隐藏后可在整理页逐项恢复。桌面助手直达全盘搜索、截图、剪贴板和翻译，并提供整理、锁屏、计算器、新建便签和待办入口。
-- 时钟、日期和农历可离线显示。天气可单独启用，按填写的城市查询，无需 API Key。便签与待办内容保存在本机。
+- 在「桌面整理 → 桌面助手」可设置助手、时钟和本地天气。助手右上角「···」可以收起、锁定位置、打开整理页或隐藏助手，隐藏后可在整理页重新显示。桌面助手直达全盘搜索、截图、剪贴板和翻译，并提供整理、锁屏、计算器、新建便签和待办入口。
+- 时钟、日期和农历支持离线显示。启用天气后，QBox 通过 Windows 定位获取大致位置，分别向 Open-Meteo 和 BigDataCloud 查询天气与城市名称。点击桌面助手上的天气可重新定位并刷新。便签与待办内容保存在本机。
 
 ### 搜索与索引
 
@@ -79,10 +79,10 @@ pwsh -File scripts/dev.ps1
 ```powershell
 pwsh -File scripts/check-repository.ps1
 pwsh -File scripts/verify.ps1
-.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.1.14
+.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.6
 ```
 
-普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、3,010 项行为检查。
+普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、3,013 项行为检查。
 
 桌面发布脚本会还原构建依赖，并输出桌面程序、守护进程、搜索引擎 DLL 及项目和第三方许可。正式包、预览包和测试包均输出到 `releases/` 下各自的目录。可按开发说明添加 OCR 自适应程序及其许可。 [OCR 自适应检测试用版](DEVELOPING.md#ocr-自适应检测试用版)
 

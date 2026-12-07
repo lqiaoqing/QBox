@@ -157,7 +157,7 @@ public partial class MainWindow : Window
             }
         });
         _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
-            () => DesktopOrganization.Toggle());
+            () => DesktopOrganization.Toggle(), CaptureRegisteredHotkey);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
@@ -231,13 +231,17 @@ public partial class MainWindow : Window
         ActivateWindow();
         FocusQueryBox(selectAll: true);
     }
-    public void ShowWorkbench()
+    public void ShowWorkbench() => ShowWorkbenchPage(_lastPage);
+
+    internal void ShowDesktopOrganization() => ShowWorkbenchPage("Desktop");
+
+    private void ShowWorkbenchPage(string page)
     {
         if (_quitting) return;
         var wasVisible = IsVisible;
         if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
         _chrome.TryExpandToFull();
-        SetPage(_lastPage);
+        SetPage(page);
         ApplyChromeAfterKindChange();
         if (!wasVisible) PlaceWindow(true);
         WindowState = WindowState.Normal;

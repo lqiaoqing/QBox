@@ -20,6 +20,7 @@ public partial class MainWindow
     private static Brush Accent => (Brush)Application.Current.FindResource("WarmSelectedText");
     private static Brush Muted => (Brush)Application.Current.FindResource("WarmMuted");
     private Action? _cancelActiveHotkeyCapture;
+    private Action<string>? _registeredHotkeyCapture;
     private DesktopOrganizer? _desktopOrganizer;
     private DesktopOrganizer DesktopOrganization => _desktopOrganizer ??=
         new(this, _options.StateDirectory, _store.Log, setting => _hotkey?.SetDesktopBoxes(setting) == true);
@@ -44,6 +45,7 @@ public partial class MainWindow
         _cancelActiveHotkeyCapture?.Invoke();
         _cancelActiveHotkeyCapture = null;
         _hotkeyCaptureHandler = null;
+        _registeredHotkeyCapture = null;
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
             previousClipboardView.Detach();
         _previewOpen = false;
@@ -816,6 +818,11 @@ public partial class MainWindow
                     : "需包含 Ctrl / Alt / Shift / Win 修饰键（或直接按 F1~F12）";
                 return;
             }
+            ApplyCapturedHotkey(setting);
+        }
+
+        void ApplyCapturedHotkey(string setting)
+        {
             StopCapture(cancelled: false);
             if (apply(setting))
             {
@@ -835,8 +842,9 @@ public partial class MainWindow
         {
             if (!capturing) return;
             capturing = false;
-            if (ReferenceEquals(_hotkeyCaptureHandler, (Action<System.Windows.Input.KeyEventArgs>)OnWindowCapturedKey))
-                _hotkeyCaptureHandler = null;
+            _hotkeyCaptureHandler = null;
+            _registeredHotkeyCapture = null;
+            _cancelActiveHotkeyCapture = null;
             InputMethod.SetIsInputMethodEnabled(captureBtn, true);
             captureBtn.Content = "录入自定义…";
             captureBtn.ClearValue(Control.BackgroundProperty);
@@ -854,6 +862,7 @@ public partial class MainWindow
             _cancelActiveHotkeyCapture?.Invoke();
             _cancelActiveHotkeyCapture = () => StopCapture(cancelled: true);
             _hotkeyCaptureHandler = OnWindowCapturedKey;
+            _registeredHotkeyCapture = ApplyCapturedHotkey;
             capturing = true;
             InputMethod.SetIsInputMethodEnabled(captureBtn, false);
             captureBtn.Content = "请按组合键 (Esc 取消)…";
@@ -872,6 +881,13 @@ public partial class MainWindow
         container.Children.Add(row);
         container.Children.Add(message);
         return container;
+    }
+
+    private bool CaptureRegisteredHotkey(string setting)
+    {
+        if (!IsActive || _registeredHotkeyCapture is not { } capture) return false;
+        capture(setting);
+        return true;
     }
 
     private bool SetClipboardHotkey(string setting)

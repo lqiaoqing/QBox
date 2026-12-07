@@ -16,7 +16,6 @@ internal sealed partial class DesktopOrganizer
     private CheckBox? _weatherToggle;
     private FrameworkElement? _assistantOptions;
     private FrameworkElement? _clockOptions;
-    private FrameworkElement? _cityOptions;
     private DesktopWidgetsConfig Widgets => _state.Widgets ?? DesktopWidgetsConfig.Empty;
 
     internal bool IsWidgetEnabled(DesktopWidgetKind kind) => kind switch
@@ -150,10 +149,11 @@ internal sealed partial class DesktopOrganizer
                     new WeatherService(Path.GetDirectoryName(_statePath)!),
                     position => SaveWidgetsSilent(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
                     () => SetWidget(DesktopWidgetKind.Assistant, false),
+                    _owner.ShowDesktopOrganization,
                     _owner.ShowSearchWithQuery,
                     [
                         ("新建便签", AddNote), ("新建待办", AddTodo), ("整理 / 还原", () => _ = RunCommandAsync(_state.Enabled ? DesktopAction.Restore : DesktopAction.Organize)),
-                        ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslation),
+                        ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslationFromDesktop),
                         ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
                     ], _guides));
                 ((DesktopAssistantWindow)window).Present(config);
@@ -219,24 +219,30 @@ internal sealed partial class DesktopOrganizer
 
         var weather = _owner.SettingsSwitch(Widgets.WeatherEnabled);
         _weatherToggle = weather;
-        weather.Click += (_, _) =>
+        weather.Click += async (_, _) =>
         {
-            SaveWidgets(Widgets with { WeatherEnabled = weather.IsChecked == true });
+            var enabled = weather.IsChecked == true;
+            if (enabled)
+            {
+                weather.IsEnabled = false;
+                try { await WindowsWeatherLocation.RequestAccessAsync(_lifetime.Token); }
+                catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+                finally { weather.IsEnabled = true; }
+                if (_disposed) return;
+            }
+            SaveWidgets(Widgets with { WeatherEnabled = enabled });
             SyncWidgets();
         };
-        _clockOptions = _owner.AddSettingsRow(group, "联网天气", weather);
-        var cityRow = new WrapPanel();
-        var city = new TextBox { Text = Widgets.WeatherCity, Width = 110, MaxLength = 80, Margin = new(0, 4, 8, 4) };
-        System.Windows.Automation.AutomationProperties.SetName(city, "天气城市");
-        cityRow.Children.Add(city);
-        cityRow.Children.Add(Button("保存", () =>
+        System.Windows.Automation.AutomationProperties.SetName(weather, "本地天气");
+        var weatherControls = new WrapPanel();
+        weatherControls.Children.Add(weather);
+        weatherControls.Children.Add(Button("定位权限…", () =>
         {
-            if (!SaveWidgets(Widgets with { WeatherCity = city.Text.Trim() })) return;
-            SyncWidgets();
-            city.Text = Widgets.WeatherCity;
-            Report("已保存天气城市。", settingsOnly: true);
+            try { using var process = Process.Start(new ProcessStartInfo("ms-settings:privacy-location") { UseShellExecute = true }); }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+            { _log(error); Report("无法打开 Windows 位置设置。"); }
         }));
-        _cityOptions = _owner.AddSettingsRow(group, "天气城市", cityRow);
+        _clockOptions = _owner.AddSettingsRow(group, "本地天气", weatherControls, "用 Windows 定位，联网查询附近天气");
         UpdateWidgetControls(Widgets);
     }
 
@@ -248,8 +254,6 @@ internal sealed partial class DesktopOrganizer
         // 保留配置的位置，并用父级开关决定各行能否编辑。
         if (_assistantOptions != null) _assistantOptions.IsEnabled = config.ShowAssistant;
         if (_clockOptions != null) _clockOptions.IsEnabled = config.ShowAssistant && config.ShowClockWeather;
-        if (_cityOptions != null) _cityOptions.IsEnabled = config.ShowAssistant && config.ShowClockWeather && config.WeatherEnabled;
-
     }
 
     [DllImport("user32.dll")]

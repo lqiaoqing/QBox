@@ -7,6 +7,7 @@ using QBox.Core.Translation;
 using QBox.Desktop.Translation;
 using QBox.Windows.Clipboard;
 using QBox.Windows.Translation;
+using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop;
 
@@ -27,7 +28,11 @@ public partial class MainWindow
                 _settings.TranslateOpenAiModel, _settings.TranslateOpenAiPrompt), _store.Log);
     }
 
-    internal async void ToggleTranslation()
+    internal void ToggleTranslation() => ToggleTranslation(preferCursor: false);
+
+    internal void ToggleTranslationFromDesktop() => ToggleTranslation(preferCursor: true);
+
+    private async void ToggleTranslation(bool preferCursor)
     {
         if (_quitting || _clipboard == null || _translation == null || _translationHotkeyActive) return;
         if (_translationQuick is { IsVisible: true, IsActive: true })
@@ -35,15 +40,15 @@ public partial class MainWindow
             _translationQuick.HidePanel(restoreFocus: true);
             return;
         }
-        // 只要 QBox 主界面未关闭/最小化，按下 Ctrl+2 都直接带入划词结果并跳到主界面翻译工作台。
-        var jumpToWorkbench = IsVisible && WindowState != WindowState.Minimized;
-        if (IsVisible && IsActive)
+        var target = ClipboardTargetPaster.CaptureTarget().WindowHandle;
+        var cursor = System.Windows.Forms.Cursor.Position;
+        var screen = TranslationQuickWindow.InvocationScreen(preferCursor ? 0 : target, cursor);
+        if (!preferCursor && IsVisible && IsActive)
         {
             OpenTranslationWorkbench("");
             return;
         }
 
-        var target = ClipboardTargetPaster.CaptureTarget().WindowHandle;
         var text = "";
         if (_settings.TranslateGrabSelection)
         {
@@ -62,18 +67,20 @@ public partial class MainWindow
             finally { _translationHotkeyActive = false; }
         }
         if (_quitting) return;
-        if (jumpToWorkbench)
+        // 划词可能异步等待复制，始终沿用触发翻译时所在的屏幕。
+        if (!preferCursor && IsVisible && WindowState != WindowState.Minimized &&
+            Screen.FromHandle(new WindowInteropHelper(this).Handle).DeviceName == screen.DeviceName)
         {
             _translationQuick?.HidePanel();
             OpenTranslationWorkbench(text);
         }
         else
         {
-            ShowTranslationQuick(text, target);
+            ShowTranslationQuick(text, target, screen, cursor);
         }
     }
 
-    private void ShowTranslationQuick(string text, nint target)
+    private void ShowTranslationQuick(string text, nint target, Screen? screen = null, System.Drawing.Point? cursor = null)
     {
         if (_translation == null || _quitting) return;
         _translationQuick ??= new TranslationQuickWindow(CreateTranslationEditor(quick: true), OpenTranslationWorkbench, (left, top) =>
@@ -81,7 +88,9 @@ public partial class MainWindow
             _settings = _settings with { TranslateQuickLeft = left, TranslateQuickTop = top };
             SaveSettings();
         });
-        _translationQuick.Present(target, text, _settings.TranslateQuickLeft, _settings.TranslateQuickTop);
+        var pointer = cursor ?? System.Windows.Forms.Cursor.Position;
+        _translationQuick.Present(target, text, screen ?? TranslationQuickWindow.InvocationScreen(target, pointer), pointer,
+            _settings.TranslateQuickLeft, _settings.TranslateQuickTop);
     }
 
     private TranslationWorkbenchView GetTranslationWorkbench()

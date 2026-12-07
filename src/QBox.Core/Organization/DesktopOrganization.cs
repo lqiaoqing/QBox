@@ -34,7 +34,7 @@ public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Curre
 
 public sealed record DesktopOrganizerState(int Version, bool Enabled, bool StartWithWindows, string Hotkey,
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
-    DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts, bool DoubleClickHideDesktop = true,
+    DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts,
     DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true,
     DesktopFenceSortMode? LooseSortMode = null)
 {
@@ -81,7 +81,7 @@ public static class DesktopOrganizerStateFile
             Validate(state.Fences, state.Assignments);
             ValidatePositions(state.LooseLayout);
             ValidateSnapshots(state.SavedLayouts);
-            if (state.Widgets is { } widgets && (widgets.Notes == null || widgets.Todos == null || widgets.WeatherCity == null ||
+            if (state.Widgets is { } widgets && (widgets.Notes == null || widgets.Todos == null ||
                 widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
                 widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
                 throw new InvalidDataException("桌面小组件配置不完整。");

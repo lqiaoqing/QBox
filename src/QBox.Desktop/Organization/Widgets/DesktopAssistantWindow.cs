@@ -22,7 +22,8 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
     private readonly TextBlock _clockMain = new() { FontSize = 27, FontWeight = FontWeights.Light, LineHeight = 29 };
     private readonly TextBlock _clockSec = new() { FontSize = 12, Margin = new(4, 0, 0, 4), VerticalAlignment = VerticalAlignment.Bottom };
     private readonly TextBlock _date = new() { FontSize = 12, Margin = new(0, 2, 0, 0) };
-    private readonly TextBlock _weatherCity = new() { FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly TextBlock _weatherCity = new() { FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Right,
+        MaxWidth = 110, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _weatherTemp = new() { FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly Grid _headerRow = new() { Margin = new(2, 0, 2, 8) };
     private readonly StackPanel _weatherBox = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
@@ -31,17 +32,16 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
     private readonly TextBox _searchInput = new() { BorderThickness = new(0), Background = Brushes.Transparent, VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12.5 };
     private readonly TextBlock _searchHint = new() { Text = "搜索全盘文件、应用…", FontSize = 12.5, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly List<(Button Host, System.Windows.Shapes.Path Icon, TextBlock Label)> _tileButtons = [];
-    private DesktopWidgetsConfig _config;
     private CancellationTokenSource? _weatherRequest;
     private DateTimeOffset _lastWeather;
     private bool _closed;
+    private bool _weatherVisible;
 
     internal DesktopAssistantWindow(DesktopWidgetsConfig config, DesktopWidgetPlacement placement, WeatherService weather,
         Action<DesktopWidgetPlacement> save, Func<IReadOnlyList<FenceBounds>> neighbors, Action hide,
-        Action<string> search, (string Label, Action Invoke)[] commands, SnapGuideWindow? guides = null)
-        : base("桌面助手", placement, Color.FromRgb(26, 32, 42), save, neighbors, hide, guides)
+        Action openSettings, Action<string> search, (string Label, Action Invoke)[] commands, SnapGuideWindow? guides = null)
+        : base("桌面助手", placement, Color.FromRgb(26, 32, 42), save, neighbors, hide, guides, "隐藏助手", openSettings)
     {
-        _config = config;
         _weather = weather;
 
         var root = new StackPanel();
@@ -58,21 +58,7 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         leftClock.Children.Add(_date);
         _headerRow.Children.Add(leftClock);
 
-        var sunIcon = new System.Windows.Shapes.Path
-        {
-            Data = Geometry.Parse("M 8,4 A 4,4 0 1 0 8,12 A 4,4 0 1 0 8,4 M 8,1 V 2.5 M 8,13.5 V 15 M 1,8 H 2.5 M 13.5,8 H 15 M 3,3 L 4,4 M 12,12 L 13,13 M 13,3 L 12,4 M 4,12 L 3,13"),
-            Width = 18,
-            Height = 18,
-            Stretch = Stretch.Uniform,
-            Stroke = new SolidColorBrush(Color.FromRgb(255, 210, 92)),
-            StrokeThickness = 1.4,
-            StrokeStartLineCap = PenLineCap.Round,
-            StrokeEndLineCap = PenLineCap.Round,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new(0, 0, 0, 2)
-        };
         _weatherBox.ToolTip = "点击刷新天气";
-        _weatherBox.Children.Add(sunIcon);
         _weatherBox.Children.Add(_weatherTemp);
         _weatherBox.Children.Add(_weatherCity);
         _weatherBox.MouseLeftButtonUp += (_, _) => _ = RefreshWeatherAsync(true);
@@ -207,18 +193,19 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
 
     internal void Present(DesktopWidgetsConfig config)
     {
-        var changed = config.WeatherEnabled != _config.WeatherEnabled ||
-            config.WeatherCity != _config.WeatherCity || config.ShowClockWeather != _config.ShowClockWeather;
-        _config = config;
         _headerRow.Visibility = config.ShowClockWeather ? Visibility.Visible : Visibility.Collapsed;
         _actions.Visibility = config.ShowAssistant ? Visibility.Visible : Visibility.Collapsed;
-        _weatherBox.Visibility = config.WeatherEnabled ? Visibility.Visible : Visibility.Collapsed;
-        if (changed)
+        var weatherVisible = config.ShowClockWeather && config.WeatherEnabled;
+        _weatherBox.Visibility = weatherVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (weatherVisible != _weatherVisible)
         {
+            _weatherVisible = weatherVisible;
             _weatherRequest?.Cancel();
+            _weatherRequest = null;
             _lastWeather = default;
-            _weatherTemp.Text = "--°C";
-            _weatherCity.Text = string.IsNullOrWhiteSpace(config.WeatherCity) ? "未设城市" : config.WeatherCity;
+            _weatherTemp.Text = "定位中…";
+            _weatherCity.Text = "";
+            _weatherBox.ToolTip = "点击刷新天气";
         }
         if (config.ShowClockWeather)
         {
@@ -235,34 +222,29 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         _clockSec.Text = now.ToString("ss", CultureInfo.InvariantCulture);
         var lunar = DesktopLunarDate.Format(now.Date);
         _date.Text = now.ToString("M月d日 ddd", Chinese) + (lunar.Length == 0 ? "" : " · 农历" + lunar);
-        if (_weatherRequest == null && DateTimeOffset.UtcNow - _lastWeather >= TimeSpan.FromMinutes(30))
+        if (_weatherVisible && _weatherRequest == null && DateTimeOffset.UtcNow - _lastWeather >= TimeSpan.FromMinutes(30))
             _ = RefreshWeatherAsync(false);
     }
 
     private async Task RefreshWeatherAsync(bool refresh)
     {
-        if (_closed || !_config.ShowClockWeather || !_config.WeatherEnabled || string.IsNullOrWhiteSpace(_config.WeatherCity)) return;
-        _weatherRequest?.Cancel();
+        if (_closed || !_weatherVisible || _weatherRequest != null) return;
         using var request = new CancellationTokenSource();
         _weatherRequest = request;
         _lastWeather = DateTimeOffset.UtcNow;
-        var city = _config.WeatherCity;
+        if (refresh)
+        {
+            _weatherTemp.Text = "刷新中…";
+            _weatherCity.Text = "";
+        }
         try
         {
-            var forecast = await _weather.ReadAsync(city, refresh, request.Token);
+            var (place, detail, hint) = await _weather.ReadAsync(refresh, request.Token);
             if (!_closed && _weatherRequest == request && !request.IsCancellationRequested)
             {
-                if (forecast == null)
-                {
-                    _weatherTemp.Text = "--°C";
-                    _weatherCity.Text = city;
-                }
-                else
-                {
-                    var parts = forecast.Split("  ", StringSplitOptions.RemoveEmptyEntries);
-                    _weatherCity.Text = parts.Length >= 1 ? parts[0] : city;
-                    _weatherTemp.Text = parts.Length >= 3 ? $"{parts[1]} {parts[2]}" : forecast;
-                }
+                _weatherCity.Text = place;
+                _weatherTemp.Text = detail;
+                _weatherBox.ToolTip = hint;
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }

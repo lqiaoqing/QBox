@@ -75,10 +75,18 @@ internal static class DesktopProjectProbe
             Check(backups.Items.OfType<MenuItem>().Count(item => Equals(item.Header, "导出布局…") || Equals(item.Header, "导入布局…")) == 2,
                 "布局菜单缺少导入或导出入口");
             var settings = new StackPanel();
-            type.GetMethod("BuildSettings", members)!.Invoke(organizer, [settings]);
-            foreach (var label in new[] { "登录 Windows 时启动 QBox", "整理快捷键", "显示桌面助手", "天气城市" })
-                Check(Find<TextBlock>(settings).Any(item => item.Text == label) &&
-                    !Find<TextBlock>(panel).Any(item => item.Text == label), "桌面整理设置迁移失败：" + label);
+            var general = new StackPanel();
+            typeof(MainWindow).GetMethod("AddDesktopSettings", members)!.Invoke(owner, [settings]);
+            typeof(MainWindow).GetMethod("AddGeneralSettings", members)!.Invoke(owner, [general]);
+            bool HasLabel(DependencyObject tree, string label) => Find<TextBlock>(tree).Any(item => item.Text == label);
+            Check(HasLabel(general, "登录 Windows 时启动 QBox") && !HasLabel(settings, "登录 Windows 时启动 QBox"),
+                "登录启动应在通用设置");
+            Check(HasLabel(settings, "整理快捷键") && HasLabel(settings, "当前：已禁用"), "整理快捷键默认应禁用");
+            Check(Find<Button>(settings).Any(button => Equals(button.Content, "录入自定义…")), "整理快捷键缺少自定义录入");
+            Check(HasLabel(panel, "显示桌面助手") && HasLabel(panel, "本地天气") && !HasLabel(settings, "显示桌面助手"),
+                "桌面助手和天气应在桌面整理页");
+            Check(!HasLabel(panel, "天气城市") && !HasLabel(settings, "双击桌面空白处隐藏或显示项目"),
+                "整理页或设置仍包含已移除的选项");
             panel.Measure(new Size(410, 520));
             panel.Arrange(new Rect(0, 0, 410, 520));
             panel.UpdateLayout();

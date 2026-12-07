@@ -152,8 +152,8 @@
               <Button Content="搜索" ToolTip="搜索" AutomationProperties.Name="搜索" Tag="Search" Click="OnNavigate" Style="{StaticResource NavButton}"/>
               <Button Content="剪贴板" ToolTip="剪贴板" AutomationProperties.Name="剪贴板" Tag="Clipboard" Click="OnNavigate" Style="{StaticResource NavButton}"/>
               <Button Content="截图与贴图" ToolTip="截图与贴图" AutomationProperties.Name="截图与贴图" Tag="Capture" Click="OnNavigate" Style="{StaticResource NavButton}"/>
-              <Button Content="桌面整理" ToolTip="桌面整理" AutomationProperties.Name="桌面整理" Tag="Desktop" Click="OnNavigate" Style="{StaticResource NavButton}"/>
               <Button Content="翻译" ToolTip="翻译" AutomationProperties.Name="翻译" Tag="Translate" Click="OnNavigate" Style="{StaticResource NavButton}"/>
+              <Button Content="桌面整理" ToolTip="桌面整理" AutomationProperties.Name="桌面整理" Tag="Desktop" Click="OnNavigate" Style="{StaticResource NavButton}"/>
             </StackPanel>
           </DockPanel>
         </Border>

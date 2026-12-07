@@ -50,8 +50,8 @@ public partial class MainWindow
             (SettingsCategory.Search, "搜索", AddSearchSettings),
             (SettingsCategory.Clipboard, "剪贴板", AddClipboardSettings),
             (SettingsCategory.Capture, "截图与贴图", AddCaptureSettings),
-            (SettingsCategory.Desktop, "桌面整理", page => DesktopOrganization.BuildSettings(page)),
-            (SettingsCategory.Translation, "翻译", AddTranslationSettings)
+            (SettingsCategory.Translation, "翻译", AddTranslationSettings),
+            (SettingsCategory.Desktop, "桌面整理", AddDesktopSettings)
         };
         // 同一次打开设置时保留已编辑但尚未保存的内容，切换分类只更换显示区域。
         var sections = new Dictionary<SettingsCategory, Panel>();
@@ -207,6 +207,23 @@ public partial class MainWindow
         AddSettingsRow(appearance, "主题", choices, "切换后立即生效");
 
         var p = AddSettingsGroup(page, "通用与数据");
+        var startup = SettingsSwitch(DesktopOrganization.StartsWithWindows);
+        var startupStatus = SettingsValue("");
+        startupStatus.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
+        startupStatus.Visibility = Visibility.Collapsed;
+        startup.Click += (_, _) =>
+        {
+            var error = DesktopOrganization.SetStartup(startup.IsChecked == true);
+            startup.IsChecked = DesktopOrganization.StartsWithWindows;
+            startupStatus.Text = error ?? "";
+            startupStatus.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
+        };
+        var startupControl = new StackPanel();
+        startup.HorizontalAlignment = HorizontalAlignment.Right;
+        startupControl.Children.Add(startup);
+        startupControl.Children.Add(startupStatus);
+        AutomationProperties.SetName(startup, "登录 Windows 时启动 QBox");
+        AddSettingsRow(p, "登录 Windows 时启动 QBox", startupControl, "登录后在托盘运行");
         AddSettingsRow(p, "应用数据", Button("打开数据目录", (_, _) => OpenDataDirectory()));
         AddSettingsRow(p, "应用", Button("退出 QBox", (_, _) => Quit()));
         var desktopMenu = new WrapPanel();
@@ -228,6 +245,22 @@ public partial class MainWindow
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         var about = AddSettingsGroup(page, "关于 QBox");
         AddSettingsRow(about, "版本", SettingsValue(version?.Split('+', 2)[0] ?? assembly.GetName().Version?.ToString() ?? "未知"));
+    }
+
+    private void AddDesktopSettings(Panel page)
+    {
+        page.Children.Add(DesktopOrganization.BuildSettingsMessage());
+        var group = AddSettingsGroup(page, "快捷与交互");
+        string Display() => _hotkey?.DesktopBoxesSetting is { Length: > 0 } active
+            ? HotkeyRegistration.FormatClipboardDisplay(active)
+            : DesktopOrganization.Hotkey.Length == 0 ? "已禁用" : "未生效，可重新录入";
+        AddSettingsRow(group, "整理快捷键", BuildHotkeySelector(
+            [new("", "禁用")], DesktopOrganization.Hotkey, HotkeyRegistration.FormatClipboardDisplay,
+            value =>
+            {
+                _notice = DesktopOrganization.SetHotkey(value, _hotkey?.DesktopBoxesSetting ?? "");
+                return _notice == null;
+            }, () => DesktopOrganization.Hotkey, Display), "首次按下启用整理，之后收起或恢复桌面项目");
     }
 
     private void AddSearchSettings(Panel page)

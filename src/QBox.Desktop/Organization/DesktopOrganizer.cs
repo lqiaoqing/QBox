@@ -186,7 +186,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             foreach (var screen in Screen.AllScreens)
             {
                 var canvas = new DesktopCanvasWindow(screen, _fileCommands, Open, HandleCanvasDrop, PlanCanvasDrop,
-                    ShowBackgroundMenu, () => { if (_state.DoubleClickHideDesktop) Toggle(); }, () => _ = ForceRefreshAsync());
+                    ShowBackgroundMenu, () => _ = ForceRefreshAsync());
                 canvas.SetWallpaper(_wallpaper);
                 _canvases.Add(screen.DeviceName, canvas);
             }
@@ -825,6 +825,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         commands.Children.Add(_inactiveWidgetButton);
         page.Children.Add(commands);
 
+        AddAssistantSettings(_owner.AddSettingsGroup(page, "桌面助手"));
         _projectCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         _projectCount.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         _projectList = new StackPanel();
@@ -837,38 +838,20 @@ internal sealed partial class DesktopOrganizer : IDisposable
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
 
-    internal void BuildSettings(Panel page)
+    internal TextBlock BuildSettingsMessage()
     {
-        _settingsMessage = CreateStatusMessage(_loadFailure ?? "");
-        page.Children.Add(_settingsMessage);
-        var interaction = _owner.AddSettingsGroup(page, "启动与交互");
-        var startup = _owner.SettingsSwitch(_state.StartWithWindows);
-        startup.Click += (_, _) => { SetStartup(startup.IsChecked == true); startup.IsChecked = _state.StartWithWindows; };
-        _owner.AddSettingsRow(interaction, "登录 Windows 时启动 QBox", startup);
+        return _settingsMessage = CreateStatusMessage(_loadFailure ?? "");
+    }
 
-        var hotkey = new WrapPanel();
-        var key = new TextBox { Text = _state.Hotkey, Width = 126, ToolTip = "例如 Ctrl+Shift+D，留空禁用",
-            Margin = new(0, 2, 8, 2) };
-        System.Windows.Automation.AutomationProperties.SetName(key, "整理快捷键");
-        hotkey.Children.Add(key);
-        hotkey.Children.Add(Button("保存", () =>
-        {
-            var old = _state.Hotkey;
-            var value = key.Text.Trim();
-            if (!HotkeyRegistration.IsValidTranslateSetting(value) || !_setHotkey(value)) Report("快捷键不可用。");
-            else if (!Save(_state with { Hotkey = value })) _setHotkey(old);
-            else Report("已保存整理快捷键。", settingsOnly: true);
-        }));
-        _owner.AddSettingsRow(interaction, "整理快捷键", hotkey, "留空可禁用");
+    internal string Hotkey => _state.Hotkey;
 
-        var doubleClick = _owner.SettingsSwitch(_state.DoubleClickHideDesktop);
-        doubleClick.Click += (_, _) =>
-        {
-            if (!Save(_state with { DoubleClickHideDesktop = doubleClick.IsChecked == true }))
-                doubleClick.IsChecked = _state.DoubleClickHideDesktop;
-        };
-        _owner.AddSettingsRow(interaction, "双击桌面空白处隐藏或显示项目", doubleClick);
-        AddAssistantSettings(_owner.AddSettingsGroup(page, "桌面助手"));
+    internal string? SetHotkey(string value, string registered)
+    {
+        if (_loadFailure != null) return _loadFailure;
+        if (!_setHotkey(value)) return "该快捷键已被占用或与其他功能冲突。";
+        if (Save(_state with { Hotkey = value })) return null;
+        // 保存失败时恢复此前实际注册的组合，旧设置被占用时可能没有注册任何键。
+        return _setHotkey(registered) ? "无法保存快捷键，已恢复先前设置。" : "无法保存快捷键，也无法恢复先前注册。";
     }
 
     private static TextBlock CreateStatusMessage(string text)
@@ -966,19 +949,24 @@ internal sealed partial class DesktopOrganizer : IDisposable
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DesktopDefaults.StateFolder),
         StringComparison.OrdinalIgnoreCase);
 
-    private void SetStartup(bool enabled)
+    internal bool StartsWithWindows => _state.StartWithWindows;
+
+    internal string? SetStartup(bool enabled)
     {
-        if (!IsRegularState) { Report("独立测试配置不写入 Windows 启动项。"); return; }
+        if (!IsRegularState) return "独立测试配置不写入 Windows 启动项。";
+        if (_loadFailure != null) return _loadFailure;
         var before = _state.StartWithWindows;
         try
         {
             WriteStartup(enabled);
-            if (!Save(_state with { StartWithWindows = enabled })) WriteStartup(before);
+            if (Save(_state with { StartWithWindows = enabled })) return null;
+            WriteStartup(before);
+            return "无法保存登录启动设置。";
         }
         catch (Exception error) when (IsFileError(error) || error is COMException)
         {
             _log(error);
-            Report(error.Message);
+            return "无法更新 Windows 启动项。 " + error.Message;
         }
     }
 
@@ -1013,15 +1001,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private static bool IsFileError(Exception error) => error is IOException or UnauthorizedAccessException or System.Security.SecurityException;
 
-    private void Report(string message) => Report(message, settingsOnly: false);
-
-    private void Report(string message, bool settingsOnly)
+    private void Report(string message)
     {
-        if (!settingsOnly)
-        {
-            _status = message;
-            if (_message != null) SetStatusText(_message, message);
-        }
+        _status = message;
+        if (_message != null) SetStatusText(_message, message);
         if (_settingsMessage is { IsVisible: true } settingsMessage)
             SetStatusText(settingsMessage, message);
     }
