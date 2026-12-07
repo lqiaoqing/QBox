@@ -96,6 +96,37 @@ internal static class DesktopProjectProbe
                 Check(button.ActualWidth > 0 && button.TranslatePoint(new Point(button.ActualWidth, 0), panel).X <= 410,
                     "窄窗口裁切布局操作：" + label);
             }
+
+            var preferences = DesktopWidgetsConfig.Empty with { ShowAssistant = true, ShowClockWeather = true,
+                WeatherEnabled = true, AssistantPlacement = position };
+            stateField.SetValue(organizer, Current() with { Fences = [fence], Widgets = preferences });
+            var assistantType = type.Assembly.GetType("QBox.Desktop.Organization.Widgets.DesktopAssistantWindow", true)!;
+            var weatherType = type.Assembly.GetType("QBox.Desktop.Organization.Widgets.WeatherService", true)!;
+            var assistant = (Window)Activator.CreateInstance(assistantType, members, null,
+                [position, Activator.CreateInstance(weatherType, [directory.FullName]), (Action<DesktopWidgetPlacement>)(_ => { }),
+                    (Func<IReadOnlyList<FenceBounds>>)(() => []), (Action)(() => { }), (Action)(() => { }),
+                    (Action<string>)(_ => { }), new (string Label, Action Invoke)[] { ("桌面整理", () => { }) }, null], null)!;
+            var widgetWindows = (System.Collections.IDictionary)type.GetField("_widgetWindows", members)!.GetValue(organizer)!;
+            widgetWindows.Add("assistant", assistant);
+            var presentAssistant = assistantType.GetMethod("Present", members)!;
+            presentAssistant.Invoke(assistant, [preferences with { WeatherEnabled = false }, false]);
+            Check(HasLabel(assistant, "一键整理"), "未整理时助手入口应显示一键整理");
+            presentAssistant.Invoke(assistant, [preferences with { WeatherEnabled = false }, true]);
+            Check(HasLabel(assistant, "恢复桌面"), "已整理时助手入口应显示恢复桌面");
+
+            var closed = false;
+            assistant.Closed += (_, _) => closed = true;
+            type.GetMethod("UpdateWidgetControls", members)!.Invoke(organizer, [preferences]);
+            var assistantToggle = Find<CheckBox>(panel).Single(toggle => AutomationProperties.GetName(toggle) == "显示桌面助手");
+            Check(assistantToggle.IsChecked == true, "恢复前助手应开启");
+            // 走正式恢复命令，助手探针始终保持未挂到 Explorer 的状态。
+            ((Task)type.GetMethod("RunCommandAsync", members)!.Invoke(organizer, [DesktopAction.Restore, false])!).GetAwaiter().GetResult();
+            var stored = DesktopOrganizerStateFile.Read(Path.Combine(directory.FullName, "desktop-organization.json"), (_, _) => { });
+            Check(closed && !widgetWindows.Contains("assistant") && assistantToggle.IsChecked == false && !stored.Enabled,
+                "恢复桌面应关闭助手窗口并同步界面开关");
+            Check(stored.Widgets is { ShowAssistant: false, ShowClockWeather: true, WeatherEnabled: true } saved &&
+                saved.AssistantPlacement == position, "恢复桌面应保存助手关态，保留位置和时钟天气偏好");
+            Check(stored.Fences.Single() == fence, "恢复桌面应保留已保存布局");
         }
         finally
         {

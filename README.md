@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.6**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.7**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,14 +43,14 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/1.2.6/QBox.exe`](releases/1.2.6/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
+运行 [`releases/1.2.7/QBox.exe`](releases/1.2.7/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
 
 ### 桌面整理
 
 - 桌面整理页集中管理格子、便签、待办和布局快照。整理后可通过「新建」菜单添加项目，项目行的「···」提供改名、解散或删除。
 - 登录启动在「设置 → 通用」。整理快捷键在「设置 → 桌面整理」，默认禁用，可用「录入自定义…」直接按键设置。首次按下启用整理，之后收起或恢复桌面项目。
 
-- 「一键整理桌面」将散放的普通文件和文件夹收进「最近」格，快捷方式与系统图标留在桌面。「恢复桌面」关闭整理并保存布局。再次开启时恢复格子与已有图标归属。
+- 「一键整理桌面」将散放的普通文件和文件夹收进「最近」格，快捷方式与系统图标留在桌面。「恢复桌面」关闭整理和桌面助手，并保存布局。再次开启整理会恢复格子与已有图标归属，可在整理页重新显示助手。
 - 开启整理后，Windows 桌面右键的「QBox 桌面整理」与系统菜单项一同显示。新格从「最近」列左侧逐列补位，创建后直接编辑标题。便签和待办使用同一套落位规则，空格可点右上角删除。
 - 「最近」格支持文档、图片、压缩、音视频和文件夹筛选。新文件与文件夹留在桌面，点击「一键整理桌面」后才收纳。整理只改变桌面显示，文件保留原路径。
 - 双击标题重命名，左上角可收起或锁定位置。底栏可以置顶选中项目、排序和一键切换列表与图标。皮肤面板可选色并实时调节 25%–100% 的背景不透明度。
@@ -79,7 +79,7 @@ pwsh -File scripts/dev.ps1
 ```powershell
 pwsh -File scripts/check-repository.ps1
 pwsh -File scripts/verify.ps1
-.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.6
+.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.7
 ```
 
 普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、3,013 项行为检查。

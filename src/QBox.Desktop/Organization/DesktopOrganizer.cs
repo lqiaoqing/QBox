@@ -267,7 +267,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             if (action == DesktopAction.Restore)
             {
-                if (!Save(_state with { Enabled = false })) return;
+                // 还原与关闭助手一并保存，保留助手位置和时钟天气偏好供下次手动开启。
+                var widgets = _state.Widgets is { ShowAssistant: true } current ? current with { ShowAssistant = false } : _state.Widgets;
+                if (!Save(_state with { Enabled = false, Widgets = widgets })) return;
                 _hostInterrupted = false;
                 Detach();
                 SyncDesktopMenu();
@@ -817,7 +819,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             primary.SetResourceReference(FrameworkElement.StyleProperty, "WarmPrimaryButton");
             commands.Children.Add(primary);
         }
-        _restoreButton = Button("还原桌面", () => _ = RunCommandAsync(DesktopAction.Restore));
+        _restoreButton = Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore));
         commands.Children.Add(_restoreButton);
         // 关闭整理时仍可编辑已保存的项目，也可直接创建便签或待办。
         _inactiveWidgetButton = MenuButton("新建小组件 ▾", "新建小组件", () =>

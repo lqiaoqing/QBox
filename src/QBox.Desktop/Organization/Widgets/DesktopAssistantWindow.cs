@@ -32,12 +32,13 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
     private readonly TextBox _searchInput = new() { BorderThickness = new(0), Background = Brushes.Transparent, VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12.5 };
     private readonly TextBlock _searchHint = new() { Text = "搜索全盘文件、应用…", FontSize = 12.5, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly List<(Button Host, System.Windows.Shapes.Path Icon, TextBlock Label)> _tileButtons = [];
+    private readonly (Button Host, TextBlock Label)? _arrangementTile;
     private CancellationTokenSource? _weatherRequest;
     private DateTimeOffset _lastWeather;
     private bool _closed;
     private bool _weatherVisible;
 
-    internal DesktopAssistantWindow(DesktopWidgetsConfig config, DesktopWidgetPlacement placement, WeatherService weather,
+    internal DesktopAssistantWindow(DesktopWidgetPlacement placement, WeatherService weather,
         Action<DesktopWidgetPlacement> save, Func<IReadOnlyList<FenceBounds>> neighbors, Action hide,
         Action openSettings, Action<string> search, (string Label, Action Invoke)[] commands, SnapGuideWindow? guides = null)
         : base("桌面助手", placement, Color.FromRgb(26, 32, 42), save, neighbors, hide, guides, "隐藏助手", openSettings)
@@ -121,6 +122,7 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
             btn.Click += (_, _) => invoke();
 
             _tileButtons.Add((btn, iconPath, textBlock));
+            if (label == "桌面整理") _arrangementTile = (btn, textBlock);
             grid.Children.Add(btn);
         }
         _actions.Children.Add(grid);
@@ -169,7 +171,6 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => Tick();
         Closed += (_, _) => { _closed = true; _timer.Stop(); _weatherRequest?.Cancel(); };
-        Present(config);
     }
 
     protected override void OnTintApplied()
@@ -191,8 +192,15 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         }
     }
 
-    internal void Present(DesktopWidgetsConfig config)
+    internal void Present(DesktopWidgetsConfig config, bool arrangementActive)
     {
+        if (_arrangementTile is { } tile)
+        {
+            var action = arrangementActive ? "恢复桌面" : "一键整理";
+            tile.Label.Text = action;
+            tile.Host.ToolTip = action;
+            System.Windows.Automation.AutomationProperties.SetName(tile.Host, action);
+        }
         _headerRow.Visibility = config.ShowClockWeather ? Visibility.Visible : Visibility.Collapsed;
         _actions.Visibility = config.ShowAssistant ? Visibility.Visible : Visibility.Collapsed;
         var weatherVisible = config.ShowClockWeather && config.WeatherEnabled;
@@ -253,7 +261,6 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
 
     private static string ShortLabel(string label) => label switch
     {
-        "整理 / 还原" => "桌面整理",
         "新建便签" => "便签",
         "新建待办" => "待办",
         "锁屏" => "一键锁屏",
@@ -265,7 +272,7 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         "截图" => "M 2,5 V 2 H 5 M 11,2 H 14 V 5 M 14,11 V 14 H 11 M 5,14 H 2 V 11",
         "剪贴板" => "M 5,3 H 3.5 Q 2,3 2,4.5 V 13 Q 2,14.5 3.5,14.5 H 12.5 Q 14,14.5 14,13 V 4.5 Q 14,3 12.5,3 H 11 M 5.5,2 H 10.5 V 4.5 H 5.5 Z",
         "翻译" => "M 1.5,3.5 H 9 M 5.2,2 V 3.5 M 3,3.5 C 3,7 5.5,8.5 8.5,10 M 7.5,3.5 C 7.5,7 4.5,9.5 1.5,11 M 9,14 L 12,6.5 L 15,14 M 10,11.5 H 14",
-        "整理 / 还原" => "M 2,2 H 6.5 V 6.5 H 2 Z M 9.5,2 H 14 V 6.5 H 9.5 Z M 2,9.5 H 6.5 V 14 H 2 Z M 9.5,9.5 H 14 V 14 H 9.5 Z",
+        "桌面整理" => "M 2,2 H 6.5 V 6.5 H 2 Z M 9.5,2 H 14 V 6.5 H 9.5 Z M 2,9.5 H 6.5 V 14 H 2 Z M 9.5,9.5 H 14 V 14 H 9.5 Z",
         "新建便签" => "M 2.5,2 H 13.5 V 10.5 L 10.5,13.5 H 2.5 Z M 10.5,10.5 H 13.5 M 5,5.5 H 11 M 5,8.5 H 8.5",
         "新建待办" => "M 3,4 L 4.5,5.5 L 7,3 M 8.5,4.5 H 13.5 M 3,8.5 L 4.5,10 L 7,7.5 M 8.5,9 H 13.5 M 3,13 H 13.5",
         "锁屏" => "M 5,6.5 V 4.5 A 3,3 0 0 1 11,4.5 V 6.5 M 3.5,6.5 H 12.5 V 13.5 H 3.5 Z",

@@ -145,18 +145,18 @@ internal sealed partial class DesktopOrganizer
             if (config.ShowAssistant)
             {
                 const string key = "assistant";
-                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config, config.AssistantPlacement ?? DefaultPlacement(320, 298),
+                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config.AssistantPlacement ?? DefaultPlacement(320, 298),
                     new WeatherService(Path.GetDirectoryName(_statePath)!),
                     position => SaveWidgetsSilent(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
                     () => SetWidget(DesktopWidgetKind.Assistant, false),
                     _owner.ShowDesktopOrganization,
                     _owner.ShowSearchWithQuery,
                     [
-                        ("新建便签", AddNote), ("新建待办", AddTodo), ("整理 / 还原", () => _ = RunCommandAsync(_state.Enabled ? DesktopAction.Restore : DesktopAction.Organize)),
+                        ("新建便签", AddNote), ("新建待办", AddTodo), ("桌面整理", () => _ = RunCommandAsync(_state.Enabled ? DesktopAction.Restore : DesktopAction.Organize)),
                         ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslationFromDesktop),
                         ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
                     ], _guides));
-                ((DesktopAssistantWindow)window).Present(config);
+                ((DesktopAssistantWindow)window).Present(config, _state.Enabled);
             }
             foreach (var note in config.Notes)
             {

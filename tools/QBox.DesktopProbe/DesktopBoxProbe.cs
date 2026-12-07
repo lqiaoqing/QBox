@@ -1,6 +1,7 @@
 using System.IO;
 using Expression = System.Linq.Expressions.Expression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -42,7 +43,7 @@ internal static class DesktopBoxProbe
         }
         var saves = 0;
         Action<DesktopFence> save = updated => { saves++; Present(updated, icons); };
-        var dropArgs = new[] { TypeOf("DesktopDrop"), typeof(Guid), typeof(nint) }
+        var dropArgs = new[] { TypeOf("DesktopDrop"), typeof(Guid), typeof(nint), typeof(string), typeof(bool) }
             .Select(type => Expression.Parameter(type));
         var ignoreDrop = Expression.Lambda(Expression.Constant(false), dropArgs).Compile();
         box = (Window)Create("DesktopBoxWindow", fence, save, save, ignoreDrop,
@@ -106,9 +107,37 @@ internal static class DesktopBoxProbe
         // 独立 HWND 测实际高度，不挂靠 Explorer 或修改当前桌面的格子。
         var handle = new WindowInteropHelper(box).EnsureHandle();
         var bounds = TypeOf("DesktopDisplay").GetMethod("Bounds", BindingFlags.Static | BindingFlags.NonPublic)!;
-        int Height() => ((FenceBounds)bounds.Invoke(null, [handle])!).Height;
+        FenceBounds Bounds() => (FenceBounds)bounds.Invoke(null, [handle])!;
+        int Height() => Bounds().Height;
         var originalHeight = Height();
         Check(originalHeight > 100, "测试格的原生窗口未正常展开");
+        var rect = Bounds();
+        var midX = rect.Left + rect.Width / 2;
+        var midY = rect.Top + rect.Height / 2;
+        var windowMessage = ownType.GetMethod("WindowMessage", local)!;
+        static nint PackPoint(int x, int y) => unchecked((nint)((uint)(ushort)x | ((uint)(ushort)y << 16)));
+        var previousCursor = GetCursor();
+        try
+        {
+            foreach (var (x, y, hit, resource) in new[]
+            {
+                (rect.Left, midY, 10, 32644), (rect.Right - 1, midY, 11, 32644),
+                (midX, rect.Top, 12, 32645), (midX, rect.Bottom - 1, 15, 32645),
+                (rect.Left, rect.Top, 13, 32642), (rect.Right - 1, rect.Bottom - 1, 17, 32642),
+                (rect.Right - 1, rect.Top, 14, 32643), (rect.Left, rect.Bottom - 1, 16, 32643)
+            })
+            {
+                Check(SendMessageW(handle, 0x0084, 0, PackPoint(x, y)) == hit, "边角缩放命中方向错误");
+                object[] args = [handle, 0x0020, handle, (nint)(0x02000000 | hit), false];
+                var result = (nint)windowMessage.Invoke(box, args)!;
+                Check((bool)args[4] && result == 1 && GetCursor() == LoadCursorW(0, resource), "应主动设置对应方向的系统缩放光标");
+            }
+            Check(SendMessageW(handle, 0x0084, 0, PackPoint(midX, midY)) == 1, "内容区域应保留普通鼠标交互");
+            Click(Field<Button>("_lockButton"));
+            Check(SendMessageW(handle, 0x0084, 0, PackPoint(rect.Left, rect.Top)) == 1, "锁定时不能命中缩放边角");
+            Click(Field<Button>("_lockButton"));
+        }
+        finally { SetCursor(previousCursor); }
         var collapse = Field<Button>("_collapseButton");
         var savePlacement = ownType.GetMethod("SavePlacementSilent", local)!;
         for (var i = 0; i < 3; i++)
@@ -118,6 +147,8 @@ internal static class DesktopBoxProbe
             Check(fence.Collapsed && Height() < originalHeight / 2 &&
                 Field<Grid>("_body").Visibility == Visibility.Collapsed &&
                 (string)collapse.ToolTip == "展开格子", "拖动后收起未同步实际窗口和内容");
+            var collapsedRect = Bounds();
+            Check(SendMessageW(handle, 0x0084, 0, PackPoint(collapsedRect.Left, collapsedRect.Top)) == 1, "收起时不能命中缩放边角");
             savePlacement.Invoke(box, null);
             Click(collapse);
             Check(!fence.Collapsed && Height() == originalHeight &&
@@ -156,4 +187,9 @@ internal static class DesktopBoxProbe
         Console.WriteLine("Desktop box checks passed");
         return 0;
     }
+
+    [DllImport("user32.dll", ExactSpelling = true)] private static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
+    [DllImport("user32.dll", ExactSpelling = true)] private static extern nint LoadCursorW(nint instance, nint name);
+    [DllImport("user32.dll")] private static extern nint GetCursor();
+    [DllImport("user32.dll")] private static extern nint SetCursor(nint cursor);
 }

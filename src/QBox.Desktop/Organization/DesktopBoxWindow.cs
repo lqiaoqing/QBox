@@ -1158,23 +1158,12 @@ internal sealed class DesktopBoxWindow : Window
             case 0x0083:
                 handled = true;
                 return 0;
-            case 0x0084 when !_fence.Locked && !_fence.Collapsed:
-                var rect = DesktopDisplay.Bounds(hwnd);
-                var x = (short)((long)lp & 0xffff);
-                var y = (short)(((long)lp >> 16) & 0xffff);
-                var margin = (int)Math.Round(6 * DesktopDisplay.Dpi(Screen.FromHandle(hwnd)));
-                var horizontal = x - rect.Left < margin ? -1 : rect.Right - x <= margin ? 1 : 0;
-                var vertical = y - rect.Top < margin ? -1 : rect.Bottom - y <= margin ? 1 : 0;
-                var hit = (horizontal, vertical) switch
-                {
-                    (-1, -1) => 13, (0, -1) => 12, (1, -1) => 14,
-                    (-1, 0) => 10, (1, 0) => 11, (-1, 1) => 16, (0, 1) => 15, (1, 1) => 17, _ => 0
-                };
-                handled = true;
-                return hit == 0 ? 1 : hit;
-            case 0x0084:
+            case 0x0020 when wp == hwnd && !_fence.Locked && !_fence.Collapsed && DesktopDisplay.TrySetResizeCursor(lp):
                 handled = true;
                 return 1;
+            case 0x0084:
+                handled = true;
+                return DesktopDisplay.ResizeHitTest(hwnd, lp, !_fence.Locked && !_fence.Collapsed);
             case 0x0214 or 0x0216 when !_fence.Locked:
                 if (_placing || lp == 0) break;
                 _setInteracting(_fence.Id, true);

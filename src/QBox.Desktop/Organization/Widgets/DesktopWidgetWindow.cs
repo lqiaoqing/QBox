@@ -267,21 +267,16 @@ internal abstract class DesktopWidgetWindow : Window
         if (message == 0x0021 && _drag != null) { handled = true; return 3; }
         if (message == 0x0112 && ((int)wp & 0xFFF0) == 0xF020) { handled = true; return 0; }
         if (message == 0x0083) { handled = true; return 0; }
+        var canResize = !Placement.Locked && !Placement.Collapsed;
+        if (message == 0x0020 && wp == hwnd && canResize && DesktopDisplay.TrySetResizeCursor(lp))
+        {
+            handled = true;
+            return 1;
+        }
         if (message == 0x0084)
         {
             handled = true;
-            if (Placement.Locked || Placement.Collapsed) return 1;
-            var bounds = DesktopDisplay.Bounds(hwnd);
-            var dpi = DesktopDisplay.Dpi(Screen.FromHandle(hwnd));
-            var margin = (int)Math.Round(6 * dpi);
-            var x = (short)((long)lp & 0xffff);
-            var y = (short)(((long)lp >> 16) & 0xffff);
-            return (x - bounds.Left < margin ? -1 : bounds.Right - x <= margin ? 1 : 0,
-                y - bounds.Top < margin ? -1 : bounds.Bottom - y <= margin ? 1 : 0) switch
-            {
-                (-1, -1) => 13, (0, -1) => 12, (1, -1) => 14, (-1, 0) => 10, (1, 0) => 11,
-                (-1, 1) => 16, (0, 1) => 15, (1, 1) => 17, _ => 1
-            };
+            return DesktopDisplay.ResizeHitTest(hwnd, lp, canResize);
         }
         if ((message is 0x0214 or 0x0216) && lp != 0 && !Placement.Locked)
         {
