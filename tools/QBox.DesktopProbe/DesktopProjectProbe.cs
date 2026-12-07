@@ -119,13 +119,24 @@ internal static class DesktopProjectProbe
             type.GetMethod("UpdateWidgetControls", members)!.Invoke(organizer, [preferences]);
             var assistantToggle = Find<CheckBox>(panel).Single(toggle => AutomationProperties.GetName(toggle) == "显示桌面助手");
             Check(assistantToggle.IsChecked == true, "恢复前助手应开启");
-            // 走正式恢复命令，助手探针始终保持未挂到 Explorer 的状态。
-            ((Task)type.GetMethod("RunCommandAsync", members)!.Invoke(organizer, [DesktopAction.Restore, false])!).GetAwaiter().GetResult();
+            var changedPlacement = position with { Left = 64, Locked = true };
+            var layout = (Current() with { Widgets = preferences with { WeatherEnabled = false, AssistantPlacement = changedPlacement } })
+                .CaptureLayout("另一个位置");
+            stateField.SetValue(organizer, (Current() with { Widgets = preferences with { WeatherEnabled = false } }).WithLayout(layout));
+            type.GetField("_hidden", members)!.SetValue(organizer, false);
+            type.GetMethod("SyncWidgets", members)!.Invoke(organizer, null);
+            var widgetPlacement = assistantType.BaseType!.GetProperty("Placement", members)!.GetValue(assistant);
+            Check(Equals(widgetPlacement, changedPlacement), "应用快照应把已打开的助手移到保存的位置");
+            stateField.SetValue(organizer, Current() with { Widgets = preferences });
+
+            // 走快捷键的实际整理切换入口，助手探针始终保持未挂到 Explorer 的状态。
+            type.GetMethod("ToggleArrangement", members)!.Invoke(organizer, null);
             var stored = DesktopOrganizerStateFile.Read(Path.Combine(directory.FullName, "desktop-organization.json"), (_, _) => { });
             Check(closed && !widgetWindows.Contains("assistant") && assistantToggle.IsChecked == false && !stored.Enabled,
                 "恢复桌面应关闭助手窗口并同步界面开关");
-            Check(stored.Widgets is { ShowAssistant: false, ShowClockWeather: true, WeatherEnabled: true } saved &&
-                saved.AssistantPlacement == position, "恢复桌面应保存助手关态，保留位置和时钟天气偏好");
+            Check(!stored.AssistantVisible && stored.Widgets is { ShowAssistant: true, ShowClockWeather: true, WeatherEnabled: true } saved &&
+                saved.AssistantPlacement == position && stored.WithArrangementEnabled(true).AssistantVisible,
+                "恢复桌面应暂时隐藏助手，继续整理时保留原来的显示偏好");
             Check(stored.Fences.Single() == fence, "恢复桌面应保留已保存布局");
         }
         finally

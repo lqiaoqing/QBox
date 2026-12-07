@@ -90,7 +90,7 @@ internal sealed partial class DesktopOrganizer
         try
         {
             DesktopStore.WriteJson(dialog.FileName, new DesktopLayoutExport(2, _state.CaptureLayout("当前布局"), _state.SavedLayouts, UsesFileBoxRules: true));
-            Report("已导出格子、图标归属和散放位置。");
+            Report("已导出格子、图标归属、散放位置和助手布局。");
         }
         catch (Exception error) when (IsFileError(error)) { _log(error); Report(error.Message); }
     }
@@ -106,7 +106,7 @@ internal sealed partial class DesktopOrganizer
             // 布局文件只有桌面视图数据，保留当前电脑的登录启动、快捷键和自动整理开关。
             if (!Save(WithLivePositions(_state.WithLayout(imported.Current)) with { SavedLayouts = imported.SavedLayouts })) return false;
             _ = ApplyDesktopPresentationAsync();
-            Report("已导入格子、图标归属和散放位置。");
+            Report("已导入格子、图标归属、散放位置和助手布局。");
             return true;
         }
         catch (Exception error) when (IsFileError(error) || error is JsonException) { _log(error); Report(error.Message); return false; }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Security.Cryptography;
 
 namespace QBox.Core.Organization;
@@ -27,8 +28,10 @@ public sealed record DesktopIcon(string Name, string Target, bool IsDirectory, b
         || Extension.Equals(".url", StringComparison.OrdinalIgnoreCase));
 }
 
+public sealed record DesktopAssistantLayout(bool Show, DesktopWidgetPlacement? Placement);
+
 public sealed record DesktopSavedSnapshot(string Name, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
-    DesktopLoosePosition[] LooseLayout);
+    DesktopLoosePosition[] LooseLayout, DesktopAssistantLayout? Assistant = null);
 
 public sealed record DesktopLayoutExport(int Version, DesktopSavedSnapshot Current, DesktopSavedSnapshot[] SavedLayouts, bool UsesFileBoxRules = false);
 
@@ -36,16 +39,34 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts,
     DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true,
-    DesktopFenceSortMode? LooseSortMode = null)
+    DesktopFenceSortMode? LooseSortMode = null, bool AssistantHiddenForRestore = false)
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 
     public bool NeedsDesktopCanvas(bool hidden) => Assignments.Length > 0 || hidden || !LooseIconsVisible;
 
-    public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout);
+    [JsonIgnore]
+    public bool AssistantVisible => Widgets?.ShowAssistant == true && !AssistantHiddenForRestore;
 
-    public DesktopOrganizerState WithLayout(DesktopSavedSnapshot layout) =>
-        this with { HasLayout = true, Fences = layout.Fences, Assignments = layout.Assignments, LooseLayout = layout.LooseLayout };
+    public DesktopOrganizerState WithArrangementEnabled(bool enabled) => this with
+    {
+        Enabled = enabled,
+        HasLayout = enabled || HasLayout,
+        // 恢复桌面只隐藏助手，继续整理时使用原来的布局偏好。
+        AssistantHiddenForRestore = !enabled && Widgets?.ShowAssistant == true
+    };
+
+    public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout,
+        new(Widgets?.ShowAssistant == true, Widgets?.AssistantPlacement));
+
+    public DesktopOrganizerState WithLayout(DesktopSavedSnapshot layout) => this with
+    {
+        HasLayout = true, Fences = layout.Fences, Assignments = layout.Assignments, LooseLayout = layout.LooseLayout,
+        // 旧快照缺少助手字段，套用时沿用当前助手配置。
+        Widgets = layout.Assistant is { } assistant
+            ? (Widgets ?? DesktopWidgetsConfig.Empty) with { ShowAssistant = assistant.Show, AssistantPlacement = assistant.Placement }
+            : Widgets
+    };
 
     public DesktopOrganizerState Assign(IEnumerable<string> targets, Guid? fence)
     {
@@ -190,6 +211,10 @@ public static class DesktopOrganizerStateFile
                 throw new InvalidDataException("布局快照不完整。");
             Validate(layout.Fences, layout.Assignments);
             ValidatePositions(layout.LooseLayout);
+            if (layout.Assistant?.Placement is { } placement &&
+                (!double.IsFinite(placement.Left) || !double.IsFinite(placement.Top) ||
+                 !double.IsFinite(placement.Width) || !double.IsFinite(placement.Height) || placement.Width <= 0 || placement.Height <= 0))
+                throw new InvalidDataException("布局快照中的桌面助手位置无效。");
         }
         if (layouts.Select(layout => layout.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != layouts.Length)
             throw new InvalidDataException("布局快照名称重复。");
@@ -214,7 +239,7 @@ public static class DesktopOrganizerStateFile
         bool ListView = false, int Sort = 0, int Surface = 0);
 }
 
-public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo }
+public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo, ToggleArrangement }
 
 public static class DesktopActions
 {

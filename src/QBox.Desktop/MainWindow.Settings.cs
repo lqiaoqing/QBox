@@ -238,7 +238,7 @@ public partial class MainWindow
         };
         desktopMenu.Children.Add(menuToggle);
         desktopMenu.Children.Add(repairMenu);
-        AddSettingsRow(p, "关闭整理后仍显示桌面右键入口", desktopMenu, "整理开启时始终显示。Windows 11 可在「显示更多选项」中打开");
+        AddSettingsRow(p, "关闭整理后仍显示桌面右键入口", desktopMenu, "未整理时点击「QBox 桌面整理」即可一键整理。Windows 11 可在「显示更多选项」中找到");
 
         // 直接读取构建版本，保留预览版后缀并隐藏 Git 构建元数据。
         var assembly = typeof(MainWindow).Assembly;
@@ -260,7 +260,7 @@ public partial class MainWindow
             {
                 _notice = DesktopOrganization.SetHotkey(value, _hotkey?.DesktopBoxesSetting ?? "");
                 return _notice == null;
-            }, () => DesktopOrganization.Hotkey, Display), "首次按下启用整理，之后收起或恢复桌面项目");
+            }, () => DesktopOrganization.Hotkey, Display), "在一键整理与恢复 Windows 桌面之间切换");
     }
 
     private void AddSearchSettings(Panel page)

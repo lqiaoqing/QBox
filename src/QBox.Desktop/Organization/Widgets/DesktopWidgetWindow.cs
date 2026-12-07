@@ -226,6 +226,14 @@ internal abstract class DesktopWidgetWindow : Window
         PresentPlacement();
     }
 
+    internal void ApplyLayoutPlacement(DesktopWidgetPlacement placement)
+    {
+        if (Placement == placement) return;
+        // 切换布局时直接应用已保存的位置，避免回写到刚切换的布局。
+        Placement = placement;
+        PresentPlacement();
+    }
+
     internal void PresentPlacement()
     {
         SetGlyph(_collapse, Placement.Collapsed ? "M 3,5 L 7,9 L 11,5" : "M 3,9 L 7,5 L 11,9");

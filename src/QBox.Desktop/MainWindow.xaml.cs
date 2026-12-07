@@ -157,7 +157,7 @@ public partial class MainWindow : Window
             }
         });
         _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
-            () => DesktopOrganization.Toggle(), CaptureRegisteredHotkey);
+            () => DesktopOrganization.ToggleArrangement(), CaptureRegisteredHotkey);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
@@ -197,7 +197,7 @@ public partial class MainWindow : Window
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
-        var visibility = menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.Toggle()));
+        var visibility = menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.ToggleVisibility()));
         menu.Opening += (_, _) => visibility.Available = DesktopOrganization.ArrangementActive;
         foreach (var command in QBox.Core.Organization.DesktopActions.ArrangementCommands)
         {

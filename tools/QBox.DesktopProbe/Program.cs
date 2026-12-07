@@ -20,6 +20,12 @@ internal static class Program
         if (args is ["--desktop-visuals-only"]) { DesktopVisualProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-125"]) { DesktopVisualProbe.Run(require125: true); return 0; }
         if (args is ["--desktop-boxes-only"]) return DesktopBoxProbe.Run();
+        if (args is ["--desktop-menu-only"])
+        {
+            DesktopBoxProbe.CheckDesktopContextMenu();
+            Console.WriteLine("Desktop context menu registration passed");
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--resources-only")
         {
             // 只加载真实 App.xaml 后退出，不运行 Dispatcher，排队的正式 Startup 不会执行。

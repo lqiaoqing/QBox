@@ -11,6 +11,7 @@ public static class DesktopOrganizerMenu
     private const string KeyName = "QBox.DesktopOrganizer";
     private const string Owner = "QBox.DesktopOrganizer.v1";
     private const string DesktopShell = @"Software\Classes\DesktopBackground\Shell";
+    private const string Cascade = "ExtendedSubCommandsKey";
 
     public static void SetEnabled(bool enabled, string executable, bool arrangementActive = false)
     {
@@ -40,10 +41,17 @@ public static class DesktopOrganizerMenu
         menu.SetValue("QBoxOwner", Owner);
         menu.SetValue("MUIVerb", "QBox 桌面整理");
         menu.SetValue("Icon", "\"" + executable + "\",0");
-        using var commands = menu.CreateSubKey(@"ExtendedSubCommandsKey\Shell");
+        if (!arrangementActive)
+        {
+            // 未整理时注册为一个可点击的命令，原样升级已有的级联入口。
+            WriteCommand(menu, executable, "organize");
+            menu.DeleteSubKeyTree(Cascade, throwOnMissingSubKey: false);
+            return;
+        }
+
+        using var commands = menu.CreateSubKey(Cascade + @"\Shell");
         // 清除上一状态留下的格子命令，保留 QBox 自己的注册表菜单所有权。
         var visible = DesktopActions.Commands.Where(item =>
-            DesktopActions.CanUseArrangement(item.Action, arrangementActive) &&
             item.Action is not (DesktopAction.ToggleClockWeather or DesktopAction.ToggleNotes or DesktopAction.ToggleTodo)).ToArray();
         foreach (var name in commands.GetSubKeyNames()) commands.DeleteSubKeyTree(name);
         for (var index = 0; index < visible.Length; index++)
@@ -51,9 +59,15 @@ public static class DesktopOrganizerMenu
             var action = visible[index];
             using var item = commands.CreateSubKey($"{index + 1}.{action.Argument}");
             item.SetValue("MUIVerb", action.Label);
-            using var command = item.CreateSubKey("command");
-            command.SetValue("", $"\"{executable}\" --desktop-action {action.Argument}");
+            WriteCommand(item, executable, action.Argument);
         }
+        menu.DeleteSubKeyTree("command", throwOnMissingSubKey: false);
+    }
+
+    private static void WriteCommand(RegistryKey menu, string executable, string action)
+    {
+        using var command = menu.CreateSubKey("command");
+        command.SetValue("", $"\"{executable}\" --desktop-action {action}");
     }
 
     [DllImport("shell32.dll")]

@@ -20,7 +20,7 @@ internal sealed partial class DesktopOrganizer
 
     internal bool IsWidgetEnabled(DesktopWidgetKind kind) => kind switch
     {
-        DesktopWidgetKind.Assistant => Widgets.ShowAssistant, DesktopWidgetKind.ClockWeather => Widgets.ShowAssistant && Widgets.ShowClockWeather,
+        DesktopWidgetKind.Assistant => _state.AssistantVisible, DesktopWidgetKind.ClockWeather => _state.AssistantVisible && Widgets.ShowClockWeather,
         DesktopWidgetKind.Notes => Widgets.Notes.Length != 0,
         DesktopWidgetKind.Todo => Widgets.Todos.Length != 0, _ => false
     };
@@ -40,10 +40,12 @@ internal sealed partial class DesktopOrganizer
         {
             DesktopWidgetKind.Assistant => current with { ShowAssistant = enabled,
                 AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(320, 298) },
-            DesktopWidgetKind.ClockWeather when current.ShowAssistant => current with { ShowClockWeather = enabled },
+            DesktopWidgetKind.ClockWeather when _state.AssistantVisible => current with { ShowClockWeather = enabled },
             _ => current
         };
-        if (!ReferenceEquals(current, next)) SaveWidgets(next);
+        if (kind == DesktopWidgetKind.Assistant)
+            Save(_state with { Widgets = next, AssistantHiddenForRestore = false });
+        else if (!ReferenceEquals(current, next)) SaveWidgets(next);
         SyncWidgets();
     }
 
@@ -90,7 +92,7 @@ internal sealed partial class DesktopOrganizer
         var occupied = fences.Select(fence => Bounds(fence.Left, fence.Top, fence.Width, fence.Height)).ToList();
         var placements = config.Notes.Select(note => note.Placement)
             .Concat(config.Todos.Select(todo => todo.Placement));
-        if (config.ShowAssistant)
+        if (_state.AssistantVisible)
             placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(320, 298));
         occupied.AddRange(placements.Where(item => OnScreen(item.Monitor))
             .Select(item => Bounds(item.Left, item.Top, item.Width, item.Height)));
@@ -142,21 +144,23 @@ internal sealed partial class DesktopOrganizer
         var desired = new HashSet<string>(StringComparer.Ordinal);
         if (!_hidden)
         {
-            if (config.ShowAssistant)
+            if (_state.AssistantVisible)
             {
                 const string key = "assistant";
-                var window = FindOrCreate(key, () => new DesktopAssistantWindow(config.AssistantPlacement ?? DefaultPlacement(320, 298),
+                var placement = config.AssistantPlacement ?? DefaultPlacement(320, 298);
+                var window = (DesktopAssistantWindow)FindOrCreate(key, () => new DesktopAssistantWindow(placement,
                     new WeatherService(Path.GetDirectoryName(_statePath)!),
                     position => SaveWidgetsSilent(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
                     () => SetWidget(DesktopWidgetKind.Assistant, false),
                     _owner.ShowDesktopOrganization,
                     _owner.ShowSearchWithQuery,
                     [
-                        ("新建便签", AddNote), ("新建待办", AddTodo), ("桌面整理", () => _ = RunCommandAsync(_state.Enabled ? DesktopAction.Restore : DesktopAction.Organize)),
+                        ("新建便签", AddNote), ("新建待办", AddTodo), ("桌面整理", ToggleArrangement),
                         ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslationFromDesktop),
                         ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
                     ], _guides));
-                ((DesktopAssistantWindow)window).Present(config, _state.Enabled);
+                window.ApplyLayoutPlacement(placement);
+                window.Present(config, _state.Enabled);
             }
             foreach (var note in config.Notes)
             {
@@ -207,7 +211,7 @@ internal sealed partial class DesktopOrganizer
 
     private void AddAssistantSettings(Panel group)
     {
-        var assistant = _owner.SettingsSwitch(Widgets.ShowAssistant);
+        var assistant = _owner.SettingsSwitch(_state.AssistantVisible);
         _assistantToggle = assistant;
         assistant.Click += (_, _) => SetWidget(DesktopWidgetKind.Assistant, assistant.IsChecked == true);
         _owner.AddSettingsRow(group, "显示桌面助手", assistant);
@@ -248,12 +252,13 @@ internal sealed partial class DesktopOrganizer
 
     private void UpdateWidgetControls(DesktopWidgetsConfig config)
     {
-        if (_assistantToggle != null) _assistantToggle.IsChecked = config.ShowAssistant;
+        var assistantVisible = _state.AssistantVisible;
+        if (_assistantToggle != null) _assistantToggle.IsChecked = assistantVisible;
         if (_clockToggle != null) _clockToggle.IsChecked = config.ShowClockWeather;
         if (_weatherToggle != null) _weatherToggle.IsChecked = config.WeatherEnabled;
         // 保留配置的位置，并用父级开关决定各行能否编辑。
-        if (_assistantOptions != null) _assistantOptions.IsEnabled = config.ShowAssistant;
-        if (_clockOptions != null) _clockOptions.IsEnabled = config.ShowAssistant && config.ShowClockWeather;
+        if (_assistantOptions != null) _assistantOptions.IsEnabled = assistantVisible;
+        if (_clockOptions != null) _clockOptions.IsEnabled = assistantVisible && config.ShowClockWeather;
     }
 
     [DllImport("user32.dll")]

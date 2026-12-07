@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using QBox.Core.Organization;
 using QBox.Desktop;
 using QBox.Windows;
@@ -186,6 +187,37 @@ internal static class DesktopBoxProbe
         guide.Close();
         Console.WriteLine("Desktop box checks passed");
         return 0;
+    }
+
+    internal static void CheckDesktopContextMenu()
+    {
+        const string menuPath = "QBox.DesktopOrganizer";
+        const string commands = @"ExtendedSubCommandsKey\Shell";
+        var temporary = @"Software\QBox.DesktopProbe-" + Guid.NewGuid().ToString("N");
+        var executable = Path.Combine(Path.GetTempPath(), "QBox Test", "QBox.exe");
+        try
+        {
+            using var shell = Registry.CurrentUser.CreateSubKey(temporary);
+            DesktopOrganizerMenu.Write(shell, true, executable, arrangementActive: true);
+            using var menu = shell.OpenSubKey(menuPath, writable: true)!;
+            using (var restore = menu.OpenSubKey(commands + @"\3.restore\command"))
+                if (restore?.GetValue("") is not string command || !command.EndsWith(" --desktop-action restore", StringComparison.Ordinal))
+                    throw new InvalidDataException("整理中右键缺少恢复命令");
+
+            DesktopOrganizerMenu.Write(shell, true, executable);
+            using (var direct = menu.OpenSubKey("command"))
+            using (var cascade = menu.OpenSubKey(commands))
+                if (cascade != null || !Equals(direct?.GetValue(""), $"\"{executable}\" --desktop-action organize") ||
+                    DesktopOptions.Parse(["--desktop-action", "organize"]).OrganizerAction != DesktopAction.Organize)
+                    throw new InvalidDataException("原生桌面右键入口必须直接执行一键整理");
+
+            DesktopOrganizerMenu.Write(shell, true, executable, arrangementActive: true);
+            using var stale = menu.OpenSubKey("command");
+            using var submenu = menu.OpenSubKey(commands);
+            if (stale != null || submenu?.SubKeyCount != 5)
+                throw new InvalidDataException("开启整理后应切回完整子菜单");
+        }
+        finally { Registry.CurrentUser.DeleteSubKeyTree(temporary, throwOnMissingSubKey: false); }
     }
 
     [DllImport("user32.dll", ExactSpelling = true)] private static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);

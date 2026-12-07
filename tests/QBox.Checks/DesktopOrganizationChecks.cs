@@ -307,6 +307,43 @@ internal static class DesktopOrganizationChecks
             finally { File.Delete(path); directory.Delete(); }
         });
 
+        checks.Run("恢复桌面暂时隐藏助手，继续整理和命名布局按各自的状态还原", () =>
+        {
+            var directory = Directory.CreateTempSubdirectory("qbox-assistant-layout-");
+            var path = Path.Combine(directory.FullName, "layout.json");
+            var statePath = Path.Combine(directory.FullName, "desktop-organization.json");
+            try
+            {
+                var placement = new DesktopWidgetPlacement("副屏", 40, 60, 320, 298, Collapsed: true, Locked: true);
+                var note = new DesktopStickyNote(Guid.NewGuid(), "保留便签", "内容", NoteColor.Sky, placement, DateTimeOffset.UnixEpoch);
+                var original = DesktopOrganizerState.Empty.WithArrangementEnabled(true) with
+                {
+                    Widgets = DesktopWidgetsConfig.Empty with { ShowAssistant = true, AssistantPlacement = placement,
+                        ShowClockWeather = true, WeatherEnabled = true, Notes = [note] }
+                };
+                var off = (original with { Widgets = original.Widgets! with { ShowAssistant = false } }).CaptureLayout("关闭助手");
+                var restored = original.WithArrangementEnabled(false);
+                var on = restored.CaptureLayout("开启助手");
+                True(!restored.Enabled && !restored.AssistantVisible && restored.Widgets!.ShowAssistant);
+                File.WriteAllText(statePath, JsonSerializer.Serialize(restored, Json));
+                var restarted = DesktopOrganizerStateFile.Read(statePath, (_, _) => throw new InvalidOperationException("无需迁移"));
+                True(!restarted.AssistantVisible && restarted.WithArrangementEnabled(true).AssistantVisible);
+                True(!original.WithLayout(off).WithArrangementEnabled(false).WithArrangementEnabled(true).AssistantVisible);
+
+                var legacy = new DesktopSavedSnapshot("旧快照", [], [], []);
+                File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, on, [off, legacy], UsesFileBoxRules: true), Json));
+                var exported = DesktopOrganizerStateFile.ReadExport(path);
+                var applied = original.WithLayout(exported.SavedLayouts[0]);
+                True(!applied.AssistantVisible && !applied.WithLayout(exported.SavedLayouts[1]).AssistantVisible);
+                applied = (applied with { Widgets = applied.Widgets! with { AssistantPlacement = placement with { Left = 500 } } })
+                    .WithLayout(exported.Current);
+                True(applied.AssistantVisible && applied.Widgets is { ShowClockWeather: true, WeatherEnabled: true });
+                Equal(placement, applied.Widgets!.AssistantPlacement);
+                Equal(note, applied.Widgets.Notes.Single());
+            }
+            finally { File.Delete(path); File.Delete(statePath); directory.Delete(); }
+        });
+
         checks.Run("读取旧桌面配置时删除隐藏空项目并恢复有内容的便签和待办", () =>
         {
             var placement = new DesktopWidgetPlacement("screen", 10, 20, 242, 235);

@@ -123,9 +123,11 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
     }
 
-    internal void Toggle()
+    internal void ToggleArrangement() => _ = RunCommandAsync(DesktopAction.ToggleArrangement);
+
+    internal void ToggleVisibility()
     {
-        // 快捷键本身也是开启入口，已开启时才切换桌面可见性。
+        // 托盘的临时收起命令仍可在当前整理会话中隐藏或显示桌面项目。
         if (_snapshot == null) { _ = RunCommandAsync(DesktopAction.Organize, restoreOnly: _state.Enabled); return; }
         if (!_hidden && _canvases.Count == 0)
         {
@@ -255,6 +257,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
             return;
         }
         if (restoreOnly && !_state.Enabled) return;
+        // 等排队中的命令执行时再判断模式，避免快速按两次都启动整理。
+        if (action == DesktopAction.ToggleArrangement) action = _state.Enabled ? DesktopAction.Restore : DesktopAction.Organize;
         var widgetAction = DesktopActions.WidgetCommands.FirstOrDefault(command => command.Action == action);
         if (widgetAction.Argument != null) { ToggleWidget(widgetAction.Widget); return; }
         if (!CanUseArrangement(action))
@@ -267,9 +271,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         {
             if (action == DesktopAction.Restore)
             {
-                // 还原与关闭助手一并保存，保留助手位置和时钟天气偏好供下次手动开启。
-                var widgets = _state.Widgets is { ShowAssistant: true } current ? current with { ShowAssistant = false } : _state.Widgets;
-                if (!Save(_state with { Enabled = false, Widgets = widgets })) return;
+                if (!Save(_state.WithArrangementEnabled(false))) return;
                 _hostInterrupted = false;
                 Detach();
                 SyncDesktopMenu();
@@ -311,7 +313,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 next = next with { Fences = [.. next.Fences, fence] };
             }
 
-            next = next with { Enabled = true, HasLayout = true };
+            next = next.WithArrangementEnabled(true);
             if (newBox == null || _snapshot == null)
                 next = next with { LooseLayout = CompleteLooseLayout(next, snapshot) };
 
