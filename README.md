@@ -2,7 +2,9 @@
 
 **双击 Ctrl，找到文件、文件夹或应用。** QBox 是 Windows 桌面工具箱，也可以找回刚复制的内容、截图识字、翻译和整理桌面。
 
-[下载 QBox 1.2.17（Windows x64）](releases/1.2.17/QBox-Setup-1.2.17-x64.exe) · [使用指南](docs/USER-GUIDE.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
+[下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
+
+如果发布页暂时没有安装包，可使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
 ![QBox 搜索工作台，在示例资料中搜索「项目」](docs/images/qbox-search.png)
 

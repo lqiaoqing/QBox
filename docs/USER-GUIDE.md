@@ -1,6 +1,8 @@
 # QBox 使用指南
 
-[返回首页](../README.md) · [下载 Windows x64 安装包](../releases/1.2.17/QBox-Setup-1.2.17-x64.exe)
+[返回首页](../README.md) · [下载 Windows x64 安装包](https://github.com/lqiaoqing/QBox/releases)
+
+如果发布页暂时没有安装包，可从首页下载 1.2.17。
 
 ## 安装、更新和退出
 

@@ -118,13 +118,13 @@ pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/QBox
 
 发布为使用 .NET 10 桌面运行时的 Windows x64 程序。输出中的 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/pinyin-data-LICENSE.txt` 需要随发布物保留。脚本不管理 Git 标签、不上传发布物，也不会停止已运行的程序。替换正在使用的正式 EXE 前应退出对应实例；已有版本归档不要无故覆盖。
 
-生成用户下载的轻量安装包需要 Inno Setup 6.5 或以上版本及对应的简体中文语言文件：
+在仓库根目录双击 [build-installer.cmd](build-installer.cmd)。脚本从桌面项目读取版本，完成后显示 `releases/<版本号>/QBox-Setup-<版本号>-x64.exe`。打包机需要 .NET 10 SDK、Rust 和 Inno Setup 6.5 或以上。将 `ChineseSimplified.isl` 放在 `work/installer-tools/` 或 Inno Setup 的 `Languages/`。自定义工具位置时，从 PowerShell 传入路径：
 
 ```powershell
 .\scripts\publish-desktop-release.ps1 -InnoCompiler 'C:\path\ISCC.exe' -ChineseMessages 'C:\path\ChineseSimplified.isl'
 ```
 
-发布前同步项目版本、README 下载链接和 CHANGELOG。确认 Windows CI、安装、覆盖升级、启动和卸载通过后，从已合并的提交建立 `vX.Y.Z` 标签，在 GitHub Releases 上传同版本的 `QBox-Setup-X.Y.Z-x64.exe` 并填写发行说明。应用的「检查更新」读取正式 Release 中的安装包。缺少运行时的用户可单独使用 [微软下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。
+发布前同步项目版本和 CHANGELOG。确认 Windows CI、安装、覆盖升级、启动和卸载通过后，从已合并的提交建立 `vX.Y.Z` 标签，在 GitHub Releases 上传同版本的 `QBox-Setup-X.Y.Z-x64.exe` 并填写发行说明。Git 忽略本地 `releases/` 目录，README 的下载入口固定指向 GitHub Releases。应用的「检查更新」读取正式 Release 中的安装包。缺少运行时的用户可单独使用 [微软下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。
 
 ### OCR 自适应检测试用版
 
@@ -138,7 +138,7 @@ Windows CI 的检查顺序是：仓库材料检查 → 无构建缓存的发布 
 
 - **SDK 无法解析**：检查 `dotnet --list-sdks` 与 `global.json`，不要为了在本机运行而直接修改仓库 SDK 约束。
 - **脚本调用找不到 pwsh**：安装 PowerShell 7。普通验证不需要管理员；原始卷读取才需要。
-- **找不到 artifacts**：发布物不随 clone 自动生成，先运行发布脚本，或直接使用仓库内已归档的产品 EXE。
+- **找不到安装包**：双击仓库根目录的 `build-installer.cmd` 生成本地安装包，或前往 [GitHub Releases](https://github.com/lqiaoqing/QBox/releases) 下载正式安装包。
 - **开发窗口已有实例**：相同状态目录只保留一个 GUI；再次启动会唤回旧窗口。改代码后需退出该开发实例再启动，不能将旧进程表现当作新代码。
 - **中文结果慢或不符**：先核对二进制版本，再检查来源、预筛、原匹配器及 UI 阶段；不要先通过改变排序、隐藏目录或截断结果掩盖问题。
 - **历史计划与现在不一致**：历史文档只作证据。当前约束看 `AGENTS.md`，流程看本指南，目标看 `ROADMAP.md`。
