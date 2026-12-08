@@ -579,7 +579,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (manual)
             {
                 _refreshRetries = 0;
-                foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
                 _wallpaper = DesktopWallpaperProvider.Capture();
             }
             if (refreshExplorer)
@@ -588,6 +587,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 catch (Exception error) when (IsFileError(error) || error is COMException or InvalidCastException)
                 { _log(error); }
             }
+            if (manual)
+                foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
             var current = await ReadSettledIconCatalogAsync(priorSnapshot, DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_disposed || _snapshot == null) return;
             if (current.NativeView != priorSnapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }

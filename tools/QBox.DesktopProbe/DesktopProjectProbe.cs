@@ -206,14 +206,25 @@ internal static class DesktopProjectProbe
                 var wallpaper = (Canvas)canvasType.GetField("_wallpaperLayer", members)!.GetValue(desktop)!;
                 var flashTimer = (DispatcherTimer)canvasType.GetField("_flashTimer", members)!.GetValue(desktop)!;
                 canvasType.GetMethod("FlashRefresh", members)!.Invoke(desktop, null);
-                Check(layer.Visibility == Visibility.Hidden && wallpaper.Visibility == Visibility.Visible && flashTimer.Interval.TotalMilliseconds == 18,
-                    "刷新只应短暂隐藏图标层");
+                Check(layer.Visibility == Visibility.Hidden && wallpaper.Visibility == Visibility.Visible && !flashTimer.IsEnabled,
+                    "刷新只应隐藏图标层，第一帧前不开始恢复计时");
+                // 模拟 Explorer 同步调用越过原先的计时窗口，再等待 WPF 实际派发 Rendering。
+                Thread.Sleep(35);
+                var sawHiddenFrame = false;
+                void OnRendering(object? sender, EventArgs args) =>
+                    sawHiddenFrame |= layer.Visibility == Visibility.Hidden && flashTimer.IsEnabled;
                 var frame = new DispatcherFrame();
                 var stop = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
                 stop.Tick += (_, _) => { stop.Stop(); frame.Continue = false; };
-                stop.Start();
-                Dispatcher.PushFrame(frame);
-                Check(layer.Visibility == Visibility.Visible && !flashTimer.IsEnabled, "短闪之后图标层应马上恢复");
+                CompositionTarget.Rendering += OnRendering;
+                try
+                {
+                    stop.Start();
+                    Dispatcher.PushFrame(frame);
+                }
+                finally { CompositionTarget.Rendering -= OnRendering; }
+                Check(sawHiddenFrame && layer.Visibility == Visibility.Visible && !flashTimer.IsEnabled,
+                    "至少提交一帧隐藏的图标层后才恢复显示");
             }
             finally { desktop.Close(); }
         }

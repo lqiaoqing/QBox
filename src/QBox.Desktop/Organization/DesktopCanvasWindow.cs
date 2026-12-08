@@ -86,6 +86,7 @@ internal sealed class DesktopCanvasWindow : Window
         {
             _closing = true;
             _flashTimer.Stop();
+            CompositionTarget.Rendering -= StartFlashTimer;
             DesktopItemCommands.ActiveDragChanged -= OnActiveDragChanged;
             DesktopDisplay.Detach(Handle);
         };
@@ -241,8 +242,15 @@ internal sealed class DesktopCanvasWindow : Window
     internal void FlashRefresh()
     {
         _flashTimer.Stop();
-        // 仅隐去图标层 1 帧（~18ms），还原原生桌面刷新清脆感，底层壁纸保持不动。
         _canvas.Visibility = Visibility.Hidden;
+        CompositionTarget.Rendering -= StartFlashTimer;
+        CompositionTarget.Rendering += StartFlashTimer;
+    }
+
+    private void StartFlashTimer(object? sender, EventArgs args)
+    {
+        CompositionTarget.Rendering -= StartFlashTimer;
+        // 等隐藏图标的第一帧进入渲染再计时，避免界面线程忙时直接跳过短闪。
         _flashTimer.Start();
     }
 
