@@ -26,6 +26,9 @@ CloseApplications=no
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "{#ChineseMessages}"
 
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"
+
 [Files]
 Source: "{#ReleaseDirectory}\QBox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\QBox.DesktopGuard.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -39,6 +42,7 @@ Root: HKCU; Subkey: "Software\QBox\Installer"; ValueType: string; ValueName: "In
 
 [Icons]
 Name: "{userprograms}\QBox"; Filename: "{app}\QBox.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\QBox"; Filename: "{app}\QBox.exe"; WorkingDir: "{app}"; Comment: "QBox 安装版快捷方式"; Tasks: desktopicon; Check: MayCreateDesktopIcon; Flags: uninsneveruninstall
 
 [Run]
 Filename: "{app}\QBox.exe"; Description: "启动 QBox"; Flags: nowait postinstall skipifsilent
@@ -47,6 +51,7 @@ Filename: "{app}\QBox.exe"; Description: "启动 QBox"; Flags: nowait postinstal
 const
   RuntimeHelp = 'https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0';
   MenuKey = 'Software\Classes\DesktopBackground\Shell\QBox.DesktopOrganizer';
+  DesktopIconDescription = 'QBox 安装版快捷方式';
 
 procedure SHChangeNotify(EventId: LongWord; Flags: LongWord; Item1: LongWord; Item2: LongWord);
   external 'SHChangeNotify@shell32.dll stdcall';
@@ -166,12 +171,49 @@ begin
   if not Result then Log('无法确认 QBox 已退出，卸载尚未开始。');
 end;
 
+function OwnsShortcut(const Path, Target, Description: String): Boolean;
+var
+  Shell, Shortcut: Variant;
+begin
+  Result := False;
+  if not FileExists(Path) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(Path);
+    Result := (Shortcut.Description = Description) and (CompareText(Shortcut.TargetPath, Target) = 0);
+  except
+    Log('无法检查 QBox 快捷方式：' + GetExceptionMessage);
+  end;
+end;
+
+function DesktopIconPath: String;
+begin
+  Result := ExpandConstant('{userdesktop}\QBox.lnk');
+end;
+
+function MayCreateDesktopIcon: Boolean;
+begin
+  Result := not FileExists(DesktopIconPath) or
+    OwnsShortcut(DesktopIconPath, ExpandConstant('{app}\QBox.exe'), DesktopIconDescription);
+end;
+
+procedure RemoveDesktopIcon;
+begin
+  if OwnsShortcut(DesktopIconPath, ExpandConstant('{app}\QBox.exe'), DesktopIconDescription) then
+    DeleteFile(DesktopIconPath);
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if (Step = ssPostInstall) and not WizardIsTaskSelected('desktopicon') then RemoveDesktopIcon;
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Path, Target, Icon: String;
-  Shell, Shortcut: Variant;
 begin
   if Step <> usUninstall then Exit;
+  RemoveDesktopIcon;
   Target := ExpandConstant('{app}\QBox.exe');
   { 同名入口可能已改指免安装版，卸载时按所有权和目标路径同时确认。 }
   if RegQueryStringValue(HKCU, MenuKey, 'QBoxOwner', Icon) and (Icon = 'QBox.DesktopOrganizer.v1') and
@@ -181,13 +223,5 @@ begin
     SHChangeNotify($08000000, 0, 0, 0);
   end;
   Path := ExpandConstant('{userstartup}\QBox.Organizer.Startup.lnk');
-  if not FileExists(Path) then Exit;
-  try
-    Shell := CreateOleObject('WScript.Shell');
-    Shortcut := Shell.CreateShortcut(Path);
-    if (Shortcut.Description = 'QBox 桌面整理启动项') and (CompareText(Shortcut.TargetPath, Target) = 0) then
-      DeleteFile(Path);
-  except
-    Log('无法检查 QBox 登录启动入口：' + GetExceptionMessage);
-  end;
+  if OwnsShortcut(Path, Target, 'QBox 桌面整理启动项') then DeleteFile(Path);
 end;

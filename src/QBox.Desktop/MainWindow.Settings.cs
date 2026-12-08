@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Net.Http;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -245,6 +249,50 @@ public partial class MainWindow
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         var about = AddSettingsGroup(page, "关于 QBox");
         AddSettingsRow(about, "版本", SettingsValue(version?.Split('+', 2)[0] ?? assembly.GetName().Version?.ToString() ?? "未知"));
+        AddProductUpdateRow(about, assembly.GetName().Version!);
+    }
+
+    private void AddProductUpdateRow(Panel about, Version assemblyVersion)
+    {
+        var installed = new Version(assemblyVersion.Major, assemblyVersion.Minor, assemblyVersion.Build);
+        var status = SettingsValue("");
+        status.Visibility = Visibility.Collapsed;
+        var check = Button("检查更新", (_, _) => { });
+        var open = Button("打开发布页", (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(ProductUpdates.ReleasePage) { UseShellExecute = true })?.Dispose(); }
+            catch (Win32Exception error) { _store.Log(error); status.Text = "无法打开浏览器，请稍后重试。"; }
+        });
+        open.Visibility = Visibility.Collapsed;
+        check.Click += async (_, _) =>
+        {
+            check.IsEnabled = false;
+            open.Visibility = Visibility.Collapsed;
+            status.Visibility = Visibility.Visible;
+            status.Text = "正在检查更新…";
+            var cancellation = _lifetime.Token;
+            try
+            {
+                var latest = await ProductUpdates.CheckAsync(cancellation);
+                status.Text = latest == null ? "暂无可下载的正式版本。" :
+                    latest > installed ? $"有新版 {latest} 可下载。" : "当前已是最新版。";
+                open.Visibility = latest > installed ? Visibility.Visible : Visibility.Collapsed;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or System.IO.IOException)
+            {
+                _store.Log(error);
+                status.Text = "检查更新失败，请检查网络后重试。";
+            }
+            finally { check.IsEnabled = true; }
+        };
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(check);
+        buttons.Children.Add(open);
+        var controls = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        controls.Children.Add(buttons);
+        controls.Children.Add(status);
+        AddSettingsRow(about, "产品更新", controls);
     }
 
     private void AddDesktopSettings(Panel page)
