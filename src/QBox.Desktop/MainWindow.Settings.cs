@@ -248,8 +248,36 @@ public partial class MainWindow
         var assembly = typeof(MainWindow).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         var about = AddSettingsGroup(page, "关于 QBox");
+        var introduction = new TextBlock
+        {
+            Text = "QBox 是 Windows 桌面工具箱。双击 Ctrl 搜索文件和应用，也能找回剪贴板内容、截图识字、翻译和整理桌面。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(12, 10, 12, 12)
+        };
+        introduction.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        about.Children.Add(introduction);
         AddSettingsRow(about, "版本", SettingsValue(version?.Split('+', 2)[0] ?? assembly.GetName().Version?.ToString() ?? "未知"));
+        var help = new WrapPanel();
+        help.Children.Add(Button("使用说明", (_, _) =>
+            OpenProductLink("https://github.com/lqiaoqing/QBox#readme")));
+        help.Children.Add(Button("反馈问题", (_, _) =>
+            OpenProductLink("https://github.com/lqiaoqing/QBox/issues")));
+        AddSettingsRow(about, "帮助与反馈", help);
         AddProductUpdateRow(about, assembly.GetName().Version!);
+    }
+
+    private bool OpenProductLink(string url)
+    {
+        try
+        {
+            using var browser = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            return true;
+        }
+        catch (Win32Exception error)
+        {
+            _store.Log(error);
+            return false;
+        }
     }
 
     private void AddProductUpdateRow(Panel about, Version assemblyVersion)
@@ -260,8 +288,7 @@ public partial class MainWindow
         var check = Button("检查更新", (_, _) => { });
         var open = Button("打开发布页", (_, _) =>
         {
-            try { Process.Start(new ProcessStartInfo(ProductUpdates.ReleasePage) { UseShellExecute = true })?.Dispose(); }
-            catch (Win32Exception error) { _store.Log(error); status.Text = "无法打开浏览器，请稍后重试。"; }
+            if (!OpenProductLink(ProductUpdates.ReleasePage)) status.Text = "无法打开浏览器，请稍后重试。";
         });
         open.Visibility = Visibility.Collapsed;
         check.Click += async (_, _) =>

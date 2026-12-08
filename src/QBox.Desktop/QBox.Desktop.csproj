@@ -6,9 +6,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>QBox</AssemblyName>
-    <Version>1.2.16</Version>
+    <Version>1.2.17</Version>
     <Product>QBox</Product>
-    <Description>Windows 文件与应用搜索</Description>
+    <Description>Windows 桌面工具箱：搜索、剪贴板、截图识字、翻译和桌面整理</Description>
     <ApplicationIcon>Assets\QBox.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

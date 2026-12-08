@@ -1,6 +1,17 @@
 # 开发指南
 
-本指南面向新机器与新开发者。先跑通 README 的快速开始，再按问题涉及的模块阅读代码。当前状态和下一步看 [ROADMAP](ROADMAP.md)，不从历史实施清单重新做一遍已完成工作。
+本指南面向新机器与新开发者。软件安装与使用见 [使用指南](docs/USER-GUIDE.md)，当前开发目标见 [ROADMAP](ROADMAP.md)。
+
+## 快速开始
+
+```powershell
+git clone https://github.com/lqiaoqing/QBox.git
+cd QBox
+pwsh -File scripts/verify.ps1
+pwsh -File scripts/dev.ps1
+```
+
+隔离开发窗口默认使用 `Ctrl + Alt + 空格` 唤起，可以搜索「中文资料」「资料」「Alpha」或「doubao」。
 
 ## 环境
 
@@ -106,6 +117,14 @@ pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/QBox
 ```
 
 发布为使用 .NET 10 桌面运行时的 Windows x64 程序。输出中的 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/pinyin-data-LICENSE.txt` 需要随发布物保留。脚本不管理 Git 标签、不上传发布物，也不会停止已运行的程序。替换正在使用的正式 EXE 前应退出对应实例；已有版本归档不要无故覆盖。
+
+生成用户下载的轻量安装包需要 Inno Setup 6.5 或以上版本及对应的简体中文语言文件：
+
+```powershell
+.\scripts\publish-desktop-release.ps1 -InnoCompiler 'C:\path\ISCC.exe' -ChineseMessages 'C:\path\ChineseSimplified.isl'
+```
+
+发布前同步项目版本、README 下载链接和 CHANGELOG。确认 Windows CI、安装、覆盖升级、启动和卸载通过后，从已合并的提交建立 `vX.Y.Z` 标签，在 GitHub Releases 上传同版本的 `QBox-Setup-X.Y.Z-x64.exe` 并填写发行说明。应用的「检查更新」读取正式 Release 中的安装包。缺少运行时的用户可单独使用 [微软下载页](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。
 
 ### OCR 自适应检测试用版
 
