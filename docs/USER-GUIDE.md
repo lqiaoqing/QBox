@@ -32,4 +32,4 @@
 
 ## 去哪里找帮助
 
-「设置 → 通用 → 关于 QBox」可查看版本、检查更新和打开帮助。遇到问题，提交版本号、复现步骤和脱敏截图。[GitHub Issues](https://github.com/lqiaoqing/QBox/issues)
+「设置 → 通用 → 关于 QBox」可查看版本、检查更新和打开帮助。发现新版后点击「下载并安装」，QBox 会下载并校验安装包，退出旧版，安装完成后重新打开。遇到问题，提交版本号、复现步骤和脱敏截图。[GitHub Issues](https://github.com/lqiaoqing/QBox/issues)
