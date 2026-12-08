@@ -176,8 +176,9 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             var allowMove = (allowed & DragDropEffects.Move) != 0;
             var control = keys.HasFlag(DragDropKeyStates.ControlKey);
             var shift = keys.HasFlag(DragDropKeyStates.ShiftKey);
+            // 进入桌面文件夹默认移动，包含跨卷。复制只在明确按住 Ctrl 时触发。
             var effect = control ? (allowCopy ? DragDropEffects.Copy : DragDropEffects.None) :
-                shift ? (allowMove ? DragDropEffects.Move : DragDropEffects.None) :
+                shift || folder != null ? (allowMove ? DragDropEffects.Move : DragDropEffects.None) :
                 allowMove && DesktopShellActions.SameVolume(paths, target) ? DragDropEffects.Move :
                 allowCopy ? DragDropEffects.Copy : DragDropEffects.None;
             return new(paths, own != null, folder, effect);

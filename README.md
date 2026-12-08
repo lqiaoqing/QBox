@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.11**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.12**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,7 +43,7 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/1.2.11/QBox.exe`](releases/1.2.11/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
+运行 [`releases/1.2.12/QBox.exe`](releases/1.2.12/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
 
 ### 桌面整理
 
@@ -79,7 +79,7 @@ pwsh -File scripts/dev.ps1
 ```powershell
 pwsh -File scripts/check-repository.ps1
 pwsh -File scripts/verify.ps1
-.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.11
+.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.12
 ```
 
 普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、3,014 项行为检查。

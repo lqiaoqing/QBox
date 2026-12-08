@@ -371,20 +371,20 @@ internal sealed class DesktopBoxWindow : Window
         DragOver += (_, e) =>
         {
             var row = RowAt(e.OriginalSource);
-            var request = _files.ReadDrop(e, (row?.Content as FenceEntry)?.Icon);
+            var (folderHit, _, insertAfter) = ResolveDropLocation(row, row == null ? default : e.GetPosition(row));
+            var request = _files.ReadDrop(e, folderHit);
             e.Effects = request?.Effect ?? DragDropEffects.None;
             SetDropFolder(e.Effects != DragDropEffects.None && request?.Folder != null ? row : null);
-            UpdateInsertIndicator(e, request, row);
+            UpdateInsertIndicator(request, row, insertAfter);
             e.Handled = true;
         };
         DragLeave += (_, _) => { _files.ClearDropTarget(); SetDropFolder(null); ClearInsertIndicator(); };
         Drop += (_, e) =>
         {
             var row = RowAt(e.OriginalSource);
-            var entry = row?.Content as FenceEntry;
-            var request = _files.ReadDrop(e, entry?.Icon, dropping: true);
+            var (folderHit, insertTarget, insertAfter) = ResolveDropLocation(row, row == null ? default : e.GetPosition(row));
+            var request = _files.ReadDrop(e, folderHit, dropping: true);
             _files.ClearDropTarget();
-            var (insertTarget, insertAfter) = ResolveInsertTarget(e, row);
             SetDropFolder(null);
             ClearInsertIndicator();
             e.Effects = request?.Effect ?? DragDropEffects.None;
@@ -397,21 +397,23 @@ internal sealed class DesktopBoxWindow : Window
         };
     }
 
-    private (string? Target, bool InsertAfter) ResolveInsertTarget(DragEventArgs e, ListBoxItem? row)
+    private (DesktopIcon? FolderHit, string? InsertTarget, bool InsertAfter) ResolveDropLocation(ListBoxItem? row, Point position)
     {
         if (row?.Content is FenceEntry entry)
         {
-            var pos = e.GetPosition(row);
-            var after = _fence.ViewMode == DesktopFenceViewMode.CompactList
-                ? pos.Y >= row.ActualHeight / 2
-                : pos.X >= row.ActualWidth / 2;
-            return (entry.Icon.Target, after);
+            var list = _fence.ViewMode == DesktopFenceViewMode.CompactList;
+            var extent = list ? row.ActualHeight : row.ActualWidth;
+            var offset = list ? position.Y : position.X;
+            // 手动排序时，列表的上下边缘或图标的左右边缘留给插入，条目中间仍可接收文件。
+            var edge = _fence.SortMode == DesktopFenceSortMode.Manual &&
+                (offset <= extent * .22 || offset >= extent * .78);
+            return (edge ? null : entry.Icon, entry.Icon.Target, offset >= extent / 2);
         }
         var last = _items.Items.OfType<FenceEntry>().LastOrDefault();
-        return last != null ? (last.Icon.Target, true) : (null, false);
+        return (null, last?.Icon.Target, last != null);
     }
 
-    private void UpdateInsertIndicator(DragEventArgs e, DesktopDrop? request, ListBoxItem? row)
+    private void UpdateInsertIndicator(DesktopDrop? request, ListBoxItem? row, bool insertAfter)
     {
         if (request is not { Effect: not DragDropEffects.None, Folder: null } ||
             _fence.SortMode != DesktopFenceSortMode.Manual || _items.Items.Count == 0)
@@ -425,7 +427,6 @@ internal sealed class DesktopBoxWindow : Window
             ClearInsertIndicator();
             return;
         }
-        var (_, insertAfter) = ResolveInsertTarget(e, row);
         var origin = targetRow.TranslatePoint(new Point(0, 0), _selectionCanvas);
         if (_fence.ViewMode == DesktopFenceViewMode.CompactList)
         {

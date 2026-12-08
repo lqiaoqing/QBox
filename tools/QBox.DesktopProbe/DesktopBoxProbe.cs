@@ -83,9 +83,10 @@ internal static class DesktopBoxProbe
             var resolve = files.GetType().GetMethod("ResolveDrop", local)!;
             var folderIcon = icon with { Target = target, IsDirectory = true };
             var linkIcon = icon with { Target = link };
-            object? Resolve(string dragged, DesktopIcon hit, DragDropKeyStates keys, bool dropping) =>
+            object? Resolve(string dragged, DesktopIcon? hit, DragDropKeyStates keys, bool dropping,
+                DragDropEffects allowed = DragDropEffects.Copy | DragDropEffects.Move) =>
                 resolve.Invoke(files, [createDragData.Invoke(null, [new[] { dragged }])!,
-                    DragDropEffects.Copy | DragDropEffects.Move, keys, hit, dropping]);
+                    allowed, keys, hit, dropping]);
             string? Folder(object request) => (string?)request.GetType().GetProperty("Folder")!.GetValue(request);
             DragDropEffects Effect(object request) => (DragDropEffects)request.GetType().GetProperty("Effect")!.GetValue(request)!;
             var hover = Resolve(path, linkIcon, DragDropKeyStates.None, false)!;
@@ -104,6 +105,55 @@ internal static class DesktopBoxProbe
             var move = Resolve(path, linkIcon, DragDropKeyStates.None, true)!;
             var moved = DesktopShellActions.TransferToFolder(0, [path], Folder(move)!, move: Effect(move) == DragDropEffects.Move);
             Check(moved.Length == 1 && File.ReadAllText(moved[0]) == "QBox" && !File.Exists(path), "Shell 移动必须返回最终目标");
+            var crossVolumePath = Path.Combine(Directory.GetCurrentDirectory(), $".qbox-drag-{Guid.NewGuid():N}.txt");
+            if (!DesktopShellActions.SameVolume([crossVolumePath], target))
+            {
+                try
+                {
+                    File.WriteAllText(crossVolumePath, "跨卷移动");
+                    var crossVolume = Resolve(crossVolumePath, linkIcon, DragDropKeyStates.None, true)!;
+                    Check(Effect(crossVolume) == DragDropEffects.Move, "跨卷拖进文件夹也应默认移动");
+                    var copyOnly = Resolve(crossVolumePath, linkIcon, DragDropKeyStates.None, true, DragDropEffects.Copy)!;
+                    Check(Effect(copyOnly) == DragDropEffects.None, "不能移动时不能静默改成复制");
+                    var transfer = DesktopShellActions.TransferToFolder(0, [crossVolumePath], Folder(crossVolume)!, move: true);
+                    Check(transfer.Length == 1 && File.ReadAllText(transfer[0]) == "跨卷移动" && !File.Exists(crossVolumePath),
+                        "跨卷移动必须移除源文件并保留完整目标");
+                    Console.WriteLine("Cross-volume folder drop moved the source");
+                }
+                finally { File.Delete(crossVolumePath); }
+            }
+
+            var original = fence;
+            var originalIcons = icons;
+            icons = [doc, linkIcon];
+            var dropLocation = ownType.GetMethod("ResolveDropLocation", local)!;
+            foreach (var viewMode in new[] { DesktopFenceViewMode.CompactList, DesktopFenceViewMode.MediumIcons })
+            {
+                Present(original with { Kind = DesktopFenceKind.Custom, ViewMode = viewMode }, icons);
+                var row = new ListBoxItem
+                {
+                    Content = Field<ListBox>("_items").Items[1],
+                    Width = 100, Height = 30
+                };
+                row.Measure(new Size(100, 30));
+                row.Arrange(new Rect(0, 0, 100, 30));
+                (DesktopIcon? Hit, string? Target, bool After) At(Point point) =>
+                    ((DesktopIcon?, string?, bool))dropLocation.Invoke(box, [row, point])!;
+                var list = viewMode == DesktopFenceViewMode.CompactList;
+                var before = At(list ? new(50, 2) : new(2, 15));
+                var after = At(list ? new(50, 28) : new(98, 15));
+                var center = At(new(50, 15));
+                Check(before == (null, link, false) && after == (null, link, true), "文件夹两侧应继续接收前后插入");
+                Check(center.Hit == linkIcon && Folder(Resolve(path, center.Hit, DragDropKeyStates.None, false)!) != null,
+                    "文件夹条目中央仍应接收拖入");
+                Check(Folder(Resolve(doc.Target, after.Hit, DragDropKeyStates.None, true)!) == null, "边缘落点应执行格内归位");
+                ownType.GetMethod("Reorder", local)!.Invoke(box, [new[] { doc.Target }, after.Target!, after.After]);
+                Check(fence.ManualOrder?.SequenceEqual([link, doc.Target]) == true, "应能把条目移动到文件夹快捷方式后面");
+                ownType.GetMethod("Reorder", local)!.Invoke(box, [new[] { doc.Target }, before.Target!, before.After]);
+                Check(fence.ManualOrder?.SequenceEqual([doc.Target, link]) == true, "应能把条目移动到文件夹快捷方式前面");
+            }
+            icons = originalIcons;
+            Present(original, icons);
         }
         finally { transferDir.Delete(recursive: true); }
         Check(DesktopOptions.Parse(["--desktop-action", "collect-loose"]).OrganizerAction == DesktopAction.Organize,

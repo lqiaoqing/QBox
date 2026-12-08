@@ -194,7 +194,19 @@ internal sealed partial class DesktopOrganizer
             if (_disposed || _snapshot is not { } snapshot) return transferred.Length != 0;
             if (drop.Folder != null)
             {
-                if (moving) foreach (var path in incoming.Where(path => !File.Exists(path) && !Directory.Exists(path))) _removed.Add(path);
+                if (moving && transferred.Length != 0)
+                {
+                    var moved = incoming.Where(path => !File.Exists(path) && !Directory.Exists(path))
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    _removed.UnionWith(moved);
+                    // 移动成功后立即撤掉源图标，文件监听随后持久化格子和散放位置的变化。
+                    var remaining = snapshot.Icons.Where(icon => !moved.Contains(icon.Target)).ToArray();
+                    if (remaining.Length != snapshot.Icons.Length)
+                    {
+                        _snapshot = snapshot with { Icons = remaining };
+                        Present();
+                    }
+                }
                 QueueIconUpdate();
                 return transferred.Length != 0;
             }
