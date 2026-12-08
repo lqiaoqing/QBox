@@ -3,6 +3,7 @@
 work/
 .vs/
 artifacts/
+/releases/
 *.qbi
 *.qbd
 *.qbi.lock

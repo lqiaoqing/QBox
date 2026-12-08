@@ -4,7 +4,7 @@
 
 真实机器报告中的个人目录、工作根路径和 SID 已脱敏。`%USERPROFILE%`、`%WORK_ROOT%`、`%QBOX_REPO%`、`%REA_ROOT%` 代表原机器路径占位符，不是仓库依赖。压缩指令 oracle 保持原样；脱敏报告中的原始输入哈希只作溯源，不能视为脱敏后文件的内容哈希。
 
-面向使用和构建的说明在仓库根目录的 [README.md](../README.md) 和 [CHANGELOG.md](../CHANGELOG.md)。第三方读音表许可见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
+用户入口为 [项目首页](../README.md)、[使用指南](USER-GUIDE.md) 和 [版本说明](../CHANGELOG.md)。第三方读音表许可见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 
 下一阶段见 [Windows 原生工作台 UI 实施计划](plans/2026-11-19-qbox-workbench-ui.md)。先接入现有搜索并完成工具界面，再逐项实现新功能。
 

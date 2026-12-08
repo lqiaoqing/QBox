@@ -81,6 +81,19 @@ internal static class DesktopProjectProbe
             var general = new StackPanel();
             typeof(MainWindow).GetMethod("AddDesktopSettings", members)!.Invoke(owner, [settings]);
             typeof(MainWindow).GetMethod("AddGeneralSettings", members)!.Invoke(owner, [general]);
+            Check(Find<Button>(general).Any(button => Equals(button.Content, "检查更新")), "关于 QBox 缺少产品更新入口");
+            var releaseReader = type.Assembly.GetType("QBox.Desktop.ProductUpdates", true)!
+                .GetMethod("ReadPublishedVersion", BindingFlags.Static | BindingFlags.NonPublic)!;
+            Version? PublishedVersion(string json)
+            {
+                using var release = System.Text.Json.JsonDocument.Parse(json);
+                return (Version?)releaseReader.Invoke(null, [release.RootElement]);
+            }
+            Check(PublishedVersion("""{"tag_name":"v1.2.16","assets":[{"name":"QBox-Setup-1.2.16-x64.exe"}]}""") ==
+                new Version(1, 2, 16), "应识别有安装包的正式版本");
+            Check(PublishedVersion("""{"tag_name":"v1.2.16","assets":[{"name":"source.zip"}]}""") == null &&
+                PublishedVersion("""{"tag_name":"v1.2.16-beta","assets":[{"name":"QBox-Setup-1.2.16-x64.exe"}]}""") == null,
+                "源码发布和预览版不能作为正式产品更新");
             bool HasLabel(DependencyObject tree, string label) => Find<TextBlock>(tree).Any(item => item.Text == label);
             Check(HasLabel(general, "登录 Windows 时启动 QBox") && !HasLabel(settings, "登录 Windows 时启动 QBox"),
                 "登录启动应在通用设置");

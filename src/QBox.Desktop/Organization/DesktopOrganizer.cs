@@ -83,6 +83,15 @@ internal sealed partial class DesktopOrganizer : IDisposable
         SystemEvents.SessionSwitch += OnSessionSwitch;
         if (!_setHotkey(_state.Hotkey)) Report("桌面整理快捷键不可用。");
         SyncDesktopMenu();
+        if (IsRegularState && _loadFailure == null)
+        {
+            try
+            {
+                if (InstalledExecutable() is { } installed) WriteStartup(_state.StartWithWindows, installed);
+            }
+            catch (Exception error) when (IsFileError(error) || error is COMException)
+            { _log(error); Report("无法更新 QBox 登录启动入口。"); }
+        }
         SyncWidgets();
         if (restoreOnLaunch && _state.Enabled) _ = RunCommandAsync(DesktopAction.Organize, restoreOnly: true);
     }
@@ -97,8 +106,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private void SyncDesktopMenu(bool arrangementActive)
     {
-        if (!IsRegularState || _loadFailure != null || Environment.ProcessPath is not { } path) return;
-        try { DesktopOrganizerMenu.SetEnabled(arrangementActive || _state.DesktopContextMenu, path, arrangementActive); }
+        if (!IsRegularState || _loadFailure != null) return;
+        try { DesktopOrganizerMenu.SetEnabled(arrangementActive || _state.DesktopContextMenu, IntegrationExecutable(), arrangementActive); }
         catch (Exception error) when (IsFileError(error) || error is ArgumentException)
         {
             _log(error);
@@ -109,9 +118,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
     internal void SetContextMenu(bool enabled)
     {
         if (!IsRegularState) { Report("独立测试配置不写入系统右键菜单。"); return; }
-        var exe = Environment.ProcessPath ?? "";
         try
         {
+            var exe = IntegrationExecutable();
             DesktopOrganizerMenu.SetEnabled(enabled || _state.Enabled, exe, _state.Enabled);
             if (!Save(_state with { DesktopContextMenu = enabled }))
                 DesktopOrganizerMenu.SetEnabled(ContextMenuAvailable, exe, _state.Enabled);
@@ -996,14 +1005,25 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
     }
 
-    private static void WriteStartup(bool enabled)
+    private static string? InstalledExecutable()
+    {
+        using var install = Registry.CurrentUser.OpenSubKey(@"Software\QBox\Installer");
+        if (install?.GetValue("InstallDirectory") is not string directory || !Path.IsPathFullyQualified(directory)) return null;
+        var path = Path.Combine(directory, "QBox.exe");
+        return File.Exists(path) ? path : null;
+    }
+
+    // 两种包共用正式配置，安装版存在时系统入口统一指向安装位置。
+    private static string IntegrationExecutable() => InstalledExecutable() ??
+        Environment.ProcessPath ?? throw new IOException("无法定位 QBox.exe");
+
+    private static void WriteStartup(bool enabled, string? executable = null)
     {
         const string description = "QBox 桌面整理启动项";
         var folder = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
         if (string.IsNullOrEmpty(folder)) throw new IOException("找不到 Windows 启动目录");
         var path = Path.Combine(folder, DesktopDefaults.StateFolder + ".Organizer.Startup.lnk");
         if (!enabled && !File.Exists(path)) return;
-        var executable = Environment.ProcessPath ?? throw new IOException("无法定位 QBox.exe");
         var type = Type.GetTypeFromProgID("WScript.Shell") ?? throw new IOException("Windows 快捷方式服务不可用");
         dynamic shell = Activator.CreateInstance(type)!;
         dynamic? link = null;
@@ -1013,6 +1033,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (File.Exists(path) && (string)link.Description != description) throw new IOException("同名启动快捷方式已存在");
             if (!enabled) { File.Delete(path); return; }
             link.Description = description;
+            executable ??= IntegrationExecutable();
             link.TargetPath = executable;
             link.Arguments = "--start-hidden";
             link.WorkingDirectory = Path.GetDirectoryName(executable);
