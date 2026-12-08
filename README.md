@@ -1,6 +1,6 @@
 # QBox
 
-Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.13**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
+Windows 文件、目录和应用的快捷搜索工具，集成剪贴板历史、截图、OCR、翻译与桌面整理。当前产品构建版 **1.2.14**。功能变化见 [CHANGELOG](CHANGELOG.md)，接续目标见 [ROADMAP](ROADMAP.md)。
 
 ## 开发者快速开始
 
@@ -43,7 +43,10 @@ pwsh -File scripts/dev.ps1
 
 ## 使用发布版
 
-运行 [`releases/1.2.13/QBox.exe`](releases/1.2.13/QBox.exe)，默认使用 C# 搜索。普通用户配置、历史和错误日志在 `%LOCALAPPDATA%\QBox`。升级前从托盘退出旧版。发布目录内的 `QBox.DesktopGuard.exe` 负责在 QBox 退出后恢复 Windows 桌面图标，需与 `QBox.exe` 放在同一目录。随包提供 `qbox_engine.dll` 供 Rust 搜索试验入口使用。
+- [轻量安装包](releases/1.2.14/QBox-Setup-1.2.14-x64.exe) 使用系统已有的 x64 .NET 10 桌面运行时，缺少时提示到微软官网下载。安装后从开始菜单打开，在 Windows 设置中卸载。升级前从托盘退出旧版，然后运行新版安装包覆盖升级。
+- [免安装兼容包](releases/1.2.14/QBox-Portable-1.2.14-x64.zip) 自带应用专用的 .NET 10 桌面运行时。将 ZIP 完整解压后运行目录中的 `QBox.exe`。更新时从托盘退出，将新版解压到新目录后运行。
+
+两种包默认使用 C# 搜索，普通用户配置、历史和错误日志共用 `%LOCALAPPDATA%\QBox`。卸载安装版保留这里的数据。随包提供桌面守护进程和 Rust 搜索 DLL，请保留程序目录中的文件。
 
 ### 桌面整理
 
@@ -79,7 +82,13 @@ pwsh -File scripts/dev.ps1
 ```powershell
 pwsh -File scripts/check-repository.ps1
 pwsh -File scripts/verify.ps1
-.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.13
+.\scripts\publish-desktop.ps1 -OutputDirectory releases\1.2.14
+```
+
+生成轻量安装包和免安装兼容 ZIP 时，需要 Inno Setup 6.5 或以上版本及对应的简体中文语言文件：
+
+```powershell
+.\scripts\publish-desktop-release.ps1 -InnoCompiler 'C:\path\ISCC.exe' -ChineseMessages 'C:\path\ChineseSimplified.isl'
 ```
 
 普通构建没有外部 NuGet 包依赖，`NuGet.Config` 清空包源。使用 `verify.ps1` 运行控制台检查程序 `QBox.Checks`。当前源码验证为 685 组匹配检查、3,014 项行为检查。
