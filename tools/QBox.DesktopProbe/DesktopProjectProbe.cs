@@ -4,8 +4,11 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
 using QBox.Core.Organization;
 using QBox.Desktop;
+using QBox.Windows;
 
 internal static class DesktopProjectProbe
 {
@@ -138,6 +141,58 @@ internal static class DesktopProjectProbe
                 saved.AssistantPlacement == position && stored.WithArrangementEnabled(true).AssistantVisible,
                 "恢复桌面应暂时隐藏助手，继续整理时保留原来的显示偏好");
             Check(stored.Fences.Single() == fence, "恢复桌面应保留已保存布局");
+
+            var place = type.GetMethod("PlaceNewFence", members)!;
+            var screen = place.GetParameters()[1].ParameterType.GetProperty("PrimaryScreen")!.GetValue(null)!;
+            var newFence = (DesktopFence)place.Invoke(organizer, [DesktopOrganizerState.Empty, screen, "新建格子", false])!;
+            Check(newFence.Width == 260 && newFence.Opacity == .5, "新建空白格子的默认宽度或不透明度错误");
+            type.GetField("_hidden", members)!.SetValue(organizer, true);
+            type.GetMethod("AddNote", members)!.Invoke(organizer, null);
+            type.GetMethod("AddTodo", members)!.Invoke(organizer, null);
+            Check(Current().Widgets!.Notes.Single().Placement.Width == 260 && Current().Widgets!.Todos.Single().Placement.Width == 260,
+                "新建便签、待办与空白格子的默认宽度应相同");
+
+            // 在后台读取本地测试图标时保留已有位图，同时清理已不在画面中的项目。
+            var target = Path.Combine(directory.FullName, "待刷新的图标.txt");
+            var removed = Path.Combine(directory.FullName, "已移除的图标.txt");
+            var item = new DesktopIcon("待刷新的图标", target, false, false, new(0, 0, 72, 96, 32));
+            var metrics = new DesktopIconMetrics("Segoe UI", 12, 400, false, true, 72, 96, 32, 0, 0);
+            stateField.SetValue(organizer, Current() with { Assignments = [new(target, fence.Id)] });
+            type.GetField("_snapshot", members)!.SetValue(organizer, new DesktopIconSnapshot(0, metrics, [item]));
+            type.GetField("_hidden", members)!.SetValue(organizer, false);
+            var images = (Dictionary<string, ImageSource?>)type.GetField("_images", members)!.GetValue(organizer)!;
+            var sizes = (Dictionary<string, int>)type.GetField("_imageSizes", members)!.GetValue(organizer)!;
+            var oldImage = new DrawingImage();
+            images[target] = images[removed] = oldImage;
+            sizes[target] = sizes[removed] = 32;
+            type.GetMethod("LoadMissingImages", members)!.Invoke(organizer, [true]);
+            Check(ReferenceEquals(images[target], oldImage) && !images.ContainsKey(removed), "刷新时应保留现有图标并移除失效项");
+            var setImage = type.GetMethod("SetImage", members)!;
+            setImage.Invoke(organizer, [target, null]);
+            Check(ReferenceEquals(images[target], oldImage), "单个图标读取失败时应继续显示旧图标");
+            var replacementImage = new DrawingImage();
+            setImage.Invoke(organizer, [target, replacementImage]);
+            Check(ReferenceEquals(images[target], replacementImage), "新图标到达后应替换旧位图");
+            type.GetMethod("ResetImages", members)!.Invoke(organizer, null);
+
+            var canvasType = type.Assembly.GetType("QBox.Desktop.Organization.DesktopCanvasWindow", true)!;
+            var desktop = (Window)Activator.CreateInstance(canvasType, members, null, [screen, null, null, null, null, null, null], null)!;
+            try
+            {
+                var layer = (Canvas)canvasType.GetField("_canvas", members)!.GetValue(desktop)!;
+                var wallpaper = (Canvas)canvasType.GetField("_wallpaperLayer", members)!.GetValue(desktop)!;
+                var flashTimer = (DispatcherTimer)canvasType.GetField("_flashTimer", members)!.GetValue(desktop)!;
+                canvasType.GetMethod("FlashRefresh", members)!.Invoke(desktop, null);
+                Check(layer.Visibility == Visibility.Hidden && wallpaper.Visibility == Visibility.Visible && flashTimer.Interval.TotalMilliseconds == 18,
+                    "刷新只应短暂隐藏图标层");
+                var frame = new DispatcherFrame();
+                var stop = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+                stop.Tick += (_, _) => { stop.Stop(); frame.Continue = false; };
+                stop.Start();
+                Dispatcher.PushFrame(frame);
+                Check(layer.Visibility == Visibility.Visible && !flashTimer.IsEnabled, "短闪之后图标层应马上恢复");
+            }
+            finally { desktop.Close(); }
         }
         finally
         {

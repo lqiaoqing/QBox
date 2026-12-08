@@ -110,14 +110,14 @@ internal sealed partial class DesktopOrganizer
 
     private void AddNote()
     {
-        if (PlaceWidget(242, 235) is not { } placement) return;
+        if (PlaceWidget(DesktopBoxLayout.DefaultProjectWidth, 235) is not { } placement) return;
         var note = new DesktopStickyNote(Guid.NewGuid(), "", "", NoteColor.Sand, placement, DateTimeOffset.UtcNow);
         if (SaveWidgets(Widgets with { Notes = [.. Widgets.Notes, note] })) SyncWidgets();
     }
 
     private void AddTodo()
     {
-        if (PlaceWidget(260, 230) is not { } placement) return;
+        if (PlaceWidget(DesktopBoxLayout.DefaultProjectWidth, 230) is not { } placement) return;
         var todo = new DesktopTodoList(Guid.NewGuid(), "桌面待办", [], placement);
         if (SaveWidgets(Widgets with { Todos = [.. Widgets.Todos, todo] })) SyncWidgets();
     }

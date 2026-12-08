@@ -583,9 +583,25 @@ internal sealed class DesktopBoxWindow : Window
         slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => _saveSilent(_fence)));
         slider.PreviewMouseLeftButtonUp += (_, _) => _saveSilent(_fence);
         slider.LostKeyboardFocus += (_, _) => _saveSilent(_fence);
-        var marks = new UniformGrid { Columns = 4 };
-        foreach (var percent in new[] { "25", "50", "75", "100" })
-            marks.Children.Add(new TextBlock { Text = percent, FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center });
+        var marks = new Canvas { Height = 14 };
+        var labels = new[] { "25", "50", "75", "100" }.Select(percent => new TextBlock { Text = percent, FontSize = 10 }).ToArray();
+        foreach (var label in labels) marks.Children.Add(label);
+        void PlaceMarks()
+        {
+            if (slider.Template?.FindName("PART_Track", slider) is not Track { Thumb: { } thumb } track ||
+                track.ActualWidth <= thumb.ActualWidth) return;
+            // 刻度对齐滑块中心的实际行程，两端需扣除半个滑块宽度。
+            var start = track.TranslatePoint(new Point(thumb.ActualWidth / 2, 0), marks).X;
+            var travel = track.ActualWidth - thumb.ActualWidth;
+            for (var index = 0; index < labels.Length; index++)
+            {
+                var label = labels[index];
+                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Canvas.SetLeft(label, start + travel * index / (labels.Length - 1) - label.DesiredSize.Width / 2);
+            }
+        }
+        slider.Loaded += (_, _) => PlaceMarks();
+        marks.SizeChanged += (_, _) => PlaceMarks();
         panel.Children.Add(valueLabel);
         panel.Children.Add(slider);
         panel.Children.Add(marks);

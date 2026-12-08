@@ -220,11 +220,11 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
     }
 
-    private async Task<bool> ApplyDesktopPresentationAsync()
+    private async Task<bool> ApplyDesktopPresentationAsync(bool refreshImages = false)
     {
         var ready = await SyncNativeOverlayAsync();
         if (_disposed || _snapshot == null) return false;
-        LoadMissingImages();
+        LoadMissingImages(refreshImages);
         Present();
         Arrange();
         return ready;
@@ -391,9 +391,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
             }).Concat(_widgetWindows.Values.Where(window => Screen.FromHandle(window.Handle).DeviceName == screen.DeviceName)
                 .Select(window => ToLocal(DesktopDisplay.Bounds(window.Handle)))).ToArray();
         if (DesktopBoxLayout.FindSlot(width, height, occupied, fileBox) is not { } slot) return null;
-        return new(Guid.NewGuid(), name, fileBox ? DesktopFenceKind.RecentFiles : DesktopFenceKind.Custom,
+        var fence = new DesktopFence(Guid.NewGuid(), name, fileBox ? DesktopFenceKind.RecentFiles : DesktopFenceKind.Custom,
             screen.DeviceName, slot.Left, slot.Top, slot.Width, slot.Height,
             SortMode: fileBox ? DesktopFenceSortMode.TimeGrouped : DesktopFenceSortMode.Manual);
+        return fileBox ? fence : fence with { Opacity = .5 };
     }
 
     private DesktopOrganizerState CollectFiles(DesktopOrganizerState state, DesktopIcon[] icons, Screen screen, bool createEmpty = false)
@@ -570,16 +571,14 @@ internal sealed partial class DesktopOrganizer : IDisposable
         try
         {
             foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
-            _icons.ReleaseIdleCache();
-            ResetImages();
             _wallpaper = DesktopWallpaperProvider.Capture();
             var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_disposed) return;
             if (current.NativeView != _snapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }
             var next = _state with { LooseLayout = CompleteLooseLayout(_state, current) };
-            Save(next);
+            if (!next.LooseLayout.SequenceEqual(_state.LooseLayout)) Save(next);
             _snapshot = current;
-            _ = ApplyDesktopPresentationAsync();
+            await ApplyDesktopPresentationAsync(refreshImages: true);
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)

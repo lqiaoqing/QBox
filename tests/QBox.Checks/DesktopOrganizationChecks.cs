@@ -585,12 +585,14 @@ internal static class DesktopOrganizationChecks
         checks.Run("便签和待办使用同一列并复用空位", () =>
         {
             var recent = DesktopBoxLayout.FindSlot(1300, 830, [], fileBox: true)!.Value;
-            var note = DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent], 242, 235, recent.Left)!.Value;
-            var todo = DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent, note], 260, 230, recent.Left)!.Value;
+            var width = DesktopBoxLayout.DefaultProjectWidth;
+            var note = DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent], width, 235, recent.Left)!.Value;
+            var todo = DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent, note], width, 230, recent.Left)!.Value;
             Equal(note.Left, todo.Left);
+            Equal(note.Right, todo.Right);
             Equal(10, todo.Top - note.Bottom);
-            Equal(note, DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent, todo], 242, 235, recent.Left));
-            Equal(null, DesktopBoxLayout.FindWidgetSlot(520, 380, [new(0, 0, 520, 380)], 242, 235, null));
+            Equal(note, DesktopBoxLayout.FindWidgetSlot(1300, 830, [recent, todo], width, 235, recent.Left));
+            Equal(null, DesktopBoxLayout.FindWidgetSlot(520, 380, [new(0, 0, 520, 380)], width, 235, null));
         });
 
         checks.Run("整理恢复后阻止格子操作，格位按列对齐并能复用", () =>
@@ -604,6 +606,9 @@ internal static class DesktopOrganizationChecks
             var first = DesktopBoxLayout.FindSlot(1300, 830, [file], fileBox: false)!.Value;
             var second = DesktopBoxLayout.FindSlot(1300, 830, [file, first], fileBox: false)!.Value;
             var third = DesktopBoxLayout.FindSlot(1300, 830, [file, first, second], fileBox: false)!.Value;
+            Equal(320, file.Width);
+            Equal(260, first.Width);
+            Equal(10, file.Left - first.Right);
             Equal(first.Left, second.Left);
             Equal(10, second.Top - first.Bottom);
             Equal(first.Top, third.Top);

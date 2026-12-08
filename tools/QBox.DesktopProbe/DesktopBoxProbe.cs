@@ -171,6 +171,24 @@ internal static class DesktopBoxProbe
         tools.Invoke(box, [true]);
         Check(Math.Abs(idle - 160) <= 1 && Math.Abs(idle - Center()) <= 1, "标题悬停时应保持居中");
 
+        var palette = new ContextMenu();
+        ownType.GetMethod("PopulateAppearanceItems", local)!.Invoke(box, [palette]);
+        var appearance = (StackPanel)((MenuItem)palette.Items[0]).Header;
+        var opacity = appearance.Children.OfType<Slider>().Single();
+        var labels = appearance.Children.OfType<Canvas>().Single();
+        appearance.Measure(new Size(240, 200));
+        appearance.Arrange(new Rect(0, 0, 240, 200));
+        opacity.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        var track = (Track)opacity.Template.FindName("PART_Track", opacity);
+        foreach (TextBlock label in labels.Children)
+        {
+            opacity.Value = int.Parse(label.Text) / 100.0;
+            appearance.UpdateLayout();
+            var center = track.Thumb.TranslatePoint(new Point(track.Thumb.ActualWidth / 2, 0), labels).X;
+            var mark = label.TranslatePoint(new Point(label.ActualWidth / 2, 0), labels).X;
+            Check(Math.Abs(center - mark) <= 1, $"不透明度 {label.Text}% 的刻度未对齐滑块中心");
+        }
+
         ownType.GetMethod("BeginRename", local)!.Invoke(box, null);
         var editor = Field<TextBox>("_captionEditor");
         Check(editor.SelectedText == fence.Name, "内联改名未选中原有名称");

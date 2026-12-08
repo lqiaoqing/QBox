@@ -4,6 +4,7 @@ public static class DesktopBoxLayout
 {
     private const int Margin = 12;
     private const int Gap = 10;
+    public const int DefaultProjectWidth = 260;
     public const string RecentName = "最近";
 
     public static DesktopFence[] RenameDefaultRecent(DesktopFence[] fences) =>
@@ -48,37 +49,43 @@ public static class DesktopBoxLayout
 
     public static FenceBounds? FindSlot(int workWidth, int workHeight, IReadOnlyList<FenceBounds> occupied, bool fileBox)
     {
-        var width = Math.Min(320, Math.Max(190, (workWidth - Margin * 2 - Gap * 2) / 3));
-        var columns = Math.Max(0, (workWidth - Margin * 2 + Gap) / (width + Gap));
+        var recentWidth = RecentWidth(workWidth);
+        var width = fileBox ? recentWidth : Math.Clamp(workWidth - Margin * 2, 190, DefaultProjectWidth);
+        var rightmost = workWidth - Margin;
         var rows = workHeight >= Margin * 2 + Gap + 114 * 2 ? 2 : 1;
         var height = (workHeight - Margin * 2 - Gap * (rows - 1)) / rows;
-        if (columns == 0 || height < 114) return null;
+        if (height < 114) return null;
 
-        // 从文件列左边逐列填空，最后尝试文件列剩余空位。矩形保留与邻格的间距。
-        foreach (var column in fileBox ? Enumerable.Range(0, columns) : Enumerable.Range(1, columns - 1).Append(0))
+        // 自定义格较窄，仍从「最近」列左侧开始，并与同宽小组件使用相同的横向间距。
+        var columns = ColumnsFrom(rightmost);
+        if (!fileBox) columns = ColumnsFrom(rightmost - recentWidth - Gap).Concat(columns);
+        foreach (var right in columns)
         for (var row = 0; row < rows; row++)
         {
-            var right = workWidth - Margin - column * (width + Gap);
             var top = Margin + row * (height + Gap);
             var slot = new FenceBounds(right - width, top, right, top + height);
             if (IsFree(slot, occupied)) return slot;
         }
         return null;
+
+        IEnumerable<int> ColumnsFrom(int right)
+        {
+            for (; right - width >= Margin; right -= width + Gap) yield return right;
+        }
     }
 
     public static FenceBounds? FindWidgetSlot(int workWidth, int workHeight, IReadOnlyList<FenceBounds> occupied,
         int width, int height, int? recentLeft)
     {
-        const int cellWidth = 260;
         const int cellHeight = 235;
         var right = workWidth - Margin;
-        var firstColumnRight = (recentLeft ?? right - Math.Min(320, Math.Max(190, (workWidth - Margin * 2 - Gap * 2) / 3))) - Gap;
+        var firstColumnRight = (recentLeft ?? right - RecentWidth(workWidth)) - Gap;
         // 混排采用统一行列。先填最近列左侧，再回到工作区右侧检查剩余空位。
         return FindToLeft(firstColumnRight) ?? FindToLeft(right);
 
         FenceBounds? FindToLeft(int columnRight)
         {
-            for (var left = columnRight - cellWidth; left >= Margin; left -= cellWidth + Gap)
+            for (var left = columnRight - DefaultProjectWidth; left >= Margin; left -= DefaultProjectWidth + Gap)
             for (var top = Margin; top + height <= workHeight - Margin; top += cellHeight + Gap)
             {
                 var slot = new FenceBounds(left, top, left + width, top + height);
@@ -87,6 +94,8 @@ public static class DesktopBoxLayout
             return null;
         }
     }
+
+    private static int RecentWidth(int workWidth) => Math.Clamp((workWidth - Margin * 2 - Gap * 2) / 3, 190, 320);
 
     private static bool IsFree(FenceBounds slot, IReadOnlyList<FenceBounds> occupied) =>
         !occupied.Any(box => slot.Left < box.Right + Gap && slot.Right + Gap > box.Left &&

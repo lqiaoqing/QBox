@@ -7,9 +7,10 @@ namespace QBox.Desktop.Organization;
 
 internal sealed partial class DesktopOrganizer
 {
-    private Dictionary<string, ImageSource?> _images = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ImageSource?> _images = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _imageSizes = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _changedImages = new(StringComparer.OrdinalIgnoreCase);
+    private int _imageRevision;
 
     private IEnumerable<(string Target, int PixelSize)> ImageRequests(bool looseOnly = false)
     {
@@ -38,8 +39,14 @@ internal sealed partial class DesktopOrganizer
         }
     }
 
-    private void LoadMissingImages()
+    private void LoadMissingImages(bool refresh = false)
     {
+        if (refresh)
+        {
+            // 手动刷新重新读取图标，已显示的位图保留到同一目标的新图标返回。
+            _icons.ReleaseIdleCache();
+            _imageRevision++;
+        }
         var wanted = ImageRequests().ToArray();
         var live = wanted.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var target in _imageSizes.Keys.Where(target => !live.Contains(target)).ToArray())
@@ -48,21 +55,21 @@ internal sealed partial class DesktopOrganizer
             _images.Remove(target);
         }
 
+        var revision = _imageRevision;
         foreach (var (path, size) in wanted)
         {
-            if (_imageSizes.GetValueOrDefault(path) == size) continue;
+            if (!refresh && _imageSizes.GetValueOrDefault(path) == size) continue;
             _imageSizes[path] = size;
-            if (_icons.TryGetCached(path, out var cached, size, desktop: true))
+            if (!refresh && _icons.TryGetCached(path, out var cached, size, desktop: true))
             {
                 SetImage(path, cached);
                 continue;
             }
 
-            var generation = _images;
             // 缩放或重新挂载后，只接受当前目标的尺寸和会话对应的结果。
             _icons.Load(path, image => _owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
-                if (!_disposed && ReferenceEquals(_images, generation) && _imageSizes.GetValueOrDefault(path) == size)
+                if (!_disposed && _imageRevision == revision && _imageSizes.GetValueOrDefault(path) == size)
                     SetImage(path, image);
             }), size, desktop: true);
         }
@@ -70,6 +77,7 @@ internal sealed partial class DesktopOrganizer
 
     private void SetImage(string target, ImageSource? image)
     {
+        if (image == null || ReferenceEquals(_images.GetValueOrDefault(target), image)) return;
         _images[target] = image;
         _changedImages.Add(target);
         if (!_imageRefreshTimer.IsEnabled) _imageRefreshTimer.Start();
@@ -88,6 +96,7 @@ internal sealed partial class DesktopOrganizer
         _imageRefreshTimer.Stop();
         _changedImages.Clear();
         _imageSizes.Clear();
-        _images = new(StringComparer.OrdinalIgnoreCase);
+        _images.Clear();
+        _imageRevision++;
     }
 }

@@ -15,6 +15,7 @@ internal sealed class ShellIconLoader : IDisposable
     private readonly BlockingCollection<(IconKey Key, Action<ImageSource?> Done, long Version)> _pending = new();
     private readonly object _gate = new();
     private long _version;
+    private long _firstCacheVersion;
     private readonly Dictionary<IconKey, ImageSource?> _cache = new();
     private const int MaxCacheEntries = 2048;
     public ShellIconLoader(int workers = 1)
@@ -64,7 +65,7 @@ internal sealed class ShellIconLoader : IDisposable
     {
         lock (_gate)
         {
-            Interlocked.Increment(ref _version);
+            _firstCacheVersion = Interlocked.Increment(ref _version);
             while (_pending.TryTake(out _)) { }
             _cache.Clear();
         }
@@ -99,8 +100,12 @@ internal sealed class ShellIconLoader : IDisposable
                 {
                     lock (_gate)
                     {
-                        if (_cache.Count >= MaxCacheEntries) _cache.Clear();
-                        _cache[request.Key] = image;
+                        // 清缓存前已进入 Shell 的调用，结束后也不能把旧图标写回去。
+                        if (request.Version >= _firstCacheVersion)
+                        {
+                            if (_cache.Count >= MaxCacheEntries) _cache.Clear();
+                            _cache[request.Key] = image;
+                        }
                     }
                 }
                 if (request.Version == Volatile.Read(ref _version)) request.Done(image);
