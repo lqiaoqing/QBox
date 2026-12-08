@@ -108,7 +108,8 @@ internal static class DesktopProjectProbe
             var assistant = (Window)Activator.CreateInstance(assistantType, members, null,
                 [position, Activator.CreateInstance(weatherType, [directory.FullName]), (Action<DesktopWidgetPlacement>)(_ => { }),
                     (Func<IReadOnlyList<FenceBounds>>)(() => []), (Action)(() => { }), (Action)(() => { }),
-                    (Action<string>)(_ => { }), new (string Label, Action Invoke)[] { ("桌面整理", () => { }) }, null], null)!;
+                    (Action<string>)(_ => { }), new (string Label, Action Invoke)[] { ("桌面整理", () => { }) }, null,
+                    (Action<DesktopAssistantAppearance>)(_ => { })], null)!;
             var widgetWindows = (System.Collections.IDictionary)type.GetField("_widgetWindows", members)!.GetValue(organizer)!;
             widgetWindows.Add("assistant", assistant);
             var presentAssistant = assistantType.GetMethod("Present", members)!;

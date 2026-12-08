@@ -66,7 +66,16 @@ internal sealed partial class DesktopOrganizer
 
     private DesktopWidgetPlacement? PlaceWidget(int width, int height)
     {
-        var screen = Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+        if (FindProjectPlacement(_state, Screen.FromPoint(System.Windows.Forms.Cursor.Position), width, height) is { } placement)
+            return placement;
+        const string message = "当前屏幕没有可用的便签或待办位置。";
+        Report(message);
+        _owner.ShowDesktopOrganizerError(message);
+        return null;
+    }
+
+    private DesktopWidgetPlacement? FindProjectPlacement(DesktopOrganizerState state, Screen screen, int width = 0, int height = 0)
+    {
         var dpi = DesktopDisplay.Dpi(screen);
         var area = screen.WorkingArea;
         var workWidth = (int)(area.Width / dpi);
@@ -87,25 +96,22 @@ internal sealed partial class DesktopOrganizer
             return new((int)Math.Floor(left), (int)Math.Floor(top), (int)Math.Ceiling(left + w), (int)Math.Ceiling(top + h));
         }
 
-        var config = Widgets;
-        var fences = _state.Enabled ? _state.Fences.Where(fence => OnScreen(fence.Monitor)).ToArray() : [];
-        var occupied = fences.Select(fence => Bounds(fence.Left, fence.Top, fence.Width, fence.Height)).ToList();
+        var config = state.Widgets ?? DesktopWidgetsConfig.Empty;
+        var fences = state.Enabled ? state.Fences.Where(fence => OnScreen(fence.Monitor)).ToArray() : [];
+        var occupied = fences.Select(fence => Bounds(fence.Left, fence.Top, fence.Width,
+            fence.Collapsed ? DesktopBoxWindow.CollapsedHeight : fence.Height)).ToList();
         var placements = config.Notes.Select(note => note.Placement)
             .Concat(config.Todos.Select(todo => todo.Placement));
-        if (_state.AssistantVisible)
+        if (state.AssistantVisible)
             placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(320, 298));
         occupied.AddRange(placements.Where(item => OnScreen(item.Monitor))
-            .Select(item => Bounds(item.Left, item.Top, item.Width, item.Height)));
+            .Select(item => Bounds(item.Left, item.Top, item.Width, item.Collapsed ? DesktopWidgetWindow.CollapsedTitleHeight : item.Height)));
 
         var recent = fences.FirstOrDefault(fence => fence.Kind == DesktopFenceKind.RecentFiles);
         int? recentLeft = recent is null ? null : Bounds(recent.Left, recent.Top, recent.Width, recent.Height).Left;
-        if (DesktopBoxLayout.FindWidgetSlot(workWidth, workHeight, occupied, width, height, recentLeft) is { } slot)
-            return new(screen.DeviceName, slot.Left, slot.Top, slot.Width, slot.Height);
-
-        const string message = "当前屏幕没有可用的便签或待办位置。";
-        Report(message);
-        _owner.ShowDesktopOrganizerError(message);
-        return null;
+        var slot = width == 0 ? DesktopBoxLayout.FindSlot(workWidth, workHeight, occupied, fileBox: false, recentLeft)
+            : DesktopBoxLayout.FindWidgetSlot(workWidth, workHeight, occupied, width, height, recentLeft);
+        return slot is { } bounds ? new(screen.DeviceName, bounds.Left, bounds.Top, bounds.Width, bounds.Height) : null;
     }
 
     private void AddNote()
@@ -158,7 +164,7 @@ internal sealed partial class DesktopOrganizer
                         ("新建便签", AddNote), ("新建待办", AddTodo), ("桌面整理", ToggleArrangement),
                         ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslationFromDesktop),
                         ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
-                    ], _guides));
+                    ], _guides, appearance => SaveWidgetsSilent(Widgets with { AssistantAppearance = appearance })));
                 window.ApplyLayoutPlacement(placement);
                 window.Present(config, _state.Enabled);
             }

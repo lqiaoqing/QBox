@@ -28,7 +28,7 @@ public sealed record DesktopIcon(string Name, string Target, bool IsDirectory, b
         || Extension.Equals(".url", StringComparison.OrdinalIgnoreCase));
 }
 
-public sealed record DesktopAssistantLayout(bool Show, DesktopWidgetPlacement? Placement);
+public sealed record DesktopAssistantLayout(bool Show, DesktopWidgetPlacement? Placement, DesktopAssistantAppearance? Appearance = null);
 
 public sealed record DesktopSavedSnapshot(string Name, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopAssistantLayout? Assistant = null);
@@ -57,14 +57,15 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
     };
 
     public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout,
-        new(Widgets?.ShowAssistant == true, Widgets?.AssistantPlacement));
+        new(Widgets?.ShowAssistant == true, Widgets?.AssistantPlacement, Widgets?.AssistantAppearance ?? new()));
 
     public DesktopOrganizerState WithLayout(DesktopSavedSnapshot layout) => this with
     {
         HasLayout = true, Fences = layout.Fences, Assignments = layout.Assignments, LooseLayout = layout.LooseLayout,
         // 旧快照缺少助手字段，套用时沿用当前助手配置。
         Widgets = layout.Assistant is { } assistant
-            ? (Widgets ?? DesktopWidgetsConfig.Empty) with { ShowAssistant = assistant.Show, AssistantPlacement = assistant.Placement }
+            ? (Widgets ?? DesktopWidgetsConfig.Empty) with { ShowAssistant = assistant.Show, AssistantPlacement = assistant.Placement,
+                AssistantAppearance = assistant.Appearance ?? Widgets?.AssistantAppearance }
             : Widgets
     };
 
@@ -102,7 +103,7 @@ public static class DesktopOrganizerStateFile
             Validate(state.Fences, state.Assignments);
             ValidatePositions(state.LooseLayout);
             ValidateSnapshots(state.SavedLayouts);
-            if (state.Widgets is { } widgets && (widgets.Notes == null || widgets.Todos == null ||
+            if (state.Widgets is { } widgets && (widgets.Notes == null || widgets.Todos == null || widgets.AssistantAppearance is { IsValid: false } ||
                 widgets.Notes.Any(note => note is not { Placement: not null, Title: not null, Content: not null }) ||
                 widgets.Todos.Any(todo => todo is not { Placement: not null, Title: not null, Items: not null })))
                 throw new InvalidDataException("桌面小组件配置不完整。");
@@ -211,6 +212,8 @@ public static class DesktopOrganizerStateFile
                 throw new InvalidDataException("布局快照不完整。");
             Validate(layout.Fences, layout.Assignments);
             ValidatePositions(layout.LooseLayout);
+            if (layout.Assistant?.Appearance is { IsValid: false })
+                throw new InvalidDataException("布局快照中的桌面助手外观无效。");
             if (layout.Assistant?.Placement is { } placement &&
                 (!double.IsFinite(placement.Left) || !double.IsFinite(placement.Top) ||
                  !double.IsFinite(placement.Width) || !double.IsFinite(placement.Height) || placement.Width <= 0 || placement.Height <= 0))

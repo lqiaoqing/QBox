@@ -319,6 +319,7 @@ internal static class DesktopOrganizationChecks
                 var original = DesktopOrganizerState.Empty.WithArrangementEnabled(true) with
                 {
                     Widgets = DesktopWidgetsConfig.Empty with { ShowAssistant = true, AssistantPlacement = placement,
+                        AssistantAppearance = new("375E9A", .55),
                         ShowClockWeather = true, WeatherEnabled = true, Notes = [note] }
                 };
                 var off = (original with { Widgets = original.Widgets! with { ShowAssistant = false } }).CaptureLayout("关闭助手");
@@ -339,6 +340,7 @@ internal static class DesktopOrganizationChecks
                     .WithLayout(exported.Current);
                 True(applied.AssistantVisible && applied.Widgets is { ShowClockWeather: true, WeatherEnabled: true });
                 Equal(placement, applied.Widgets!.AssistantPlacement);
+                Equal(new DesktopAssistantAppearance("375E9A", .55), applied.Widgets.AssistantAppearance);
                 Equal(note, applied.Widgets.Notes.Single());
             }
             finally { File.Delete(path); File.Delete(statePath); directory.Delete(); }
@@ -614,6 +616,13 @@ internal static class DesktopOrganizationChecks
             Equal(first.Top, third.Top);
             Equal(10, first.Left - third.Right);
             Equal(first, DesktopBoxLayout.FindSlot(1300, 830, [file, second, third], fileBox: false));
+            var shifted = new FenceBounds(1000, 12, 1300, 760);
+            var box = DesktopBoxLayout.FindSlot(1400, 830, [shifted], fileBox: false, shifted.Left)!.Value;
+            var note = DesktopBoxLayout.FindWidgetSlot(1400, 830, [shifted, box], 260, 235, shifted.Left)!.Value;
+            Equal(box.Left, note.Left);
+            Equal(box.Right, note.Right);
+            Equal(box.Bottom + 10, note.Top);
+            Equal(shifted.Left - 10, box.Right);
             Equal(null, DesktopBoxLayout.FindSlot(480, 280, [new(0, 0, 480, 280)], fileBox: false));
         });
 

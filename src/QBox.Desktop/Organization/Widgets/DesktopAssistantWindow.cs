@@ -18,6 +18,8 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
 {
     private static readonly CultureInfo Chinese = CultureInfo.GetCultureInfo("zh-CN");
     private readonly WeatherService _weather;
+    private readonly Action<DesktopAssistantAppearance> _saveAppearance;
+    private DesktopAssistantAppearance _appearance = new();
     private readonly DispatcherTimer _timer;
     private readonly TextBlock _clockMain = new() { FontSize = 27, FontWeight = FontWeights.Light, LineHeight = 29 };
     private readonly TextBlock _clockSec = new() { FontSize = 12, Margin = new(4, 0, 0, 4), VerticalAlignment = VerticalAlignment.Bottom };
@@ -40,10 +42,12 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
 
     internal DesktopAssistantWindow(DesktopWidgetPlacement placement, WeatherService weather,
         Action<DesktopWidgetPlacement> save, Func<IReadOnlyList<FenceBounds>> neighbors, Action hide,
-        Action openSettings, Action<string> search, (string Label, Action Invoke)[] commands, SnapGuideWindow? guides = null)
+        Action openSettings, Action<string> search, (string Label, Action Invoke)[] commands, SnapGuideWindow? guides,
+        Action<DesktopAssistantAppearance> saveAppearance)
         : base("桌面助手", placement, Color.FromRgb(26, 32, 42), save, neighbors, hide, guides, "隐藏助手", openSettings)
     {
         _weather = weather;
+        _saveAppearance = saveAppearance;
 
         var root = new StackPanel();
 
@@ -192,8 +196,28 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         }
     }
 
+    protected override void AddAppearanceMenu(ContextMenu menu)
+    {
+        var appearance = new MenuItem { Header = "更改助手外观" };
+        DesktopAppearanceMenu.Add(appearance, _appearance.ColorHex ?? "1A202A", _appearance.Opacity ?? 188 / 255.0, "助手背景不透明度",
+            color => { PresentAppearance(_appearance with { ColorHex = color }); _saveAppearance(_appearance); },
+            opacity => PresentAppearance(_appearance with { Opacity = opacity }), () => _saveAppearance(_appearance));
+        var reset = new MenuItem { Header = "恢复默认外观" };
+        reset.Click += (_, _) => { PresentAppearance(new()); _saveAppearance(_appearance); };
+        appearance.Items.Add(reset);
+        menu.Items.Add(appearance);
+    }
+
+    private void PresentAppearance(DesktopAssistantAppearance appearance)
+    {
+        if (_appearance == appearance) return;
+        _appearance = appearance;
+        SetTint((Color)ColorConverter.ConvertFromString("#" + (appearance.ColorHex ?? "1A202A")), appearance.Opacity);
+    }
+
     internal void Present(DesktopWidgetsConfig config, bool arrangementActive)
     {
+        PresentAppearance(config.AssistantAppearance ?? new());
         if (_arrangementTile is { } tile)
         {
             var action = arrangementActive ? "恢复桌面" : "一键整理";

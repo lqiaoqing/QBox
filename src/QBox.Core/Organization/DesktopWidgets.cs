@@ -5,6 +5,12 @@ namespace QBox.Core.Organization;
 public enum DesktopWidgetKind { Assistant, ClockWeather, Notes, Todo }
 public enum NoteColor { Sand, Sky, Gray, Dark }
 
+public sealed record DesktopAssistantAppearance(string? ColorHex = null, double? Opacity = null)
+{
+    internal bool IsValid => (ColorHex == null || ColorHex.Length == 6 && ColorHex.All(Uri.IsHexDigit)) &&
+        (Opacity == null || Opacity is >= .25 and <= 1);
+}
+
 public sealed record DesktopWidgetPlacement(string? Monitor, double Left, double Top, double Width, double Height,
     bool Collapsed = false, bool Locked = false);
 
@@ -17,7 +23,8 @@ public sealed record DesktopTodoList(Guid Id, string Title, DesktopTodoItem[] It
     DesktopWidgetPlacement Placement, bool ShowCompleted = true, bool Visible = true);
 
 public sealed record DesktopWidgetsConfig(bool ShowAssistant, bool ShowClockWeather, bool WeatherEnabled,
-    DesktopWidgetPlacement? AssistantPlacement, bool ShowNotes, bool ShowTodo, DesktopStickyNote[] Notes, DesktopTodoList[] Todos)
+    DesktopWidgetPlacement? AssistantPlacement, bool ShowNotes, bool ShowTodo, DesktopStickyNote[] Notes, DesktopTodoList[] Todos,
+    DesktopAssistantAppearance? AssistantAppearance = null)
 {
     public static DesktopWidgetsConfig Empty => new(false, false, false, null, true, true, [], []);
 

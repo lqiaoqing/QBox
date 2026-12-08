@@ -369,6 +369,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private DesktopFence? PlaceNewFence(DesktopOrganizerState state, Screen screen, string name, bool fileBox)
     {
+        if (!fileBox)
+            return FindProjectPlacement(state, screen) is { } placement
+                ? new(Guid.NewGuid(), name, Monitor: placement.Monitor, Left: placement.Left, Top: placement.Top,
+                    Width: placement.Width, Height: placement.Height, Opacity: .5) : null;
         var area = screen.WorkingArea;
         var dpi = DesktopDisplay.Dpi(screen);
         var width = (int)(area.Width / dpi);
@@ -390,11 +394,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
                     (int)Math.Ceiling(x + w), (int)Math.Ceiling(y + h));
             }).Concat(_widgetWindows.Values.Where(window => Screen.FromHandle(window.Handle).DeviceName == screen.DeviceName)
                 .Select(window => ToLocal(DesktopDisplay.Bounds(window.Handle)))).ToArray();
-        if (DesktopBoxLayout.FindSlot(width, height, occupied, fileBox) is not { } slot) return null;
-        var fence = new DesktopFence(Guid.NewGuid(), name, fileBox ? DesktopFenceKind.RecentFiles : DesktopFenceKind.Custom,
-            screen.DeviceName, slot.Left, slot.Top, slot.Width, slot.Height,
-            SortMode: fileBox ? DesktopFenceSortMode.TimeGrouped : DesktopFenceSortMode.Manual);
-        return fileBox ? fence : fence with { Opacity = .5 };
+        if (DesktopBoxLayout.FindSlot(width, height, occupied, fileBox: true) is not { } slot) return null;
+        return new(Guid.NewGuid(), name, DesktopFenceKind.RecentFiles, screen.DeviceName,
+            slot.Left, slot.Top, slot.Width, slot.Height, SortMode: DesktopFenceSortMode.TimeGrouped);
     }
 
     private DesktopOrganizerState CollectFiles(DesktopOrganizerState state, DesktopIcon[] icons, Screen screen, bool createEmpty = false)

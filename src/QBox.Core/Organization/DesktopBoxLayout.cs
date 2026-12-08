@@ -47,7 +47,7 @@ public static class DesktopBoxLayout
             !extension.Equals(".url", StringComparison.OrdinalIgnoreCase));
     }
 
-    public static FenceBounds? FindSlot(int workWidth, int workHeight, IReadOnlyList<FenceBounds> occupied, bool fileBox)
+    public static FenceBounds? FindSlot(int workWidth, int workHeight, IReadOnlyList<FenceBounds> occupied, bool fileBox, int? recentLeft = null)
     {
         var recentWidth = RecentWidth(workWidth);
         var width = fileBox ? recentWidth : Math.Clamp(workWidth - Margin * 2, 190, DefaultProjectWidth);
@@ -55,10 +55,9 @@ public static class DesktopBoxLayout
         var rows = workHeight >= Margin * 2 + Gap + 114 * 2 ? 2 : 1;
         var height = (workHeight - Margin * 2 - Gap * (rows - 1)) / rows;
         if (height < 114) return null;
+        if (!fileBox) return FindWidgetSlot(workWidth, workHeight, occupied, width, height, recentLeft);
 
-        // 自定义格较窄，仍从「最近」列左侧开始，并与同宽小组件使用相同的横向间距。
         var columns = ColumnsFrom(rightmost);
-        if (!fileBox) columns = ColumnsFrom(rightmost - recentWidth - Gap).Concat(columns);
         foreach (var right in columns)
         for (var row = 0; row < rows; row++)
         {
@@ -77,7 +76,6 @@ public static class DesktopBoxLayout
     public static FenceBounds? FindWidgetSlot(int workWidth, int workHeight, IReadOnlyList<FenceBounds> occupied,
         int width, int height, int? recentLeft)
     {
-        const int cellHeight = 235;
         var right = workWidth - Margin;
         var firstColumnRight = (recentLeft ?? right - RecentWidth(workWidth)) - Gap;
         // 混排采用统一行列。先填最近列左侧，再回到工作区右侧检查剩余空位。
@@ -85,11 +83,19 @@ public static class DesktopBoxLayout
 
         FenceBounds? FindToLeft(int columnRight)
         {
-            for (var left = columnRight - DefaultProjectWidth; left >= Margin; left -= DefaultProjectWidth + Gap)
-            for (var top = Margin; top + height <= workHeight - Margin; top += cellHeight + Gap)
+            var columns = Math.Max(width, DefaultProjectWidth) + Gap;
+            for (var edge = columnRight; edge - width >= Margin; edge -= columns)
             {
-                var slot = new FenceBounds(left, top, left + width, top + height);
-                if (IsFree(slot, occupied)) return slot;
+                var left = edge - width;
+                // 紧接同一列已有项目的底边，混排时也保持固定间距。
+                var tops = occupied.Where(box => left < box.Right + Gap && edge + Gap > box.Left)
+                    .Select(box => box.Bottom + Gap).Append(Margin).Distinct().Order();
+                foreach (var top in tops)
+                {
+                    if (top < Margin || top + height > workHeight - Margin) continue;
+                    var slot = new FenceBounds(left, top, edge, top + height);
+                    if (IsFree(slot, occupied)) return slot;
+                }
             }
             return null;
         }

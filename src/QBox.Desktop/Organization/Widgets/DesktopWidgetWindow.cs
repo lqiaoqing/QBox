@@ -18,7 +18,7 @@ namespace QBox.Desktop.Organization.Widgets;
 /// </summary>
 internal abstract class DesktopWidgetWindow : Window
 {
-    private const double CollapsedTitleHeight = 34;
+    internal const double CollapsedTitleHeight = 34;
 
     private readonly Action<DesktopWidgetPlacement> _save;
     private readonly Func<IReadOnlyList<FenceBounds>> _neighbors;
@@ -42,6 +42,7 @@ internal abstract class DesktopWidgetWindow : Window
     private bool _suppressNextPlace;
     private (Point ScreenCursor, FenceBounds StartRect)? _drag;
     private Color _tint;
+    private double? _tintOpacity;
     protected Brush InkBrush { get; private set; } = Brushes.White;
     protected Brush MutedInkBrush { get; private set; } = new SolidColorBrush(Color.FromArgb(200, 214, 222, 234));
     protected Brush SubtleSurfaceBrush { get; private set; } = new SolidColorBrush(Color.FromArgb(32, 255, 255, 255));
@@ -157,9 +158,10 @@ internal abstract class DesktopWidgetWindow : Window
         SaveRect();
     }
 
-    protected void SetTint(Color tint)
+    protected void SetTint(Color tint, double? opacity = null)
     {
         _tint = tint;
+        _tintOpacity = opacity;
         PresentTint();
     }
 
@@ -178,8 +180,9 @@ internal abstract class DesktopWidgetWindow : Window
         }
         else
         {
-            var top = Color.FromArgb(dark ? (byte)188 : (byte)222, _tint.R, _tint.G, _tint.B);
-            var bottom = Color.FromArgb(dark ? (byte)172 : (byte)204,
+            byte? alpha = _tintOpacity is { } opacity ? (byte)Math.Round(opacity * 255) : null;
+            var top = Color.FromArgb(alpha ?? (dark ? (byte)188 : (byte)222), _tint.R, _tint.G, _tint.B);
+            var bottom = Color.FromArgb(alpha ?? (dark ? (byte)172 : (byte)204),
                 (byte)Math.Max(0, _tint.R - 8), (byte)Math.Max(0, _tint.G - 8), (byte)Math.Max(0, _tint.B - 6));
             _frame.Background = new LinearGradientBrush(top, bottom, 90);
             _frame.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(90, 40, 50, 68));
@@ -200,11 +203,14 @@ internal abstract class DesktopWidgetWindow : Window
 
     protected virtual void OnTintApplied() { }
 
+    protected virtual void AddAppearanceMenu(ContextMenu menu) { }
+
     private void OpenActions(Action openSettings, Action hide, string hideLabel)
     {
         var menu = new ContextMenu { PlacementTarget = _actionsButton, Placement = PlacementMode.Bottom };
         AddItem(Placement.Collapsed ? "展开助手" : "收起助手", () => Apply(Placement with { Collapsed = !Placement.Collapsed }));
         AddItem(Placement.Locked ? "解锁位置" : "锁定位置", () => Apply(Placement with { Locked = !Placement.Locked }), Placement.Locked);
+        AddAppearanceMenu(menu);
         AddItem("打开桌面整理", openSettings);
         menu.Items.Add(new Separator());
         AddItem(hideLabel, hide);
