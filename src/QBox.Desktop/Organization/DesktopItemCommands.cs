@@ -24,6 +24,7 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     private const string PreferredDropEffect = "Preferred DropEffect";
 
     private const string IconDragFormat = "QBox.Desktop.IconTargets";
+    private string? _hoveredShortcut, _hoveredFolder;
 
     internal static DataObject CreateDragData(string[] targets)
     {
@@ -149,23 +150,32 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         return frozen;
     }
 
-    internal static DesktopDrop? ReadDrop(DragEventArgs e, DesktopIcon? hit)
+    internal DesktopDrop? ReadDrop(DragEventArgs e, DesktopIcon? hit, bool dropping = false) =>
+        ResolveDrop(e.Data, e.AllowedEffects, e.KeyStates, hit, dropping);
+
+    internal void ClearDropTarget() => _hoveredShortcut = _hoveredFolder = null;
+
+    internal DesktopDrop? ResolveDrop(IDataObject data, DragDropEffects allowed, DragDropKeyStates keys, DesktopIcon? hit, bool dropping)
     {
         try
         {
-            var own = e.Data.GetData(IconDragFormat, false) as string[];
-            if (own is { Length: > 0 } && hit is not { IsDirectory: true, IsShellItem: false })
-                return new(own, true, null, DragDropEffects.Move & e.AllowedEffects);
-            var paths = (e.Data.GetData(DataFormats.FileDrop, false) as string[] ?? [])
+            var folder = DropFolder(hit, dropping);
+            if (dropping && _hoveredFolder != null &&
+                string.Equals(_hoveredShortcut, hit?.Target, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(_hoveredFolder, folder, StringComparison.OrdinalIgnoreCase)) return null;
+            var own = data.GetData(IconDragFormat, false) as string[];
+            if (own is { Length: > 0 } && folder == null)
+                return new(own, true, null, DragDropEffects.Move & allowed);
+            var paths = (data.GetData(DataFormats.FileDrop, false) as string[] ?? [])
                 .Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (paths.Length == 0 || (own != null && own.Length != paths.Length)) return null;
-            var folder = hit is { IsDirectory: true, IsShellItem: false } ? hit.Target : null;
             var target = folder ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (folder != null && paths.Contains(hit!.Target, StringComparer.OrdinalIgnoreCase)) return null;
             if (target.Length == 0 || paths.Any(path => DesktopShellActions.ContainsFolder(path, target))) return null;
-            var allowCopy = (e.AllowedEffects & DragDropEffects.Copy) != 0;
-            var allowMove = (e.AllowedEffects & DragDropEffects.Move) != 0;
-            var control = e.KeyStates.HasFlag(DragDropKeyStates.ControlKey);
-            var shift = e.KeyStates.HasFlag(DragDropKeyStates.ShiftKey);
+            var allowCopy = (allowed & DragDropEffects.Copy) != 0;
+            var allowMove = (allowed & DragDropEffects.Move) != 0;
+            var control = keys.HasFlag(DragDropKeyStates.ControlKey);
+            var shift = keys.HasFlag(DragDropKeyStates.ShiftKey);
             var effect = control ? (allowCopy ? DragDropEffects.Copy : DragDropEffects.None) :
                 shift ? (allowMove ? DragDropEffects.Move : DragDropEffects.None) :
                 allowMove && DesktopShellActions.SameVolume(paths, target) ? DragDropEffects.Move :
@@ -176,6 +186,19 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         {
             return null;
         }
+    }
+
+    private string? DropFolder(DesktopIcon? hit, bool dropping)
+    {
+        if (hit is not { IsShellItem: false }) return null;
+        if (hit.IsDirectory) return hit.Target;
+        if (!hit.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return null;
+        // DragOver 会连续触发；松手时重新读取，避免快捷方式已改指向却仍用悬停结果。
+        if (dropping) return DesktopShellActions.ReadFolderShortcut(hit.Target);
+        if (string.Equals(_hoveredShortcut, hit.Target, StringComparison.OrdinalIgnoreCase)) return _hoveredFolder;
+        _hoveredFolder = DesktopShellActions.ReadFolderShortcut(hit.Target);
+        _hoveredShortcut = hit.Target;
+        return _hoveredFolder;
     }
 
     internal static bool DragThreshold(DesktopClickGesture gesture, Point point) =>

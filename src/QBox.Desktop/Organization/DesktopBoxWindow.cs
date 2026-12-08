@@ -371,18 +371,19 @@ internal sealed class DesktopBoxWindow : Window
         DragOver += (_, e) =>
         {
             var row = RowAt(e.OriginalSource);
-            var request = DesktopItemCommands.ReadDrop(e, (row?.Content as FenceEntry)?.Icon);
+            var request = _files.ReadDrop(e, (row?.Content as FenceEntry)?.Icon);
             e.Effects = request?.Effect ?? DragDropEffects.None;
             SetDropFolder(e.Effects != DragDropEffects.None && request?.Folder != null ? row : null);
             UpdateInsertIndicator(e, request, row);
             e.Handled = true;
         };
-        DragLeave += (_, _) => { SetDropFolder(null); ClearInsertIndicator(); };
+        DragLeave += (_, _) => { _files.ClearDropTarget(); SetDropFolder(null); ClearInsertIndicator(); };
         Drop += (_, e) =>
         {
             var row = RowAt(e.OriginalSource);
             var entry = row?.Content as FenceEntry;
-            var request = DesktopItemCommands.ReadDrop(e, entry?.Icon);
+            var request = _files.ReadDrop(e, entry?.Icon, dropping: true);
+            _files.ClearDropTarget();
             var (insertTarget, insertAfter) = ResolveInsertTarget(e, row);
             SetDropFolder(null);
             ClearInsertIndicator();

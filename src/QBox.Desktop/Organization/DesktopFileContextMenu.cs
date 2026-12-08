@@ -210,15 +210,7 @@ internal static class DesktopFileContextMenu
                 })
                     Add(order, label, () => sort(mode), currentSort == mode ? MfChecked : MfString);
             });
-            Add(popup, "刷新(&E)", () =>
-            {
-                try { DesktopIconCatalog.WithDesktopView(view => ((IShellView)view).Refresh()); }
-                catch (Exception error) when (error is COMException or InvalidCastException or IOException or UnauthorizedAccessException)
-                {
-                    // 活动视图暂时不可用时，仍刷新 QBox 的桌面目录。
-                }
-                refresh();
-            });
+            Add(popup, "刷新(&E)", refresh);
             AppendMenuW(popup, MfSeparator, 0, null);
 
             if (!AddNative(DesktopMenuSlot.Paste)) Add(popup, "粘贴(&P)", paste, IsClipboardFormatAvailable(15) ? MfString : MfGrayed);
@@ -344,6 +336,9 @@ internal static class DesktopFileContextMenu
         }
         return entries;
     }
+
+    internal static void RefreshNativeDesktop() =>
+        DesktopIconCatalog.WithDesktopView(view => ((IShellView)view).Refresh());
 
     private static void AppendShellItem(nint menu, ShellMenuEntry item)
     {

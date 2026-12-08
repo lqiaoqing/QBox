@@ -214,7 +214,7 @@ internal sealed class DesktopCanvasWindow : Window
         DragOver += (_, e) =>
         {
             var tile = FindTile(e.OriginalSource);
-            var request = DesktopItemCommands.ReadDrop(e, tile?.Icon);
+            var request = files.ReadDrop(e, tile?.Icon);
             e.Effects = request?.Effect ?? DragDropEffects.None;
             SetDropFolder(e.Effects != DragDropEffects.None && request?.Folder != null ? tile : null);
             var slots = request is { Effect: not DragDropEffects.None, Folder: null } valid
@@ -223,10 +223,11 @@ internal sealed class DesktopCanvasWindow : Window
             if (request is { Folder: null } && slots.Length == 0) e.Effects = DragDropEffects.None;
             e.Handled = true;
         };
-        DragLeave += (_, _) => ResetDrop();
+        DragLeave += (_, _) => { files.ClearDropTarget(); ResetDrop(); };
         Drop += (_, e) =>
         {
-            var request = DesktopItemCommands.ReadDrop(e, FindTile(e.OriginalSource)?.Icon);
+            var request = files.ReadDrop(e, FindTile(e.OriginalSource)?.Icon, dropping: true);
+            files.ClearDropTarget();
             ResetDrop();
             e.Effects = DragDropEffects.None;
             e.Handled = true;

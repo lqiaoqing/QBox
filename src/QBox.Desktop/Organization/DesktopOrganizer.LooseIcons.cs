@@ -107,6 +107,11 @@ internal sealed partial class DesktopOrganizer
             ScheduleHostRefresh(replace: true);
             throw new IOException("Explorer 正在重建桌面，请稍后重试。");
         }
+        if (IsPossiblyRebuilding(before, current))
+        {
+            QueueIconUpdate();
+            throw new IOException("Explorer 正在刷新图标，请稍后重试。");
+        }
         var positions = before.Icons.Where(icon => icon.HasNativePosition)
             .ToDictionary(icon => icon.Target, icon => icon.Position, StringComparer.OrdinalIgnoreCase);
         var changed = current.Icons.Where(icon => icon.HasNativePosition &&
@@ -186,6 +191,7 @@ internal sealed partial class DesktopOrganizer
                 .Where(path => !string.Equals(Path.GetDirectoryName(path), target, StringComparison.OrdinalIgnoreCase)).ToArray();
             var moving = drop.Effect == DragDropEffects.Move;
             var transferred = DesktopShellActions.TransferToFolder(_source?.Handle ?? handle, incoming, target, moving);
+            if (_disposed || _snapshot is not { } snapshot) return transferred.Length != 0;
             if (drop.Folder != null)
             {
                 if (moving) foreach (var path in incoming.Where(path => !File.Exists(path) && !Directory.Exists(path))) _removed.Add(path);
@@ -193,7 +199,6 @@ internal sealed partial class DesktopOrganizer
                 return transferred.Length != 0;
             }
             // 文件已落盘即可归格，Explorer 枚举慢一拍时由下一次文件通知补齐原生元数据。
-            var snapshot = _snapshot!;
             var present = snapshot.Icons.Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var newIcons = transferred.Where(present.Add).Select(path => DesktopIconCatalog.ReadPendingIcon(path, snapshot.Metrics)).ToArray();
             _snapshot = snapshot with { Icons = [.. snapshot.Icons, .. newIcons] };
@@ -209,7 +214,11 @@ internal sealed partial class DesktopOrganizer
             QueueIconUpdate();
             return false;
         }
-        finally { _transferring = false; }
+        finally
+        {
+            _transferring = false;
+            RunQueuedAction();
+        }
     }
 
     private void SortLooseIcons(DesktopFenceSortMode mode)

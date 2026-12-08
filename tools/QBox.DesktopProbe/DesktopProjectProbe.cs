@@ -134,7 +134,12 @@ internal static class DesktopProjectProbe
             stateField.SetValue(organizer, Current() with { Widgets = preferences });
 
             // 走快捷键的实际整理切换入口，助手探针始终保持未挂到 Explorer 的状态。
+            var transferring = type.GetField("_transferring", members)!;
+            transferring.SetValue(organizer, true);
             type.GetMethod("ToggleArrangement", members)!.Invoke(organizer, null);
+            Check(Current().Enabled && !closed, "文件传输结束前不能恢复桌面或关闭助手");
+            transferring.SetValue(organizer, false);
+            type.GetMethod("RunQueuedAction", members)!.Invoke(organizer, null);
             var stored = DesktopOrganizerStateFile.Read(Path.Combine(directory.FullName, "desktop-organization.json"), (_, _) => { });
             Check(closed && !widgetWindows.Contains("assistant") && assistantToggle.IsChecked == false && !stored.Enabled,
                 "恢复桌面应关闭助手窗口并同步界面开关");
@@ -158,6 +163,23 @@ internal static class DesktopProjectProbe
             var removed = Path.Combine(directory.FullName, "已移除的图标.txt");
             var item = new DesktopIcon("待刷新的图标", target, false, false, new(0, 0, 72, 96, 32));
             var metrics = new DesktopIconMetrics("Segoe UI", 12, 400, false, true, 72, 96, 32, 0, 0);
+            var computer = new DesktopIcon("此电脑", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", false, true, item.Position);
+            var bin = new DesktopIcon("回收站", "::{645FF040-5081-101B-9F08-00AA002F954E}", false, true, item.Position);
+            var full = new DesktopIconSnapshot(1, metrics, [item, computer, bin], 3);
+            var incomplete = full with { Icons = [item], NativeItemCount = 0 };
+            var catalog = type.GetMethod("ReadSettledIconCatalogAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
+            DesktopIconSnapshot Refresh(Func<DesktopIconSnapshot> read) =>
+                ((Task<DesktopIconSnapshot>)catalog.Invoke(null, [full, read, CancellationToken.None])!).GetAwaiter().GetResult();
+            var reads = 0;
+            Check(ReferenceEquals(Refresh(() => ++reads == 1 ? incomplete : full), full) && reads == 2,
+                "刷新期间不能发布缺少此电脑和回收站的快照");
+            var hiddenBin = full with { Icons = [item, computer], NativeItemCount = 2 };
+            reads = 0;
+            Check(ReferenceEquals(Refresh(() => { reads++; return hiddenBin; }), hiddenBin) && reads == 3,
+                "Windows 持续隐藏的系统图标应消失");
+            reads = 0;
+            Check(ReferenceEquals(Refresh(() => { reads++; return full; }), full) && reads == 1,
+                "正常目录读取不应产生额外扫描");
             stateField.SetValue(organizer, Current() with { Assignments = [new(target, fence.Id)] });
             type.GetField("_snapshot", members)!.SetValue(organizer, new DesktopIconSnapshot(0, metrics, [item]));
             type.GetField("_hidden", members)!.SetValue(organizer, false);

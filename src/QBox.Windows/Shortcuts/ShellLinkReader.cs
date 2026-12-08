@@ -38,7 +38,8 @@ internal static class ShellLinkReader
         return ReadPath(candidate.Target, buffers);
     }
 
-    internal static ShortcutAction? ReadPath(string shortcut, Buffers? buffers = null, bool requireAbsolute = false)
+    internal static ShortcutAction? ReadPath(string shortcut, Buffers? buffers = null, bool requireAbsolute = false,
+        bool allowNetworkTarget = false)
     {
         var instance = Activator.CreateInstance(Type.GetTypeFromCLSID(new("00021401-0000-0000-C000-000000000046"), true)!)!;
         try
@@ -60,7 +61,7 @@ internal static class ShellLinkReader
             var raw = target.ToString();
             if (requireAbsolute && !Path.IsPathFullyQualified(raw)) return null;
             var path = Environment.ExpandEnvironmentVariables(raw);
-            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
+            if (!Path.IsPathFullyQualified(path) || (!allowNetworkTarget && path.StartsWith(@"\\", StringComparison.Ordinal)) ||
                 !(File.Exists(path) || Directory.Exists(path))) return null;
             return new(Path.GetFullPath(path), arguments.ToString(), Environment.ExpandEnvironmentVariables(working.ToString()), show, flags);
         }

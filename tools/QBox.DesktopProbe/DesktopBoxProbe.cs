@@ -69,11 +69,40 @@ internal static class DesktopBoxProbe
             var path = Path.Combine(source, "probe.txt");
             File.WriteAllText(path, "QBox");
             File.WriteAllText(Path.Combine(target, "probe.txt"), "保留");
-            Check(DesktopShellActions.SameVolume([path], target), "同卷应默认移动");
-            var copied = DesktopShellActions.TransferToFolder(0, [path], target, move: false);
+            var link = Path.Combine(transferDir.FullName, "目标快捷方式.lnk");
+            var shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
+            try
+            {
+                object shortcut = ((dynamic)shell).CreateShortcut(link);
+                try { ((dynamic)shortcut).TargetPath = target; ((dynamic)shortcut).Save(); }
+                finally { Marshal.ReleaseComObject(shortcut); }
+            }
+            finally { Marshal.ReleaseComObject(shell); }
+
+            var createDragData = TypeOf("DesktopItemCommands").GetMethod("CreateDragData", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var resolve = files.GetType().GetMethod("ResolveDrop", local)!;
+            var folderIcon = icon with { Target = target, IsDirectory = true };
+            var linkIcon = icon with { Target = link };
+            object? Resolve(string dragged, DesktopIcon hit, DragDropKeyStates keys, bool dropping) =>
+                resolve.Invoke(files, [createDragData.Invoke(null, [new[] { dragged }])!,
+                    DragDropEffects.Copy | DragDropEffects.Move, keys, hit, dropping]);
+            string? Folder(object request) => (string?)request.GetType().GetProperty("Folder")!.GetValue(request);
+            DragDropEffects Effect(object request) => (DragDropEffects)request.GetType().GetProperty("Effect")!.GetValue(request)!;
+            var hover = Resolve(path, linkIcon, DragDropKeyStates.None, false)!;
+            Check(string.Equals(Folder(hover), target, StringComparison.OrdinalIgnoreCase) && Effect(hover) == DragDropEffects.Move,
+                $"同卷文件夹快捷方式应提示移动（目标 {target}，解析 {Folder(hover)}，操作 {Effect(hover)}）");
+            Check(Folder(Resolve(path, folderIcon, DragDropKeyStates.None, false)!) == target, "真实文件夹应保留接收能力");
+            Check(Resolve(link, linkIcon, DragDropKeyStates.None, false) == null, "不能把快捷方式拖到自身");
+            Check(Resolve(transferDir.FullName, linkIcon, DragDropKeyStates.None, false) == null, "不能通过快捷方式将目录拖入自己的子目录");
+            Check(Folder(Resolve(path, doc, DragDropKeyStates.None, false)!) == null, "普通文件行应保留归格和重排");
+            var copy = Resolve(path, linkIcon, DragDropKeyStates.ControlKey, true)!;
+            Check(string.Equals(Folder(copy), target, StringComparison.OrdinalIgnoreCase) && Effect(copy) == DragDropEffects.Copy,
+                "Ctrl 拖入文件夹快捷方式应复制");
+            var copied = DesktopShellActions.TransferToFolder(0, [path], Folder(copy)!, move: false);
             Check(copied.Length == 1 && File.ReadAllText(copied[0]) == "QBox" && File.Exists(path) &&
                 File.ReadAllText(Path.Combine(target, "probe.txt")) == "保留", "冲突复制应返回实际重命名的目标");
-            var moved = DesktopShellActions.TransferToFolder(0, [path], target, move: true);
+            var move = Resolve(path, linkIcon, DragDropKeyStates.None, true)!;
+            var moved = DesktopShellActions.TransferToFolder(0, [path], Folder(move)!, move: Effect(move) == DragDropEffects.Move);
             Check(moved.Length == 1 && File.ReadAllText(moved[0]) == "QBox" && !File.Exists(path), "Shell 移动必须返回最终目标");
         }
         finally { transferDir.Delete(recursive: true); }

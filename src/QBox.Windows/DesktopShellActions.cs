@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using QBox.Windows.Shortcuts;
 
 namespace QBox.Windows;
 
@@ -86,6 +87,21 @@ public static class DesktopShellActions
         string? VolumePath(string path) => GetVolumePathNameW(path, buffer, buffer.Capacity) ? buffer.ToString() : Path.GetPathRoot(path);
         var volume = VolumePath(targetFolder);
         return volume != null && paths.All(path => string.Equals(VolumePath(path), volume, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static string? ReadFolderShortcut(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+            // 只读快捷方式已保存的路径，不调用 Resolve 搜索或修复失效链接。
+            var action = ShellLinkReader.ReadPath(path, allowNetworkTarget: true);
+            return action != null && Directory.Exists(action.Target) ? action.Target : null;
+        }
+        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     public static string[] TransferToFolder(nint owner, IEnumerable<string> paths, string targetFolder, bool move)

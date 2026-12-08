@@ -188,7 +188,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             foreach (var screen in Screen.AllScreens)
             {
                 var canvas = new DesktopCanvasWindow(screen, _fileCommands, Open, HandleCanvasDrop, PlanCanvasDrop,
-                    ShowBackgroundMenu, () => _ = ForceRefreshAsync());
+                    ShowBackgroundMenu, () => _ = RefreshIconCatalogAsync(manual: true));
                 canvas.SetWallpaper(_wallpaper);
                 _canvases.Add(screen.DeviceName, canvas);
             }
@@ -235,7 +235,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (_snapshot == null) return;
         var size = _state.LooseIconSize ?? (int)Math.Round(_snapshot.Metrics.IconSize / _snapshot.Metrics.Scale);
         var canvas = _canvases.Values.First(item => item.Handle == source.Handle);
-        DesktopFileContextMenu.ShowDesktopBackground(source, (int)point.X, (int)point.Y, () => _ = ForceRefreshAsync(),
+        DesktopFileContextMenu.ShowDesktopBackground(source, (int)point.X, (int)point.Y,
+            () => _ = RefreshIconCatalogAsync(manual: true, refreshExplorer: true),
             action => _ = RunCommandAsync(action), IsWidgetEnabled, SortLooseIcons, _state.LooseSortMode, ResizeLooseIcons, ToggleLooseIcons,
             _state.LooseIconsVisible && !_hidden, size, () => _fileCommands.Paste(canvas),
             () => _fileCommands.Create(true), () => _fileCommands.Create(false), _fileCommands.DisplaySettings,
@@ -250,9 +251,9 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (!restoreOnly) _owner.ShowDesktopOrganizerError(failure);
             return;
         }
-        if (_busy)
+        if (_busy || _transferring)
         {
-            // 主动整理优先于后台恢复，排队时保留命令来源。
+            // Shell 文件操作可能弹出对话框并派发快捷键，等传输回调结束再切换桌面。
             if (!restoreOnly || _queuedAction == null) _queuedAction = (action, restoreOnly);
             return;
         }
@@ -283,7 +284,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
             var collect = !restoreOnly && action is (DesktopAction.Organize or DesktopAction.ResetInitial);
             var snapshot = !collect && _snapshot is { } cached ? cached :
-                await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
+                await ReadSettledIconCatalogAsync(_snapshot, DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_disposed) return;
             var next = _state;
             var renames = collect ? ReadPendingRenames(snapshot.Icons) : [];
@@ -565,61 +566,49 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _desktopDebounce.Start();
     }
 
-    private async Task ForceRefreshAsync()
+    private async Task RefreshIconCatalogAsync(bool manual = false, bool refreshExplorer = false)
     {
-        if (_disposed || _snapshot == null || _busy || _transferring) return;
-        _desktopDebounce.Stop();
-        _busy = true;
-        try
-        {
-            foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
-            _wallpaper = DesktopWallpaperProvider.Capture();
-            var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
-            if (_disposed) return;
-            if (current.NativeView != _snapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }
-            var next = _state with { LooseLayout = CompleteLooseLayout(_state, current) };
-            if (!next.LooseLayout.SequenceEqual(_state.LooseLayout)) Save(next);
-            _snapshot = current;
-            await ApplyDesktopPresentationAsync(refreshImages: true);
-        }
-        catch (OperationCanceledException) when (_disposed) { }
-        catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
-        {
-            _log(error);
-        }
-        finally { FinishActivity(); }
-    }
-
-    private async Task RefreshIconCatalogAsync()
-    {
-        _desktopDebounce.Stop();
         if (_disposed || _snapshot == null) return;
-        if (_busy || _transferring) { _desktopDebounce.Start(); return; }
+        if (_busy || _transferring) return;
+        _desktopDebounce.Stop();
         var priorSnapshot = _snapshot;
+        var pendingRemovals = _removed.ToArray();
         _busy = true;
         try
         {
-            var current = await Task.Run(DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
+            if (manual)
+            {
+                _refreshRetries = 0;
+                foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
+                _wallpaper = DesktopWallpaperProvider.Capture();
+            }
+            if (refreshExplorer)
+            {
+                try { DesktopFileContextMenu.RefreshNativeDesktop(); }
+                catch (Exception error) when (IsFileError(error) || error is COMException or InvalidCastException)
+                { _log(error); }
+            }
+            var current = await ReadSettledIconCatalogAsync(priorSnapshot, DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_disposed || _snapshot == null) return;
             if (current.NativeView != priorSnapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }
             if (!ReferenceEquals(priorSnapshot, _snapshot)) { QueueIconUpdate(); return; }
             var renames = ReadPendingRenames(current.Icons);
             var live = current.Icons.Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var removed = _removed.Where(path => !live.Contains(path)).ToArray();
+            var removed = pendingRemovals.Where(path => !live.Contains(path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             // 图标读取期间用户仍可拖放和改尺寸，合并事件时以最新布局为准。
             var next = _state;
             foreach (var (before, after) in renames) next = DesktopItemOrganizer.RenameTarget(next, before, after);
-            if (removed.Length != 0) next = next.Assign(removed, null) with
+            if (removed.Count != 0) next = next.Assign(removed, null) with
             {
-                LooseLayout = next.LooseLayout.Where(position => !removed.Contains(position.Target, StringComparer.OrdinalIgnoreCase)).ToArray()
+                LooseLayout = next.LooseLayout.Where(position => !removed.Contains(position.Target)).ToArray()
             };
             var identical = renames.Length == 0 && ReferenceEquals(next, _state) &&
                 current.Metrics == priorSnapshot.Metrics && current.NativeItemCount == priorSnapshot.NativeItemCount &&
                 current.Icons.SequenceEqual(priorSnapshot.Icons);
-            if (identical)
+            if (identical && !manual)
             {
-                _removed.Clear();
+                _removed.ExceptWith(pendingRemovals);
                 if (_canvases.Count == 0 && _state.NeedsDesktopCanvas(_hidden)) _ = ApplyDesktopPresentationAsync();
                 return;
             }
@@ -628,10 +617,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (!next.LooseLayout.SequenceEqual(_state.LooseLayout) || renames.Length != 0 ||
                 !next.Assignments.SequenceEqual(_state.Assignments))
             {
-                if (Save(next)) _renames.RemoveRange(0, renames.Length);
+                if (!Save(next)) throw new IOException("刷新后未能保存桌面布局。");
             }
+            _removed.ExceptWith(pendingRemovals);
+            _renames.RemoveRange(0, renames.Length);
             _snapshot = current;
-            _ = ApplyDesktopPresentationAsync();
+            await ApplyDesktopPresentationAsync(refreshImages: manual);
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
@@ -641,6 +632,30 @@ internal sealed partial class DesktopOrganizer : IDisposable
             else _log(error);
         }
         finally { FinishActivity(); }
+    }
+
+    private static async Task<DesktopIconSnapshot> ReadSettledIconCatalogAsync(DesktopIconSnapshot? prior,
+        Func<DesktopIconSnapshot> read, CancellationToken cancellation)
+    {
+        var current = await Task.Run(read, cancellation).ConfigureAwait(false);
+        // Explorer 刷新时会先清空原生视图。磁盘扫描能补普通文件，虚拟图标只能等原生视图重建。
+        foreach (var delay in new[] { 220, 350 })
+        {
+            if (!IsPossiblyRebuilding(prior, current)) break;
+            await Task.Delay(delay, cancellation).ConfigureAwait(false);
+            current = await Task.Run(read, cancellation).ConfigureAwait(false);
+        }
+        return current;
+    }
+
+    private static bool IsPossiblyRebuilding(DesktopIconSnapshot? prior, DesktopIconSnapshot current)
+    {
+        if (prior == null) return current.NativeItemCount == 0 && current.Icons.Length != 0;
+        if (prior.NativeView != current.NativeView) return false;
+        if (prior.NativeItemCount > 0 && current.NativeItemCount == 0) return true;
+        var currentShellItems = current.Icons.Where(icon => icon.IsShellItem)
+            .Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return prior.Icons.Any(icon => icon.IsShellItem && !currentShellItems.Contains(icon.Target));
     }
 
     private (string Old, string New)[] ReadPendingRenames(DesktopIcon[] icons)
@@ -657,7 +672,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private void FinishActivity()
     {
         _busy = false;
-        if (_disposed || _queuedAction is not { } action) return;
+        RunQueuedAction();
+    }
+
+    private void RunQueuedAction()
+    {
+        if (_disposed || _busy || _transferring || _queuedAction is not { } action) return;
         _queuedAction = null;
         _ = RunCommandAsync(action.Action, action.RestoreOnly);
     }
@@ -738,7 +758,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         _hostDebounce.Stop();
         if (_disposed) return;
-        if (_busy) { _hostDebounce.Start(); return; }
+        if (_busy || _transferring) { _hostDebounce.Start(); return; }
         var replace = _replaceHost;
         _replaceHost = false;
         var target = NativeDesktopGuard.FindIconList();
