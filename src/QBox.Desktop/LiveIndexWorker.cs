@@ -42,6 +42,13 @@ internal static class LiveIndexWorker
             catch (ObjectDisposedException) { }
         }, null, 0, 500);
         string? previousStatus = null;
+        long? rebuildReclaimDue = null;
+        void ScheduleRebuildReclaim()
+        {
+            // 同一轮多个卷完成后共用一次回收，最早在索引写入和视图切换结束后执行。
+            if (IdleWorkingSetReclaim.IsIdle(directory))
+                rebuildReclaimDue ??= Environment.TickCount64 + (long)IdleWorkingSetReclaim.Delay.TotalMilliseconds;
+        }
         void Save(string state, string? error = null)
         {
             var status = new UpdateStatus(state, drives.Values.ToArray(), error);
@@ -85,10 +92,12 @@ internal static class LiveIndexWorker
                         {
                             drives[root] = new(root, "准备实时索引", 0, 0); Save("Running");
                             session = new Session(Path.Combine(options.IndexDirectory!, root[0] + ".qbi"), root,
-                                value => { drives[root] = new(root, value.Stage, value.Processed, value.Files); Save("Running"); }, cancellation.Token);
+                                value => { drives[root] = new(root, value.Stage, value.Processed, value.Files); Save("Running"); },
+                                cancellation.Token, out var rebuilt);
                             sessions.Add(root, session);
+                            if (rebuilt) ScheduleRebuildReclaim();
                         }
-                        session.Poll(cancellation.Token, PauseWarmupForWrite);
+                        if (session.Poll(cancellation.Token, PauseWarmupForWrite)) ScheduleRebuildReclaim();
                         drives[root] = new(root, "实时更新中", 0, session.View.Base.FileCount);
                     }
                     catch (OperationCanceledException) { throw; }
@@ -100,9 +109,13 @@ internal static class LiveIndexWorker
                     }
                 }
                 Save("Watching");
-                if (IdleWorkingSetReclaim.IsIdle(directory)) searchWarmup.Cancel();
-                if (IdleWorkingSetReclaim.TryConsumeReclaim(directory))
+                var idle = IdleWorkingSetReclaim.IsIdle(directory);
+                if (idle) searchWarmup.Cancel();
+                else rebuildReclaimDue = null;
+                if (IdleWorkingSetReclaim.TryConsumeReclaim(directory) ||
+                    rebuildReclaimDue is long due && Environment.TickCount64 >= due)
                 {
+                    rebuildReclaimDue = null;
                     searchWarmup.Cancel();
                     searchWarmup.Wait(TimeSpan.FromSeconds(2));
                     foreach (var session in sessions.Values) session.ReleaseIdleCaches();
@@ -154,7 +167,7 @@ internal static class LiveIndexWorker
         private DateTimeOffset _savedAt = DateTimeOffset.UtcNow;
         public LiveVolumeIndex View { get; private set; }
 
-        public Session(string path, string root, Action<IndexProgress> progress, CancellationToken token)
+        public Session(string path, string root, Action<IndexProgress> progress, CancellationToken token, out bool rebuilt)
         {
             _path = path; _log = IndexChangeLog.PathFor(path); _progress = progress;
             _writer = VolumeIndexStore.AcquireWriter(path);
@@ -165,14 +178,14 @@ internal static class LiveIndexWorker
                 {
                     var builder = new NtfsIndexBuilder(_volume);
                     VolumeIndex index;
-                    var built = false;
+                    rebuilt = false;
                     if (File.Exists(path))
                     {
                         try { index = VolumeIndexStore.Load(path, token); }
-                        catch (InvalidDataException) { index = builder.Build(new ProgressSink(progress), token); built = true; }
+                        catch (InvalidDataException) { index = builder.Build(new ProgressSink(progress), token); rebuilt = true; }
                     }
-                    else { index = builder.Build(new ProgressSink(progress), token); built = true; }
-                    if (built)
+                    else { index = builder.Build(new ProgressSink(progress), token); rebuilt = true; }
+                    if (rebuilt)
                     {
                         VolumeIndexStore.Save(path, index, token);
                         index = VolumeIndexStore.Load(path, token);
@@ -193,6 +206,7 @@ internal static class LiveIndexWorker
                         VolumeIndexStore.Save(path, index, token);
                         index = VolumeIndexStore.Load(path, token);
                         IndexChangeLog.Reset(_log, index); View = new(index);
+                        rebuilt = true;
                     }
                 }
                 catch { _volume.Dispose(); throw; }
@@ -202,14 +216,14 @@ internal static class LiveIndexWorker
 
         public void ReleaseIdleCaches() => View?.ReleaseIdleCaches();
 
-        public void Poll(CancellationToken token, Action? beforeWrite = null)
+        public bool Poll(CancellationToken token, Action? beforeWrite = null)
         {
             if (NativeFileIdentity.Read(_volume.Geometry.Root).VolumeSerial != _volume.Geometry.Serial)
                 throw new IOException("磁盘挂载身份已变化，重新连接后再追赶日志");
             IndexChangeSet batch;
             try { batch = new NtfsChangeReader(_volume).Read(View, token); }
-            catch (JournalGapException) { beforeWrite?.Invoke(); Compact(token, true); return; }
-            if (batch.Checkpoint == View.Checkpoint) return;
+            catch (JournalGapException) { beforeWrite?.Invoke(); Compact(token, true); return true; }
+            if (batch.Checkpoint == View.Checkpoint) return false;
             var next = View.Apply([batch]);
             // 无名称变化时只定期保存检查点，崩溃重读这一分钟的 USN 不会漏项。
             if (batch.Changes.Length != 0 || DateTimeOffset.UtcNow - _savedAt > TimeSpan.FromMinutes(1))
@@ -218,7 +232,10 @@ internal static class LiveIndexWorker
                 IndexChangeLog.Append(_log, batch); _savedAt = DateTimeOffset.UtcNow;
             }
             View = next;
-            if (View.ChangedRecords >= 10000) { beforeWrite?.Invoke(); Compact(token, false); }
+            if (View.ChangedRecords < 10000) return false;
+            beforeWrite?.Invoke();
+            Compact(token, false);
+            return true;
         }
 
         private void Compact(CancellationToken token, bool rebuild)
