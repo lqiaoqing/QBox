@@ -211,6 +211,17 @@
                    MouseDoubleClick="OnResultDoubleClick" PreviewMouseLeftButtonDown="OnResultPreviewMouseLeftButtonDown"
                    PreviewMouseLeftButtonUp="OnResultPreviewMouseLeftButtonUp" PreviewMouseRightButtonDown="OnResultPreviewMouseRightButtonDown"
                    ContextMenuOpening="OnResultContextMenuOpening" SelectionMode="Single" AutomationProperties.Name="搜索结果">
+            <ListBox.Template>
+              <ControlTemplate TargetType="ListBox">
+                <!-- 空查询和查询中也由外层主题卡片绘制背景，避免系统禁用模板覆盖成白色。 -->
+                <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False" Background="{TemplateBinding Background}"
+                              CanContentScroll="True" Padding="{TemplateBinding Padding}"
+                              HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                              VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}">
+                  <ItemsPresenter/>
+                </ScrollViewer>
+              </ControlTemplate>
+            </ListBox.Template>
             <ListBox.ContextMenu>
               <ContextMenu Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}"/>
             </ListBox.ContextMenu>
@@ -282,7 +293,8 @@
               <Path Style="{StaticResource SearchIcon}" Data="{StaticResource SearchGlyph}" Width="29" Height="29"
                     Stroke="{StaticResource WarmSelectedText}" StrokeThickness="2"/>
             </Border>
-            <TextBlock x:Name="EmptyTitle" Text="正在准备搜索" FontSize="17" FontWeight="SemiBold" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
+            <TextBlock x:Name="EmptyTitle" Text="正在准备搜索" Foreground="{StaticResource WarmInk}" FontSize="17" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
             <TextBlock x:Name="EmptyDetail" Text="首次载入后，索引会留在内存中。" FontSize="12" Foreground="{StaticResource WarmMuted}" Margin="0,8,0,0" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="480"/>
             <Button x:Name="BuildButton" Content="建立索引" Margin="0,16,0,0" Style="{StaticResource WarmPrimaryButton}" Click="OnUpdate" Visibility="Collapsed"/>
           </StackPanel>

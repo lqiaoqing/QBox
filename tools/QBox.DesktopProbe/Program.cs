@@ -78,10 +78,52 @@ internal static class Program
             window.Top = -20000;
             window.Show();
             typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
+            CheckSearchSurface();
             CheckDesktopNavigation();
             typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
             Console.WriteLine("Desktop organization UI passed");
             return 0;
+        }
+
+        void CheckSearchSurface()
+        {
+            var pane = (FrameworkElement)window.FindName("ResultsPane");
+            var list = (ListBox)window.FindName("Results");
+            var title = (TextBlock)window.FindName("EmptyTitle");
+            var detail = (TextBlock)window.FindName("EmptyDetail");
+            var theme = QBoxTheme.Current;
+            var apply = typeof(QBoxTheme).GetMethod("Apply", Private)!;
+            var wasEnabled = list.IsEnabled;
+            try
+            {
+                foreach (var appearance in new[] { "dark", "light" })
+                {
+                    apply.Invoke(theme, [appearance]);
+                    foreach (var enabled in new[] { false, true })
+                    {
+                        // 空查询和查询中会暂时禁用列表，检查模板绘制出的像素而不是只读 Background 属性。
+                        list.IsEnabled = enabled;
+                        window.UpdateLayout();
+                        var content = (FrameworkElement)window.Content;
+                        var point = pane.TranslatePoint(new Point(24, 24), content);
+                        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth),
+                            (int)Math.Ceiling(content.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                        bitmap.Render(content);
+                        var pixel = new byte[4];
+                        bitmap.CopyPixels(new Int32Rect((int)point.X, (int)point.Y, 1, 1), pixel, 4, 0);
+                        var background = System.Windows.Media.Color.FromArgb(pixel[3], pixel[2], pixel[1], pixel[0]);
+                        if (background != theme["Surface"] ||
+                            ((System.Windows.Media.SolidColorBrush)title.Foreground).Color != theme["Ink"] ||
+                            ((System.Windows.Media.SolidColorBrush)detail.Foreground).Color != theme["Muted"])
+                            throw new InvalidDataException($"搜索区主题缺失：{appearance}，列表启用={enabled}，背景={background}");
+                    }
+                }
+            }
+            finally
+            {
+                list.IsEnabled = wasEnabled;
+                apply.Invoke(theme, ["light"]);
+            }
         }
 
         void CheckDesktopNavigation()
