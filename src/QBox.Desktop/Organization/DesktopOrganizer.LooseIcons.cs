@@ -49,13 +49,17 @@ internal sealed partial class DesktopOrganizer
             metrics.IconSize, occupied, preferred is { } point ? (point.X - metrics.IconOffsetX, point.Y - metrics.IconOffsetY) : null);
     }
 
-    private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot)
+    private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot,
+        bool useWindowsPositions = false)
     {
         var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var saved = state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var screens = Screen.AllScreens;
         var monitors = screens.Select(DesktopDisplay.Geometry).ToArray();
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
+        // 显式采用 Windows 位置时，只替换本次能读取原生位置的散放图标；已入格或暂不可见的坐标照常保留。
+        if (useWindowsPositions)
+            foreach (var icon in loose.Where(icon => icon.HasNativePosition)) saved.Remove(icon.Target);
         var legacyGrids = loose.Select(icon => saved.GetValueOrDefault(icon.Target)).OfType<DesktopLoosePosition>()
             .Where(item => item.Anchor is { GridCol: null } anchor &&
                 (!item.Monitor.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase) ||

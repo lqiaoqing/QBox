@@ -243,11 +243,12 @@ public static class DesktopOrganizerStateFile
         bool ListView = false, int Sort = 0, int Surface = 0);
 }
 
-public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo, ToggleArrangement }
+public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo, ToggleArrangement, UseWindowsIconPositions }
 
 public static class DesktopActions
 {
-    public static bool CanUseArrangement(DesktopAction action, bool enabled) => action == DesktopAction.Organize || enabled;
+    public static bool CanUseArrangement(DesktopAction action, bool enabled) =>
+        action is DesktopAction.Organize or DesktopAction.UseWindowsIconPositions || enabled;
 
     public static readonly (DesktopAction Action, string Argument, string Label)[] ArrangementCommands =
         [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建空白格子"),

@@ -57,6 +57,8 @@ internal static class DesktopProjectProbe
 
             Check(Action("一键整理桌面").Visibility == Visibility.Collapsed &&
                 Action("＋ 新建 ▾").Visibility == Visibility.Visible, "开启整理后未切换主操作");
+            Check(Action("按 Windows 位置摆放").Visibility == Visibility.Visible &&
+                DesktopActions.CanUseArrangement(DesktopAction.UseWindowsIconPositions, false), "缺少恢复散放图标位置的入口");
             Check(OpenMenu(Action("＋ 新建 ▾")).Items.Count == 3, "新建菜单缺少项目类型");
             var noteRow = Row("未命名便签");
             Check(OpenMenu(noteRow).Items.OfType<MenuItem>().Any(item => Equals(item.Header, "改名…")), "项目菜单缺少改名入口");
@@ -260,7 +262,9 @@ internal static class DesktopProjectProbe
         var state = DesktopOrganizerState.Empty with { LooseLayout = saved };
         var complete = organizer.GetMethod("CompleteLooseLayout", BindingFlags.Static | BindingFlags.NonPublic)!;
         var snapshot = new DesktopIconSnapshot(0, metrics, icons);
-        var restored = (DesktopLoosePosition[])complete.Invoke(null, [state, snapshot])!;
+        DesktopLoosePosition[] Complete(DesktopOrganizerState layout, DesktopIconSnapshot icons, bool native = false) =>
+            (DesktopLoosePosition[])complete.Invoke(null, [layout, icons, native])!;
+        var restored = Complete(state, snapshot);
         for (var i = 0; i < cells.Length; i++)
         {
             var target = restored.Single(item => item.Target == saved[i].Target);
@@ -269,7 +273,7 @@ internal static class DesktopProjectProbe
                 target.Y != originY + row * cellHeight || target.Anchor != saved[i].Anchor! with { GridCol = column, GridRow = row })
                 throw new InvalidDataException("旧屏幕布局未按当前网格恢复原行列和锚点");
         }
-        var repeated = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = restored }, snapshot])!;
+        var repeated = Complete(state with { LooseLayout = restored }, snapshot);
         if (!repeated.SequenceEqual(restored)) throw new InvalidDataException("重复恢复改变了已换算好的散放位置");
 
         // 原屏重新可用后网格尺寸变了，旧 DPI 坐标仍可能很大，但不能让图标再次隔格。
@@ -281,9 +285,9 @@ internal static class DesktopProjectProbe
             OffsetX = (14 + item.GridCol * returnedWidth * 2) / monitor.Scale,
             OffsetY = (2 + item.GridRow * returnedHeight * 2) / monitor.Scale
         } }).ToArray();
-        var returned = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = oldMonitorReturned }, returnedSnapshot])!;
+        var returned = Complete(state with { LooseLayout = oldMonitorReturned }, returnedSnapshot);
         var legacyReturned = oldMonitorReturned.Select(item => item with { Anchor = item.Anchor! with { GridCol = null, GridRow = null } }).ToArray();
-        var migrated = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = legacyReturned }, returnedSnapshot])!;
+        var migrated = Complete(state with { LooseLayout = legacyReturned }, returnedSnapshot);
         for (var i = 0; i < cells.Length; i++)
         {
             var (column, row) = cells[i];
@@ -292,6 +296,24 @@ internal static class DesktopProjectProbe
                 position != migrated.Single(item => item.Target == saved[i].Target))
                 throw new InvalidDataException("原屏重新出现时恢复了旧像素间距，或未能迁移 1.2.22 的回退布局");
         }
+
+        // 已经保存为当前屏幕格号的稀疏布局会被普通整理沿用，显式恢复才从 Windows 重新读取坐标。
+        var sparse = saved.Select(item => DesktopPlacement.Capture(item.Target, monitor, item.GridCol, item.GridRow, item.X, item.Y)).ToArray();
+        var assigned = new DesktopIconAssignment(sparse[0].Target, Guid.NewGuid());
+        var repair = state with { Assignments = [assigned], LooseLayout = sparse };
+        var ordinary = Complete(repair, snapshot);
+        var corrected = Complete(repair, snapshot, native: true);
+        if (ordinary.Single(item => item.Target == sparse[1].Target).X != sparse[1].X ||
+            corrected.Single(item => item.Target == assigned.Target) != sparse[0])
+            throw new InvalidDataException("普通整理或修复改变了应保留的图标位置");
+        for (var i = 1; i < icons.Length; i++)
+        {
+            var position = corrected.Single(item => item.Target == icons[i].Target);
+            if (position.X != originX || position.Y != originY + i * cellHeight || position.Anchor?.GridRow != i)
+                throw new InvalidDataException("已保存的稀疏位置未被 Windows 网格坐标替换");
+        }
+        if (!Complete(repair with { LooseLayout = corrected }, snapshot).SequenceEqual(corrected))
+            throw new InvalidDataException("再次整理后恢复了已替换的散放位置");
     }
 
     private static void CheckProductUpdate(Assembly desktop, string directory)
