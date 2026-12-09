@@ -474,7 +474,7 @@ internal static class DesktopOrganizationChecks
             var primary = new DesktopMonitorGeometry("primary", new(0, 0, 1920, 1040), 1);
             var left = new DesktopMonitorGeometry("left", new(-1920, -120, 0, 960), 1.5);
             var saved = DesktopPlacement.Capture("note.lnk", left, 2, 4, -1770, 180);
-            Equal(new DesktopAnchor("left", 100, 200), saved.Anchor);
+            Equal(new DesktopAnchor("left", 100, 200, 2, 4), saved.Anchor);
             var moved = left with { WorkArea = new(1920, 32, 3520, 932), Scale = 1.25 };
             var projected = DesktopPlacement.Project(saved, [primary, moved], primary, 60, 124);
             Equal(2045, projected.X);

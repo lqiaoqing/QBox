@@ -1,6 +1,6 @@
 namespace QBox.Core.Organization;
 
-public sealed record DesktopAnchor(string Monitor, double OffsetX, double OffsetY);
+public sealed record DesktopAnchor(string Monitor, double OffsetX, double OffsetY, int? GridCol = null, int? GridRow = null);
 public sealed record DesktopMonitorGeometry(string Name, FenceBounds WorkArea, double Scale);
 public readonly record struct DesktopGridSlot(int Column, int Row, int X, int Y);
 public readonly record struct DesktopSavedGrid(double OriginX, double OriginY, double CellWidth, double CellHeight)
@@ -58,7 +58,7 @@ public static class DesktopPlacement
 
     public static DesktopLoosePosition Capture(string target, DesktopMonitorGeometry monitor, int column, int row, int x, int y) =>
         new(target, monitor.Name, column, row, x, y, new DesktopAnchor(monitor.Name,
-            (x - monitor.WorkArea.Left) / monitor.Scale, (y - monitor.WorkArea.Top) / monitor.Scale));
+            (x - monitor.WorkArea.Left) / monitor.Scale, (y - monitor.WorkArea.Top) / monitor.Scale, column, row));
 
     public static DesktopLoosePosition Project(DesktopLoosePosition saved, IReadOnlyList<DesktopMonitorGeometry> monitors,
         DesktopMonitorGeometry fallback, int iconWidth, int cellHeight)

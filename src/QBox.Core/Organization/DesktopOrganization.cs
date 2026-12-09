@@ -199,7 +199,8 @@ public static class DesktopOrganizerStateFile
     {
         if (positions.Any(position => position is not { Target.Length: > 0, Monitor.Length: > 0 } ||
                 (position.Anchor is { } anchor && (string.IsNullOrWhiteSpace(anchor.Monitor) ||
-                    !double.IsFinite(anchor.OffsetX) || !double.IsFinite(anchor.OffsetY)))) ||
+                    !double.IsFinite(anchor.OffsetX) || !double.IsFinite(anchor.OffsetY) ||
+                    anchor.GridCol is < 0 || anchor.GridRow is < 0 || anchor.GridCol.HasValue != anchor.GridRow.HasValue))) ||
             positions.Select(position => position.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != positions.Length)
             throw new InvalidDataException("散放坐标中存在无效或重复的图标。");
     }

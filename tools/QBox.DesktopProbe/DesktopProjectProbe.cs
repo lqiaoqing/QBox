@@ -266,11 +266,32 @@ internal static class DesktopProjectProbe
             var target = restored.Single(item => item.Target == saved[i].Target);
             var (column, row) = cells[i];
             if (target.Monitor != monitor.Name || target.X != originX + column * cellWidth ||
-                target.Y != originY + row * cellHeight || target.Anchor != saved[i].Anchor)
+                target.Y != originY + row * cellHeight || target.Anchor != saved[i].Anchor! with { GridCol = column, GridRow = row })
                 throw new InvalidDataException("旧屏幕布局未按当前网格恢复原行列和锚点");
         }
         var repeated = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = restored }, snapshot])!;
         if (!repeated.SequenceEqual(restored)) throw new InvalidDataException("重复恢复改变了已换算好的散放位置");
+
+        // 原屏重新可用后网格尺寸变了，旧 DPI 坐标仍可能很大，但不能让图标再次隔格。
+        const int returnedWidth = 150, returnedHeight = 204;
+        var returnedSnapshot = snapshot with { Metrics = metrics with { CellWidth = returnedWidth, CellHeight = returnedHeight } };
+        var oldMonitorReturned = restored.Select(item => item with { Monitor = missing, Anchor = item.Anchor! with
+        {
+            Monitor = monitor.Name,
+            OffsetX = (14 + item.GridCol * returnedWidth * 2) / monitor.Scale,
+            OffsetY = (2 + item.GridRow * returnedHeight * 2) / monitor.Scale
+        } }).ToArray();
+        var returned = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = oldMonitorReturned }, returnedSnapshot])!;
+        var legacyReturned = oldMonitorReturned.Select(item => item with { Anchor = item.Anchor! with { GridCol = null, GridRow = null } }).ToArray();
+        var migrated = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = legacyReturned }, returnedSnapshot])!;
+        for (var i = 0; i < cells.Length; i++)
+        {
+            var (column, row) = cells[i];
+            var position = returned.Single(item => item.Target == saved[i].Target);
+            if (position.X != originX + column * returnedWidth || position.Y != originY + row * returnedHeight ||
+                position != migrated.Single(item => item.Target == saved[i].Target))
+                throw new InvalidDataException("原屏重新出现时恢复了旧像素间距，或未能迁移 1.2.22 的回退布局");
+        }
     }
 
     private static void CheckProductUpdate(Assembly desktop, string directory)

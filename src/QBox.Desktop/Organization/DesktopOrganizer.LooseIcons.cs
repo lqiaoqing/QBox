@@ -39,14 +39,6 @@ internal sealed partial class DesktopOrganizer
         return (originX, originY, metrics);
     }
 
-    private static bool IsOnGrid(Screen screen, DesktopIconSnapshot snapshot, int? iconSize, int x, int y)
-    {
-        var (originX, originY, metrics) = GridGeometry(screen, snapshot, iconSize);
-        return x >= originX && y >= originY &&
-            (x - originX) % metrics.CellWidth == 0 &&
-            (y - originY) % metrics.CellHeight == 0;
-    }
-
     private static IEnumerable<DesktopGridSlot> FindLooseSlots(Screen screen, DesktopIconSnapshot snapshot, int? iconSize,
         IEnumerable<DesktopLoosePosition> occupied, Point? preferred)
     {
@@ -64,10 +56,13 @@ internal sealed partial class DesktopOrganizer
         var screens = Screen.AllScreens;
         var monitors = screens.Select(DesktopDisplay.Geometry).ToArray();
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
-        var unavailable = loose.Select(icon => saved.GetValueOrDefault(icon.Target)?.Anchor).OfType<DesktopAnchor>()
-            .Where(anchor => !monitors.Any(monitor => monitor.Name.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase)))
-            .GroupBy(anchor => anchor.Monitor, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => DesktopPlacement.InferSavedGrid(group), StringComparer.OrdinalIgnoreCase);
+        var legacyGrids = loose.Select(icon => saved.GetValueOrDefault(icon.Target)).OfType<DesktopLoosePosition>()
+            .Where(item => item.Anchor is { GridCol: null } anchor &&
+                (!item.Monitor.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase) ||
+                 !monitors.Any(monitor => monitor.Name.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase))))
+            .GroupBy(item => item.Anchor!.Monitor, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => DesktopPlacement.InferSavedGrid(group.Select(item => item.Anchor!)),
+                StringComparer.OrdinalIgnoreCase);
         var accepted = new List<DesktopLoosePosition>(loose.Length);
         foreach (var icon in loose.OrderByDescending(icon => saved.ContainsKey(icon.Target)).ThenByDescending(icon => icon.HasNativePosition))
         {
@@ -76,23 +71,30 @@ internal sealed partial class DesktopOrganizer
             var monitor = DesktopDisplay.Geometry(fallback);
             var known = saved.TryGetValue(icon.Target, out var prior);
             var screen = screens.FirstOrDefault(item => item.DeviceName == (prior?.Anchor?.Monitor ?? prior?.Monitor)) ?? fallback;
-            var metrics = ScreenMetrics(screen, snapshot, state.LooseIconSize);
-            var candidate = known ? DesktopPlacement.Project(prior!, monitors, monitor, metrics.IconSize, metrics.CellHeight) :
-                DesktopPlacement.Capture(icon.Target, monitor, 0, 0, native.X, native.Y);
-            if (prior?.Anchor is { } source && unavailable.GetValueOrDefault(source.Monitor) is { } grid &&
+            var (originX, originY, metrics) = GridGeometry(screen, snapshot, state.LooseIconSize);
+            var anchor = prior?.Anchor;
+            if (anchor is { GridCol: null } && legacyGrids.GetValueOrDefault(anchor.Monitor) is { } grid &&
                 grid.CellWidth * metrics.Scale >= 1.5 * metrics.CellWidth && grid.CellHeight * metrics.Scale >= 1.5 * metrics.CellHeight)
             {
-                // 缺失屏幕的旧网格明显更宽时，按原行列落到当前网格，避免在较密网格中每行每列都隔一格。
-                var (originX, originY, _) = GridGeometry(screen, snapshot, state.LooseIconSize);
-                var (column, row) = grid.CellOf(source);
-                candidate = candidate with { GridCol = column, GridRow = row,
-                    X = (int)Math.Min(int.MaxValue, originX + (long)column * metrics.CellWidth),
-                    Y = (int)Math.Min(int.MaxValue, originY + (long)row * metrics.CellHeight) };
+                var (column, row) = grid.CellOf(anchor);
+                // 旧版只更新了回退屏幕的临时格号。将恢复出的原行列写入锚点，原屏重新出现时仍沿用同一格号。
+                anchor = anchor with { GridCol = column, GridRow = row };
+            }
+            var candidate = known ? DesktopPlacement.Project(prior!, monitors, monitor, metrics.IconSize, metrics.CellHeight) :
+                DesktopPlacement.Capture(icon.Target, monitor, Math.Max(0, (native.X - originX) / metrics.CellWidth),
+                    Math.Max(0, (native.Y - originY) / metrics.CellHeight), native.X, native.Y);
+            if (anchor is { GridCol: int preferredCol, GridRow: int preferredRow })
+            {
+                candidate = candidate with { Anchor = anchor, GridCol = preferredCol, GridRow = preferredRow,
+                    X = (int)Math.Min(int.MaxValue, originX + (long)preferredCol * metrics.CellWidth),
+                    Y = (int)Math.Min(int.MaxValue, originY + (long)preferredRow * metrics.CellHeight) };
             }
             var area = screen.WorkingArea;
+            var onGrid = candidate.X >= originX && candidate.Y >= originY &&
+                (candidate.X - originX) % metrics.CellWidth == 0 && (candidate.Y - originY) % metrics.CellHeight == 0;
             // 确保所有散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
-            if ((!known && !icon.HasNativePosition) || !area.Contains(candidate.X, candidate.Y) ||
-                !IsOnGrid(screen, snapshot, state.LooseIconSize, candidate.X, candidate.Y) ||
+            if ((!known && !icon.HasNativePosition) || !onGrid ||
+                candidate.X > area.Right - metrics.IconSize || candidate.Y > area.Bottom - metrics.CellHeight ||
                 accepted.Any(item => item.Monitor == candidate.Monitor &&
                     DesktopPlacement.Overlaps(item.X, item.Y, candidate.X, candidate.Y, metrics.CellWidth, metrics.CellHeight)))
             {
@@ -102,9 +104,16 @@ internal sealed partial class DesktopOrganizer
                 {
                     var slot = slots[0];
                     candidate = DesktopPlacement.Capture(icon.Target, DesktopDisplay.Geometry(screen), slot.Column, slot.Row, slot.X, slot.Y);
-                    // 拔屏后解决临时冲突时，仍保留用户原屏的锚点，方便重新接回。
-                    if (prior?.Anchor is { } anchor && anchor.Monitor != candidate.Monitor) candidate = candidate with { Anchor = anchor };
+                    // 自动避让只改变当前落点。屏幕缩小或短暂失联后，仍可回到原先的格号。
+                    if (anchor != null && (anchor.GridCol.HasValue || anchor.Monitor != candidate.Monitor))
+                        candidate = candidate with { Anchor = anchor };
                 }
+            }
+            else if (candidate.Anchor is { GridCol: null } aligned && aligned.Monitor == candidate.Monitor)
+            {
+                var column = (candidate.X - originX) / metrics.CellWidth;
+                var row = (candidate.Y - originY) / metrics.CellHeight;
+                candidate = candidate with { GridCol = column, GridRow = row, Anchor = aligned with { GridCol = column, GridRow = row } };
             }
             accepted.Add(candidate);
         }
