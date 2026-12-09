@@ -70,8 +70,13 @@ public partial class MainWindow : Window
     private DateTimeOffset _indexRetryAt = DateTimeOffset.MaxValue;
     private int _indexPathCount;
     private HashSet<string> _failedIndexes = new(StringComparer.OrdinalIgnoreCase);
+    private const long IndexWorkingSetGrowth = 96L * 1024 * 1024;
+    private const long IndexReclaimCooldownMilliseconds = 60_000;
+    private long _lastReclaimWorkingSet, _lastReclaimAt;
+    private bool _refreshingIndexes;
     private readonly DispatcherTimer _idleReclaim = new() { Interval = IdleWorkingSetReclaim.Delay };
     private readonly DispatcherTimer _deactivatedReclaim = new() { Interval = TimeSpan.FromSeconds(15) };
+    private readonly DispatcherTimer _indexReclaim = new(DispatcherPriority.Background);
     private readonly DispatcherTimer _autoFillTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
     private long _autoFillVersion;
     private string _autoFillQuery = "";
@@ -113,6 +118,7 @@ public partial class MainWindow : Window
         SizeChanged += OnWindowSizeChanged;
         _idleReclaim.Tick += OnIdleReclaim;
         _deactivatedReclaim.Tick += OnDeactivatedReclaim;
+        _indexReclaim.Tick += OnIndexReclaim;
         Activated += (_, _) => _deactivatedReclaim.Stop();
         Deactivated += (_, _) =>
         {
@@ -371,6 +377,7 @@ public partial class MainWindow : Window
         if (IsVisible)
         {
             _idleReclaim.Stop();
+            _indexReclaim.Stop();
             _update?.SetIdle(false);
             if (_monitorWake.CurrentCount == 0)
             {
@@ -433,14 +440,42 @@ public partial class MainWindow : Window
         ReclaimIdleMemory();
     }
 
-    private void ReclaimIdleMemory()
+    private void ScheduleIndexReclaim()
     {
+        if (_quitting || IsVisible || _idleReclaim.IsEnabled || _indexReclaim.IsEnabled || _lastReclaimWorkingSet == 0 ||
+            Environment.WorkingSet - _lastReclaimWorkingSet < IndexWorkingSetGrowth) return;
+
+        // 后续增量共用已有请求，持续写入也不会把回收时间不断推迟。
+        var remaining = _lastReclaimAt + IndexReclaimCooldownMilliseconds - Environment.TickCount64;
+        _indexReclaim.Interval = TimeSpan.FromMilliseconds(Math.Max(IdleWorkingSetReclaim.Delay.TotalMilliseconds, remaining));
+        _indexReclaim.Start();
+    }
+
+    private void OnIndexReclaim(object? sender, EventArgs e)
+    {
+        _indexReclaim.Stop();
+        if (_quitting || IsVisible || Environment.WorkingSet - _lastReclaimWorkingSet < IndexWorkingSetGrowth) return;
+        if (_refreshingIndexes || _loading || _searching || _opening || _clipboardQuick?.IsVisible == true || _capture?.HasActiveOverlay == true)
+        {
+            _indexReclaim.Interval = IdleWorkingSetReclaim.Delay;
+            _indexReclaim.Start();
+            return;
+        }
+        // 索引进程单独在合并或重建完成后回收，主进程的增量不向它重复发请求。
+        ReclaimIdleMemory(requestWorker: false);
+    }
+
+    private void ReclaimIdleMemory(bool requestWorker = true)
+    {
+        _indexReclaim.Stop();
         _searchWarmup.Cancel();
         foreach (var live in _liveIndexes) live.View.ReleaseIdleCaches();
         _icons.ReleaseIdleCache();
         _clipboard?.ReleaseIdleCache();
         IdleWorkingSetReclaim.TrimCurrentProcess();
-        _update?.RequestReclaim();
+        _lastReclaimWorkingSet = Environment.WorkingSet;
+        _lastReclaimAt = Environment.TickCount64;
+        if (requestWorker) _update?.RequestReclaim();
     }
 
     private void StartSearchWarmup()
@@ -641,6 +676,7 @@ public partial class MainWindow : Window
                 _snapshotText = $"{volumes} · {indexes.Sum(i => (long)i.FileCount):N0} 项 · 快照 {oldest:MM-dd HH:mm}";
             }
             else _snapshotText = _applications.Count == 0 ? "尚未建立索引" : "已载入系统应用 · 尚未建立文件索引";
+            if (background) ScheduleIndexReclaim();
         }
         catch (OperationCanceledException) { return; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
@@ -1367,6 +1403,7 @@ public partial class MainWindow : Window
                 if (_loading) continue;
                 var before = _liveIndexes; var directory = _indexDirectory;
                 var failed = _failedIndexes; var pathCount = _indexPathCount; var retryAt = _indexRetryAt;
+                _refreshingIndexes = true;
                 try
                 {
                     var after = await Task.Run(() =>
@@ -1399,7 +1436,11 @@ public partial class MainWindow : Window
                             catch (Exception error) when (IsRustError(error)) { DisableRust(error); }
                         }
                         // 即使查询文本未变，也取消旧视图的查询，防止更新后又展示已删除项。
-                        if (contentChanged) await SearchAsync();
+                        if (contentChanged)
+                        {
+                            await SearchAsync();
+                            ScheduleIndexReclaim();
+                        }
                     }
                     // 窗口隐藏时不做 30 秒周期性全量扫描，仅在快捷方式目录发生实际变更时刷新。
                     var refreshInterval = IsVisible ? CatalogRefreshInterval : (TimeSpan?)null;
@@ -1411,6 +1452,7 @@ public partial class MainWindow : Window
                     _monitorWarning = "实时索引暂不可读，保留上次结果：" + error.Message; RefreshStatus();
                     await Task.Delay(2500, _lifetime.Token);
                 }
+                finally { _refreshingIndexes = false; }
             }
         }
         catch (OperationCanceledException) { }
@@ -1499,6 +1541,7 @@ public partial class MainWindow : Window
         try { _update?.Cancel(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { _store.Log(error); }
         _idleReclaim.Stop();
+        _indexReclaim.Stop();
         UninstallOutsideMouseHook();
         _autoFillTimer.Stop();
         _searchWarmup.Cancel();

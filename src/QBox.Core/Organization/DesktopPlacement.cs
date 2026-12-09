@@ -3,9 +3,33 @@ namespace QBox.Core.Organization;
 public sealed record DesktopAnchor(string Monitor, double OffsetX, double OffsetY);
 public sealed record DesktopMonitorGeometry(string Name, FenceBounds WorkArea, double Scale);
 public readonly record struct DesktopGridSlot(int Column, int Row, int X, int Y);
+public readonly record struct DesktopSavedGrid(double OriginX, double OriginY, double CellWidth, double CellHeight)
+{
+    public (int Column, int Row) CellOf(DesktopAnchor anchor) =>
+        ((int)Math.Round((anchor.OffsetX - OriginX) / CellWidth), (int)Math.Round((anchor.OffsetY - OriginY) / CellHeight));
+}
 
 public static class DesktopPlacement
 {
+    public static DesktopSavedGrid? InferSavedGrid(IEnumerable<DesktopAnchor> anchors)
+    {
+        var points = anchors.ToArray();
+        var x = InferAxis(points.Select(point => point.OffsetX));
+        var y = InferAxis(points.Select(point => point.OffsetY));
+        return x is { } columns && y is { } rows ? new(columns.Origin, rows.Origin, columns.Step, rows.Step) : null;
+    }
+
+    private static (double Origin, double Step)? InferAxis(IEnumerable<double> offsets)
+    {
+        var ordered = offsets.Distinct().Order().ToArray();
+        // 旧布局没有保存网格步长。仅在多行、多列均有规则间距时恢复格号，保留中间故意留空的整格。
+        if (ordered.Length < 3) return null;
+        var step = ordered.Zip(ordered.Skip(1), (left, right) => right - left).Min();
+        if (step < 1 || !double.IsFinite(step) || (ordered[^1] - ordered[0]) / step > int.MaxValue || ordered.Any(offset =>
+                Math.Abs(offset - ordered[0] - Math.Round((offset - ordered[0]) / step) * step) > 1)) return null;
+        return (ordered[0], step);
+    }
+
     public static (double X, double Y) ToLocal(DesktopMonitorGeometry monitor, int x, int y) =>
         ((x - monitor.WorkArea.Left) / monitor.Scale, (y - monitor.WorkArea.Top) / monitor.Scale);
 

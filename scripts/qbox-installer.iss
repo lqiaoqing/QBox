@@ -32,7 +32,6 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"
 [Files]
 Source: "{#ReleaseDirectory}\QBox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\QBox.DesktopGuard.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ReleaseDirectory}\qbox_engine.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -46,6 +45,7 @@ Name: "{userdesktop}\QBox"; Filename: "{app}\QBox.exe"; WorkingDir: "{app}"; Com
 
 [Run]
 Filename: "{app}\QBox.exe"; Description: "启动 QBox"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\QBox.exe"; Check: IsAutomaticUpdate; Flags: nowait skipifnotsilent
 
 [Code]
 const
@@ -59,6 +59,11 @@ function CreateFileForWrite(const FileName: String; Access, Sharing, Security, C
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseHandle(Handle: Integer): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function IsAutomaticUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:QBOXUPDATE|0}') = '1');
+end;
 
 function HasFramework(const Root, Framework, LibraryName: String): Boolean;
 var
@@ -159,8 +164,21 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Attempt: Integer;
 begin
   Result := '';
+  if IsAutomaticUpdate then
+  begin
+    { 下载方启动安装器后按正常流程退出，等待索引进程和桌面守护退出再开始覆盖。 }
+    for Attempt := 1 to 60 do
+    begin
+      if QBoxIsStopped then Exit;
+      Sleep(500);
+    end;
+    Result := 'QBox 后台进程未及时退出，更新尚未安装。请退出 QBox 后重试。';
+    Exit;
+  end;
   if not WaitForQBox(WizardSilent) then
     Result := '无法确认 QBox 已退出，安装尚未开始。';
 end;
@@ -193,6 +211,12 @@ end;
 
 function MayCreateDesktopIcon: Boolean;
 begin
+  { 应用内更新保留当前用户对桌面快捷方式的选择。 }
+  if IsAutomaticUpdate then
+  begin
+    Result := False;
+    Exit;
+  end;
   Result := not FileExists(DesktopIconPath) or
     OwnsShortcut(DesktopIconPath, ExpandConstant('{app}\QBox.exe'), DesktopIconDescription);
 end;
@@ -205,7 +229,7 @@ end;
 
 procedure CurStepChanged(Step: TSetupStep);
 begin
-  if (Step = ssPostInstall) and not WizardIsTaskSelected('desktopicon') then RemoveDesktopIcon;
+  if (Step = ssPostInstall) and not IsAutomaticUpdate and not WizardIsTaskSelected('desktopicon') then RemoveDesktopIcon;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

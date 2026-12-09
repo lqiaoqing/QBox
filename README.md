@@ -4,7 +4,7 @@
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-如果发布页暂时没有安装包，可使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+当前源码版本为 1.2.22。如果发布页暂时没有安装包，可使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
 ![QBox 搜索工作台，在示例资料中搜索「项目」](docs/images/qbox-search.png)
 
@@ -29,6 +29,6 @@
 
 ## 更新与反馈
 
-- **更新软件**：在「设置 → 通用 → 关于 QBox」点击「检查更新」。也可先从托盘退出旧版，再运行新版安装包覆盖安装。原有设置和桌面布局会继续使用。
+- **更新软件**：在「设置 → 通用 → 关于 QBox」点击「检查更新」。发现新版后点击「下载并安装」，安装完成后 QBox 会重新打开。使用 1.2.20 或更早版本时，可从托盘退出 QBox 后运行新版安装包。原有设置和桌面布局会继续使用。
 - **反馈问题**：请附上 QBox 版本、Windows 版本和复现步骤。截图请先遮挡私人文件路径和剪贴板内容。[提交反馈](https://github.com/lqiaoqing/QBox/issues)
 - [版本说明](CHANGELOG.md) · [开发指南](DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [MIT 许可证](LICENSE)

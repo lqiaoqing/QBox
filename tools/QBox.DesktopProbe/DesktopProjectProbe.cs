@@ -82,18 +82,8 @@ internal static class DesktopProjectProbe
             typeof(MainWindow).GetMethod("AddDesktopSettings", members)!.Invoke(owner, [settings]);
             typeof(MainWindow).GetMethod("AddGeneralSettings", members)!.Invoke(owner, [general]);
             Check(Find<Button>(general).Any(button => Equals(button.Content, "检查更新")), "关于 QBox 缺少产品更新入口");
-            var releaseReader = type.Assembly.GetType("QBox.Desktop.ProductUpdates", true)!
-                .GetMethod("ReadPublishedVersion", BindingFlags.Static | BindingFlags.NonPublic)!;
-            Version? PublishedVersion(string json)
-            {
-                using var release = System.Text.Json.JsonDocument.Parse(json);
-                return (Version?)releaseReader.Invoke(null, [release.RootElement]);
-            }
-            Check(PublishedVersion("""{"tag_name":"v1.2.16","assets":[{"name":"QBox-Setup-1.2.16-x64.exe"}]}""") ==
-                new Version(1, 2, 16), "应识别有安装包的正式版本");
-            Check(PublishedVersion("""{"tag_name":"v1.2.16","assets":[{"name":"source.zip"}]}""") == null &&
-                PublishedVersion("""{"tag_name":"v1.2.16-beta","assets":[{"name":"QBox-Setup-1.2.16-x64.exe"}]}""") == null,
-                "源码发布和预览版不能作为正式产品更新");
+            CheckProductUpdate(type.Assembly, directory.FullName);
+            CheckMissingDisplayGrid(type);
             bool HasLabel(DependencyObject tree, string label) => Find<TextBlock>(tree).Any(item => item.Text == label);
             Check(HasLabel(general, "登录 Windows 时启动 QBox") && !HasLabel(settings, "登录 Windows 时启动 QBox"),
                 "登录启动应在通用设置");
@@ -245,6 +235,87 @@ internal static class DesktopProjectProbe
         {
             foreach (var file in directory.EnumerateFiles()) file.Delete();
             directory.Delete();
+        }
+    }
+
+    private static void CheckMissingDisplayGrid(Type organizer)
+    {
+        var screen = System.Windows.Forms.Screen.PrimaryScreen!;
+        var display = organizer.Assembly.GetType("QBox.Desktop.Organization.DesktopDisplay", true)!;
+        var monitor = (DesktopMonitorGeometry)display.GetMethod("Geometry", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [screen])!;
+        var originX = monitor.WorkArea.Left + 14;
+        var originY = monitor.WorkArea.Top + 2;
+        const int cellWidth = 76, cellHeight = 100;
+        var metrics = new DesktopIconMetrics("Segoe UI", 12, 400, false, true, cellWidth, cellHeight, 48,
+            originX, originY, Scale: monitor.Scale);
+        const string missing = "old-display-grid-probe";
+        // 上一套网格保留第 2 列和第 2 行空位，同时包含至少三行三列可恢复的步长。
+        (int Column, int Row)[] cells = [(0, 0), (1, 0), (3, 0), (0, 1), (1, 1), (0, 3)];
+        var icons = cells.Select((_, i) => new DesktopIcon($"测试{i}", $"item{i}.lnk", false, false,
+            new DesktopIconPosition(originX, originY + i * cellHeight, cellWidth, cellHeight, 48))).ToArray();
+        var saved = cells.Select((cell, i) => new DesktopLoosePosition(icons[i].Target, monitor.Name,
+            cell.Column * 2, cell.Row * 2, originX + cell.Column * 2 * cellWidth, originY + cell.Row * 2 * cellHeight,
+            new DesktopAnchor(missing, (14 + cell.Column * 150) / monitor.Scale, (2 + cell.Row * 202) / monitor.Scale))).ToArray();
+        var state = DesktopOrganizerState.Empty with { LooseLayout = saved };
+        var complete = organizer.GetMethod("CompleteLooseLayout", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var snapshot = new DesktopIconSnapshot(0, metrics, icons);
+        var restored = (DesktopLoosePosition[])complete.Invoke(null, [state, snapshot])!;
+        for (var i = 0; i < cells.Length; i++)
+        {
+            var target = restored.Single(item => item.Target == saved[i].Target);
+            var (column, row) = cells[i];
+            if (target.Monitor != monitor.Name || target.X != originX + column * cellWidth ||
+                target.Y != originY + row * cellHeight || target.Anchor != saved[i].Anchor)
+                throw new InvalidDataException("旧屏幕布局未按当前网格恢复原行列和锚点");
+        }
+        var repeated = (DesktopLoosePosition[])complete.Invoke(null, [state with { LooseLayout = restored }, snapshot])!;
+        if (!repeated.SequenceEqual(restored)) throw new InvalidDataException("重复恢复改变了已换算好的散放位置");
+    }
+
+    private static void CheckProductUpdate(Assembly desktop, string directory)
+    {
+        var updates = desktop.GetType("QBox.Desktop.ProductUpdates", true)!;
+        const BindingFlags methods = BindingFlags.Static | BindingFlags.NonPublic;
+        var reader = updates.GetMethod("ReadPublishedUpdate", methods)!;
+        var saver = updates.GetMethod("SaveVerifiedInstallerAsync", methods)!;
+        var bytes = "qbox updater probe"u8.ToArray();
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        var fixture = $$"""{"tag_name":"v1.2.22","assets":[{"name":"QBox-Setup-1.2.22-x64.exe","browser_download_url":"https://github.com/lqiaoqing/QBox/releases/download/v1.2.22/QBox-Setup-1.2.22-x64.exe","size":{{bytes.Length}},"digest":"sha256:{{hash}}"}]}""";
+        object? Parse(string json)
+        {
+            using var release = System.Text.Json.JsonDocument.Parse(json);
+            return reader.Invoke(null, [release.RootElement]);
+        }
+        var update = Parse(fixture) ?? throw new InvalidDataException("有效正式安装包未被识别");
+        if (Parse(fixture.Replace("github.com/lqiaoqing", "github.com/other", StringComparison.Ordinal)) != null ||
+            Parse(fixture.Replace("sha256:", "sha1:", StringComparison.Ordinal)) != null ||
+            Parse(fixture.Replace("v1.2.22", "v1.2.22-beta", StringComparison.Ordinal)) != null ||
+            Parse("""{"tag_name":"v1.2.22","assets":[{"name":"source.zip"}]}""") != null)
+            throw new InvalidDataException("无有效校验或不属于正式发布的安装包被识别为更新");
+
+        string Save(byte[] content)
+        {
+            using var source = new MemoryStream(content);
+            var download = (Task<string>)saver.Invoke(null, [update, directory, source, new Progress<int>(), CancellationToken.None])!;
+            return download.GetAwaiter().GetResult();
+        }
+        var path = Save(bytes);
+        var cache = Path.GetDirectoryName(path)!;
+        try
+        {
+            // 同样长度的损坏包必须拒绝，已校验的缓存不能被覆盖。
+            var damaged = bytes.ToArray();
+            damaged[0] ^= 1;
+            try { Save(damaged); throw new InvalidOperationException("损坏的更新包通过了校验"); }
+            catch (InvalidDataException) { }
+            if (!File.ReadAllBytes(path).SequenceEqual(bytes) || Directory.GetFiles(cache).Length != 1)
+                throw new InvalidDataException("失败的更新污染了已校验的缓存");
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(cache);
         }
     }
 }

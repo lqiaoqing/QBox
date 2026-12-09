@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
@@ -18,6 +19,10 @@ public partial class MainWindow
     private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation }
 
     private SettingsCategory _settingsCategory;
+    private ProductUpdate? _productUpdate;
+    private bool _productUpdateRunning;
+    private string _productUpdateStatus = "";
+    private Action? _refreshProductUpdateControls;
 
     internal void OpenDesktopSettings()
     {
@@ -284,42 +289,74 @@ public partial class MainWindow
     {
         var installed = new Version(assemblyVersion.Major, assemblyVersion.Minor, assemblyVersion.Build);
         var status = SettingsValue("");
-        status.Visibility = Visibility.Collapsed;
-        var check = Button("检查更新", (_, _) => { });
-        var open = Button("打开发布页", (_, _) =>
+        var action = Button("检查更新", async (_, _) => await RunProductUpdateAsync(installed));
+        _refreshProductUpdateControls = () =>
         {
-            if (!OpenProductLink(ProductUpdates.ReleasePage)) status.Text = "无法打开浏览器，请稍后重试。";
-        });
-        open.Visibility = Visibility.Collapsed;
-        check.Click += async (_, _) =>
-        {
-            check.IsEnabled = false;
-            open.Visibility = Visibility.Collapsed;
-            status.Visibility = Visibility.Visible;
-            status.Text = "正在检查更新…";
-            var cancellation = _lifetime.Token;
-            try
-            {
-                var latest = await ProductUpdates.CheckAsync(cancellation);
-                status.Text = latest == null ? "暂无可下载的正式版本。" :
-                    latest > installed ? $"有新版 {latest} 可下载。" : "当前已是最新版。";
-                open.Visibility = latest > installed ? Visibility.Visible : Visibility.Collapsed;
-            }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or System.IO.IOException)
-            {
-                _store.Log(error);
-                status.Text = "检查更新失败，请检查网络后重试。";
-            }
-            finally { check.IsEnabled = true; }
+            action.IsEnabled = !_productUpdateRunning;
+            action.Content = _productUpdate == null ? "检查更新" : "下载并安装";
+            status.Text = _productUpdateStatus;
+            status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
-        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        buttons.Children.Add(check);
-        buttons.Children.Add(open);
+        _refreshProductUpdateControls();
         var controls = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        controls.Children.Add(buttons);
+        controls.Children.Add(action);
         controls.Children.Add(status);
         AddSettingsRow(about, "产品更新", controls);
+    }
+
+    private async Task RunProductUpdateAsync(Version installed)
+    {
+        if (_productUpdateRunning || _quitting) return;
+        _productUpdateRunning = true;
+        var update = _productUpdate;
+        var cancellation = _lifetime.Token;
+        var installerStarted = false;
+        void Report(string text)
+        {
+            _productUpdateStatus = text;
+            _refreshProductUpdateControls?.Invoke();
+        }
+
+        try
+        {
+            if (update == null)
+            {
+                Report("正在检查更新…");
+                var latest = await ProductUpdates.CheckAsync(cancellation);
+                if (latest != null && latest.Version > installed) _productUpdate = latest;
+                Report(latest == null ? "暂无可校验的正式安装包。" : _productUpdate == null ? "当前已是最新版。" :
+                    $"发现新版 {latest.Version}。安装成功后会重新打开 QBox。");
+            }
+            else
+            {
+                Report($"正在下载 {update.Version}…");
+                // 切换设置页面时继续向当前控件报告进度，避免重复发起下载。
+                var progress = new Progress<int>(percent =>
+                {
+                    if (_productUpdateRunning && !installerStarted && ReferenceEquals(_productUpdate, update))
+                        Report($"正在下载 {update.Version}… {percent}%");
+                });
+                var path = await ProductUpdates.DownloadAsync(update, _options.StateDirectory, progress, cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                ProductUpdates.StartInstaller(path);
+                installerStarted = true;
+                Report("正在退出 QBox 以安装更新…");
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or
+            IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+        {
+            _store.Log(error);
+            _productUpdate = null;
+            Report(update == null ? "检查更新失败，请稍后重试。" : "无法下载、校验或启动更新安装包，请重新检查更新后重试。");
+        }
+        finally
+        {
+            _productUpdateRunning = false;
+            _refreshProductUpdateControls?.Invoke();
+        }
+        if (installerStarted) Quit();
     }
 
     private void AddDesktopSettings(Panel page)

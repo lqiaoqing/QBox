@@ -118,7 +118,7 @@ pwsh -File scripts/publish-desktop.ps1 -OutputDirectory releases/QBox
 
 发布为使用 .NET 10 桌面运行时的 Windows x64 程序。输出中的 `LICENSE`、`THIRD-PARTY-NOTICES.md` 和 `licenses/pinyin-data-LICENSE.txt` 需要随发布物保留。脚本不管理 Git 标签、不上传发布物，也不会停止已运行的程序。替换正在使用的正式 EXE 前应退出对应实例；已有版本归档不要无故覆盖。
 
-在仓库根目录双击 [build-installer.cmd](build-installer.cmd)。脚本从桌面项目读取版本，完成后显示 `releases/<版本号>/QBox-Setup-<版本号>-x64.exe`。打包机需要 .NET 10 SDK、Rust 和 Inno Setup 6.5 或以上。将 `ChineseSimplified.isl` 放在 `work/installer-tools/` 或 Inno Setup 的 `Languages/`。自定义工具位置时，从 PowerShell 传入路径：
+在仓库根目录双击 [build-installer.cmd](build-installer.cmd)。脚本从桌面项目读取版本，完成后显示 `releases/<版本号>/QBox-Setup-<版本号>-x64.exe`。正式安装包使用 C# 搜索引擎，打包机需要 .NET 10 SDK 和 [Inno Setup 6.5 或以上的 6.x 版本](https://jrsoftware.org/inno-setup/downloads)。脚本会查找默认的当前用户和系统安装目录，也支持把便携版放在 `work/installer-tools/Inno Setup 6/`。如果 Inno Setup 的 `Languages/` 里没有简体中文语言文件，将 [ChineseSimplified.isl](https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_4/Files/Languages/Unofficial/ChineseSimplified.isl) 下载到 `work/installer-tools/`。自定义工具位置时，从 PowerShell 传入路径：
 
 ```powershell
 .\scripts\publish-desktop-release.ps1 -InnoCompiler 'C:\path\ISCC.exe' -ChineseMessages 'C:\path\ChineseSimplified.isl'

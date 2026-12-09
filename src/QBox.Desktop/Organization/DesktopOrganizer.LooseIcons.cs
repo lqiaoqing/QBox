@@ -64,6 +64,10 @@ internal sealed partial class DesktopOrganizer
         var screens = Screen.AllScreens;
         var monitors = screens.Select(DesktopDisplay.Geometry).ToArray();
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
+        var unavailable = loose.Select(icon => saved.GetValueOrDefault(icon.Target)?.Anchor).OfType<DesktopAnchor>()
+            .Where(anchor => !monitors.Any(monitor => monitor.Name.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(anchor => anchor.Monitor, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => DesktopPlacement.InferSavedGrid(group), StringComparer.OrdinalIgnoreCase);
         var accepted = new List<DesktopLoosePosition>(loose.Length);
         foreach (var icon in loose.OrderByDescending(icon => saved.ContainsKey(icon.Target)).ThenByDescending(icon => icon.HasNativePosition))
         {
@@ -75,6 +79,16 @@ internal sealed partial class DesktopOrganizer
             var metrics = ScreenMetrics(screen, snapshot, state.LooseIconSize);
             var candidate = known ? DesktopPlacement.Project(prior!, monitors, monitor, metrics.IconSize, metrics.CellHeight) :
                 DesktopPlacement.Capture(icon.Target, monitor, 0, 0, native.X, native.Y);
+            if (prior?.Anchor is { } source && unavailable.GetValueOrDefault(source.Monitor) is { } grid &&
+                grid.CellWidth * metrics.Scale >= 1.5 * metrics.CellWidth && grid.CellHeight * metrics.Scale >= 1.5 * metrics.CellHeight)
+            {
+                // 缺失屏幕的旧网格明显更宽时，按原行列落到当前网格，避免在较密网格中每行每列都隔一格。
+                var (originX, originY, _) = GridGeometry(screen, snapshot, state.LooseIconSize);
+                var (column, row) = grid.CellOf(source);
+                candidate = candidate with { GridCol = column, GridRow = row,
+                    X = (int)Math.Min(int.MaxValue, originX + (long)column * metrics.CellWidth),
+                    Y = (int)Math.Min(int.MaxValue, originY + (long)row * metrics.CellHeight) };
+            }
             var area = screen.WorkingArea;
             // 确保所有散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
             if ((!known && !icon.HasNativePosition) || !area.Contains(candidate.X, candidate.Y) ||
