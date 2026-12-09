@@ -1,5 +1,8 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -267,14 +270,19 @@ internal static class DesktopProjectProbe
         // 模拟后台拿到正式发行版，核对更新入口能在原页面切换，并忽略已安装版本。
         var apply = windowType.GetMethod("ApplyBackgroundProductUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var action = Find<Button>(general).Single(button => Equals(button.Content, "检查更新"));
+        var titleButton = (Button)owner.FindName("TitleUpdateButton");
         var current = Parse(fixture.Replace(version.ToString(), installed.ToString(3), StringComparison.Ordinal))!;
         apply.Invoke(owner, [current]);
-        Check(Equals(action.Content, "检查更新"), "已安装版本被识别为新版");
+        Check(Equals(action.Content, "检查更新") && titleButton.Visibility == Visibility.Collapsed,
+            "已安装版本被识别为新版");
         apply.Invoke(owner, [update]);
         Check(Equals(action.Content, "下载并安装") && Find<TextBlock>(general).Any(item => item.Text.Contains($"发现新版 {version}")),
             "后台发现新版时没有刷新产品更新入口");
+        Check(titleButton.Visibility == Visibility.Visible && ((string)titleButton.ToolTip).Contains(version.ToString()),
+            "后台发现新版时没有在顶栏显示带版本号的入口");
+        CheckTitleProductDownload(owner, titleButton, apply, update.GetType(), version, bytes, hash, action);
         apply.Invoke(owner, [null]);
-        Check(Equals(action.Content, "检查更新"), "已撤回安装包仍可从设置下载");
+        Check(Equals(action.Content, "检查更新") && titleButton.Visibility == Visibility.Collapsed, "已撤回安装包仍可下载");
 
         string Save(byte[] content)
         {
@@ -299,5 +307,43 @@ internal static class DesktopProjectProbe
             File.Delete(path);
             Directory.Delete(cache);
         }
+    }
+
+    private static void CheckTitleProductDownload(MainWindow owner, Button titleButton, MethodInfo apply, Type updateType,
+        Version version, byte[] bytes, string hash, Button settingsAction)
+    {
+        // 只在回环连接提供分段的损坏数据，验证实际点击和下载进度，同时确保探针不会运行安装器。
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var url = new Uri($"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/probe.exe");
+        var localUpdate = Activator.CreateInstance(updateType, [version, url, (long)bytes.Length, hash]);
+        apply.Invoke(owner, [localUpdate]);
+        var status = (TextBlock)owner.FindName("TitleUpdateStatus");
+        var page = typeof(MainWindow).GetField("_page", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalPage = page.GetValue(owner);
+        titleButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(!titleButton.IsEnabled && !settingsAction.IsEnabled && status.Text == "0%" && Equals(page.GetValue(owner), originalPage),
+            "顶栏点击应在原页面开始下载并阻止重复操作");
+
+        var incoming = server.AcceptTcpClientAsync();
+        Program.Wait(() => incoming.IsCompleted);
+        using var client = incoming.GetAwaiter().GetResult();
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 5000;
+        using var request = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+        Check(request.ReadLine() is { } firstLine && firstLine.StartsWith("GET /probe.exe ", StringComparison.Ordinal),
+            "顶栏点击没有直接请求安装包");
+        while (request.ReadLine() is { Length: > 0 }) { }
+        var response = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+        stream.Write(response);
+        var half = bytes.Length / 2;
+        stream.Write(bytes, 0, half);
+        Program.Wait(() => status.Text == $"{100 * half / bytes.Length}%");
+        var damaged = bytes[half..];
+        damaged[^1] ^= 1;
+        stream.Write(damaged);
+        Program.Wait(() => titleButton.IsEnabled);
+        Check(titleButton.Visibility == Visibility.Visible && status.Text == "重试" && settingsAction.IsEnabled,
+            "校验失败后顶栏和设置必须恢复为可重试状态");
     }
 }

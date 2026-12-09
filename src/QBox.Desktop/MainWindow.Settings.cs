@@ -12,7 +12,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Threading;
 
 namespace QBox.Desktop;
 
@@ -24,14 +23,10 @@ public partial class MainWindow
     private SettingsCategory _settingsCategory;
     private ProductUpdate? _productUpdate;
     private Task<ProductUpdate?>? _productUpdateCheck;
-    private Version? _lastNotifiedProductVersion;
     private bool _productUpdateRunning;
-    private bool _productUpdateBalloon;
     private string _productUpdateStatus = "";
+    private string? _productUpdateTitleText;
     private Action? _refreshProductUpdateControls;
-    private Action? _selectGeneralSettings;
-    private FrameworkElement? _productUpdateControls;
-    private string ProductUpdateNotificationPath => Path.Combine(_options.StateDirectory, "updates", "notified-version.json");
 
     internal void OpenDesktopSettings()
     {
@@ -41,7 +36,6 @@ public partial class MainWindow
 
     private UIElement BuildSettings()
     {
-        _productUpdateControls = null;
         _refreshProductUpdateControls = null;
         var page = new DockPanel { Margin = new Thickness(24, 16, 24, 12) };
         page.Resources[typeof(Button)] = FindResource("WarmButton");
@@ -102,7 +96,6 @@ public partial class MainWindow
             var button = new RadioButton { Content = label, Style = (Style)FindResource("WarmSettingsTab") };
             AutomationProperties.SetName(button, label);
             button.Checked += (_, _) => Select(category, build);
-            if (category == SettingsCategory.General) _selectGeneralSettings = () => button.IsChecked = true;
             tabs.Children.Add(button);
             button.IsChecked = category == _settingsCategory;
         }
@@ -312,26 +305,12 @@ public partial class MainWindow
         var controls = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
         controls.Children.Add(action);
         controls.Children.Add(status);
-        _productUpdateControls = controls;
         AddSettingsRow(about, "产品更新", controls);
     }
 
-    private void OpenProductUpdateSettings()
+    private async void OnTitleProductUpdate(object sender, RoutedEventArgs e)
     {
-        if (_quitting) return;
-        if (IsVisible && _page == "Settings")
-        {
-            // 通过当前分类按钮切换，保留用户在其他设置分类里尚未保存的内容。
-            _selectGeneralSettings?.Invoke();
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            ActivateWindow();
-        }
-        else
-        {
-            _settingsCategory = SettingsCategory.General;
-            ShowWorkbenchPage("Settings");
-        }
-        Dispatcher.InvokeAsync(() => _productUpdateControls?.BringIntoView(), DispatcherPriority.Loaded);
+        if (_productUpdate != null) await RunProductUpdateAsync();
     }
 
     private async Task MonitorProductUpdatesAsync(CancellationToken cancellation)
@@ -340,9 +319,6 @@ public partial class MainWindow
         {
             // 启动后先让索引和界面完成初始化。后续检查与窗口显示状态无关。
             await Task.Delay(TimeSpan.FromSeconds(30), cancellation);
-            try { _lastNotifiedProductVersion = JsonSerializer.Deserialize<Version>(File.ReadAllBytes(ProductUpdateNotificationPath)); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-
             while (true)
             {
                 if (!_productUpdateRunning)
@@ -377,26 +353,33 @@ public partial class MainWindow
 
         var changed = _productUpdate?.Version != latest.Version;
         _productUpdate = latest;
-        if (!changed) return;
-        ReportProductUpdate(ProductUpdateAvailableStatus(latest));
-        if (_tray == null || latest.Version <= _lastNotifiedProductVersion) return;
-
-        _productUpdateBalloon = true;
-        _tray.ShowBalloonTip(5000, "QBox 有新版本", $"版本 {latest.Version} 已发布，点击查看更新。",
-            System.Windows.Forms.ToolTipIcon.Info);
-        // 保存已提示的版本，后台再查或重启时只更新入口状态。
-        _lastNotifiedProductVersion = latest.Version;
-        try { DesktopStore.WriteJson(ProductUpdateNotificationPath, latest.Version); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { _store.Log(error); }
+        if (changed) ReportProductUpdate(ProductUpdateAvailableStatus(latest));
     }
 
     private static string ProductUpdateAvailableStatus(ProductUpdate update) =>
         $"发现新版 {update.Version}。安装成功后会重新打开 QBox。";
 
-    private void ReportProductUpdate(string text)
+    private void ReportProductUpdate(string text, string? titleText = null)
     {
         _productUpdateStatus = text;
+        _productUpdateTitleText = titleText;
+        RefreshProductUpdateControls();
+    }
+
+    private void RefreshProductUpdateControls()
+    {
         _refreshProductUpdateControls?.Invoke();
+        var update = _productUpdate;
+        TitleUpdateButton.Visibility = update == null ? Visibility.Collapsed : Visibility.Visible;
+        TitleUpdateButton.IsEnabled = !_productUpdateRunning;
+        if (update == null) return;
+
+        TitleUpdateStatus.Text = _productUpdateTitleText ?? "";
+        TitleUpdateStatus.Visibility = _productUpdateTitleText == null ? Visibility.Collapsed : Visibility.Visible;
+        TitleUpdateIcon.Visibility = _productUpdateTitleText == null ? Visibility.Visible : Visibility.Collapsed;
+        var description = _productUpdateTitleText == null ? $"更新到 {update.Version}，点击下载并安装" : _productUpdateStatus;
+        TitleUpdateButton.ToolTip = description;
+        AutomationProperties.SetName(TitleUpdateButton, description);
     }
 
     private async Task RunProductUpdateAsync()
@@ -418,18 +401,18 @@ public partial class MainWindow
             }
             else
             {
-                ReportProductUpdate($"正在下载 {update.Version}…");
-                // 切换设置页面时继续向当前控件报告进度，避免重复发起下载。
+                ReportProductUpdate($"正在下载 {update.Version}…", "0%");
+                // 工作台顶栏和设置共用同一个下载状态，切换页面时继续显示进度。
                 var progress = new Progress<int>(percent =>
                 {
                     if (_productUpdateRunning && !installerStarted && ReferenceEquals(_productUpdate, update))
-                        ReportProductUpdate($"正在下载 {update.Version}… {percent}%");
+                        ReportProductUpdate($"正在下载 {update.Version}… {percent}%", $"{percent}%");
                 });
                 var path = await ProductUpdates.DownloadAsync(update, _options.StateDirectory, progress, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 ProductUpdates.StartInstaller(path);
                 installerStarted = true;
-                ReportProductUpdate("正在退出 QBox 以安装更新…");
+                ReportProductUpdate("正在退出 QBox 以安装更新…", "安装…");
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -437,13 +420,14 @@ public partial class MainWindow
             IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
             _store.Log(error);
-            _productUpdate = null;
-            ReportProductUpdate(update == null ? "检查更新失败，请稍后重试。" : "无法下载、校验或启动更新安装包，请重新检查更新后重试。");
+            // 保留已发现的版本，让下载失败后仍可在原按钮重试。
+            ReportProductUpdate(update == null ? "检查更新失败，请稍后重试。" : "无法下载、校验或启动更新安装包，点击重试。",
+                update == null ? null : "重试");
         }
         finally
         {
             _productUpdateRunning = false;
-            _refreshProductUpdateControls?.Invoke();
+            RefreshProductUpdateControls();
         }
         if (installerStarted) Quit();
     }

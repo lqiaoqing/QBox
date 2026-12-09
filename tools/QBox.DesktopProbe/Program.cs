@@ -144,11 +144,6 @@ internal static class Program
             if (!FindInTool<RadioButton>(host).Any(tab => Equals(tab.Content, "桌面整理") && tab.IsChecked == true))
                 throw new InvalidDataException("桌面整理设置没有打开对应分类");
             Capture("desktop-organization-settings");
-            // 托盘通知和菜单共用此入口，在设置已打开时应切换到通用并显示更新按钮。
-            typeof(MainWindow).GetMethod("OpenProductUpdateSettings", Private)!.Invoke(window, null);
-            if (!FindInTool<RadioButton>(host).Any(tab => Equals(tab.Content, "通用") && tab.IsChecked == true) ||
-                !FindInTool<Button>(host).Any(button => Equals(button.Content, "检查更新")))
-                throw new InvalidDataException("托盘产品更新没有打开关于 QBox");
         }
 #if QBOX_GLOBAL_NAME_SHARING
         if (!window.Title.Contains("全局共享试用", StringComparison.Ordinal)) throw new InvalidDataException("试用窗口未标识构建类型");
@@ -330,7 +325,7 @@ internal static class Program
         Console.WriteLine("Desktop lifecycle probe passed");
         return 0;
     }
-    private static void Wait(Func<bool> done)
+    internal static void Wait(Func<bool> done)
     {
         var timer = Stopwatch.StartNew();
         while (!done())
