@@ -179,6 +179,7 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
+        _ = MonitorProductUpdatesAsync(_lifetime.Token);
         DesktopOrganization.Start(_options.OrganizerAction == null);
         if (_options.StartHidden) Hide(); else ShowWorkbench();
         await ReloadAsync();
@@ -198,6 +199,12 @@ public partial class MainWindow : Window
             Visible = true
         };
         _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ShowWorkbench);
+        _tray.BalloonTipClicked += (_, _) =>
+        {
+            if (!_productUpdateBalloon) return;
+            _productUpdateBalloon = false;
+            Dispatcher.BeginInvoke(OpenProductUpdateSettings);
+        };
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("打开搜索", null, (_, _) => Dispatcher.BeginInvoke(ShowSearch));
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
@@ -215,13 +222,19 @@ public partial class MainWindow : Window
         menu.Opening += (_, _) => assistant.Checked =
             DesktopOrganization.IsWidgetEnabled(QBox.Core.Organization.DesktopWidgetKind.Assistant);
         menu.Items.Add("更新索引", null, (_, _) => Dispatcher.BeginInvoke(async () => await UpdateAsync()));
+        var productUpdate = menu.Items.Add("产品更新…", null, (_, _) => Dispatcher.BeginInvoke(OpenProductUpdateSettings));
+        menu.Opening += (_, _) => productUpdate.Text = _productUpdate is { } update ? $"QBox 有新版 {update.Version}…" : "产品更新…";
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("退出 QBox", null, (_, _) => Dispatcher.BeginInvoke(Quit));
         _tray.ContextMenuStrip = menu;
     }
 
-    internal void ShowDesktopOrganizerError(string message) =>
+    internal void ShowDesktopOrganizerError(string message)
+    {
+        // 整理警告与更新提醒共用托盘图标，点警告时不跳转到更新页。
+        _productUpdateBalloon = false;
         _tray?.ShowBalloonTip(5000, "QBox 桌面整理", message, System.Windows.Forms.ToolTipIcon.Warning);
+    }
 
     public void ShowSearch()
     {
