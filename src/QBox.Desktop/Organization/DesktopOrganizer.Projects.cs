@@ -19,7 +19,6 @@ internal sealed partial class DesktopOrganizer
         _organizeButton!.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         _newProjectButton!.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         _restoreButton!.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        _useWindowsPositionsButton!.Visibility = _state.HasLayout ? Visibility.Visible : Visibility.Collapsed;
         _inactiveWidgetButton!.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         _arrangementStatus!.Text = active ? "● 已整理" : _state.HasLayout ? "● 已还原 · 布局已保存" : "● 未整理";
         UpdateLayoutControls();

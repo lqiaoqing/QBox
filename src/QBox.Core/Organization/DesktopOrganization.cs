@@ -199,8 +199,7 @@ public static class DesktopOrganizerStateFile
     {
         if (positions.Any(position => position is not { Target.Length: > 0, Monitor.Length: > 0 } ||
                 (position.Anchor is { } anchor && (string.IsNullOrWhiteSpace(anchor.Monitor) ||
-                    !double.IsFinite(anchor.OffsetX) || !double.IsFinite(anchor.OffsetY) ||
-                    anchor.GridCol is < 0 || anchor.GridRow is < 0 || anchor.GridCol.HasValue != anchor.GridRow.HasValue))) ||
+                    !double.IsFinite(anchor.OffsetX) || !double.IsFinite(anchor.OffsetY)))) ||
             positions.Select(position => position.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != positions.Length)
             throw new InvalidDataException("散放坐标中存在无效或重复的图标。");
     }
@@ -243,12 +242,11 @@ public static class DesktopOrganizerStateFile
         bool ListView = false, int Sort = 0, int Surface = 0);
 }
 
-public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo, ToggleArrangement, UseWindowsIconPositions }
+public enum DesktopAction { Organize, NewBox, Restore, ResetInitial, ToggleAssistant, ToggleClockWeather, ToggleNotes, ToggleTodo, ToggleArrangement }
 
 public static class DesktopActions
 {
-    public static bool CanUseArrangement(DesktopAction action, bool enabled) =>
-        action is DesktopAction.Organize or DesktopAction.UseWindowsIconPositions || enabled;
+    public static bool CanUseArrangement(DesktopAction action, bool enabled) => action == DesktopAction.Organize || enabled;
 
     public static readonly (DesktopAction Action, string Argument, string Label)[] ArrangementCommands =
         [(DesktopAction.Organize, "organize", "一键整理桌面"), (DesktopAction.NewBox, "new-box", "新建空白格子"),

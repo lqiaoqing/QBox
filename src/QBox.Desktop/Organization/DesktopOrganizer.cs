@@ -291,13 +291,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 return;
             }
 
-            var useWindowsPositions = action == DesktopAction.UseWindowsIconPositions;
             var collect = !restoreOnly && action is (DesktopAction.Organize or DesktopAction.ResetInitial);
-            var snapshot = !collect && !useWindowsPositions && _snapshot is { } cached ? cached :
+            var snapshot = !collect && _snapshot is { } cached ? cached :
                 await ReadSettledIconCatalogAsync(_snapshot, DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
             if (_disposed) return;
             var next = _state;
-            var renames = collect || useWindowsPositions ? ReadPendingRenames(snapshot.Icons) : [];
+            var renames = collect ? ReadPendingRenames(snapshot.Icons) : [];
             foreach (var (before, after) in renames) next = DesktopItemOrganizer.RenameTarget(next, before, after);
             var assignmentsBeforeCollect = next.Assignments.Length;
             var screen = action == DesktopAction.NewBox
@@ -326,8 +325,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
             next = next.WithArrangementEnabled(true);
             if (newBox == null || _snapshot == null)
-                next = next with { LooseLayout = CompleteLooseLayout(next, snapshot, useWindowsPositions),
-                    LooseSortMode = useWindowsPositions ? null : next.LooseSortMode };
+                next = next with { LooseLayout = CompleteLooseLayout(next, snapshot) };
 
             if (!restoreOnly) _hidden = false;
 
@@ -357,7 +355,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             _hostInterrupted = false;
             if (!presented) return;
             var count = _state.Assignments.Length - assignmentsBeforeCollect;
-            Report(useWindowsPositions ? "已按 Windows 位置摆放散放图标，已收纳的文件仍在格子里。" : action == DesktopAction.Organize && collect ?
+            Report(action == DesktopAction.Organize && collect ?
                 (count == 0 ? "没有待收纳的文件或文件夹。" : $"已收纳 {count} 项到「最近」格。") :
                 $"已整理桌面 · {_state.Fences.Length} 个格子");
         }
@@ -815,7 +813,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private Button? _organizeButton;
     private Button? _newProjectButton;
     private Button? _restoreButton;
-    private Button? _useWindowsPositionsButton;
     private TextBlock? _arrangementStatus;
     private TextBlock? _settingsMessage;
 
@@ -857,9 +854,6 @@ internal sealed partial class DesktopOrganizer : IDisposable
         }
         _restoreButton = Button("恢复桌面", () => _ = RunCommandAsync(DesktopAction.Restore));
         commands.Children.Add(_restoreButton);
-        _useWindowsPositionsButton = Button("按 Windows 位置摆放", () => _ = RunCommandAsync(DesktopAction.UseWindowsIconPositions));
-        _useWindowsPositionsButton.ToolTip = "按 Windows 原生桌面位置重新摆放散放图标，保留格子和文件归属";
-        commands.Children.Add(_useWindowsPositionsButton);
         // 关闭整理时仍可编辑已保存的项目，也可直接创建便签或待办。
         _inactiveWidgetButton = MenuButton("新建小组件 ▾", "新建小组件", () =>
             [MenuAction("新建便签", AddNote), MenuAction("新建待办", AddTodo)]);
