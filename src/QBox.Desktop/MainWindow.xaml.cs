@@ -151,7 +151,8 @@ public partial class MainWindow : Window
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
         InitializeTranslation();
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
-        _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log, _options.StateDirectory, OpenTranslateWithText,
+        _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log,
+            _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {

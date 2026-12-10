@@ -625,5 +625,53 @@ public partial class MainWindow
         var saveDirText = SettingsValue(defaultSaveDir);
         AddSettingsRow(p, "保存目录", saveDirText);
         AddSettingsRow(p, "更改目录", Button("选择保存目录…", (_, _) => ChooseCaptureSaveDirectory(saveDirText)));
+
+        p = AddSettingsGroup(page, "历史保留");
+        var historyLimit = new TextBox
+        {
+            Width = 105, Margin = new Thickness(0, 0, 8, 0),
+            Text = _settings.CaptureHistoryMaxEntries.ToString(), VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(historyLimit, "截图历史保留条数");
+        var historyStatus = Text("", 12, Muted);
+        historyStatus.Margin = new Thickness(14, 0, 14, 8);
+        historyStatus.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(historyStatus, AutomationLiveSetting.Polite);
+        var historyActions = new WrapPanel();
+        historyActions.Children.Add(historyLimit);
+        historyActions.Children.Add(Button("保存条数", (_, _) =>
+        {
+            historyStatus.Visibility = Visibility.Visible;
+            if (!int.TryParse(historyLimit.Text, out var limit) || limit <= 0)
+            {
+                historyStatus.Text = "请输入大于 0 的整数。";
+                return;
+            }
+
+            var next = _settings with { CaptureHistoryMaxEntries = limit };
+            try { _store.Save(next); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                _store.Log(error);
+                historyStatus.Text = "保留条数未保存，请重试。";
+                return;
+            }
+
+            // 先保存设置，再清理历史，避免设置写入失败时已经删除旧截图。
+            _settings = next;
+            historyLimit.Text = limit.ToString();
+            try
+            {
+                _capture?.SetHistoryMaxEntries(limit);
+                historyStatus.Text = $"已保存，最多保留 {limit} 条。";
+            }
+            catch (IOException error)
+            {
+                _store.Log(error);
+                historyStatus.Text = "保留条数已保存，旧记录将在下次成功记录截图或启动时清理。";
+            }
+        }));
+        AddSettingsRow(p, "截图历史保留条数", historyActions, "默认 30 条。保存后会清理超出条数的最旧记录。");
+        p.Children.Add(historyStatus);
     }
 }

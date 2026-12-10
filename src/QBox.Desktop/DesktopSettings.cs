@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using QBox.Core.Capture;
 using QBox.Core.Clipboard;
 using QBox.Core.Organization;
 using QBox.Core.Translation;
@@ -43,6 +44,7 @@ public sealed record DesktopSettings(
     string CaptureHotkey = DesktopDefaults.CaptureHotkey,
     string PinClipboardHotkey = DesktopDefaults.PinClipboardHotkey,
     string? CaptureSaveDirectory = null,
+    int CaptureHistoryMaxEntries = CaptureHistoryStore.DefaultMaxEntries,
     bool UseEnhancedOcrEngine = false,
     string TranslateHotkey = DesktopDefaults.TranslateHotkey,
     bool TranslateGrabSelection = true,
@@ -124,6 +126,8 @@ internal sealed class DesktopStore(string stateDirectory)
                 ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650),
                 CaptureHotkey = settings.CaptureHotkey ?? DesktopDefaults.CaptureHotkey,
                 PinClipboardHotkey = settings.PinClipboardHotkey ?? DesktopDefaults.PinClipboardHotkey,
+                CaptureHistoryMaxEntries = settings.CaptureHistoryMaxEntries > 0
+                    ? settings.CaptureHistoryMaxEntries : CaptureHistoryStore.DefaultMaxEntries,
                 TranslateHotkey = HotkeyRegistration.IsValidTranslateSetting(settings.TranslateHotkey)
                     ? settings.TranslateHotkey : DesktopDefaults.TranslateHotkey,
                 TranslatePrimaryEngine = NormalizeTranslationEngine(settings.TranslatePrimaryEngine, TranslationEngineIds.OfflineHyMt),

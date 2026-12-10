@@ -34,6 +34,7 @@ internal sealed class CaptureService : IDisposable
         ClipboardService? clipboard,
         Func<string?> getSaveDirectory,
         Action<Exception> log,
+        int historyMaxEntries,
         string? stateDirectory = null,
         Action<string>? openTranslate = null,
         Action<bool>? onEnhancedEngineChanged = null)
@@ -46,7 +47,7 @@ internal sealed class CaptureService : IDisposable
         var baseDir = string.IsNullOrWhiteSpace(stateDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox")
             : stateDirectory;
-        _historyStore = new CaptureHistoryStore(Path.Combine(baseDir, "capture-history"), maxEntries: 10);
+        _historyStore = new CaptureHistoryStore(Path.Combine(baseDir, "capture-history"), historyMaxEntries);
     }
 
     public IReadOnlyList<PinImageWindow> ActivePins => _pins;
@@ -287,6 +288,13 @@ internal sealed class CaptureService : IDisposable
     {
         if (_historyStore.Delete(id))
             HistoryChanged?.Invoke();
+    }
+
+    public void SetHistoryMaxEntries(int maxEntries)
+    {
+        var previousCount = _historyStore.Count;
+        _historyStore.SetMaxEntries(maxEntries);
+        if (_historyStore.Count != previousCount) HistoryChanged?.Invoke();
     }
 
     public void ClearHistory()

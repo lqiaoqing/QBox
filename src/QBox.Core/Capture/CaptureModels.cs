@@ -882,11 +882,13 @@ public sealed record CaptureHistoryEntry(
 /// </summary>
 public sealed class CaptureHistoryStore
 {
+    public const int DefaultMaxEntries = 30;
+
     private readonly string _directory;
-    private readonly int _maxEntries;
+    private int _maxEntries;
     private readonly List<CaptureHistoryEntry> _entries = [];
 
-    public CaptureHistoryStore(string directory, int maxEntries = 10)
+    public CaptureHistoryStore(string directory, int maxEntries = DefaultMaxEntries)
     {
         _directory = directory;
         _maxEntries = Math.Max(1, maxEntries);
@@ -901,6 +903,18 @@ public sealed class CaptureHistoryStore
 
     public string GetScreenPath(CaptureHistoryEntry entry) => Path.Combine(_directory, entry.ScreenFileName);
     public string GetCropPath(CaptureHistoryEntry entry) => Path.Combine(_directory, entry.CropFileName);
+
+    public void SetMaxEntries(int maxEntries)
+    {
+        // 设置已保存时，即使索引暂时无法写入，下次记录也要使用新的容量。
+        _maxEntries = Math.Max(1, maxEntries);
+        if (_entries.Count <= _maxEntries) return;
+
+        var retained = _entries.Take(_maxEntries).ToArray();
+        if (!Save(retained)) throw new IOException("无法更新截图历史索引");
+        _entries.RemoveRange(_maxEntries, _entries.Count - _maxEntries);
+        CleanupOrphanImages();
+    }
 
     public CaptureHistoryEntry Record(
         byte[] screenPngBytes,
@@ -967,12 +981,13 @@ public sealed class CaptureHistoryStore
             var loaded = File.Exists(indexPath)
                 ? JsonSerializer.Deserialize<List<CaptureHistoryEntry>>(File.ReadAllText(indexPath)) ?? []
                 : [];
-            _entries.AddRange(loaded.Where(item => File.Exists(GetCropPath(item))).Take(_maxEntries));
-            CleanupOrphanImages();
+            _entries.AddRange(loaded.Where(item => File.Exists(GetCropPath(item))));
+            if (_entries.Count > _maxEntries) SetMaxEntries(_maxEntries);
+            else CleanupOrphanImages();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            // 无法读取索引时保留原图，避免把未知记录误当成孤儿。
+            // 索引读写失败时保留原图，等待下次成功写入。
         }
     }
 

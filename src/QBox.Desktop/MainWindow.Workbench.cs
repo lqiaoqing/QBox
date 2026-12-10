@@ -614,7 +614,7 @@ public partial class MainWindow
             {
                 var idx = i;
                 var entry = histories[i];
-                // 列表缩略图仅按 320px 宽度解码，避免把 10 张 4K 原图全部加载进托管堆导致内存飙升
+                // 历史列表按缩略图宽度解码，避免加载所有原图。
                 var thumbBmp = capture.LoadHistoryCropBitmap(entry, decodePixelWidth: 320);
                 var card = new Border
                 {
