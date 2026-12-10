@@ -179,6 +179,7 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
+        _ = MonitorProductUpdatesAsync(_lifetime.Token);
         DesktopOrganization.Start(_options.OrganizerAction == null);
         if (_options.StartHidden) Hide(); else ShowWorkbench();
         await ReloadAsync();

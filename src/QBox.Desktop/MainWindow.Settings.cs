@@ -6,6 +6,7 @@ using System.IO;
 using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -18,10 +19,13 @@ public partial class MainWindow
 {
     private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation }
 
+    private static readonly Version InstalledProductVersion = new(typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
     private SettingsCategory _settingsCategory;
     private ProductUpdate? _productUpdate;
+    private Task<ProductUpdate?>? _productUpdateCheck;
     private bool _productUpdateRunning;
     private string _productUpdateStatus = "";
+    private string? _productUpdateTitleText;
     private Action? _refreshProductUpdateControls;
 
     internal void OpenDesktopSettings()
@@ -32,6 +36,7 @@ public partial class MainWindow
 
     private UIElement BuildSettings()
     {
+        _refreshProductUpdateControls = null;
         var page = new DockPanel { Margin = new Thickness(24, 16, 24, 12) };
         page.Resources[typeof(Button)] = FindResource("WarmButton");
         page.Resources[typeof(ComboBox)] = FindResource("WarmComboBox");
@@ -268,7 +273,7 @@ public partial class MainWindow
         help.Children.Add(Button("反馈问题", (_, _) =>
             OpenProductLink("https://github.com/lqiaoqing/QBox/issues")));
         AddSettingsRow(about, "帮助与反馈", help);
-        AddProductUpdateRow(about, assembly.GetName().Version!);
+        AddProductUpdateRow(about);
     }
 
     private bool OpenProductLink(string url)
@@ -285,11 +290,10 @@ public partial class MainWindow
         }
     }
 
-    private void AddProductUpdateRow(Panel about, Version assemblyVersion)
+    private void AddProductUpdateRow(Panel about)
     {
-        var installed = new Version(assemblyVersion.Major, assemblyVersion.Minor, assemblyVersion.Build);
         var status = SettingsValue("");
-        var action = Button("检查更新", async (_, _) => await RunProductUpdateAsync(installed));
+        var action = Button("检查更新", async (_, _) => await RunProductUpdateAsync());
         _refreshProductUpdateControls = () =>
         {
             action.IsEnabled = !_productUpdateRunning;
@@ -304,43 +308,111 @@ public partial class MainWindow
         AddSettingsRow(about, "产品更新", controls);
     }
 
-    private async Task RunProductUpdateAsync(Version installed)
+    private async void OnTitleProductUpdate(object sender, RoutedEventArgs e)
+    {
+        if (_productUpdate != null) await RunProductUpdateAsync();
+    }
+
+    private async Task MonitorProductUpdatesAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            // 启动后先让索引和界面完成初始化。后续检查与窗口显示状态无关。
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellation);
+            while (true)
+            {
+                if (!_productUpdateRunning)
+                {
+                    try { ApplyBackgroundProductUpdate(await CheckForProductUpdateAsync(cancellation)); }
+                    catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException) { }
+                }
+                await Task.Delay(TimeSpan.FromHours(6), cancellation);
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+
+    private async Task<ProductUpdate?> CheckForProductUpdateAsync(CancellationToken cancellation)
+    {
+        // 手动检查与后台检查共用进行中的请求，下载仍由用户确认后发起。
+        var check = _productUpdateCheck ??= ProductUpdates.CheckAsync(cancellation);
+        try { return await check; }
+        finally { if (ReferenceEquals(_productUpdateCheck, check)) _productUpdateCheck = null; }
+    }
+
+    private void ApplyBackgroundProductUpdate(ProductUpdate? latest)
+    {
+        if (_quitting || _productUpdateRunning) return;
+        if (latest == null || latest.Version <= InstalledProductVersion)
+        {
+            if (_productUpdate == null) return;
+            _productUpdate = null;
+            ReportProductUpdate("");
+            return;
+        }
+
+        var changed = _productUpdate?.Version != latest.Version;
+        _productUpdate = latest;
+        if (changed) ReportProductUpdate(ProductUpdateAvailableStatus(latest));
+    }
+
+    private static string ProductUpdateAvailableStatus(ProductUpdate update) =>
+        $"发现新版 {update.Version}。安装成功后会重新打开 QBox。";
+
+    private void ReportProductUpdate(string text, string? titleText = null)
+    {
+        _productUpdateStatus = text;
+        _productUpdateTitleText = titleText;
+        RefreshProductUpdateControls();
+    }
+
+    private void RefreshProductUpdateControls()
+    {
+        _refreshProductUpdateControls?.Invoke();
+        var update = _productUpdate;
+        TitleUpdateButton.Visibility = update == null ? Visibility.Collapsed : Visibility.Visible;
+        TitleUpdateButton.IsEnabled = !_productUpdateRunning;
+        if (update == null) return;
+
+        TitleUpdateStatus.Text = _productUpdateTitleText ?? "";
+        TitleUpdateStatus.Visibility = _productUpdateTitleText == null ? Visibility.Collapsed : Visibility.Visible;
+        TitleUpdateIcon.Visibility = _productUpdateTitleText == null ? Visibility.Visible : Visibility.Collapsed;
+        var description = _productUpdateTitleText == null ? $"更新到 {update.Version}，点击下载并安装" : _productUpdateStatus;
+        TitleUpdateButton.ToolTip = description;
+        AutomationProperties.SetName(TitleUpdateButton, description);
+    }
+
+    private async Task RunProductUpdateAsync()
     {
         if (_productUpdateRunning || _quitting) return;
         _productUpdateRunning = true;
         var update = _productUpdate;
         var cancellation = _lifetime.Token;
         var installerStarted = false;
-        void Report(string text)
-        {
-            _productUpdateStatus = text;
-            _refreshProductUpdateControls?.Invoke();
-        }
-
         try
         {
             if (update == null)
             {
-                Report("正在检查更新…");
-                var latest = await ProductUpdates.CheckAsync(cancellation);
-                if (latest != null && latest.Version > installed) _productUpdate = latest;
-                Report(latest == null ? "暂无可校验的正式安装包。" : _productUpdate == null ? "当前已是最新版。" :
-                    $"发现新版 {latest.Version}。安装成功后会重新打开 QBox。");
+                ReportProductUpdate("正在检查更新…");
+                var latest = await CheckForProductUpdateAsync(cancellation);
+                if (latest != null && latest.Version > InstalledProductVersion) _productUpdate = latest;
+                ReportProductUpdate(latest == null ? "暂无可校验的正式安装包。" : _productUpdate == null ? "当前已是最新版。" :
+                    ProductUpdateAvailableStatus(_productUpdate));
             }
             else
             {
-                Report($"正在下载 {update.Version}…");
-                // 切换设置页面时继续向当前控件报告进度，避免重复发起下载。
+                ReportProductUpdate($"正在下载 {update.Version}…", "0%");
+                // 工作台顶栏和设置共用同一个下载状态，切换页面时继续显示进度。
                 var progress = new Progress<int>(percent =>
                 {
                     if (_productUpdateRunning && !installerStarted && ReferenceEquals(_productUpdate, update))
-                        Report($"正在下载 {update.Version}… {percent}%");
+                        ReportProductUpdate($"正在下载 {update.Version}… {percent}%", $"{percent}%");
                 });
                 var path = await ProductUpdates.DownloadAsync(update, _options.StateDirectory, progress, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 ProductUpdates.StartInstaller(path);
                 installerStarted = true;
-                Report("正在退出 QBox 以安装更新…");
+                ReportProductUpdate("正在退出 QBox 以安装更新…", "安装…");
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -348,13 +420,14 @@ public partial class MainWindow
             IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
             _store.Log(error);
-            _productUpdate = null;
-            Report(update == null ? "检查更新失败，请稍后重试。" : "无法下载、校验或启动更新安装包，请重新检查更新后重试。");
+            // 保留已发现的版本，让下载失败后仍可在原按钮重试。
+            ReportProductUpdate(update == null ? "检查更新失败，请稍后重试。" : "无法下载、校验或启动更新安装包，点击重试。",
+                update == null ? null : "重试");
         }
         finally
         {
             _productUpdateRunning = false;
-            _refreshProductUpdateControls?.Invoke();
+            RefreshProductUpdateControls();
         }
         if (installerStarted) Quit();
     }

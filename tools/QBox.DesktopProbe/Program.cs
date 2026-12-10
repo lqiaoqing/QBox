@@ -325,7 +325,7 @@ internal static class Program
         Console.WriteLine("Desktop lifecycle probe passed");
         return 0;
     }
-    private static void Wait(Func<bool> done)
+    internal static void Wait(Func<bool> done)
     {
         var timer = Stopwatch.StartNew();
         while (!done())
