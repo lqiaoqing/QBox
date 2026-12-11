@@ -7,6 +7,7 @@ dotnet run --project tools/QBox.DesktopProbe -c Release -- work/desktop-lifecycl
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --resources-only
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --desktop-boxes-only
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --desktop-menu-only
+dotnet run --project tools/QBox.DesktopProbe -c Release -- --search-hotkey-only
 ```
 
 使用独立状态、屏幕外 STA 窗口和占位图标，实际调用 `MainWindow` 的查询、目录刷新、隐藏/显示及图标队列逻辑。验证内容不变时保留结果行，隐藏输入/刷新不启动查询，唤出使用最新覆盖层，旧图标任务可清空且队列继续可用。报告写入状态目录上一级的 `report.json`。
@@ -22,3 +23,5 @@ dotnet run --project tools/QBox.DesktopProbe -c Release -- --desktop-menu-only
 `--desktop-boxes-only` 验证 WPF 格子的过滤、置顶、视图切换、内联改名和空格删除按钮。窗口保持未挂载状态，探针可在已有桌面整理实例时运行。
 
 `--desktop-menu-only` 验证 Windows 右键入口在一键整理与整理子菜单之间切换。探针使用独立的临时注册表项，结束时清理该项。
+
+`--search-hotkey-only` 调用真实的搜索快捷键回调，验证工作台从最小化状态恢复到完整搜索页。

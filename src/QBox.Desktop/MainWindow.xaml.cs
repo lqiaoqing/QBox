@@ -265,10 +265,14 @@ public partial class MainWindow : Window
     private void ToggleSearch()
     {
         if (!IsVisible) { ShowSearch(); return; }
-        if (!IsActive)
+        if (WindowState == WindowState.Minimized || !IsActive)
         {
-            if (_chrome.Kind == SearchChromeKind.Full) { SetPage("Search"); ActivateWindow(); FocusQueryBox(); }
-            else ShowSearch();
+            if (_chrome.Kind != SearchChromeKind.Full) { ShowSearch(); return; }
+            // 最小化的工作台仍然满足 IsVisible，先恢复窗口，才能激活并聚焦搜索框。
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            SetPage("Search");
+            ActivateWindow();
+            FocusQueryBox();
             return;
         }
         if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") { SetPage("Search"); ActivateWindow(); FocusQueryBox(); return; }
