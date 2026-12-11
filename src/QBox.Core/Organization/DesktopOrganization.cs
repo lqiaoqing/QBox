@@ -39,14 +39,15 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts,
     DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true,
-    DesktopFenceSortMode? LooseSortMode = null, bool AssistantHiddenForRestore = false, bool HideAssistantOnRestore = true)
+    DesktopFenceSortMode? LooseSortMode = null, bool AssistantHiddenForRestore = false, bool HideAssistantOnRestore = false)
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 
     public bool NeedsDesktopCanvas(bool hidden) => Assignments.Length > 0 || hidden || !LooseIconsVisible;
 
     [JsonIgnore]
-    public bool AssistantVisible => Widgets?.ShowAssistant == true && !AssistantHiddenForRestore;
+    // 旧配置可能只保存了临时隐藏标记；当前选项关闭时按助手的显示偏好处理。
+    public bool AssistantVisible => Widgets?.ShowAssistant == true && !(HideAssistantOnRestore && AssistantHiddenForRestore);
 
     public DesktopOrganizerState WithArrangementEnabled(bool enabled) => this with
     {

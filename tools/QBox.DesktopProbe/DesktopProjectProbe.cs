@@ -90,7 +90,7 @@ internal static class DesktopProjectProbe
             Check(Find<Button>(settings).Any(button => Equals(button.Content, "录入自定义…")), "整理快捷键缺少自定义录入");
             var hideOnRestore = Find<CheckBox>(settings).Single(toggle =>
                 AutomationProperties.GetName(toggle) == "恢复桌面时隐藏桌面助手");
-            Check(hideOnRestore.IsChecked == true, "恢复桌面默认应隐藏助手");
+            Check(hideOnRestore.IsChecked == false, "恢复桌面默认应保留助手");
             Check(HasLabel(panel, "显示桌面助手") && HasLabel(panel, "本地天气") && !HasLabel(settings, "显示桌面助手"),
                 "桌面助手和天气应在桌面整理页");
             Check(!HasLabel(panel, "天气城市") && !HasLabel(settings, "双击桌面空白处隐藏或显示项目"),
@@ -140,12 +140,10 @@ internal static class DesktopProjectProbe
 
             // 走快捷键的实际整理切换入口，助手探针始终保持未挂到 Explorer 的状态。
             var toggleArrangement = type.GetMethod("ToggleArrangement", members)!;
-            hideOnRestore.IsChecked = false;
-            hideOnRestore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             toggleArrangement.Invoke(organizer, null);
             Check(!Current().Enabled && !Current().HideAssistantOnRestore && Current().AssistantVisible &&
                 !closed && ReferenceEquals(widgetWindows["assistant"], assistant) && HasLabel(assistant, "一键整理"),
-                "关闭恢复时隐藏助手后，恢复桌面应保留助手和一键整理入口");
+                "默认恢复桌面应保留助手和一键整理入口");
             stateField.SetValue(organizer, Current().WithArrangementEnabled(true));
             hideOnRestore.IsChecked = true;
             hideOnRestore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

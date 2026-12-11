@@ -318,6 +318,7 @@ internal static class DesktopOrganizationChecks
                 var note = new DesktopStickyNote(Guid.NewGuid(), "保留便签", "内容", NoteColor.Sky, placement, DateTimeOffset.UnixEpoch);
                 var original = DesktopOrganizerState.Empty.WithArrangementEnabled(true) with
                 {
+                    HideAssistantOnRestore = true,
                     Widgets = DesktopWidgetsConfig.Empty with { ShowAssistant = true, AssistantPlacement = placement,
                         AssistantAppearance = new("375E9A", .55),
                         ShowClockWeather = true, WeatherEnabled = true, Notes = [note] }
@@ -463,6 +464,7 @@ internal static class DesktopOrganizationChecks
                 const string legacy = """
                     {"version":2,"hotkey":"Ctrl+Shift+D","startWithWindows":true,"fences":[],"assignments":[],
                     "looseLayout":[],"savedLayouts":[],"usesFileBoxRules":true,"doubleClickHideDesktop":true,
+                    "assistantHiddenForRestore":true,
                     "widgets":{"showAssistant":true,"showClockWeather":true,"weatherEnabled":true,
                     "weatherCity":"深圳","showNotes":true,"showTodo":true,"notes":[],"todos":[]}}
                     """;
@@ -470,7 +472,7 @@ internal static class DesktopOrganizationChecks
                 var loaded = DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException("不需要重写旧配置"));
                 Equal("Ctrl+Shift+D", loaded.Hotkey);
                 True(loaded.StartWithWindows && loaded.Widgets is { ShowAssistant: true, ShowClockWeather: true, WeatherEnabled: true });
-                True(loaded.HideAssistantOnRestore && !loaded.WithArrangementEnabled(false).AssistantVisible);
+                True(!loaded.HideAssistantOnRestore && loaded.AssistantVisible && loaded.WithArrangementEnabled(false).AssistantVisible);
                 Equal("", DesktopOrganizerState.Empty.Hotkey);
             }
             finally { File.Delete(path); root.Delete(); }

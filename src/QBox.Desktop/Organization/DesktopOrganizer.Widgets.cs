@@ -22,10 +22,10 @@ internal sealed partial class DesktopOrganizer
     internal void SetHideAssistantOnRestore(bool hide)
     {
         if (_state.HideAssistantOnRestore == hide) return;
-        var wasHiddenForRestore = _state.AssistantHiddenForRestore;
-        // 关闭此选项时解除恢复桌面造成的临时隐藏，保留用户手动关闭助手的偏好。
-        if (Save(_state with { HideAssistantOnRestore = hide, AssistantHiddenForRestore = hide && wasHiddenForRestore })
-            && wasHiddenForRestore && !hide) SyncWidgets();
+        var wasVisible = _state.AssistantVisible;
+        // 切换时清除上一次恢复留下的标记，开启选项后从下一次恢复开始隐藏。
+        if (Save(_state with { HideAssistantOnRestore = hide, AssistantHiddenForRestore = false })
+            && wasVisible != _state.AssistantVisible) SyncWidgets();
     }
 
     internal bool IsWidgetEnabled(DesktopWidgetKind kind) => kind switch
