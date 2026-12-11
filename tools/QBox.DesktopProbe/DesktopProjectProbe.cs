@@ -290,9 +290,14 @@ internal static class DesktopProjectProbe
         var pendingCheck = typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(update.GetType()).Invoke(null, [current]);
         windowType.GetField("_productUpdateCheck", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(owner, pendingCheck);
         check.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        Check(dot.Visibility == Visibility.Collapsed && !card.IsEnabled && Equals(action.Content, "检查更新"),
+        Check(dot.Visibility == Visibility.Collapsed && !card.IsEnabled && card.Visibility == Visibility.Visible &&
+            AutomationProperties.GetName(card) == "当前已是最新版。" && Equals(action.Content, "检查更新"),
             "菜单检查没有按已安装版本刷新更新状态");
-        CheckMenuProductDownload(owner, menuButton, check, card, dot, apply, update.GetType(), version, bytes, hash, action);
+        // 关闭菜单只清除本次检查提示，设置页仍可显示检查结果。
+        menu.RaiseEvent(new RoutedEventArgs(ContextMenu.ClosedEvent));
+        Check(card.Visibility == Visibility.Collapsed && Find<TextBlock>(general).Any(item => item.Text == "当前已是最新版。"),
+            "关菜单后仍保留检查提示，或误清除了设置页状态");
+        CheckMenuProductDownload(owner, menu, menuButton, check, card, dot, apply, update.GetType(), version, bytes, hash, action);
         apply.Invoke(owner, [null]);
         Check(Equals(action.Content, "检查更新") && dot.Visibility == Visibility.Collapsed && card.Visibility == Visibility.Collapsed,
             "已撤回安装包仍可下载");
@@ -322,7 +327,7 @@ internal static class DesktopProjectProbe
         }
     }
 
-    private static void CheckMenuProductDownload(MainWindow owner, Button menuButton, MenuItem check, MenuItem card,
+    private static void CheckMenuProductDownload(MainWindow owner, ContextMenu menu, Button menuButton, MenuItem check, MenuItem card,
         FrameworkElement dot, MethodInfo apply, Type updateType, Version version, byte[] bytes, string hash, Button settingsAction)
     {
         // 只在回环连接提供分段的损坏数据，验证实际点击和下载进度，同时确保探针不会运行安装器。
@@ -355,7 +360,9 @@ internal static class DesktopProjectProbe
         stream.Write(bytes, 0, half);
         var expected = 100 * half / bytes.Length;
         Program.Wait(() => titleProgress.Value == expected && menuProgress.Value == expected);
-        Check(menuProgress.Visibility == Visibility.Visible && AutomationProperties.GetName(card).EndsWith($"{expected}%"),
+        menu.RaiseEvent(new RoutedEventArgs(ContextMenu.ClosedEvent));
+        Check(card.Visibility == Visibility.Visible && menuProgress.Visibility == Visibility.Visible &&
+            AutomationProperties.GetName(card).EndsWith($"{expected}%"),
             "菜单内外的进度未同步");
         var damaged = bytes[half..];
         damaged[^1] ^= 1;

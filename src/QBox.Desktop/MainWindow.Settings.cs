@@ -313,8 +313,13 @@ public partial class MainWindow
 
     private void AddProductUpdateMenuItems(ContextMenu menu)
     {
+        var showCheckStatus = false;
         var check = new MenuItem { Header = "检查更新", StaysOpenOnClick = true };
-        check.Click += async (_, _) => await RunProductUpdateAsync(checkOnly: true);
+        check.Click += async (_, _) =>
+        {
+            showCheckStatus = true;
+            await RunProductUpdateAsync(checkOnly: true);
+        };
         menu.Items.Add(check);
 
         var status = Text("", 13);
@@ -355,7 +360,12 @@ public partial class MainWindow
         };
         menu.Items.Add(card);
 
-        // 菜单重开时继续读取同一份状态，检查与下载都不关闭菜单。
+        // 手动检查的反馈只在本次打开菜单时显示，有新版和下载进度仍由共享状态决定。
+        menu.Closed += (_, _) =>
+        {
+            showCheckStatus = false;
+            _refreshProductUpdateMenu?.Invoke();
+        };
         _refreshProductUpdateMenu = () =>
         {
             var downloading = _productUpdatePhase == ProductUpdatePhase.Downloading;
@@ -363,11 +373,13 @@ public partial class MainWindow
             var canDownload = !_productUpdateRunning && _productUpdate != null;
             check.IsEnabled = !_productUpdateRunning;
             card.IsEnabled = canDownload;
-            card.Visibility = _productUpdateStatus.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var showStatus = _productUpdate != null || (showCheckStatus && _productUpdateStatus.Length != 0);
+            card.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
             status.Text = _productUpdatePhase switch
             {
                 ProductUpdatePhase.Available => $"有新版本 {_productUpdate!.Version}",
                 ProductUpdatePhase.Downloading => $"正在下载 {_productUpdate!.Version}",
+                ProductUpdatePhase.Idle when !showCheckStatus && _productUpdate != null => $"有新版本 {_productUpdate.Version}",
                 _ => _productUpdateStatus
             };
             percent.Text = $"{_productUpdatePercent}%";
