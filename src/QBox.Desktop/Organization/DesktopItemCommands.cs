@@ -12,6 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using QBox.Core.Organization;
 using QBox.Windows;
+using OleDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 
 namespace QBox.Desktop.Organization;
 
@@ -22,6 +23,7 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
 {
     private const string PreferredDropEffect = "Preferred DropEffect";
+    private const int CsidlDesktop = 0;
 
     private const string IconDragFormat = "QBox.Desktop.IconTargets";
     private string? _hoveredShortcut, _hoveredFolder;
@@ -29,10 +31,43 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     internal static DataObject CreateDragData(string[] targets)
     {
         var data = new DataObject(IconDragFormat, targets);
-        // 文件系统目标给标准 OLE 接收方，回收站等 Shell 虚拟图标仍只用于 QBox 内部。
         var paths = targets.Where(Path.IsPathFullyQualified).ToArray();
-        if (paths.Length != 0) data.SetData(DataFormats.FileDrop, paths, false);
-        return data;
+        if (paths.Length == 0) return data;
+        data.SetData(DataFormats.FileDrop, paths, false);
+        // 手机等 Shell 目录需要原生拖放格式。内部标记仍随同传递，虚拟图标不加入外部文件列表。
+        return CreateShellDragData(paths, data) ?? data;
+    }
+
+    private static DataObject? CreateShellDragData(string[] paths, DataObject inner)
+    {
+        var items = new nint[paths.Length];
+        nint parent = 0;
+        try
+        {
+            for (var i = 0; i < paths.Length; i++)
+                if (SHParseDisplayName(paths[i], 0, out items[i], 0, out _) < 0 || items[i] == 0) return null;
+
+            var children = items;
+            var directory = Path.GetDirectoryName(paths[0]);
+            if (directory != null && paths.All(path => string.Equals(Path.GetDirectoryName(path), directory, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (SHParseDisplayName(directory, 0, out parent, 0, out _) < 0 || parent == 0) return null;
+                children = items.Select(ILFindLastID).ToArray();
+            }
+            // 跨目录选区以 Shell 桌面为共同父级，保留各文件的完整 PIDL。
+            // 跨目录时传入真实的桌面 PIDL，空指针会让 Shell 只透传内部数据。
+            else if (SHGetSpecialFolderLocation(0, CsidlDesktop, out parent) < 0 || parent == 0) return null;
+
+            var iid = typeof(OleDataObject).GUID;
+            return SHCreateDataObject(parent, (uint)children.Length, children, inner, in iid, out var native) >= 0 && native != null
+                ? new DataObject(native) : null;
+        }
+        catch (COMException) { return null; }
+        finally
+        {
+            foreach (var item in items) Marshal.FreeCoTaskMem(item);
+            Marshal.FreeCoTaskMem(parent);
+        }
     }
 
     internal static DragGhostInfo? ActiveDrag { get; private set; }
@@ -209,9 +244,11 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         gesture.Release(target, point.X, point.Y, Environment.TickCount64, System.Windows.Forms.SystemInformation.DoubleClickTime,
             SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
 
-    internal void Create(bool directory)
+    internal string? Create(bool directory)
     {
-        if (Try(() => DesktopShellActions.CreateDesktopItem(directory))) refresh();
+        string? path = null;
+        Try(() => path = DesktopShellActions.CreateDesktopItem(directory));
+        return path;
     }
 
     internal void DisplaySettings() => OpenSettings("ms-settings:display");
@@ -370,6 +407,14 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         [PreserveSig] int InitializeFromWindow(nint hwnd, ref int point, System.Runtime.InteropServices.ComTypes.IDataObject dataObject);
     }
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHParseDisplayName(string name, nint bind, out nint pidl, uint requested, out uint attributes);
+    [DllImport("shell32.dll")] private static extern nint ILFindLastID(nint pidl);
+    [DllImport("shell32.dll")] private static extern int SHGetSpecialFolderLocation(nint owner, int folder, out nint pidl);
+    [DllImport("shell32.dll")]
+    private static extern int SHCreateDataObject(nint parent, uint count, nint[] items,
+        [MarshalAs(UnmanagedType.Interface)] OleDataObject inner, in Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out OleDataObject? data);
     [DllImport("user32.dll")] private static extern nint GetDC(nint hwnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint hwnd, nint dc);
     [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);

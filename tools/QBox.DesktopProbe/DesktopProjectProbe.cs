@@ -1,5 +1,8 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -33,12 +36,6 @@ internal static class DesktopProjectProbe
             // 使用同一套面板和持久化入口，避免把探针窗口或便签挂到当前 Explorer。
             type.GetField("_hidden", members)!.SetValue(organizer, true);
             var panel = (ScrollViewer)type.GetMethod("Build", members)!.Invoke(organizer, null)!;
-            IEnumerable<T> Find<T>(DependencyObject node) where T : DependencyObject
-            {
-                if (node is T match) yield return match;
-                foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
-                    foreach (var matchChild in Find<T>(child)) yield return matchChild;
-            }
             Button Row(string title) => Find<Button>(panel).Single(button => AutomationProperties.GetName(button) == $"管理{title}");
             Button Action(string label) => Find<Button>(panel).Single(button => Equals(button.Content, label));
             ContextMenu OpenMenu(Button button)
@@ -53,7 +50,6 @@ internal static class DesktopProjectProbe
                 var item = OpenMenu(button).Items.OfType<MenuItem>().Single(entry => Equals(entry.Header, label));
                 item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             }
-            void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
 
             Check(Action("一键整理桌面").Visibility == Visibility.Collapsed &&
                 Action("＋ 新建 ▾").Visibility == Visibility.Visible, "开启整理后未切换主操作");
@@ -82,7 +78,7 @@ internal static class DesktopProjectProbe
             typeof(MainWindow).GetMethod("AddDesktopSettings", members)!.Invoke(owner, [settings]);
             typeof(MainWindow).GetMethod("AddGeneralSettings", members)!.Invoke(owner, [general]);
             Check(Find<Button>(general).Any(button => Equals(button.Content, "检查更新")), "关于 QBox 缺少产品更新入口");
-            CheckProductUpdate(type.Assembly, directory.FullName);
+            CheckProductUpdate(owner, general, directory.FullName);
             bool HasLabel(DependencyObject tree, string label) => Find<TextBlock>(tree).Any(item => item.Text == label);
             Check(HasLabel(general, "登录 Windows 时启动 QBox") && !HasLabel(settings, "登录 Windows 时启动 QBox"),
                 "登录启动应在通用设置");
@@ -237,15 +233,28 @@ internal static class DesktopProjectProbe
         }
     }
 
-    private static void CheckProductUpdate(Assembly desktop, string directory)
+    private static IEnumerable<T> Find<T>(DependencyObject node) where T : DependencyObject
     {
+        if (node is T match) yield return match;
+        foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+            foreach (var matchChild in Find<T>(child)) yield return matchChild;
+    }
+
+    private static void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
+
+    private static void CheckProductUpdate(MainWindow owner, Panel general, string directory)
+    {
+        var windowType = typeof(MainWindow);
+        var desktop = windowType.Assembly;
         var updates = desktop.GetType("QBox.Desktop.ProductUpdates", true)!;
         const BindingFlags methods = BindingFlags.Static | BindingFlags.NonPublic;
         var reader = updates.GetMethod("ReadPublishedUpdate", methods)!;
         var saver = updates.GetMethod("SaveVerifiedInstallerAsync", methods)!;
         var bytes = "qbox updater probe"u8.ToArray();
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-        var fixture = $$"""{"tag_name":"v1.2.22","assets":[{"name":"QBox-Setup-1.2.22-x64.exe","browser_download_url":"https://github.com/lqiaoqing/QBox/releases/download/v1.2.22/QBox-Setup-1.2.22-x64.exe","size":{{bytes.Length}},"digest":"sha256:{{hash}}"}]}""";
+        var installed = desktop.GetName().Version!;
+        var version = new Version(installed.Major, installed.Minor, installed.Build + 1);
+        var fixture = $$"""{"tag_name":"v{{version}}","assets":[{"name":"QBox-Setup-{{version}}-x64.exe","browser_download_url":"https://github.com/lqiaoqing/QBox/releases/download/v{{version}}/QBox-Setup-{{version}}-x64.exe","size":{{bytes.Length}},"digest":"sha256:{{hash}}"}]}""";
         object? Parse(string json)
         {
             using var release = System.Text.Json.JsonDocument.Parse(json);
@@ -254,9 +263,26 @@ internal static class DesktopProjectProbe
         var update = Parse(fixture) ?? throw new InvalidDataException("有效正式安装包未被识别");
         if (Parse(fixture.Replace("github.com/lqiaoqing", "github.com/other", StringComparison.Ordinal)) != null ||
             Parse(fixture.Replace("sha256:", "sha1:", StringComparison.Ordinal)) != null ||
-            Parse(fixture.Replace("v1.2.22", "v1.2.22-beta", StringComparison.Ordinal)) != null ||
+            Parse(fixture.Replace($"v{version}", $"v{version}-beta", StringComparison.Ordinal)) != null ||
             Parse("""{"tag_name":"v1.2.22","assets":[{"name":"source.zip"}]}""") != null)
             throw new InvalidDataException("无有效校验或不属于正式发布的安装包被识别为更新");
+
+        // 模拟后台拿到正式发行版，核对更新入口能在原页面切换，并忽略已安装版本。
+        var apply = windowType.GetMethod("ApplyBackgroundProductUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var action = Find<Button>(general).Single(button => Equals(button.Content, "检查更新"));
+        var titleButton = (Button)owner.FindName("TitleUpdateButton");
+        var current = Parse(fixture.Replace(version.ToString(), installed.ToString(3), StringComparison.Ordinal))!;
+        apply.Invoke(owner, [current]);
+        Check(Equals(action.Content, "检查更新") && titleButton.Visibility == Visibility.Collapsed,
+            "已安装版本被识别为新版");
+        apply.Invoke(owner, [update]);
+        Check(Equals(action.Content, "下载并安装") && Find<TextBlock>(general).Any(item => item.Text.Contains($"发现新版 {version}")),
+            "后台发现新版时没有刷新产品更新入口");
+        Check(titleButton.Visibility == Visibility.Visible && ((string)titleButton.ToolTip).Contains(version.ToString()),
+            "后台发现新版时没有在顶栏显示带版本号的入口");
+        CheckTitleProductDownload(owner, titleButton, apply, update.GetType(), version, bytes, hash, action);
+        apply.Invoke(owner, [null]);
+        Check(Equals(action.Content, "检查更新") && titleButton.Visibility == Visibility.Collapsed, "已撤回安装包仍可下载");
 
         string Save(byte[] content)
         {
@@ -281,5 +307,43 @@ internal static class DesktopProjectProbe
             File.Delete(path);
             Directory.Delete(cache);
         }
+    }
+
+    private static void CheckTitleProductDownload(MainWindow owner, Button titleButton, MethodInfo apply, Type updateType,
+        Version version, byte[] bytes, string hash, Button settingsAction)
+    {
+        // 只在回环连接提供分段的损坏数据，验证实际点击和下载进度，同时确保探针不会运行安装器。
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var url = new Uri($"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/probe.exe");
+        var localUpdate = Activator.CreateInstance(updateType, [version, url, (long)bytes.Length, hash]);
+        apply.Invoke(owner, [localUpdate]);
+        var status = (TextBlock)owner.FindName("TitleUpdateStatus");
+        var page = typeof(MainWindow).GetField("_page", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalPage = page.GetValue(owner);
+        titleButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(!titleButton.IsEnabled && !settingsAction.IsEnabled && status.Text == "0%" && Equals(page.GetValue(owner), originalPage),
+            "顶栏点击应在原页面开始下载并阻止重复操作");
+
+        var incoming = server.AcceptTcpClientAsync();
+        Program.Wait(() => incoming.IsCompleted);
+        using var client = incoming.GetAwaiter().GetResult();
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 5000;
+        using var request = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+        Check(request.ReadLine() is { } firstLine && firstLine.StartsWith("GET /probe.exe ", StringComparison.Ordinal),
+            "顶栏点击没有直接请求安装包");
+        while (request.ReadLine() is { Length: > 0 }) { }
+        var response = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+        stream.Write(response);
+        var half = bytes.Length / 2;
+        stream.Write(bytes, 0, half);
+        Program.Wait(() => status.Text == $"{100 * half / bytes.Length}%");
+        var damaged = bytes[half..];
+        damaged[^1] ^= 1;
+        stream.Write(damaged);
+        Program.Wait(() => titleButton.IsEnabled);
+        Check(titleButton.Visibility == Visibility.Visible && status.Text == "重试" && settingsAction.IsEnabled,
+            "校验失败后顶栏和设置必须恢复为可重试状态");
     }
 }

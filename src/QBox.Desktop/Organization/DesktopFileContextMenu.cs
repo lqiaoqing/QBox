@@ -115,7 +115,7 @@ internal static class DesktopFileContextMenu
         }
     }
 
-    internal static bool ShowDesktopBackground(HwndSource source, int x, int y, Action refresh,
+    internal static bool ShowDesktopBackground(HwndSource source, int x, int y, Action refresh, Action<Func<bool>> createShellItem,
         Action<DesktopAction> command, Func<DesktopWidgetKind, bool> widgetEnabled, Action<DesktopFenceSortMode> sort,
         DesktopFenceSortMode? currentSort, Action<int> resize, Action toggleIcons, bool iconsVisible, int? iconSize, Action paste,
         Action newFolder, Action newTextFile, Action displaySettings, Action personalization, Action addNote, Action addTodo)
@@ -127,6 +127,7 @@ internal static class DesktopFileContextMenu
         IShellFolder? desktop = null;
         IContextMenu? shell = null;
         ShellMenuEntry[] native = [];
+        NewMenuIcons? newIcons = null;
         try
         {
             var menuId = typeof(IContextMenu).GUID;
@@ -159,6 +160,7 @@ internal static class DesktopFileContextMenu
 
             native = ReadShellMenu(popup, shell);
             var layout = DesktopBackgroundMenu.Plan(native.Select(item => item.Item).ToArray());
+            var newMenu = layout.Primary.TryGetValue(DesktopMenuSlot.New, out var newIndex) ? native[newIndex].Data.Submenu : 0;
             for (var index = native.Length - 1; index >= 0; index--)
             {
                 // 保留 Shell 菜单的子句柄、位图及原始 ID，稍后将高频项和扩展重新挂回。
@@ -258,13 +260,19 @@ internal static class DesktopFileContextMenu
                 // 延迟生成的子菜单仍用 Shell 插入时的位置初始化。
                 if (message == 0x0117 && originalPositions.TryGetValue(wp, out var index))
                     lp = (lp & ~0xffff) | index;
-                if (receiver3 != null && receiver3.HandleMenuMsg2((uint)message, wp, lp, out var reply) == 0)
+                nint reply = 0;
+                handled = receiver3?.HandleMenuMsg2((uint)message, wp, lp, out reply) == 0 ||
+                    (message != 0x0120 && receiver2?.HandleMenuMsg((uint)message, wp, lp) == 0);
+                if (message == 0x0117 && wp != 0 && wp == newMenu && desktop == null)
                 {
-                    handled = true;
-                    return reply;
+                    try
+                    {
+                        newIcons ??= new NewMenuIcons(owner.Handle);
+                        newIcons.ApplyTo(wp);
+                    }
+                    catch (Exception error) when (error is COMException or Win32Exception) { }
                 }
-                handled = message != 0x0120 && receiver2?.HandleMenuMsg((uint)message, wp, lp) == 0;
-                return 0;
+                return reply;
             }
 
             uint selected;
@@ -280,10 +288,19 @@ internal static class DesktopFileContextMenu
             if (actions.TryGetValue(selected, out var invokeAction)) invokeAction();
             else if (selected >= FirstShellCommand && selected <= LastShellCommand && shell != null)
             {
-                var invoke = new InvokeInfo { Size = Marshal.SizeOf<InvokeInfo>(), Window = owner.Handle,
-                    Verb = (nint)(selected - FirstShellCommand), Show = 1 };
-                shell.InvokeCommand(ref invoke);
-                refresh();
+                bool InvokeShell()
+                {
+                    var invoke = new InvokeInfo { Size = Marshal.SizeOf<InvokeInfo>(), Window = owner.Handle,
+                        Verb = (nint)(selected - FirstShellCommand), Show = 1 };
+                    return shell.InvokeCommand(ref invoke) == 0;
+                }
+
+                if (newMenu != 0 && ReadShellMenu(newMenu, null).Any(item => item.Data.Id == selected)) createShellItem(InvokeShell);
+                else
+                {
+                    InvokeShell();
+                    refresh();
+                }
             }
             return true;
         }
@@ -293,8 +310,62 @@ internal static class DesktopFileContextMenu
             if (popup != 0) DestroyMenu(popup);
             foreach (var item in native)
                 if (item.Detached && item.Data.Submenu != 0) DestroyMenu(item.Data.Submenu);
+            newIcons?.Dispose();
             if (shell != null) Marshal.ReleaseComObject(shell);
             if (desktop != null) Marshal.ReleaseComObject(desktop);
+        }
+    }
+
+    private sealed class NewMenuIcons : IDisposable
+    {
+        private const uint GdiBitmap = 7;
+        private readonly nint _menu;
+        private readonly IShellFolder? _desktop;
+        private readonly IContextMenu? _shell;
+        private readonly Dictionary<string, nint> _bitmaps = new(StringComparer.Ordinal);
+
+        internal NewMenuIcons(nint owner)
+        {
+            _menu = CreatePopupMenu();
+            try
+            {
+                var id = typeof(IContextMenu).GUID;
+                if (_menu == 0 || SHGetDesktopFolder(out _desktop) < 0 || _desktop == null ||
+                    _desktop.CreateViewObject(owner, in id, out _shell) < 0 || _shell == null ||
+                    _shell.QueryContextMenu(_menu, 0, FirstShellCommand, LastShellCommand, 0) < 0) return;
+
+                var items = ReadShellMenu(_menu, null);
+                var layout = DesktopBackgroundMenu.Plan(items.Select(item => item.Item).ToArray());
+                if (!layout.Primary.TryGetValue(DesktopMenuSlot.New, out var index)) return;
+                var submenu = items[index].Data.Submenu;
+                if (submenu == 0) return;
+                if (_shell is IContextMenu3 third) third.HandleMenuMsg2(0x0117, submenu, index, out _);
+                else if (_shell is IContextMenu2 second) second.HandleMenuMsg(0x0117, submenu, index);
+                // Explorer 的 GDI 位图只能在 Explorer 进程使用。从同一系统的本地 Shell 菜单借用对应位图。
+                foreach (var entry in ReadShellMenu(submenu, null))
+                    if (GetObjectType(entry.Data.ItemBitmap) == GdiBitmap) _bitmaps.TryAdd(entry.Item.Label, entry.Data.ItemBitmap);
+            }
+            catch (Exception error) when (error is COMException or Win32Exception) { }
+        }
+
+        internal void ApplyTo(nint menu)
+        {
+            if (_bitmaps.Count == 0) return;
+            var items = ReadShellMenu(menu, null);
+            for (var index = 0; index < items.Length; index++)
+            {
+                var entry = items[index];
+                if (GetObjectType(entry.Data.ItemBitmap) == GdiBitmap || !_bitmaps.TryGetValue(entry.Item.Label, out var bitmap)) continue;
+                var info = new MenuItemInfo { Size = (uint)Marshal.SizeOf<MenuItemInfo>(), Mask = 0x80, ItemBitmap = bitmap };
+                SetMenuItemInfoW(menu, (uint)index, true, in info);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_menu != 0) DestroyMenu(_menu);
+            if (_shell != null) Marshal.ReleaseComObject(_shell);
+            if (_desktop != null) Marshal.ReleaseComObject(_desktop);
         }
     }
 
@@ -458,6 +529,9 @@ internal static class DesktopFileContextMenu
     private static extern bool GetMenuItemInfoW(nint menu, uint index, [MarshalAs(UnmanagedType.Bool)] bool byPosition, ref MenuItemInfo info);
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool InsertMenuItemW(nint menu, uint index, [MarshalAs(UnmanagedType.Bool)] bool byPosition, in MenuItemInfo info);
+    [DllImport("user32.dll", ExactSpelling = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetMenuItemInfoW(nint menu, uint index, [MarshalAs(UnmanagedType.Bool)] bool byPosition, in MenuItemInfo info);
+    [DllImport("gdi32.dll")] private static extern uint GetObjectType(nint handle);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool RemoveMenu(nint menu, uint index, uint flags);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]

@@ -36,7 +36,9 @@ internal static class Program
             return 0;
         }
         var organizationOnly = args is ["--desktop-organization-only"];
+        var searchHotkeyOnly = args is ["--search-hotkey-only"];
         if (organizationOnly) args = ["work/desktop-ui-125/state"];
+        if (searchHotkeyOnly) args = ["work/desktop-search-hotkey/state"];
         var defaults = DesktopOptions.Parse([]);
 #if QBOX_GLOBAL_NAME_SHARING
         if (!defaults.StateDirectory.EndsWith("QBox.GlobalTrial", StringComparison.OrdinalIgnoreCase) ||
@@ -67,9 +69,9 @@ internal static class Program
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
             [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
-        if (!organizationOnly) DesktopVisualProbe.Run();
-        DesktopProjectProbe.Run(window);
-        if (organizationOnly)
+        if (!organizationOnly && !searchHotkeyOnly) DesktopVisualProbe.Run();
+        if (!searchHotkeyOnly) DesktopProjectProbe.Run(window);
+        if (organizationOnly || searchHotkeyOnly)
         {
             // 使用屏幕外的实际工作台导航，不加载托盘及监听桌面的正式会话。
             typeof(MainWindow).GetField("_loaded", Private)!.SetValue(window, true);
@@ -78,11 +80,28 @@ internal static class Program
             window.Top = -20000;
             window.Show();
             typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
-            CheckSearchSurface();
-            CheckDesktopNavigation();
+            if (searchHotkeyOnly) CheckMinimizedSearchHotkey();
+            else
+            {
+                CheckSearchSurface();
+                CheckDesktopNavigation();
+            }
             typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
-            Console.WriteLine("Desktop organization UI passed");
+            Console.WriteLine(searchHotkeyOnly ? "Minimized workbench search hotkey passed" : "Desktop organization UI passed");
             return 0;
+        }
+
+        void CheckMinimizedSearchHotkey()
+        {
+            // 从最小化的设置页调用真实快捷键回调，覆盖窗口恢复和页面切换。
+            var type = typeof(MainWindow);
+            type.GetMethod("SetPage", Private)!.Invoke(window, ["Settings"]);
+            window.WindowState = WindowState.Minimized;
+            Check(window.IsVisible && window.WindowState == WindowState.Minimized, "workbench did not enter the minimized state");
+            type.GetMethod("ToggleSearch", Private)!.Invoke(window, null);
+            Check(window.WindowState == WindowState.Normal && (string)Get("_page") == "Search" &&
+                ((SearchChromeState)Get("_chrome")).Kind == SearchChromeKind.Full,
+                "search hotkey did not restore the minimized workbench");
         }
 
         void CheckSearchSurface()
@@ -325,7 +344,7 @@ internal static class Program
         Console.WriteLine("Desktop lifecycle probe passed");
         return 0;
     }
-    private static void Wait(Func<bool> done)
+    internal static void Wait(Func<bool> done)
     {
         var timer = Stopwatch.StartNew();
         while (!done())

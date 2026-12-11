@@ -81,6 +81,18 @@ internal static class DesktopBoxProbe
 
             var createDragData = TypeOf("DesktopItemCommands").GetMethod("CreateDragData", BindingFlags.Static | BindingFlags.NonPublic)!;
             var resolve = files.GetType().GetMethod("ResolveDrop", local)!;
+            foreach (var paths in new[] { new[] { path }, new[] { path, link } })
+            {
+                var nativeDrag = (DataObject)createDragData.Invoke(null, [paths])!;
+                Check(nativeDrag.GetDataPresent("Shell IDList Array", false) &&
+                    nativeDrag.GetFileDropList().Cast<string>().SequenceEqual(paths) &&
+                    nativeDrag.GetData("QBox.Desktop.IconTargets", false) is string[] internalTargets && internalTargets.SequenceEqual(paths),
+                    "单文件及跨目录拖放必须同时提供 Shell 数据、文件路径和完整的格子标记");
+                var internalDrop = resolve.Invoke(files, [nativeDrag, DragDropEffects.Move, DragDropKeyStates.None, null, true]);
+                Check(internalDrop?.GetType().GetProperty("Internal")!.GetValue(internalDrop) is true &&
+                    internalDrop.GetType().GetProperty("Paths")!.GetValue(internalDrop) is string[] ordered && ordered.SequenceEqual(paths),
+                    "原生拖放对象落在格子内仍应进入内部排序路径");
+            }
             var folderIcon = icon with { Target = target, IsDirectory = true };
             var linkIcon = icon with { Target = link };
             object? Resolve(string dragged, DesktopIcon? hit, DragDropKeyStates keys, bool dropping,

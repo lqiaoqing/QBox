@@ -31,6 +31,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private CancellationTokenSource? _takeoverCancellation;
     private readonly List<(string Old, string New)> _renames = [];
     private readonly HashSet<string> _removed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Point> _newIconLocations = new(StringComparer.OrdinalIgnoreCase);
     private DesktopFileWatcher? _watcher;
     private int _refreshRetries;
     private readonly Dictionary<Guid, DesktopBoxWindow> _windows = [];
@@ -246,10 +247,36 @@ internal sealed partial class DesktopOrganizer : IDisposable
         var canvas = _canvases.Values.First(item => item.Handle == source.Handle);
         DesktopFileContextMenu.ShowDesktopBackground(source, (int)point.X, (int)point.Y,
             () => _ = RefreshIconCatalogAsync(manual: true, refreshExplorer: true),
+            create => CreateFromShellMenu(create, point),
             action => _ = RunCommandAsync(action), IsWidgetEnabled, SortLooseIcons, _state.LooseSortMode, ResizeLooseIcons, ToggleLooseIcons,
             _state.LooseIconsVisible && !_hidden, size, () => _fileCommands.Paste(canvas),
-            () => _fileCommands.Create(true), () => _fileCommands.Create(false), _fileCommands.DisplaySettings,
+            () => RememberNewIcon(_fileCommands.Create(true), point), () => RememberNewIcon(_fileCommands.Create(false), point),
+            _fileCommands.DisplaySettings,
             _fileCommands.PersonalizationSettings, AddNote, AddTodo);
+    }
+
+    private void CreateFromShellMenu(Func<bool> create, Point point)
+    {
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var before = ReadDesktopEntries(desktop);
+        if (!create()) return;
+
+        // Shell 不返回新建路径。只认领命令执行期间唯一出现的项目，避免移动同时写入桌面的其它文件。
+        var added = before == null ? null : ReadDesktopEntries(desktop)?.Except(before, StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        RememberNewIcon(added is [var path] ? path : null, point);
+    }
+
+    private string[]? ReadDesktopEntries(string directory)
+    {
+        if (string.IsNullOrEmpty(directory)) return null;
+        try { return Directory.GetFileSystemEntries(directory); }
+        catch (Exception error) when (IsFileError(error)) { _log(error); return null; }
+    }
+
+    private void RememberNewIcon(string? path, Point point)
+    {
+        if (path != null) _newIconLocations[path] = point;
+        QueueIconUpdate();
     }
 
     internal async Task RunCommandAsync(DesktopAction action, bool restoreOnly = false)
@@ -582,6 +609,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _desktopDebounce.Stop();
         var priorSnapshot = _snapshot;
         var pendingRemovals = _removed.ToArray();
+        var pendingLocations = new Dictionary<string, Point>(_newIconLocations, StringComparer.OrdinalIgnoreCase);
         _busy = true;
         try
         {
@@ -605,15 +633,20 @@ internal sealed partial class DesktopOrganizer : IDisposable
             var renames = ReadPendingRenames(current.Icons);
             var live = current.Icons.Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var removed = pendingRemovals.Where(path => !live.Contains(path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var newLocations = new Dictionary<string, Point>(pendingLocations, StringComparer.OrdinalIgnoreCase);
 
             // 图标读取期间用户仍可拖放和改尺寸，合并事件时以最新布局为准。
             var next = _state;
-            foreach (var (before, after) in renames) next = DesktopItemOrganizer.RenameTarget(next, before, after);
+            foreach (var (before, after) in renames)
+            {
+                next = DesktopItemOrganizer.RenameTarget(next, before, after);
+                if (newLocations.Remove(before, out var point)) newLocations[after] = point;
+            }
             if (removed.Count != 0) next = next.Assign(removed, null) with
             {
                 LooseLayout = next.LooseLayout.Where(position => !removed.Contains(position.Target)).ToArray()
             };
-            var identical = renames.Length == 0 && ReferenceEquals(next, _state) &&
+            var identical = newLocations.Count == 0 && renames.Length == 0 && ReferenceEquals(next, _state) &&
                 current.Metrics == priorSnapshot.Metrics && current.NativeItemCount == priorSnapshot.NativeItemCount &&
                 current.Icons.SequenceEqual(priorSnapshot.Icons);
             if (identical && !manual)
@@ -623,7 +656,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 return;
             }
 
-            next = next with { LooseLayout = CompleteLooseLayout(next, current) };
+            var covered = newLocations.Count == 0 ? null : _windows.Values.Where(window => window.IsVisible)
+                .Select(window => DesktopDisplay.Bounds(window.Handle)).Concat(_widgetWindows.Values.Where(window => window.IsVisible)
+                    .Select(window => DesktopDisplay.Bounds(window.Handle))).ToArray();
+            next = next with { LooseLayout = CompleteLooseLayout(next, current, newLocations, covered) };
             if (!next.LooseLayout.SequenceEqual(_state.LooseLayout) || renames.Length != 0 ||
                 !next.Assignments.SequenceEqual(_state.Assignments))
             {
@@ -631,6 +667,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
             }
             _removed.ExceptWith(pendingRemovals);
             _renames.RemoveRange(0, renames.Length);
+            foreach (var (path, point) in pendingLocations)
+                if (_newIconLocations.TryGetValue(path, out var latest) && latest == point) _newIconLocations.Remove(path);
             _snapshot = current;
             await ApplyDesktopPresentationAsync(refreshImages: manual);
         }
@@ -800,6 +838,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _watcher = null;
         _renames.Clear();
         _removed.Clear();
+        _newIconLocations.Clear();
         ReleaseDesktopCanvas();
         var windows = _windows.Values.ToArray();
         _windows.Clear();

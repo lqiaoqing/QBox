@@ -217,6 +217,48 @@ internal static class CaptureChecks
             }
         });
 
+        checks.Run("截图历史默认保留 30 条，可调整容量并在索引写入失败后重试", () =>
+        {
+            var directory = Directory.CreateTempSubdirectory("QBox-CaptureLimit-").FullName;
+            try
+            {
+                var store = new CaptureHistoryStore(directory);
+                var selection = new CaptureRect(0, 0, 1, 1);
+                CaptureHistoryEntry Record(CaptureHistoryStore history) => history.Record([1], [2], 0, 0, 1, 1, selection);
+
+                var oldest = Record(store);
+                for (var i = 0; i < 30; i++) Record(store);
+                Equal(30, store.Count);
+                True(!File.Exists(store.GetScreenPath(oldest)) && !File.Exists(store.GetCropPath(oldest)));
+
+                store.SetMaxEntries(60);
+                var recent = Record(store);
+                Equal(31, store.Count);
+                var reloaded = new CaptureHistoryStore(directory, maxEntries: 60);
+                Equal(31, reloaded.Count);
+                Equal(recent.Id, reloaded.GetAt(0)!.Id);
+
+                var indexPath = Path.Combine(directory, "history.json");
+                using (File.Open(indexPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    Throws<IOException>(() => reloaded.SetMaxEntries(3));
+                Equal(31, reloaded.Count);
+                Equal(62, Directory.GetFiles(directory, "*.png").Length);
+
+                // 索引解锁后，下次截图提交新上限并清理旧图片。
+                var latest = Record(reloaded);
+                Equal(3, reloaded.Count);
+                Equal(6, Directory.GetFiles(directory, "*.png").Length);
+                Equal(3, new CaptureHistoryStore(directory, maxEntries: 60).Count);
+
+                var loweredOnRestart = new CaptureHistoryStore(directory, maxEntries: 2);
+                Equal(2, loweredOnRestart.Count);
+                Equal(latest.Id, loweredOnRestart.GetAt(0)!.Id);
+                Equal(4, Directory.GetFiles(directory, "*.png").Length);
+                Equal(2, new CaptureHistoryStore(directory, maxEntries: 60).Count);
+            }
+            finally { Directory.Delete(directory, recursive: true); }
+        });
+
         checks.Run("OCR 等宽斜杠零、粗体粘连防护与悬挂缩进智能分段", () =>
         {
             // 1. 等宽斜杠 0 与常见伪影修复
