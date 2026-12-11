@@ -330,6 +330,12 @@ internal static class DesktopOrganizationChecks
                 var restarted = DesktopOrganizerStateFile.Read(statePath, (_, _) => throw new InvalidOperationException("无需迁移"));
                 True(!restarted.AssistantVisible && restarted.WithArrangementEnabled(true).AssistantVisible);
                 True(!original.WithLayout(off).WithArrangementEnabled(false).WithArrangementEnabled(true).AssistantVisible);
+                var keepAssistant = (original with { HideAssistantOnRestore = false }).WithArrangementEnabled(false);
+                True(!keepAssistant.Enabled && keepAssistant.AssistantVisible && !keepAssistant.AssistantHiddenForRestore);
+                File.WriteAllText(statePath, JsonSerializer.Serialize(keepAssistant, Json));
+                var keptAfterRestart = DesktopOrganizerStateFile.Read(statePath, (_, _) => throw new InvalidOperationException("无需迁移"));
+                True(!keptAfterRestart.HideAssistantOnRestore && keptAfterRestart.AssistantVisible);
+                True(!keptAfterRestart.WithLayout(off).WithArrangementEnabled(false).AssistantVisible);
 
                 var legacy = new DesktopSavedSnapshot("旧快照", [], [], []);
                 File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, on, [off, legacy], UsesFileBoxRules: true), Json));
@@ -464,6 +470,7 @@ internal static class DesktopOrganizationChecks
                 var loaded = DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException("不需要重写旧配置"));
                 Equal("Ctrl+Shift+D", loaded.Hotkey);
                 True(loaded.StartWithWindows && loaded.Widgets is { ShowAssistant: true, ShowClockWeather: true, WeatherEnabled: true });
+                True(loaded.HideAssistantOnRestore && !loaded.WithArrangementEnabled(false).AssistantVisible);
                 Equal("", DesktopOrganizerState.Empty.Hotkey);
             }
             finally { File.Delete(path); root.Delete(); }

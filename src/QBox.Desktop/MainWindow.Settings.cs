@@ -527,6 +527,13 @@ public partial class MainWindow
                 _notice = DesktopOrganization.SetHotkey(value, _hotkey?.DesktopBoxesSetting ?? "");
                 return _notice == null;
             }, () => DesktopOrganization.Hotkey, Display), "在一键整理与恢复 Windows 桌面之间切换");
+        var hideAssistant = SettingsSwitch(DesktopOrganization.HideAssistantOnRestore);
+        hideAssistant.Click += (_, _) =>
+        {
+            DesktopOrganization.SetHideAssistantOnRestore(hideAssistant.IsChecked == true);
+            hideAssistant.IsChecked = DesktopOrganization.HideAssistantOnRestore;
+        };
+        AddSettingsRow(group, "恢复桌面时隐藏桌面助手", hideAssistant, "关闭后，原本开启的桌面助手会继续显示。");
     }
 
     private void AddSearchSettings(Panel page)

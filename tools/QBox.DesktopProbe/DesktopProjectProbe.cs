@@ -17,14 +17,18 @@ internal static class DesktopProjectProbe
 {
     internal static void Run(MainWindow owner)
     {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        var organizerField = typeof(MainWindow).GetField("_desktopOrganizer", members)!;
+        var previousOrganizer = organizerField.GetValue(owner);
         var directory = Directory.CreateTempSubdirectory("qbox-desktop-projects-");
         try
         {
-            const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
             var type = typeof(MainWindow).Assembly.GetType("QBox.Desktop.Organization.DesktopOrganizer", true)!;
             using var organizer = (IDisposable)Activator.CreateInstance(type, members, null,
                 [owner, directory.FullName, (Action<Exception>)(error => throw new InvalidDataException("项目管理无法保存", error)),
                     (Func<string, bool>)(_ => true)], null)!;
+            // 设置页和桌面整理页共用此探针的整理器与独立配置。
+            organizerField.SetValue(owner, organizer);
             var stateField = type.GetField("_state", members)!;
             DesktopOrganizerState Current() => (DesktopOrganizerState)stateField.GetValue(organizer)!;
             var fence = new DesktopFence(Guid.NewGuid(), "第一个格子");
@@ -84,6 +88,9 @@ internal static class DesktopProjectProbe
                 "登录启动应在通用设置");
             Check(HasLabel(settings, "整理快捷键") && HasLabel(settings, "当前：已禁用"), "整理快捷键默认应禁用");
             Check(Find<Button>(settings).Any(button => Equals(button.Content, "录入自定义…")), "整理快捷键缺少自定义录入");
+            var hideOnRestore = Find<CheckBox>(settings).Single(toggle =>
+                AutomationProperties.GetName(toggle) == "恢复桌面时隐藏桌面助手");
+            Check(hideOnRestore.IsChecked == true, "恢复桌面默认应隐藏助手");
             Check(HasLabel(panel, "显示桌面助手") && HasLabel(panel, "本地天气") && !HasLabel(settings, "显示桌面助手"),
                 "桌面助手和天气应在桌面整理页");
             Check(!HasLabel(panel, "天气城市") && !HasLabel(settings, "双击桌面空白处隐藏或显示项目"),
@@ -132,9 +139,19 @@ internal static class DesktopProjectProbe
             stateField.SetValue(organizer, Current() with { Widgets = preferences });
 
             // 走快捷键的实际整理切换入口，助手探针始终保持未挂到 Explorer 的状态。
+            var toggleArrangement = type.GetMethod("ToggleArrangement", members)!;
+            hideOnRestore.IsChecked = false;
+            hideOnRestore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            toggleArrangement.Invoke(organizer, null);
+            Check(!Current().Enabled && !Current().HideAssistantOnRestore && Current().AssistantVisible &&
+                !closed && ReferenceEquals(widgetWindows["assistant"], assistant) && HasLabel(assistant, "一键整理"),
+                "关闭恢复时隐藏助手后，恢复桌面应保留助手和一键整理入口");
+            stateField.SetValue(organizer, Current().WithArrangementEnabled(true));
+            hideOnRestore.IsChecked = true;
+            hideOnRestore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var transferring = type.GetField("_transferring", members)!;
             transferring.SetValue(organizer, true);
-            type.GetMethod("ToggleArrangement", members)!.Invoke(organizer, null);
+            toggleArrangement.Invoke(organizer, null);
             Check(Current().Enabled && !closed, "文件传输结束前不能恢复桌面或关闭助手");
             transferring.SetValue(organizer, false);
             type.GetMethod("RunQueuedAction", members)!.Invoke(organizer, null);
@@ -228,6 +245,7 @@ internal static class DesktopProjectProbe
         }
         finally
         {
+            organizerField.SetValue(owner, previousOrganizer);
             foreach (var file in directory.EnumerateFiles()) file.Delete();
             directory.Delete();
         }

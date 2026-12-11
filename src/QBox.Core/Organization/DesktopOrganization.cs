@@ -39,7 +39,7 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
     bool DesktopContextMenu, bool HasLayout, DesktopFence[] Fences, DesktopIconAssignment[] Assignments,
     DesktopLoosePosition[] LooseLayout, DesktopSavedSnapshot[] SavedLayouts,
     DesktopWidgetsConfig? Widgets = null, bool UsesFileBoxRules = false, int? LooseIconSize = null, bool LooseIconsVisible = true,
-    DesktopFenceSortMode? LooseSortMode = null, bool AssistantHiddenForRestore = false)
+    DesktopFenceSortMode? LooseSortMode = null, bool AssistantHiddenForRestore = false, bool HideAssistantOnRestore = true)
 {
     public static DesktopOrganizerState Empty => new(2, false, false, "", false, false, [], [], [], [], UsesFileBoxRules: true);
 
@@ -52,8 +52,8 @@ public sealed record DesktopOrganizerState(int Version, bool Enabled, bool Start
     {
         Enabled = enabled,
         HasLayout = enabled || HasLayout,
-        // 恢复桌面只隐藏助手，继续整理时使用原来的布局偏好。
-        AssistantHiddenForRestore = !enabled && Widgets?.ShowAssistant == true
+        // 按用户偏好临时隐藏助手，继续整理时仍使用原来的布局偏好。
+        AssistantHiddenForRestore = !enabled && HideAssistantOnRestore && Widgets?.ShowAssistant == true
     };
 
     public DesktopSavedSnapshot CaptureLayout(string name) => new(name, Fences, Assignments, LooseLayout,

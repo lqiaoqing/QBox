@@ -17,6 +17,16 @@ internal sealed partial class DesktopOrganizer
     private FrameworkElement? _assistantOptions;
     private FrameworkElement? _clockOptions;
     private DesktopWidgetsConfig Widgets => _state.Widgets ?? DesktopWidgetsConfig.Empty;
+    internal bool HideAssistantOnRestore => _state.HideAssistantOnRestore;
+
+    internal void SetHideAssistantOnRestore(bool hide)
+    {
+        if (_state.HideAssistantOnRestore == hide) return;
+        var wasHiddenForRestore = _state.AssistantHiddenForRestore;
+        // 关闭此选项时解除恢复桌面造成的临时隐藏，保留用户手动关闭助手的偏好。
+        if (Save(_state with { HideAssistantOnRestore = hide, AssistantHiddenForRestore = hide && wasHiddenForRestore })
+            && wasHiddenForRestore && !hide) SyncWidgets();
+    }
 
     internal bool IsWidgetEnabled(DesktopWidgetKind kind) => kind switch
     {
