@@ -34,8 +34,11 @@ internal sealed partial class DesktopOrganizer
         var metrics = ScreenMetrics(screen, snapshot, iconSize);
         var area = screen.WorkingArea;
         var anchors = snapshot.Icons.Where(icon => icon.HasNativePosition && area.Contains(icon.Position.X, icon.Position.Y)).ToArray();
-        var originX = anchors.Length == 0 ? area.Left + (int)Math.Round(15 * monitor.Scale) : anchors.Min(icon => icon.Position.X);
-        var originY = anchors.Length == 0 ? area.Top + (int)Math.Round(2 * monitor.Scale) : anchors.Min(icon => icon.Position.Y);
+        // 保留原生图标的网格对齐，同时把第一个图标左边、上边还空着的格子算进去。
+        var originX = area.Left + (anchors.Length == 0 ? (int)Math.Round(15 * monitor.Scale) :
+            (anchors.Min(icon => icon.Position.X) - area.Left) % metrics.CellWidth);
+        var originY = area.Top + (anchors.Length == 0 ? (int)Math.Round(2 * monitor.Scale) :
+            (anchors.Min(icon => icon.Position.Y) - area.Top) % metrics.CellHeight);
         return (originX, originY, metrics);
     }
 
@@ -48,16 +51,20 @@ internal sealed partial class DesktopOrganizer
     }
 
     private static IEnumerable<DesktopGridSlot> FindLooseSlots(Screen screen, DesktopIconSnapshot snapshot, int? iconSize,
-        IEnumerable<DesktopLoosePosition> occupied, Point? preferred)
+        IEnumerable<DesktopLoosePosition> occupied, Point? preferred, IReadOnlyList<FenceBounds>? covered = null)
     {
         var monitor = DesktopDisplay.Geometry(screen);
         var (originX, originY, metrics) = GridGeometry(screen, snapshot, iconSize);
         // 鼠标瞄准的是可见图标，网格记录的是原生落点，两者相差原生图标偏移。
-        return DesktopPlacement.FreeSlots(monitor, originX, originY, metrics.CellWidth, metrics.CellHeight,
+        var slots = DesktopPlacement.FreeSlots(monitor, originX, originY, metrics.CellWidth, metrics.CellHeight,
             metrics.IconSize, occupied, preferred is { } point ? (point.X - metrics.IconOffsetX, point.Y - metrics.IconOffsetY) : null);
+        return covered == null ? slots : slots.Where(slot => !covered.Any(bounds =>
+            slot.X < bounds.Right && slot.X + metrics.CellWidth > bounds.Left &&
+            slot.Y < bounds.Bottom && slot.Y + metrics.CellHeight > bounds.Top));
     }
 
-    private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot)
+    private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot,
+        IReadOnlyDictionary<string, Point>? newLocations = null, IReadOnlyList<FenceBounds>? covered = null)
     {
         var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var saved = state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
@@ -65,8 +72,22 @@ internal sealed partial class DesktopOrganizer
         var monitors = screens.Select(DesktopDisplay.Geometry).ToArray();
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
         var accepted = new List<DesktopLoosePosition>(loose.Length);
-        foreach (var icon in loose.OrderByDescending(icon => saved.ContainsKey(icon.Target)).ThenByDescending(icon => icon.HasNativePosition))
+        var ordered = loose.OrderBy(icon => newLocations?.ContainsKey(icon.Target) == true)
+            .ThenByDescending(icon => saved.ContainsKey(icon.Target)).ThenByDescending(icon => icon.HasNativePosition);
+        foreach (var icon in ordered)
         {
+            if (newLocations != null && newLocations.TryGetValue(icon.Target, out var origin))
+            {
+                var clickedScreen = screens.FirstOrDefault(item => item.WorkingArea.Contains((int)origin.X, (int)origin.Y));
+                var nearest = clickedScreen == null ? null : FindLooseSlots(clickedScreen, snapshot, state.LooseIconSize, accepted, origin, covered)
+                    .Cast<DesktopGridSlot?>().FirstOrDefault();
+                if (nearest is { } slot)
+                {
+                    // 先保留已有图标的位置，再把新项目放到右键所在屏幕的最近空格。
+                    accepted.Add(DesktopPlacement.Capture(icon.Target, DesktopDisplay.Geometry(clickedScreen!), slot.Column, slot.Row, slot.X, slot.Y));
+                    continue;
+                }
+            }
             var native = icon.Position;
             var fallback = icon.HasNativePosition ? Screen.FromPoint(new(native.X, native.Y)) : Screen.PrimaryScreen!;
             var monitor = DesktopDisplay.Geometry(fallback);

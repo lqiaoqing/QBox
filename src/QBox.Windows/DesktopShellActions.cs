@@ -24,7 +24,7 @@ public static class DesktopShellActions
         return destination;
     }
 
-    public static void CreateDesktopItem(bool directory)
+    public static string CreateDesktopItem(bool directory)
     {
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         if (!Directory.Exists(desktop)) throw new IOException("Windows 桌面目录不可用。");
@@ -35,13 +35,13 @@ public static class DesktopShellActions
             var path = Path.Combine(desktop, directory ? name : name + ".txt");
             if (directory)
             {
-                if (CreateDirectoryW(path, 0)) return;
+                if (CreateDirectoryW(path, 0)) return path;
                 var code = Marshal.GetLastWin32Error();
                 if (code != 183) throw new System.ComponentModel.Win32Exception(code);
             }
             else
             {
-                try { using var file = File.Open(path, FileMode.CreateNew); return; }
+                try { using var file = File.Open(path, FileMode.CreateNew); return path; }
                 catch (IOException) when (File.Exists(path) || Directory.Exists(path)) { }
             }
         }

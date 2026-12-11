@@ -244,9 +244,11 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         gesture.Release(target, point.X, point.Y, Environment.TickCount64, System.Windows.Forms.SystemInformation.DoubleClickTime,
             SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
 
-    internal void Create(bool directory)
+    internal string? Create(bool directory)
     {
-        if (Try(() => DesktopShellActions.CreateDesktopItem(directory))) refresh();
+        string? path = null;
+        Try(() => path = DesktopShellActions.CreateDesktopItem(directory));
+        return path;
     }
 
     internal void DisplaySettings() => OpenSettings("ms-settings:display");
