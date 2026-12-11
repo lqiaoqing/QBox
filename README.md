@@ -10,7 +10,7 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.0**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **1.3.1**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
 ---
 
@@ -101,6 +101,6 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 ## 更新、反馈与参与开发
 
-- **检查更新**：QBox 在后台自动检查正式版。发现新版后，工作台右上角会显示更新图标。悬停可查看版本号，点击即可下载并安装，下载进度显示在原位。QBox 会校验安装包，安装后重新打开，并保留原有设置和桌面布局。也可以在「设置 → 通用 → 关于 QBox」手动检查。使用 1.2.20 或更早版本时，可从托盘退出 QBox，再运行新版安装包。
+- **检查更新**：QBox 在后台自动检查正式版。发现新版后，工作台右上角的菜单按钮会显示圆点。展开菜单可「检查更新」或「下载并安装」，下载时可在菜单内查看百分比，收起后按钮下方仍显示细进度线。QBox 会校验安装包，安装后重新打开，并保留原有设置和桌面布局。也可以在「设置 → 通用 → 关于 QBox」手动检查。使用 1.2.20 或更早版本时，可从托盘退出 QBox，再运行新版安装包。
 - **问题反馈**：欢迎在 [GitHub Issues](https://github.com/lqiaoqing/QBox/issues) 提交建议或 Bug。反馈时请尽量附上 **QBox 版本号、Windows 版本、复现步骤**，以及脱敏后的截图（注意遮挡私人文件路径与剪贴板内容）。
 - **源码构建与贡献**：如果你希望从源码构建或参与改进，请阅读 [开发指南](DEVELOPING.md)、[当前状态与路线图](ROADMAP.md) 与 [参与贡献](CONTRIBUTING.md)。本项目基于 [MIT 许可证](LICENSE) 开源。

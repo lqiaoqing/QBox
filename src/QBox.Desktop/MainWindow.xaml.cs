@@ -1262,18 +1262,31 @@ public partial class MainWindow : Window
 
     private void OnMenu(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = MenuButton };
+        var menu = MenuButton.ContextMenu ??= BuildGlobalMenu();
+        menu.IsOpen = true;
+    }
+
+    private ContextMenu BuildGlobalMenu()
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = MenuButton, Placement = PlacementMode.Custom,
+            // 菜单向左展开，靠右的工作台也能完整显示进度卡片。
+            CustomPopupPlacementCallback = (popup, button, _) =>
+                [new CustomPopupPlacement(new Point(button.Width - popup.Width, button.Height), PopupPrimaryAxis.Horizontal)]
+        };
         void Item(string text, Action action, bool enabled = true)
         {
             var item = new MenuItem { Header = text, IsEnabled = enabled };
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
+        AddProductUpdateMenuItems(menu);
         Item("打开设置", () => SetPage("Settings"));
         Item("打开数据目录", OpenDataDirectory);
         menu.Items.Add(new Separator());
         Item("退出 QBox", Quit);
-        menu.IsOpen = true;
+        return menu;
     }
 
     private async Task ChooseIndexDirectoryAsync()
