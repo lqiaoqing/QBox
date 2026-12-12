@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using QBox.Core.Search;
 using QBox.Desktop;
@@ -84,6 +85,10 @@ internal static class Program
             // 从快捷窗口预先开启，尚无选中项时开关应保持开启。
             typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
             Check(previewSwitch.IsChecked == true, "preview switch without selection");
+            var chrome = (SearchChromeState)Get("_chrome");
+            Check(chrome.Kind == SearchChromeKind.Compact, "preview expanded the quick search bar");
+            chrome.OnQueryText("test");
+            typeof(MainWindow).GetMethod("ApplyChrome", Private)!.Invoke(window, null);
             var list = (ListBox)window.FindName("Results");
             var panel = (Border)window.FindName("FilePreview");
             var excerpt = (TextBlock)window.FindName("PreviewExcerpt");
@@ -99,12 +104,27 @@ internal static class Program
             list.IsEnabled = true;
             list.SelectedIndex = 0;
             var toggle = typeof(MainWindow).GetMethod("ToggleFilePreview", Private)!;
-            list.SelectedIndex = 1;
+            // 通过列表的鼠标事件选中另一行，避免直接赋值掩盖不可聚焦行的点击问题。
+            void ClickRow(int index)
+            {
+                window.UpdateLayout();
+                var item = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index);
+                item.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseDownEvent });
+                item.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseUpEvent });
+                Check(item.IsSelected && list.SelectedIndex == index, "click did not select row");
+            }
+            ClickRow(1);
             Wait(() => excerpt.Text.Length > 0);
-            Check(panel.IsVisible && excerpt.Text == new string(hits[1].Candidate.Id[0], 2048), "stale preview");
+            Check(chrome.Kind == SearchChromeKind.Results && panel.IsVisible && excerpt.Text == new string(hits[1].Candidate.Id[0], 2048), "quick preview");
             toggle.Invoke(window, null);
             Check(previewSwitch.IsChecked == false && !panel.IsVisible && excerpt.Text.Length == 0, "preview not released");
             toggle.Invoke(window, null);
+            Check(chrome.Kind == SearchChromeKind.Results && panel.IsVisible, "toggle left quick search");
+            typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
+            ClickRow(0);
+            Wait(() => excerpt.Text == new string(hits[0].Candidate.Id[0], 2048));
             Check(previewSwitch.IsChecked == true && panel.IsVisible, "preview switch out of sync");
             typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
             Check(!panel.IsVisible && previewSwitch.IsChecked == false, "switch did not close preview");

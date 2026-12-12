@@ -11,20 +11,22 @@ public partial class MainWindow
 {
     private readonly LatestQueryGate _filePreviews = new();
     private readonly SemaphoreSlim _previewReader = new(1, 1);
-    private bool _previewEnabled;
+    private bool FilePreviewEnabled => FilePreviewSwitch.IsChecked == true;
     private ResultRow? _previewRow;
 
     private void OnResultsPaneResized(object sender, SizeChangedEventArgs e) =>
         FilePreview.Width = Math.Clamp(e.NewSize.Width * 0.4, 170, 320);
 
     // 无结果时面板会隐藏，开关仍表示下一次选中结果时是否预览。
-    private void OnFilePreviewSwitch(object sender, RoutedEventArgs e) => SetFilePreview(FilePreviewSwitch.IsChecked == true);
-    private void ToggleFilePreview() => SetFilePreview(FilePreviewSwitch.IsChecked != true);
-
-    private void SetFilePreview(bool enabled)
+    private void ToggleFilePreview()
     {
-        _previewEnabled = enabled;
-        if (enabled && _chrome.Kind != SearchChromeKind.Full) ExpandToFull();
+        FilePreviewSwitch.IsChecked = !FilePreviewEnabled;
+        ApplyFilePreview();
+    }
+
+    private void OnFilePreviewSwitch(object sender, RoutedEventArgs e) => ApplyFilePreview();
+    private void ApplyFilePreview()
+    {
         RefreshFilePreview();
         FocusQueryBox();
     }
@@ -45,8 +47,7 @@ public partial class MainWindow
     private async void RefreshFilePreview()
     {
         if (_quitting) return;
-        FilePreviewSwitch.IsChecked = _previewEnabled && _chrome.Kind == SearchChromeKind.Full;
-        var row = _previewEnabled && IsVisible && _chrome.Kind == SearchChromeKind.Full && _page == "Search"
+        var row = FilePreviewEnabled && IsVisible && ResultsPane.IsVisible
             && Results.IsEnabled && _resultQuery == QueryBox.Text ? Results.SelectedItem as ResultRow : null;
         if (ReferenceEquals(row, _previewRow)) return;
         _previewRow = row;

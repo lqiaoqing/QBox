@@ -957,6 +957,12 @@ public partial class MainWindow : Window
         if (e.OriginalSource is not DependencyObject source || IsScrollChrome(source)) return;
         if (ItemsControl.ContainerFromElement(Results, source) is ListBoxItem item)
         {
+            // 结果行不接收键盘焦点，显式选中才能让预览跟随鼠标，同时保留搜索框输入。
+            if (FilePreviewEnabled)
+            {
+                item.IsSelected = true;
+                return;
+            }
             _resultPressItem = item;
             _resultPressPosition = e.GetPosition(Results);
         }
@@ -967,7 +973,7 @@ public partial class MainWindow : Window
         var item = _resultPressItem;
         _resultPressItem = null;
         // 仅预览开启时单击改为选中，双击与 Enter 仍沿用原来的身份校验。
-        if (FilePreview.IsVisible) return;
+        if (FilePreviewEnabled) return;
         if (item == null || e.OriginalSource is not DependencyObject source) return;
         var delta = e.GetPosition(Results) - _resultPressPosition;
         var sameItem = ReferenceEquals(ItemsControl.ContainerFromElement(Results, source), item);
@@ -991,8 +997,8 @@ public partial class MainWindow : Window
 
     private async void OnResultDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Results, source) is ListBoxItem)
-            await OpenAsync(Results.SelectedIndex);
+        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Results, source) is ListBoxItem item)
+            await OpenAsync(Results.ItemContainerGenerator.IndexFromContainer(item));
     }
 
     private void OnResultPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -1027,7 +1033,7 @@ public partial class MainWindow : Window
         }
 
         AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
-        AddItem(FilePreviewSwitch.IsChecked == true ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
+        AddItem(FilePreviewEnabled ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
