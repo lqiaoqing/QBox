@@ -12,7 +12,7 @@ using Screen = System.Windows.Forms.Screen;
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// Ctrl+3 唤起的独立速记快捷浮窗：打开即写、Esc 自动收起并保留草稿、支持按需抓取选词与卡片一键回贴。
+/// Ctrl+3 唤起的独立速记快捷浮窗：带搜索图标与提示词、所见即所得输入器、卡片悬停回贴与 ··· 菜单。
 /// </summary>
 internal sealed class NotesQuickWindow : Window
 {
@@ -49,9 +49,9 @@ internal sealed class NotesQuickWindow : Window
         _mouseCallback = OnGlobalMouse;
 
         Title = "QBox 速记";
-        Width = 468;
-        Height = 560;
-        MinWidth = 380;
+        Width = 476;
+        Height = 570;
+        MinWidth = 390;
         MinHeight = 420;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -63,13 +63,13 @@ internal sealed class NotesQuickWindow : Window
         SetResourceReference(BackgroundProperty, "WarmCanvas");
         SetResourceReference(ForegroundProperty, "WarmInk");
 
-        var shell = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10) };
+        var shell = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(11) };
         shell.SetResourceReference(Border.BackgroundProperty, "WarmCanvas");
         shell.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
 
         var dock = new DockPanel { LastChildFill = true };
 
-        // 顶部标题与控制条（支持拖动）
+        // 顶栏：标题 + 带图标与占位提示的搜索框 + 抓取 / 固定 / 展开工作台
         var topBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(12, 8, 10, 8) };
         topBar.SetResourceReference(Border.BackgroundProperty, "WarmShell");
         topBar.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
@@ -78,53 +78,41 @@ internal sealed class NotesQuickWindow : Window
         var topDock = new DockPanel { LastChildFill = true };
 
         var rightButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var grabBtn = CardMarkdownRenderer.CreateMiniActionButton("抓取选词", () => _ = GrabSelectionAsync());
+        var grabBtn = NotesThemeHelpers.CreatePillButton("抓取", () => _ = GrabSelectionAsync(), cornerRadius: 6);
+        grabBtn.FontSize = 11.5;
+        grabBtn.Padding = new Thickness(8, 3.5, 8, 3.5);
+        grabBtn.Margin = new Thickness(0, 0, 4, 0);
         grabBtn.ToolTip = "抓取唤起浮窗前的前台窗口选中文字";
-        _stayButton = CardMarkdownRenderer.CreateMiniActionButton("固定", ToggleStayOpen);
-        _stayButton.ToolTip = "固定浮窗（点击外部不自动收起）";
-        var expandBtn = CardMarkdownRenderer.CreateMiniActionButton("工作台", () =>
+
+        _stayButton = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.PinGlyph, null, "固定浮窗（点击外部不自动收起）", ToggleStayOpen, size: 27);
+        var expandBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.ExpandGlyph, null, "展开到工作台", () =>
         {
             Hide();
             _expandToWorkbench();
-        });
+        }, size: 27);
+        expandBtn.Margin = new Thickness(0);
+
         rightButtons.Children.Add(grabBtn);
         rightButtons.Children.Add(_stayButton);
         rightButtons.Children.Add(expandBtn);
         DockPanel.SetDock(rightButtons, Dock.Right);
         topDock.Children.Add(rightButtons);
 
-        var titleText = new TextBlock { Text = "速记", FontSize = 13.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        var titleText = new TextBlock { Text = "速记", FontSize = 13.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         DockPanel.SetDock(titleText, Dock.Left);
         topDock.Children.Add(titleText);
 
-        var searchWrap = new Border
-        {
-            CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(7, 2, 7, 2),
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        searchWrap.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
-        searchWrap.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
-        _searchBox = new TextBox
-        {
-            BorderThickness = new Thickness(0),
-            Background = Brushes.Transparent,
-            FontSize = 12,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = "筛选卡片正文或 #标签"
-        };
-        _searchBox.SetResourceReference(Control.ForegroundProperty, "WarmInk");
-        _searchBox.TextChanged += (_, _) => RefreshList();
-        searchWrap.Child = _searchBox;
+        var (searchWrap, searchInput) = NotesThemeHelpers.CreateSearchBox("搜索卡片或 #标签...", _ => RefreshList(), fontSize: 12, height: 28);
+        searchWrap.Margin = new Thickness(0, 0, 8, 0);
+        _searchBox = searchInput;
         topDock.Children.Add(searchWrap);
 
         topBar.Child = topDock;
         DockPanel.SetDock(topBar, Dock.Top);
         dock.Children.Add(topBar);
 
-        // 顶部发卡框
-        var composerWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 9, 10, 9) };
+        // 顶部所见即所得输入器
+        var composerWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(11, 10, 11, 10) };
         composerWrap.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         _composer = new NoteComposerControl(_service, compact: true);
         _composer.SubmittedNotice += SetFooterStatus;
@@ -141,7 +129,7 @@ internal sealed class NotesQuickWindow : Window
         escHint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         DockPanel.SetDock(escHint, Dock.Right);
         footerDock.Children.Add(escHint);
-        _footerStatus = new TextBlock { Text = "点击卡片「回贴」可直接粘贴回上一个窗口", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        _footerStatus = new TextBlock { Text = "悬停卡片可一键回贴或点击 ··· 查看更多", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
         _footerStatus.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         footerDock.Children.Add(_footerStatus);
         footer.Child = footerDock;
@@ -149,7 +137,7 @@ internal sealed class NotesQuickWindow : Window
         dock.Children.Add(footer);
 
         // 卡片流主体
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(10, 10, 10, 6) };
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
         _cardList = new StackPanel();
         scroll.Content = _cardList;
         dock.Children.Add(scroll);
@@ -204,7 +192,7 @@ internal sealed class NotesQuickWindow : Window
                 Text = _selectedTag != null ? $"标签 #{_selectedTag} 下暂无卡片（再次点击清除筛选）" : "暂无速记卡片，直接在上方输入并按 Ctrl+Enter 存入。",
                 FontSize = 12.5,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 24, 0, 12),
+                Margin = new Thickness(0, 26, 0, 14),
                 TextWrapping = TextWrapping.Wrap
             };
             empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
@@ -212,7 +200,6 @@ internal sealed class NotesQuickWindow : Window
             return;
         }
 
-        // 浮窗优先展示最近 40 张卡片，保持弹出与渲染毫秒级响应。
         var limit = Math.Min(cards.Length, 40);
         for (var i = 0; i < limit; i++)
         {
@@ -274,8 +261,16 @@ internal sealed class NotesQuickWindow : Window
     private void ToggleStayOpen()
     {
         _stayOpen = !_stayOpen;
-        _stayButton.SetResourceReference(Control.BackgroundProperty, _stayOpen ? "WarmSelected" : "WarmResult");
-        _stayButton.SetResourceReference(Control.ForegroundProperty, _stayOpen ? "WarmSelectedText" : "WarmInk");
+        if (_stayOpen)
+        {
+            _stayButton.SetResourceReference(Control.BackgroundProperty, "WarmSelected");
+            _stayButton.Content = NotesThemeHelpers.CreateGlyph(NotesThemeHelpers.PinGlyph, 14.5, "WarmSelectedText");
+        }
+        else
+        {
+            _stayButton.Background = Brushes.Transparent;
+            _stayButton.Content = NotesThemeHelpers.CreateGlyph(NotesThemeHelpers.PinGlyph, 14.5, "WarmMuted");
+        }
         SetFooterStatus(_stayOpen ? "已固定浮窗（点击外部不自动收起）" : "已恢复点击外部自动收起");
     }
 
@@ -283,6 +278,13 @@ internal sealed class NotesQuickWindow : Window
 
     private void OnWindowKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            _searchBox.Focus();
+            _searchBox.SelectAll();
+            return;
+        }
         if (e.Key == Key.Escape && !_composer.IsEditing)
         {
             e.Handled = true;

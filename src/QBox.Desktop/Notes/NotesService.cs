@@ -107,12 +107,42 @@ internal sealed class NotesService
         return card;
     }
 
-    public bool Delete(string id)
+    public NoteCard? MoveToTrash(string id)
     {
-        var ok = _store.Delete(id);
+        var card = _store.MoveToTrash(id);
+        if (card != null) NotifyChanged();
+        return card;
+    }
+
+    public int MoveManyToTrash(IReadOnlyList<string> cardIds)
+    {
+        var moved = _store.MoveManyToTrash(cardIds);
+        if (moved > 0) NotifyChanged();
+        return moved;
+    }
+
+    public NoteCard? RestoreFromTrash(string id)
+    {
+        var card = _store.RestoreFromTrash(id);
+        if (card != null) NotifyChanged();
+        return card;
+    }
+
+    public bool DeletePermanently(string id)
+    {
+        var ok = _store.DeletePermanently(id);
         if (ok) NotifyChanged();
         return ok;
     }
+
+    public int EmptyTrash()
+    {
+        var count = _store.EmptyTrash();
+        if (count > 0) NotifyChanged();
+        return count;
+    }
+
+    public bool Delete(string id) => MoveToTrash(id) != null;
 
     public NoteCard MergeCards(IReadOnlyList<string> cardIds, bool archiveOriginals = true)
     {

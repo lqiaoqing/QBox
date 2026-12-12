@@ -4,74 +4,67 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using QBox.Core.Notes;
 
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 工作台「速记」完整视图：左侧视图与标签聚合栏，右侧搜索栏、顶部发卡框、卡片流与批量合并。
+/// 工作台「速记」完整视图：严格左对齐侧栏（含无标签与回收站）、带图标搜索框、排序、批量按标签全选与卡片流。
 /// </summary>
 internal sealed class NotesWorkbenchView : UserControl
 {
     private readonly NotesService _service;
     private readonly Action _openQuickWindow;
-    private readonly string _hotkeyDisplay;
     private readonly StackPanel _filterRail;
     private readonly StackPanel _tagRail;
     private readonly TextBox _searchBox;
+    private readonly ComboBox _sortCombo;
     private readonly NoteComposerControl _composer;
     private readonly StackPanel _cardList;
     private readonly Button _batchButton;
+    private readonly Border _batchBar;
+    private readonly ComboBox _selectByTagCombo;
     private readonly Button _mergeButton;
+    private readonly Border _trashBar;
     private readonly TextBlock _statusText;
     private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
     private NoteFilterKind _filter = NoteFilterKind.All;
+    private NoteSortKind _sort = NoteSortKind.UpdatedDesc;
     private string? _selectedTag;
     private bool _batchMode;
+    private bool _updatingTagCombo;
 
     public NotesWorkbenchView(NotesService service, string hotkeyDisplay, Action openQuickWindow)
     {
         _service = service;
-        _hotkeyDisplay = hotkeyDisplay;
         _openQuickWindow = openQuickWindow;
 
         var root = new Grid();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(188) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(194) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        // 左侧视图与标签栏
+        // 左侧视图与标签栏（严格左对齐）
         var leftBorder = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(12, 14, 10, 12) };
         leftBorder.SetResourceReference(Border.BackgroundProperty, "WarmCanvas");
         leftBorder.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
 
         var leftDock = new DockPanel { LastChildFill = true };
-        var openFolderBtn = new Button
-        {
-            Content = "打开本地 .md 目录",
-            FontSize = 12,
-            Padding = new Thickness(8, 6, 8, 6),
-            Margin = new Thickness(0, 10, 0, 0),
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Cursor = Cursors.Hand,
-            BorderThickness = new Thickness(1)
-        };
-        openFolderBtn.SetResourceReference(Control.BackgroundProperty, "WarmSurface");
+        var openFolderBtn = NotesThemeHelpers.CreatePillButton("打开本地 .md 目录", () => _service.OpenStorageDirectory(), cornerRadius: 7);
+        openFolderBtn.Margin = new Thickness(0, 10, 0, 0);
+        openFolderBtn.Padding = new Thickness(10, 6, 10, 6);
+        openFolderBtn.Template = NotesThemeHelpers.CreateFlatButtonTemplate(7, HorizontalAlignment.Left);
         openFolderBtn.SetResourceReference(Control.ForegroundProperty, "WarmMuted");
-        openFolderBtn.SetResourceReference(Control.BorderBrushProperty, "WarmBorder");
-        openFolderBtn.Click += (_, _) => _service.OpenStorageDirectory();
         DockPanel.SetDock(openFolderBtn, Dock.Bottom);
         leftDock.Children.Add(openFolderBtn);
 
         var leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var leftStack = new StackPanel();
-
-        var viewHeader = CreateSectionHeading("视图");
-        leftStack.Children.Add(viewHeader);
-        _filterRail = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
+        leftStack.Children.Add(CreateSectionHeading("视图"));
+        _filterRail = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
         leftStack.Children.Add(_filterRail);
 
-        var tagHeader = CreateSectionHeading("# 标签");
-        leftStack.Children.Add(tagHeader);
+        leftStack.Children.Add(CreateSectionHeading("# 标签"));
         _tagRail = new StackPanel();
         leftStack.Children.Add(_tagRail);
 
@@ -85,55 +78,113 @@ internal sealed class NotesWorkbenchView : UserControl
         var rightDock = new DockPanel { LastChildFill = true };
         rightDock.SetResourceReference(Panel.BackgroundProperty, "WarmCanvas");
 
-        // 顶部搜索与批量工具条
-        var topBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 11, 18, 11) };
+        // 顶栏：搜索框 + 排序 + 批量管理 + 快捷浮窗
+        var topBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 10, 18, 10) };
         topBar.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         var topDock = new DockPanel { LastChildFill = true };
 
         var rightTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _batchButton = CardMarkdownRenderer.CreateMiniActionButton("批量合并", ToggleBatchMode);
-        _batchButton.Padding = new Thickness(10, 5, 10, 5);
-        _mergeButton = CardMarkdownRenderer.CreateMiniActionButton("合并已选 (0)", MergeSelected, accent: true);
-        _mergeButton.Padding = new Thickness(10, 5, 10, 5);
-        _mergeButton.Visibility = Visibility.Collapsed;
-        var quickBtn = CardMarkdownRenderer.CreateMiniActionButton($"快捷浮窗 · {_hotkeyDisplay}", () => _openQuickWindow());
-        quickBtn.Padding = new Thickness(10, 5, 10, 5);
+        _sortCombo = new ComboBox
+        {
+            Width = 114,
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ItemsSource = new[] { "最近编辑", "最近创建", "最早创建", "字数最多" },
+            SelectedIndex = 0
+        };
+        _sortCombo.Style = (Style)Application.Current.FindResource("WarmComboBox");
+        _sortCombo.SelectionChanged += (_, _) =>
+        {
+            _sort = _sortCombo.SelectedIndex switch
+            {
+                1 => NoteSortKind.CreatedDesc,
+                2 => NoteSortKind.CreatedAsc,
+                3 => NoteSortKind.WordCountDesc,
+                _ => NoteSortKind.UpdatedDesc
+            };
+            RefreshCardsOnly();
+        };
+        rightTools.Children.Add(_sortCombo);
+
+        _batchButton = NotesThemeHelpers.CreatePillButton("批量管理", ToggleBatchMode);
         rightTools.Children.Add(_batchButton);
-        rightTools.Children.Add(_mergeButton);
+
+        var quickBtn = NotesThemeHelpers.CreatePillButton($"浮窗 · {hotkeyDisplay}", () => _openQuickWindow());
+        quickBtn.Margin = new Thickness(0);
+        quickBtn.SetResourceReference(Control.ForegroundProperty, "WarmMuted");
         rightTools.Children.Add(quickBtn);
+
         DockPanel.SetDock(rightTools, Dock.Right);
         topDock.Children.Add(rightTools);
 
-        var searchBorder = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 4, 10, 4),
-            Margin = new Thickness(0, 0, 12, 0),
-            MaxWidth = 380,
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        searchBorder.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
-        searchBorder.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
-        _searchBox = new TextBox
-        {
-            Width = 300,
-            BorderThickness = new Thickness(0),
-            Background = System.Windows.Media.Brushes.Transparent,
-            FontSize = 13,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = "搜索卡片正文、#标签或拼音"
-        };
-        _searchBox.SetResourceReference(Control.ForegroundProperty, "WarmInk");
-        _searchBox.TextChanged += (_, _) => RefreshCardsOnly();
-        searchBorder.Child = _searchBox;
+        var (searchBorder, searchInput) = NotesThemeHelpers.CreateSearchBox("搜索笔记、#标签或拼音... (Ctrl+F)", _ => RefreshCardsOnly(), fontSize: 12.5, height: 30);
+        searchBorder.MaxWidth = 360;
+        searchBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
+        searchBorder.Margin = new Thickness(0, 0, 12, 0);
+        _searchBox = searchInput;
         topDock.Children.Add(searchBorder);
 
         topBar.Child = topDock;
         DockPanel.SetDock(topBar, Dock.Top);
         rightDock.Children.Add(topBar);
 
-        // 底部轻状态提示条
+        // 批量管理专用操作条（支持全选当前、取消全选、按标签全选、合并与移入回收站）
+        _batchBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 7, 18, 7), Visibility = Visibility.Collapsed };
+        _batchBar.SetResourceReference(Border.BackgroundProperty, "WarmShell");
+        _batchBar.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        var batchDock = new DockPanel { LastChildFill = true };
+
+        var batchRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _mergeButton = NotesThemeHelpers.CreatePillButton("合并已选 (0)", MergeSelected, primary: true);
+        var trashBatchBtn = NotesThemeHelpers.CreatePillButton("移入回收站", MoveSelectedToTrash, danger: true);
+        trashBatchBtn.Margin = new Thickness(0);
+        batchRight.Children.Add(_mergeButton);
+        batchRight.Children.Add(trashBatchBtn);
+        DockPanel.SetDock(batchRight, Dock.Right);
+        batchDock.Children.Add(batchRight);
+
+        var batchLeft = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        batchLeft.Children.Add(NotesThemeHelpers.CreatePillButton("全选当前", SelectAllVisible));
+        batchLeft.Children.Add(NotesThemeHelpers.CreatePillButton("取消全选", ClearSelection));
+
+        _selectByTagCombo = new ComboBox
+        {
+            Width = 138,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _selectByTagCombo.Style = (Style)Application.Current.FindResource("WarmComboBox");
+        _selectByTagCombo.SelectionChanged += OnSelectByTagChanged;
+        batchLeft.Children.Add(_selectByTagCombo);
+
+        batchDock.Children.Add(batchLeft);
+        _batchBar.Child = batchDock;
+        DockPanel.SetDock(_batchBar, Dock.Top);
+        rightDock.Children.Add(_batchBar);
+
+        // 回收站提示与清空条
+        _trashBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 8, 18, 8), Visibility = Visibility.Collapsed };
+        _trashBar.SetResourceReference(Border.BackgroundProperty, "WarmShell");
+        _trashBar.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        var trashDock = new DockPanel { LastChildFill = true };
+        var emptyTrashBtn = NotesThemeHelpers.CreatePillButton("清空回收站", EmptyTrash, danger: true);
+        emptyTrashBtn.Margin = new Thickness(0);
+        DockPanel.SetDock(emptyTrashBtn, Dock.Right);
+        trashDock.Children.Add(emptyTrashBtn);
+        var trashHint = new TextBlock
+        {
+            Text = "回收站中的卡片不参与常规检索与标签统计，可随时恢复或彻底删除。",
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        trashHint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        trashDock.Children.Add(trashHint);
+        _trashBar.Child = trashDock;
+        DockPanel.SetDock(_trashBar, Dock.Top);
+        rightDock.Children.Add(_trashBar);
+
+        // 底部轻状态条
         _statusText = new TextBlock
         {
             FontSize = 11.5,
@@ -145,10 +196,10 @@ internal sealed class NotesWorkbenchView : UserControl
         rightDock.Children.Add(_statusText);
 
         // 主滚动区：顶部发卡框 + 卡片流
-        var mainScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 16) };
+        var mainScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
         var mainStack = new StackPanel();
 
-        _composer = new NoteComposerControl(_service, compact: false) { Margin = new Thickness(0, 0, 0, 14) };
+        _composer = new NoteComposerControl(_service, compact: false) { Margin = new Thickness(0, 0, 0, 16) };
         _composer.SubmittedNotice += ShowStatus;
         mainStack.Children.Add(_composer);
 
@@ -161,6 +212,16 @@ internal sealed class NotesWorkbenchView : UserControl
         Grid.SetColumn(rightDock, 1);
         root.Children.Add(rightDock);
         Content = root;
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                _searchBox.Focus();
+                _searchBox.SelectAll();
+            }
+        };
 
         _composer.LoadDraft();
         _service.Changed += RefreshAll;
@@ -184,12 +245,13 @@ internal sealed class NotesWorkbenchView : UserControl
         (NoteFilterKind Kind, string Label, int Count)[] items =
         [
             (NoteFilterKind.All, "全部卡片", stats.All),
-            (NoteFilterKind.Inbox, "收集箱", stats.Inbox),
+            (NoteFilterKind.Untagged, "无标签", stats.Untagged),
             (NoteFilterKind.Pinned, "已置顶", stats.Pinned),
             (NoteFilterKind.Todo, "未完成待办", stats.Todo),
             (NoteFilterKind.Image, "含图片", stats.Image),
             (NoteFilterKind.Code, "含代码块", stats.Code),
-            (NoteFilterKind.Archived, "已归档", stats.Archived)
+            (NoteFilterKind.Archived, "已归档", stats.Archived),
+            (NoteFilterKind.Trash, "回收站", stats.Trash)
         ];
 
         foreach (var item in items)
@@ -200,6 +262,7 @@ internal sealed class NotesWorkbenchView : UserControl
             {
                 _filter = currentKind;
                 _selectedTag = null;
+                if (currentKind == NoteFilterKind.Trash && _batchMode) ToggleBatchMode();
                 RefreshAll();
             }));
         }
@@ -208,42 +271,62 @@ internal sealed class NotesWorkbenchView : UserControl
         var tags = _service.GetTagCounts();
         if (tags.Length == 0)
         {
-            var empty = new TextBlock { Text = "在正文输入 #标签 自动聚合", FontSize = 11.5, Margin = new Thickness(8, 2, 4, 2), TextWrapping = TextWrapping.Wrap };
+            var empty = new TextBlock { Text = "在正文输入 #标签 自动聚合", FontSize = 11.5, Margin = new Thickness(9, 2, 4, 2), TextWrapping = TextWrapping.Wrap };
             empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             _tagRail.Children.Add(empty);
-            return;
+        }
+        else
+        {
+            foreach (var tag in tags)
+            {
+                var currentTag = tag.Tag;
+                var isSelected = string.Equals(_selectedTag, currentTag, StringComparison.OrdinalIgnoreCase);
+                _tagRail.Children.Add(CreateRailButton("# " + currentTag, tag.Count, isSelected, () =>
+                {
+                    _selectedTag = isSelected ? null : currentTag;
+                    _filter = NoteFilterKind.All;
+                    RefreshAll();
+                }));
+            }
         }
 
-        foreach (var tag in tags)
+        // 更新「按标签全选」下拉项
+        _updatingTagCombo = true;
+        try
         {
-            var currentTag = tag.Tag;
-            var isSelected = string.Equals(_selectedTag, currentTag, StringComparison.OrdinalIgnoreCase);
-            _tagRail.Children.Add(CreateRailButton("# " + currentTag, tag.Count, isSelected, () =>
-            {
-                _selectedTag = isSelected ? null : currentTag;
-                _filter = NoteFilterKind.All;
-                RefreshAll();
-            }));
+            var options = new List<string> { "按标签全选" };
+            foreach (var tag in tags) options.Add($"#{tag.Tag} ({tag.Count})");
+            _selectByTagCombo.ItemsSource = options;
+            _selectByTagCombo.SelectedIndex = 0;
         }
+        finally { _updatingTagCombo = false; }
     }
 
     private void RefreshCardsOnly()
     {
-        var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag));
+        var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
+        _composer.Visibility = isTrash ? Visibility.Collapsed : Visibility.Visible;
+        _trashBar.Visibility = isTrash ? Visibility.Visible : Visibility.Collapsed;
+        _batchBar.Visibility = _batchMode && !isTrash ? Visibility.Visible : Visibility.Collapsed;
+
+        var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag, _sort));
         _cardList.Children.Clear();
 
         if (cards.Length == 0)
         {
+            var emptyText = isTrash
+                ? "回收站是空的。"
+                : (string.IsNullOrWhiteSpace(_searchBox.Text) ? "这里还没有速记卡片，在上方输入内容即可存入。" : "没有匹配到相关卡片。");
             var empty = new TextBlock
             {
-                Text = string.IsNullOrWhiteSpace(_searchBox.Text) ? "这里还没有速记卡片，直接在上方输入框写点什么吧。" : "没有匹配到相关卡片。",
+                Text = emptyText,
                 FontSize = 13,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 32, 0, 20)
+                Margin = new Thickness(0, 36, 0, 20)
             };
             empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             _cardList.Children.Add(empty);
-            UpdateMergeButton();
+            UpdateBatchButtons();
             return;
         }
 
@@ -254,12 +337,12 @@ internal sealed class NotesWorkbenchView : UserControl
                 card,
                 _service,
                 showPasteBack: false,
-                batchMode: _batchMode,
+                batchMode: _batchMode && !isTrash,
                 isSelected: selected,
                 onSelectChanged: (c, isChecked) =>
                 {
                     if (isChecked) _selectedIds.Add(c.Id); else _selectedIds.Remove(c.Id);
-                    UpdateMergeButton();
+                    UpdateBatchButtons();
                     RefreshCardsOnly();
                 },
                 onEdit: c => _composer.BeginEdit(c),
@@ -273,16 +356,49 @@ internal sealed class NotesWorkbenchView : UserControl
                 onNotify: ShowStatus));
         }
 
-        UpdateMergeButton();
+        UpdateBatchButtons();
     }
 
     private void ToggleBatchMode()
     {
+        if (_filter == NoteFilterKind.Trash) return;
         _batchMode = !_batchMode;
         _selectedIds.Clear();
-        _batchButton.Content = _batchMode ? "退出批量" : "批量合并";
-        _mergeButton.Visibility = _batchMode ? Visibility.Visible : Visibility.Collapsed;
+        _batchButton.Content = _batchMode ? "退出批量" : "批量管理";
         RefreshCardsOnly();
+    }
+
+    private void SelectAllVisible()
+    {
+        var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag, _sort));
+        foreach (var card in cards)
+            if (!card.IsDeleted) _selectedIds.Add(card.Id);
+        RefreshCardsOnly();
+        ShowStatus($"已全选当前视图下的 {_selectedIds.Count} 张卡片");
+    }
+
+    private void ClearSelection()
+    {
+        _selectedIds.Clear();
+        RefreshCardsOnly();
+    }
+
+    private void OnSelectByTagChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingTagCombo || _selectByTagCombo.SelectedIndex <= 0) return;
+        var tags = _service.GetTagCounts();
+        var tagIndex = _selectByTagCombo.SelectedIndex - 1;
+        if (tagIndex >= 0 && tagIndex < tags.Length)
+        {
+            var tagName = tags[tagIndex].Tag;
+            var matched = _service.Query(new NoteQuery(Filter: NoteFilterKind.All, Tag: tagName));
+            foreach (var card in matched) _selectedIds.Add(card.Id);
+            RefreshCardsOnly();
+            ShowStatus($"已勾选 #{tagName} 下的 {matched.Length} 张卡片（共选 {_selectedIds.Count} 张）");
+        }
+        _updatingTagCombo = true;
+        try { _selectByTagCombo.SelectedIndex = 0; }
+        finally { _updatingTagCombo = false; }
     }
 
     private void MergeSelected()
@@ -296,12 +412,31 @@ internal sealed class NotesWorkbenchView : UserControl
         _service.MergeCards(_selectedIds.ToArray(), archiveOriginals: true);
         _selectedIds.Clear();
         _batchMode = false;
-        _batchButton.Content = "批量合并";
-        _mergeButton.Visibility = Visibility.Collapsed;
+        _batchButton.Content = "批量管理";
         ShowStatus($"已将 {count} 张碎片卡片合并为 1 张，原卡片已归档");
     }
 
-    private void UpdateMergeButton()
+    private void MoveSelectedToTrash()
+    {
+        if (_selectedIds.Count == 0)
+        {
+            ShowStatus("请先勾选需要移入回收站的卡片");
+            return;
+        }
+        var moved = _service.MoveManyToTrash(_selectedIds.ToArray());
+        _selectedIds.Clear();
+        _batchMode = false;
+        _batchButton.Content = "批量管理";
+        ShowStatus($"已将 {moved} 张卡片移入回收站");
+    }
+
+    private void EmptyTrash()
+    {
+        var count = _service.EmptyTrash();
+        ShowStatus(count > 0 ? $"已彻底清空回收站中的 {count} 张卡片" : "回收站已经是空的");
+    }
+
+    private void UpdateBatchButtons()
     {
         _mergeButton.Content = $"合并已选 ({_selectedIds.Count})";
         _mergeButton.IsEnabled = _selectedIds.Count >= 2;
@@ -316,7 +451,7 @@ internal sealed class NotesWorkbenchView : UserControl
 
     private static TextBlock CreateSectionHeading(string text)
     {
-        var tb = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 0, 0, 6) };
+        var tb = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(9, 0, 0, 6) };
         tb.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         return tb;
     }
@@ -324,20 +459,30 @@ internal sealed class NotesWorkbenchView : UserControl
     private static Button CreateRailButton(string label, int count, bool isSelected, Action onClick)
     {
         var dock = new DockPanel { LastChildFill = true };
-        var countText = new TextBlock { Text = count.ToString(), FontSize = 11.5, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
+        var countText = new TextBlock { Text = count.ToString(), FontSize = 11.5, Opacity = 0.68, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
         DockPanel.SetDock(countText, Dock.Right);
         dock.Children.Add(countText);
-        dock.Children.Add(new TextBlock { Text = label, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+        dock.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 13,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            TextAlignment = TextAlignment.Left,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
 
         var button = new Button
         {
             Content = dock,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(9, 6, 9, 6),
+            Padding = new Thickness(10, 6.5, 10, 6.5),
             Margin = new Thickness(0, 0, 0, 2),
             Cursor = Cursors.Hand,
             BorderThickness = new Thickness(0),
-            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal
+            FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+            Template = NotesThemeHelpers.CreateFlatButtonTemplate(7, HorizontalAlignment.Stretch)
         };
         if (isSelected)
         {
@@ -346,7 +491,7 @@ internal sealed class NotesWorkbenchView : UserControl
         }
         else
         {
-            button.Background = System.Windows.Media.Brushes.Transparent;
+            button.Background = Brushes.Transparent;
             button.SetResourceReference(Control.ForegroundProperty, "WarmInk");
         }
         button.Click += (_, _) => onClick();

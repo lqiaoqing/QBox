@@ -7,8 +7,7 @@ using QBox.Core.Matching;
 namespace QBox.Core.Notes;
 
 /// <summary>
-/// 管理卡片流速记的本地持久化、检索筛选、图片去重附件与碎片合并。
-/// 每张卡片同时落盘为标准 Markdown 文件与原子索引，兼顾秒级检索与零数据锁定。
+/// 管理卡片流速记的本地持久化、检索排序、回收站软删除、图片去重附件与碎片合并。
 /// </summary>
 public sealed class NotesStore
 {
@@ -57,9 +56,6 @@ public sealed class NotesStore
         }
     }
 
-    /// <summary>
-    /// 将图片字节按内容哈希去重写入 assets 目录，返回相对路径（例如 assets/ab12...png）。
-    /// </summary>
     public string SaveAttachment(byte[] imageBytes, string extension = ".png")
     {
         ArgumentNullException.ThrowIfNull(imageBytes);
@@ -110,7 +106,7 @@ public sealed class NotesStore
 
         var now = _time.GetUtcNow();
         var id = Guid.NewGuid().ToString("N")[..12];
-        var card = BuildCard(id, normalized, cleanAttachments, string.IsNullOrWhiteSpace(sourceTitle) ? "手动速记" : sourceTitle.Trim(), isPinned, false, now, now);
+        var card = BuildCard(id, normalized, cleanAttachments, string.IsNullOrWhiteSpace(sourceTitle) ? "手动速记" : sourceTitle.Trim(), isPinned, false, false, null, now, now);
 
         lock (_gate)
         {
@@ -141,6 +137,8 @@ public sealed class NotesStore
                 existing.SourceTitle,
                 existing.IsPinned,
                 existing.IsArchived,
+                existing.IsDeleted,
+                existing.DeletedAt,
                 existing.CreatedAt,
                 _time.GetUtcNow());
 
@@ -170,6 +168,8 @@ public sealed class NotesStore
                 existing.SourceTitle,
                 existing.IsPinned,
                 existing.IsArchived,
+                existing.IsDeleted,
+                existing.DeletedAt,
                 existing.CreatedAt,
                 _time.GetUtcNow());
             _cards[index] = updated;
@@ -187,6 +187,7 @@ public sealed class NotesStore
             var index = _cards.FindIndex(item => item.Id == id);
             if (index < 0) return null;
             var existing = _cards[index];
+            if (existing.IsDeleted) return existing;
             var updated = existing with { IsPinned = !existing.IsPinned, UpdatedAt = _time.GetUtcNow() };
             _cards[index] = updated;
             SortCardsLocked();
@@ -203,11 +204,11 @@ public sealed class NotesStore
             var index = _cards.FindIndex(item => item.Id == id);
             if (index < 0) return null;
             var existing = _cards[index];
+            if (existing.IsDeleted) return existing;
             var nextArchived = !existing.IsArchived;
             var updated = existing with
             {
                 IsArchived = nextArchived,
-                // 归档后自动取消置顶，避免归档卡片占领置顶位。
                 IsPinned = nextArchived ? false : existing.IsPinned,
                 UpdatedAt = _time.GetUtcNow()
             };
@@ -219,7 +220,77 @@ public sealed class NotesStore
         }
     }
 
-    public bool Delete(string id)
+    /// <summary>
+    /// 软删除卡片至回收站，保留 .md 与图片附件以便随时恢复。
+    /// </summary>
+    public NoteCard? MoveToTrash(string id)
+    {
+        lock (_gate)
+        {
+            var index = _cards.FindIndex(item => item.Id == id);
+            if (index < 0) return null;
+            var existing = _cards[index];
+            if (existing.IsDeleted) return existing;
+            var now = _time.GetUtcNow();
+            var trashed = existing with { IsDeleted = true, IsPinned = false, DeletedAt = now, UpdatedAt = now };
+            _cards[index] = trashed;
+            SortCardsLocked();
+            WriteMarkdownLocked(trashed);
+            SaveIndexLocked();
+            return trashed;
+        }
+    }
+
+    public int MoveManyToTrash(IReadOnlyList<string> cardIds)
+    {
+        ArgumentNullException.ThrowIfNull(cardIds);
+        var idSet = cardIds.Where(x => !string.IsNullOrWhiteSpace(x)).ToHashSet(StringComparer.Ordinal);
+        if (idSet.Count == 0) return 0;
+        var moved = 0;
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            for (var i = 0; i < _cards.Count; i++)
+            {
+                if (!idSet.Contains(_cards[i].Id) || _cards[i].IsDeleted) continue;
+                var trashed = _cards[i] with { IsDeleted = true, IsPinned = false, DeletedAt = now, UpdatedAt = now };
+                _cards[i] = trashed;
+                WriteMarkdownLocked(trashed);
+                moved++;
+            }
+            if (moved > 0)
+            {
+                SortCardsLocked();
+                SaveIndexLocked();
+            }
+        }
+        return moved;
+    }
+
+    /// <summary>
+    /// 从回收站恢复卡片到常规视图。
+    /// </summary>
+    public NoteCard? RestoreFromTrash(string id)
+    {
+        lock (_gate)
+        {
+            var index = _cards.FindIndex(item => item.Id == id);
+            if (index < 0) return null;
+            var existing = _cards[index];
+            if (!existing.IsDeleted) return existing;
+            var restored = existing with { IsDeleted = false, DeletedAt = null, UpdatedAt = _time.GetUtcNow() };
+            _cards[index] = restored;
+            SortCardsLocked();
+            WriteMarkdownLocked(restored);
+            SaveIndexLocked();
+            return restored;
+        }
+    }
+
+    /// <summary>
+    /// 彻底删除卡片、移除本地 .md 文件并清理孤立图片附件。
+    /// </summary>
+    public bool DeletePermanently(string id)
     {
         lock (_gate)
         {
@@ -235,9 +306,26 @@ public sealed class NotesStore
         }
     }
 
-    /// <summary>
-    /// 将多张碎片卡片按创建时间正序合并为一张新卡片，可选自动归档原卡片。
-    /// </summary>
+    public int EmptyTrash()
+    {
+        lock (_gate)
+        {
+            var trashed = _cards.Where(c => c.IsDeleted).ToArray();
+            if (trashed.Length == 0) return 0;
+            _cards.RemoveAll(c => c.IsDeleted);
+            foreach (var card in trashed)
+            {
+                var mdPath = ResolveMarkdownPath(card);
+                if (File.Exists(mdPath)) File.Delete(mdPath);
+            }
+            SaveIndexLocked();
+            CleanupOrphanAssetsLocked();
+            return trashed.Length;
+        }
+    }
+
+    public bool Delete(string id) => DeletePermanently(id);
+
     public NoteCard MergeCards(IReadOnlyList<string> cardIds, bool archiveOriginals = true)
     {
         ArgumentNullException.ThrowIfNull(cardIds);
@@ -245,7 +333,7 @@ public sealed class NotesStore
         {
             var idSet = cardIds.Where(x => !string.IsNullOrWhiteSpace(x)).ToHashSet(StringComparer.Ordinal);
             var picked = _cards
-                .Where(c => idSet.Contains(c.Id))
+                .Where(c => idSet.Contains(c.Id) && !c.IsDeleted)
                 .OrderBy(c => c.CreatedAt)
                 .ToArray();
             if (picked.Length < 2)
@@ -261,6 +349,8 @@ public sealed class NotesStore
                 $"合并自 {picked.Length} 张卡片",
                 isPinned: picked.Any(c => c.IsPinned),
                 isArchived: false,
+                isDeleted: false,
+                deletedAt: null,
                 createdAt: now,
                 updatedAt: now);
 
@@ -294,50 +384,68 @@ public sealed class NotesStore
         NoteCard[] snapshot;
         lock (_gate) snapshot = [.. _cards];
 
-        IEnumerable<NoteCard> filtered = snapshot.Where(card => MatchesFilter(card, query.Filter, query.Tag));
+        var filtered = snapshot.Where(card => MatchesFilter(card, query.Filter, query.Tag));
         var text = query.Text?.Trim();
         if (string.IsNullOrEmpty(text))
-            return [.. filtered];
+            return [.. ApplySort(filtered, query.Filter, query.Sort)];
 
         var matcher = new FuzzyMatcher();
         var preparedQuery = matcher.Prepare(text);
-        var scored = new List<(NoteCard Card, int Score, int Order)>();
-        var order = 0;
+        var scored = new List<(NoteCard Card, int Score)>();
         foreach (var card in filtered)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var score = ScoreCard(card, text, preparedQuery, cancellationToken);
-            if (score > 0) scored.Add((card, score, order));
-            order++;
+            if (score > 0) scored.Add((card, score));
         }
 
         return [.. scored
-            .OrderByDescending(item => item.Card.IsPinned)
+            .OrderByDescending(item => query.Filter != NoteFilterKind.Trash && item.Card.IsPinned)
             .ThenByDescending(item => item.Score)
-            .ThenBy(item => item.Order)
+            .ThenByDescending(item => item.Card.UpdatedAt)
             .Select(item => item.Card)];
+    }
+
+    private static IEnumerable<NoteCard> ApplySort(IEnumerable<NoteCard> cards, NoteFilterKind filter, NoteSortKind sort)
+    {
+        if (filter == NoteFilterKind.Trash)
+            return cards.OrderByDescending(c => c.DeletedAt ?? c.UpdatedAt);
+
+        var byPin = cards.OrderByDescending(c => c.IsPinned);
+        return sort switch
+        {
+            NoteSortKind.CreatedDesc => byPin.ThenByDescending(c => c.CreatedAt),
+            NoteSortKind.CreatedAsc => byPin.ThenBy(c => c.CreatedAt),
+            NoteSortKind.WordCountDesc => byPin.ThenByDescending(c => c.WordCount).ThenByDescending(c => c.UpdatedAt),
+            _ => byPin.ThenByDescending(c => c.UpdatedAt).ThenByDescending(c => c.CreatedAt)
+        };
     }
 
     public NoteStats GetStats()
     {
         lock (_gate)
         {
-            int all = 0, inbox = 0, pinned = 0, todo = 0, image = 0, code = 0, archived = 0;
+            int all = 0, untagged = 0, pinned = 0, todo = 0, image = 0, code = 0, archived = 0, trash = 0;
             foreach (var card in _cards)
             {
+                if (card.IsDeleted)
+                {
+                    trash++;
+                    continue;
+                }
                 if (card.IsArchived)
                 {
                     archived++;
                     continue;
                 }
                 all++;
-                if (card.Tags.Length == 0) inbox++;
+                if (card.Tags.Length == 0) untagged++;
                 if (card.IsPinned) pinned++;
                 if (card.HasUnfinishedTodo) todo++;
                 if (card.HasImage) image++;
                 if (card.HasCodeBlock) code++;
             }
-            return new NoteStats(all, inbox, pinned, todo, image, code, archived);
+            return new NoteStats(all, untagged, pinned, todo, image, code, archived, trash);
         }
     }
 
@@ -349,7 +457,7 @@ public sealed class NotesStore
             var displayNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var card in _cards)
             {
-                if (card.IsArchived) continue;
+                if (card.IsDeleted || card.IsArchived) continue;
                 foreach (var tag in card.Tags)
                 {
                     counts[tag] = counts.TryGetValue(tag, out var count) ? count + 1 : 1;
@@ -365,7 +473,6 @@ public sealed class NotesStore
 
     private int ScoreCard(NoteCard card, string rawQuery, PreparedQuery preparedQuery, CancellationToken cancellationToken)
     {
-        // 支持带 # 前缀直接搜标签，或用中文/拼音混合匹配正文与来源。
         if (rawQuery.StartsWith('#') && rawQuery.Length > 1)
         {
             var tagQuery = rawQuery[1..];
@@ -386,6 +493,9 @@ public sealed class NotesStore
 
     private static bool MatchesFilter(NoteCard card, NoteFilterKind filter, string? tag)
     {
+        if (filter == NoteFilterKind.Trash) return card.IsDeleted;
+        if (card.IsDeleted) return false;
+
         if (!string.IsNullOrWhiteSpace(tag))
         {
             if (card.IsArchived) return false;
@@ -395,7 +505,7 @@ public sealed class NotesStore
         return filter switch
         {
             NoteFilterKind.Archived => card.IsArchived,
-            NoteFilterKind.Inbox => !card.IsArchived && card.Tags.Length == 0,
+            NoteFilterKind.Untagged => !card.IsArchived && card.Tags.Length == 0,
             NoteFilterKind.Pinned => !card.IsArchived && card.IsPinned,
             NoteFilterKind.Todo => !card.IsArchived && card.HasUnfinishedTodo,
             NoteFilterKind.Image => !card.IsArchived && card.HasImage,
@@ -411,6 +521,8 @@ public sealed class NotesStore
         string sourceTitle,
         bool isPinned,
         bool isArchived,
+        bool isDeleted,
+        DateTimeOffset? deletedAt,
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt)
     {
@@ -428,7 +540,9 @@ public sealed class NotesStore
             updatedAt,
             hasTodo,
             hasUnfinishedTodo,
-            hasCodeBlock);
+            hasCodeBlock,
+            isDeleted,
+            deletedAt);
     }
 
     private static string[] NormalizeAttachments(IReadOnlyList<string>? attachments)
@@ -478,6 +592,7 @@ public sealed class NotesStore
         sb.AppendLine($"updated: {card.UpdatedAt:O}");
         sb.AppendLine($"pinned: {(card.IsPinned ? "true" : "false")}");
         sb.AppendLine($"archived: {(card.IsArchived ? "true" : "false")}");
+        sb.AppendLine($"deleted: {(card.IsDeleted ? "true" : "false")}");
         sb.AppendLine($"source: {card.SourceTitle.Replace('\n', ' ')}");
         if (card.Tags.Length > 0)
             sb.AppendLine($"tags: [{string.Join(", ", card.Tags)}]");
@@ -504,7 +619,6 @@ public sealed class NotesStore
     {
         if (_loadBlocked)
         {
-            // 读取异常期间禁止覆盖原有 index.json，直到重新读到完整索引后再合并保存。
             var original = ReadIndex(allowMissing: false);
             var existingIds = _cards.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var item in original)

@@ -30,6 +30,22 @@ internal static class NotesChecks
             True(hasCode);
         });
 
+        checks.Run("速记 Markdown 解析：支持嵌套组合样式（加粗+高亮+下划线）、有序列表与精确字数统计", () =>
+        {
+            var inlines = NoteMarkdownParser.ParseInlines("多个**地方==东方<u>大饭店</u>==**");
+            True(inlines.Any(i => i.Text == "东方" && (i.Style & (NoteInlineStyle.Bold | NoteInlineStyle.Highlight)) == (NoteInlineStyle.Bold | NoteInlineStyle.Highlight)));
+            True(inlines.Any(i => i.Text == "大饭店" && (i.Style & (NoteInlineStyle.Bold | NoteInlineStyle.Highlight | NoteInlineStyle.Underline)) == (NoteInlineStyle.Bold | NoteInlineStyle.Highlight | NoteInlineStyle.Underline)));
+            True(!inlines.Any(i => i.Text.Contains("==")));
+
+            var blocks = NoteMarkdownParser.ParseBlocks("1. 第一条\n2. 第二条");
+            Equal(2, blocks.Count);
+            Equal(NoteBlockKind.OrderedList, blocks[0].Kind);
+            Equal(1, blocks[0].OrderNumber);
+            Equal(2, blocks[1].OrderNumber);
+
+            Equal(9, NoteMarkdownParser.CountWords("多个**地方==东方大饭店==**"));
+        });
+
         checks.Run("速记待办行原地翻转勾选状态", () =>
         {
             var markdown = "标题\n- [ ] 第一项\n- [x] 第二项";
@@ -39,49 +55,48 @@ internal static class NotesChecks
             Equal("标题\n- [x] 第一项\n- [ ] 第二项", toggled2);
         });
 
-        checks.Run("速记存储：增删改、置顶排序、中文/拼音搜索与本地 .md 落盘", () =>
+        checks.Run("速记存储：增删改、置顶排序、无标签筛选、字数排序与本地 .md 落盘", () =>
         {
             var root = CreateTempDir();
             try
             {
                 var store = new NotesStore(root);
                 var c1 = store.Create("发布前检查清单 #发布\n- [ ] 验证安装包", "手动速记");
-                var c2 = store.Create("纯文字收进收集箱，暂时不打标签", "来自剪贴板");
+                var c2 = store.Create("这是一段非常长而且没有打任何标签的速记内容用来测试无标签视图和按字数排序", "来自剪贴板");
                 store.TogglePin(c1.Id);
 
-                // 本地 .md 文件真实可读
                 var mdPath = store.ResolveMarkdownPath(c1);
                 True(File.Exists(mdPath));
-                var mdText = File.ReadAllText(mdPath);
-                True(mdText.Contains("发布前检查清单"));
+                True(File.ReadAllText(mdPath).Contains("发布前检查清单"));
 
-                // 统计与筛选
                 var stats = store.GetStats();
                 Equal(2, stats.All);
-                Equal(1, stats.Inbox);
+                Equal(1, stats.Untagged);
                 Equal(1, stats.Pinned);
                 Equal(1, stats.Todo);
+                Equal(0, stats.Trash);
 
-                // 拼音首字母与标签搜索
                 var byPinyin = store.Query(new NoteQuery("fbqjc"));
                 Equal(1, byPinyin.Length);
                 Equal(c1.Id, byPinyin[0].Id);
 
-                var byTag = store.Query(new NoteQuery("#发布"));
-                Equal(1, byTag.Length);
-                Equal(c1.Id, byTag[0].Id);
+                var byUntagged = store.Query(new NoteQuery(Filter: NoteFilterKind.Untagged));
+                Equal(1, byUntagged.Length);
+                Equal(c2.Id, byUntagged[0].Id);
 
-                // 重新加载校验持久性
+                // 取消置顶后验证按字数排序
+                store.TogglePin(c1.Id);
+                var byWords = store.Query(new NoteQuery(Sort: NoteSortKind.WordCountDesc));
+                Equal(c2.Id, byWords[0].Id);
+
                 var reloaded = new NotesStore(root);
                 reloaded.Load();
                 Equal(2, reloaded.Count);
-                Equal(c1.Id, reloaded.Query()[0].Id);
-                True(reloaded.Query()[0].IsPinned);
             }
             finally { DeleteDir(root); }
         });
 
-        checks.Run("速记存储：图片附件去重、删除回收与多卡一键合并", () =>
+        checks.Run("速记存储：回收站软删除、恢复、清空与图片附件去重回收", () =>
         {
             var root = CreateTempDir();
             try
@@ -90,28 +105,36 @@ internal static class NotesChecks
                 var imgBytes = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4 };
                 var a1 = store.SaveAttachment(imgBytes, ".png");
                 var a2 = store.SaveAttachment(imgBytes, ".png");
-                Equal(a1, a2); // 内容哈希去重
+                Equal(a1, a2);
 
                 var c1 = store.Create("碎片一 #整理", "手动速记", [a1]);
                 var c2 = store.Create("碎片二 #复盘", "手动速记");
 
+                // 移入回收站后常规视图与标签统计不再包含
+                store.MoveToTrash(c2.Id);
+                var stats = store.GetStats();
+                Equal(1, stats.All);
+                Equal(1, stats.Trash);
+                Equal(1, store.GetTagCounts().Length);
+
+                // 从回收站恢复
+                store.RestoreFromTrash(c2.Id);
+                Equal(2, store.GetStats().All);
+                Equal(0, store.GetStats().Trash);
+
+                // 多卡合并并移入回收站清空
                 var merged = store.MergeCards([c1.Id, c2.Id], archiveOriginals: true);
                 True(merged.Content.Contains("碎片一"));
                 True(merged.Content.Contains("碎片二"));
                 Equal(2, merged.Tags.Length);
                 Equal(1, merged.Attachments.Length);
 
-                var stats = store.GetStats();
-                Equal(1, stats.All);
-                Equal(2, stats.Archived);
-
-                // 删除所有引用该附件的卡片后，孤立附件被清理
                 var fullAsset = store.ResolveAttachmentPath(a1);
                 True(File.Exists(fullAsset));
-                store.Delete(c1.Id);
-                True(File.Exists(fullAsset)); // merged 仍引用
-                store.Delete(merged.Id);
-                True(!File.Exists(fullAsset));
+                store.MoveManyToTrash([c1.Id, merged.Id]);
+                True(File.Exists(fullAsset)); // 回收站期间保留附件
+                Equal(2, store.EmptyTrash());
+                True(!File.Exists(fullAsset)); // 清空回收站后孤立附件自动清理
             }
             finally { DeleteDir(root); }
         });

@@ -4,19 +4,21 @@ using System.Text.RegularExpressions;
 namespace QBox.Core.Notes;
 
 /// <summary>
-/// 轻量 Markdown 与行内标签解析器，供卡片流渲染、标签聚合与待办原地勾选复用。
+/// 轻量 Markdown 与行内标签解析器：支持嵌套组合样式、有序/无序列表、待办原地翻转与可读字数统计。
 /// </summary>
 public static partial class NoteMarkdownParser
 {
-    // 仅在行首或空白/常见标点后识别 #标签，避免误把 URL 锚点（如 https://a.com#sec）当成标签。
     [GeneratedRegex(@"(?<=^|[\s，。、；：！？（(\[【])#([\p{L}\p{N}_/\-]+)", RegexOptions.Multiline)]
     private static partial Regex TagRegex();
 
     [GeneratedRegex(@"^(\s*[-*]\s+)\[([ xX])\](\s+.*)$")]
     private static partial Regex TodoLineRegex();
 
-    [GeneratedRegex(@"(==[^=\r\n]+==|\*\*[^*\r\n]+\*\*|`[^`\r\n]+`|~~[^~\r\n]+~~|https?://[^\s<>()""'）)】]+|(?<=^|[\s，。、；：！？（(\[【])#[\p{L}\p{N}_/\-]+)")]
-    private static partial Regex InlineTokenRegex();
+    [GeneratedRegex(@"^(\s*)(\d+)\.\s+(.*)$")]
+    private static partial Regex OrderedLineRegex();
+
+    [GeneratedRegex(@"(https?://[^\s<>()""'）)】]+|(?<=^|[\s，。、；：！？（(\[【])#[\p{L}\p{N}_/\-]+)")]
+    private static partial Regex LeafTokenRegex();
 
     /// <summary>
     /// 从正文中提取去重后的 #标签列表（自动跳过围栏代码块内容）。
@@ -24,8 +26,7 @@ public static partial class NoteMarkdownParser
     public static string[] ExtractTags(string? markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown)) return [];
-        var normalized = NormalizeLineEndings(markdown);
-        var lines = normalized.Split('\n');
+        var lines = NormalizeLineEndings(markdown).Split('\n');
         var tags = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var inCode = false;
@@ -47,6 +48,31 @@ public static partial class NoteMarkdownParser
             }
         }
         return [.. tags];
+    }
+
+    /// <summary>
+    /// 统计去除 Markdown 语法标记与空白后的可读字数。
+    /// </summary>
+    public static int CountWords(string? markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return 0;
+        var count = 0;
+        foreach (var block in ParseBlocks(markdown))
+        {
+            if (block.Kind == NoteBlockKind.Divider) continue;
+            if (block.Kind == NoteBlockKind.CodeBlock)
+            {
+                foreach (var ch in block.Text)
+                    if (!char.IsWhiteSpace(ch)) count++;
+                continue;
+            }
+            foreach (var inline in ParseInlines(block.Text))
+            {
+                foreach (var ch in inline.Text)
+                    if (!char.IsWhiteSpace(ch)) count++;
+            }
+        }
+        return count;
     }
 
     /// <summary>
@@ -104,7 +130,7 @@ public static partial class NoteMarkdownParser
                     buffer.Append(lines[i]);
                     i++;
                 }
-                if (i < lines.Length) i++; // 跳过闭合围栏
+                if (i < lines.Length) i++;
                 blocks.Add(new NoteBlock(NoteBlockKind.CodeBlock, buffer.ToString(), startLine, Language: language));
                 continue;
             }
@@ -128,6 +154,14 @@ public static partial class NoteMarkdownParser
             {
                 var isChecked = !string.Equals(todo.Groups[2].Value, " ", StringComparison.Ordinal);
                 blocks.Add(new NoteBlock(NoteBlockKind.Todo, todo.Groups[3].Value.TrimStart(), i, IsChecked: isChecked));
+                i++;
+                continue;
+            }
+
+            var ordered = OrderedLineRegex().Match(line);
+            if (ordered.Success && int.TryParse(ordered.Groups[2].Value, out var orderNum))
+            {
+                blocks.Add(new NoteBlock(NoteBlockKind.OrderedList, ordered.Groups[3].Value, i, OrderNumber: orderNum));
                 i++;
                 continue;
             }
@@ -172,42 +206,115 @@ public static partial class NoteMarkdownParser
     }
 
     /// <summary>
-    /// 解析单行文本中的加粗、荧光高亮、行内代码、删除线、链接与 #标签。
+    /// 递归解析单行文本，支持加粗、下划线、荧光高亮、删除线任意嵌套组合以及行内代码、链接与 #标签。
     /// </summary>
     public static IReadOnlyList<NoteInline> ParseInlines(string text)
     {
         if (string.IsNullOrEmpty(text)) return [];
         var result = new List<NoteInline>();
-        var cursor = 0;
+        ParseInlineRecursive(text, NoteInlineStyle.None, result);
+        return result;
+    }
 
-        foreach (Match match in InlineTokenRegex().Matches(text))
+    private static void ParseInlineRecursive(string text, NoteInlineStyle inherited, List<NoteInline> output)
+    {
+        var i = 0;
+        var plainStart = 0;
+
+        void FlushPlain(int end)
+        {
+            if (end <= plainStart) return;
+            EmitLeafTokens(text[plainStart..end], inherited, output);
+        }
+
+        while (i < text.Length)
+        {
+            // 行内代码内部不做嵌套解析
+            if (text[i] == '`')
+            {
+                var close = text.IndexOf('`', i + 1);
+                if (close > i + 1)
+                {
+                    FlushPlain(i);
+                    output.Add(new NoteInline(NoteInlineKind.Text, text[(i + 1)..close], inherited | NoteInlineStyle.Code));
+                    i = close + 1;
+                    plainStart = i;
+                    continue;
+                }
+            }
+
+            if (TryMatchDelimited(text, i, "**", "**", out var innerEnd, out var nextIndex))
+            {
+                FlushPlain(i);
+                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Bold, output);
+                i = nextIndex;
+                plainStart = i;
+                continue;
+            }
+            if (TryMatchDelimited(text, i, "==", "==", out innerEnd, out nextIndex))
+            {
+                FlushPlain(i);
+                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Highlight, output);
+                i = nextIndex;
+                plainStart = i;
+                continue;
+            }
+            if (TryMatchDelimited(text, i, "<u>", "</u>", out innerEnd, out nextIndex))
+            {
+                FlushPlain(i);
+                ParseInlineRecursive(text[(i + 3)..innerEnd], inherited | NoteInlineStyle.Underline, output);
+                i = nextIndex;
+                plainStart = i;
+                continue;
+            }
+            if (TryMatchDelimited(text, i, "~~", "~~", out innerEnd, out nextIndex))
+            {
+                FlushPlain(i);
+                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Strike, output);
+                i = nextIndex;
+                plainStart = i;
+                continue;
+            }
+
+            i++;
+        }
+
+        FlushPlain(text.Length);
+    }
+
+    private static bool TryMatchDelimited(string text, int start, string open, string close, out int innerEnd, out int nextIndex)
+    {
+        innerEnd = -1;
+        nextIndex = -1;
+        if (!text.AsSpan(start).StartsWith(open, StringComparison.Ordinal)) return false;
+        var searchFrom = start + open.Length;
+        var closeIdx = text.IndexOf(close, searchFrom, StringComparison.Ordinal);
+        if (closeIdx <= searchFrom) return false;
+        innerEnd = closeIdx;
+        nextIndex = closeIdx + close.Length;
+        return true;
+    }
+
+    private static void EmitLeafTokens(string segment, NoteInlineStyle style, List<NoteInline> output)
+    {
+        var cursor = 0;
+        foreach (Match match in LeafTokenRegex().Matches(segment))
         {
             if (match.Index > cursor)
-                result.Add(new NoteInline(NoteInlineKind.Text, text[cursor..match.Index]));
+                output.Add(new NoteInline(NoteInlineKind.Text, segment[cursor..match.Index], style));
 
-            var value = match.Value;
-            if (value.StartsWith("==", StringComparison.Ordinal) && value.EndsWith("==", StringComparison.Ordinal) && value.Length > 4)
-                result.Add(new NoteInline(NoteInlineKind.Highlight, value[2..^2]));
-            else if (value.StartsWith("**", StringComparison.Ordinal) && value.EndsWith("**", StringComparison.Ordinal) && value.Length > 4)
-                result.Add(new NoteInline(NoteInlineKind.Bold, value[2..^2]));
-            else if (value.StartsWith('`') && value.EndsWith('`') && value.Length > 2)
-                result.Add(new NoteInline(NoteInlineKind.Code, value[1..^1]));
-            else if (value.StartsWith("~~", StringComparison.Ordinal) && value.EndsWith("~~", StringComparison.Ordinal) && value.Length > 4)
-                result.Add(new NoteInline(NoteInlineKind.Strike, value[2..^2]));
-            else if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                result.Add(new NoteInline(NoteInlineKind.Link, value));
-            else if (value.StartsWith('#') && value.Length > 1)
-                result.Add(new NoteInline(NoteInlineKind.Tag, value[1..]));
+            var val = match.Value;
+            if (val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || val.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                output.Add(new NoteInline(NoteInlineKind.Link, val, style));
+            else if (val.StartsWith('#') && val.Length > 1)
+                output.Add(new NoteInline(NoteInlineKind.Tag, val[1..], style));
             else
-                result.Add(new NoteInline(NoteInlineKind.Text, value));
+                output.Add(new NoteInline(NoteInlineKind.Text, val, style));
 
             cursor = match.Index + match.Length;
         }
-
-        if (cursor < text.Length)
-            result.Add(new NoteInline(NoteInlineKind.Text, text[cursor..]));
-
-        return result;
+        if (cursor < segment.Length)
+            output.Add(new NoteInline(NoteInlineKind.Text, segment[cursor..], style));
     }
 
     /// <summary>
@@ -216,8 +323,7 @@ public static partial class NoteMarkdownParser
     public static string ToggleTodoAtLine(string markdown, int lineIndex)
     {
         if (string.IsNullOrEmpty(markdown) || lineIndex < 0) return markdown;
-        var normalized = NormalizeLineEndings(markdown);
-        var lines = normalized.Split('\n');
+        var lines = NormalizeLineEndings(markdown).Split('\n');
         if (lineIndex >= lines.Length) return markdown;
 
         var match = TodoLineRegex().Match(lines[lineIndex]);

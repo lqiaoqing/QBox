@@ -6,12 +6,24 @@ namespace QBox.Core.Notes;
 public enum NoteFilterKind
 {
     All,
-    Inbox,
+    Untagged,
     Pinned,
     Todo,
     Image,
     Code,
-    Archived
+    Archived,
+    Trash
+}
+
+/// <summary>
+/// 速记卡片排序方式。
+/// </summary>
+public enum NoteSortKind
+{
+    UpdatedDesc,
+    CreatedDesc,
+    CreatedAsc,
+    WordCountDesc
 }
 
 /// <summary>
@@ -20,7 +32,8 @@ public enum NoteFilterKind
 public sealed record NoteQuery(
     string? Text = null,
     NoteFilterKind Filter = NoteFilterKind.All,
-    string? Tag = null);
+    string? Tag = null,
+    NoteSortKind Sort = NoteSortKind.UpdatedDesc);
 
 /// <summary>
 /// 聚合后的标签计数项。
@@ -32,15 +45,16 @@ public sealed record NoteTagCount(string Tag, int Count);
 /// </summary>
 public sealed record NoteStats(
     int All,
-    int Inbox,
+    int Untagged,
     int Pinned,
     int Todo,
     int Image,
     int Code,
-    int Archived);
+    int Archived,
+    int Trash);
 
 /// <summary>
-/// 单张速记卡片的不可变数据模型。
+/// 单张速记卡片的不可变数据模型（向后兼容旧版 index.json）。
 /// </summary>
 public sealed record NoteCard(
     string Id,
@@ -54,9 +68,12 @@ public sealed record NoteCard(
     DateTimeOffset UpdatedAt,
     bool HasTodo,
     bool HasUnfinishedTodo,
-    bool HasCodeBlock)
+    bool HasCodeBlock,
+    bool IsDeleted = false,
+    DateTimeOffset? DeletedAt = null)
 {
     public bool HasImage => Attachments.Length > 0;
+    public int WordCount => NoteMarkdownParser.CountWords(Content);
 }
 
 /// <summary>
@@ -73,6 +90,7 @@ public enum NoteBlockKind
     Heading,
     Quote,
     Bullet,
+    OrderedList,
     Todo,
     CodeBlock,
     Divider
@@ -87,7 +105,22 @@ public sealed record NoteBlock(
     int LineIndex,
     int Level = 0,
     bool IsChecked = false,
-    string? Language = null);
+    string? Language = null,
+    int OrderNumber = 0);
+
+/// <summary>
+/// Markdown 行内样式组合标记（支持加粗、下划线、高亮、删除线等任意嵌套组合）。
+/// </summary>
+[Flags]
+public enum NoteInlineStyle
+{
+    None = 0,
+    Bold = 1 << 0,
+    Underline = 1 << 1,
+    Highlight = 1 << 2,
+    Strike = 1 << 3,
+    Code = 1 << 4
+}
 
 /// <summary>
 /// Markdown 行内元素类型。
@@ -95,15 +128,11 @@ public sealed record NoteBlock(
 public enum NoteInlineKind
 {
     Text,
-    Bold,
-    Highlight,
-    Code,
-    Strike,
     Tag,
     Link
 }
 
 /// <summary>
-/// 解析后的 Markdown 行内片段。
+/// 解析后的 Markdown 行内片段，可同时携带多种组合样式。
 /// </summary>
-public sealed record NoteInline(NoteInlineKind Kind, string Text);
+public sealed record NoteInline(NoteInlineKind Kind, string Text, NoteInlineStyle Style = NoteInlineStyle.None);
