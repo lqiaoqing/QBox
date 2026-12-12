@@ -126,6 +126,31 @@ internal static class Program
             ClickRow(0);
             Wait(() => excerpt.Text == new string(hits[0].Candidate.Id[0], 2048));
             Check(previewSwitch.IsChecked == true && panel.IsVisible, "preview switch out of sync");
+            // 用全新的行对象模拟后台换表，检查中间帧而非只检查最后显示的文本。
+            var scroll = (ScrollViewer)window.FindName("PreviewScroll");
+            window.UpdateLayout();
+            scroll.ScrollToVerticalOffset(80);
+            Wait(() => scroll.VerticalOffset > 0);
+            var offset = scroll.VerticalOffset;
+            var hidden = false;
+            panel.IsVisibleChanged += (_, _) => hidden |= !panel.IsVisible;
+            void Republish()
+            {
+                var rows = Array.CreateInstance(rowType, hits.Count);
+                for (var i = 0; i < hits.Count; i++)
+                    rows.SetValue(Activator.CreateInstance(rowType, hits[i], i, icon, false), i);
+                Set("_rows", rows);
+                typeof(MainWindow).GetMethod("PublishSearchRows", Private)!.Invoke(window, null);
+                window.UpdateLayout();
+                Check(!hidden && excerpt.Text.Length == 2048 && scroll.VerticalOffset == offset, "preview reset during refresh");
+            }
+            Set("_selectionId", hits[0].Candidate.Id);
+            Republish();
+            System.IO.File.WriteAllText(hits[0].Candidate.Target, new string('z', 5100));
+            Republish();
+            Wait(() => excerpt.Text == new string('z', 2048));
+            window.UpdateLayout();
+            Check(scroll.VerticalOffset == offset && !hidden, "changed preview lost position");
             typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
             Check(!panel.IsVisible && previewSwitch.IsChecked == false, "switch did not close preview");
             typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);

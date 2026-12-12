@@ -13,6 +13,8 @@ public partial class MainWindow
     private readonly SemaphoreSlim _previewReader = new(1, 1);
     private bool FilePreviewEnabled => FilePreviewSwitch.IsChecked == true;
     private ResultRow? _previewRow;
+    private readonly record struct PreviewStamp(FileAttributes Attributes, long Length, DateTime ModifiedUtc);
+    private PreviewStamp? _previewStamp;
 
     private void OnResultsPaneResized(object sender, SizeChangedEventArgs e) =>
         FilePreview.Width = Math.Clamp(e.NewSize.Width * 0.4, 170, 320);
@@ -50,12 +52,19 @@ public partial class MainWindow
         var row = FilePreviewEnabled && IsVisible && ResultsPane.IsVisible
             && Results.IsEnabled && _resultQuery == QueryBox.Text ? Results.SelectedItem as ResultRow : null;
         if (ReferenceEquals(row, _previewRow)) return;
+        var sameTarget = row != null && _previewRow != null && row.Target == _previewRow.Target &&
+            row.Hit.Candidate.Id == _previewRow.Hit.Candidate.Id &&
+            row.Hit.Candidate.AppUserModelId == _previewRow.Hit.Candidate.AppUserModelId;
         _previewRow = row;
         using var request = _filePreviews.Begin();
-        FilePreview.Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
-        PreviewImage.Source = null;
-        PreviewScroll.ScrollToTop();
-        PreviewName.Text = PreviewPath.Text = PreviewInfo.Text = PreviewExcerpt.Text = "";
+        if (!sameTarget)
+        {
+            _previewStamp = null;
+            FilePreview.Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
+            PreviewImage.Source = null;
+            PreviewScroll.ScrollToTop();
+            PreviewName.Text = PreviewPath.Text = PreviewInfo.Text = PreviewExcerpt.Text = "";
+        }
         if (row == null) return;
         var app = row.Hit.Candidate.AppUserModelId != null;
         PreviewName.Text = row.Name;
@@ -67,15 +76,18 @@ public partial class MainWindow
         try
         {
             // 连续移动时只读停留的结果，慢速缩略图处理器也只允许一个请求在途。
-            await Task.Delay(120, request.Token);
+            if (!sameTarget) await Task.Delay(120, request.Token);
             await _previewReader.WaitAsync(request.Token);
             try
             {
-                var result = await Task.Run(() => ReadPreview(row.Target, request.Token), request.Token);
-                if (!_filePreviews.IsCurrent(request)) return;
-                PreviewInfo.Text = result.Info;
-                PreviewImage.Source = result.Image;
-                PreviewExcerpt.Text = result.Text;
+                // 同一文件仅在后台核对属性，内容变化时原位替换，保留阅读位置。
+                var previous = _previewStamp;
+                var result = await Task.Run(() => ReadPreview(row.Target, previous, request.Token), request.Token);
+                if (!_filePreviews.IsCurrent(request) || result is not { } updated) return;
+                _previewStamp = updated.Stamp;
+                PreviewInfo.Text = updated.Info;
+                PreviewImage.Source = updated.Image;
+                PreviewExcerpt.Text = updated.Text;
             }
             finally { _previewReader.Release(); }
         }
@@ -83,23 +95,30 @@ public partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException
             or ArgumentException or InvalidOperationException or NotSupportedException)
         {
-            if (_filePreviews.IsCurrent(request)) PreviewInfo.Text = "暂时无法读取预览";
+            if (!_filePreviews.IsCurrent(request)) return;
+            _previewStamp = null;
+            PreviewImage.Source = null;
+            PreviewExcerpt.Text = "";
+            PreviewInfo.Text = "暂时无法读取预览";
         }
     }
 
-    private static (string Info, BitmapSource? Image, string Text) ReadPreview(string path, CancellationToken token)
+    private static (PreviewStamp Stamp, string Info, BitmapSource? Image, string Text)? ReadPreview(
+        string path, PreviewStamp? previous, CancellationToken token)
     {
         var attributes = File.GetAttributes(path);
         var directory = attributes.HasFlag(FileAttributes.Directory);
         FileSystemInfo info = directory ? new DirectoryInfo(path) : new FileInfo(path);
-        var size = info is FileInfo file ? $"{file.Length:N0} 字节" : "文件夹";
-        var meta = $"{size} · {info.LastWriteTime:yyyy-MM-dd HH:mm}";
+        var stamp = new PreviewStamp(attributes, info is FileInfo file ? file.Length : 0, info.LastWriteTimeUtc);
+        if (stamp == previous) return null;
+        var size = directory ? "文件夹" : $"{stamp.Length:N0} 字节";
+        var meta = $"{size} · {stamp.ModifiedUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
         // 浏览搜索结果时避免为预览下载脱机文件或沿重解析点跳转。
         if ((attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint)) != 0)
-            return (meta, null, "");
+            return (stamp, meta, null, "");
         token.ThrowIfCancellationRequested();
         if (directory)
-            return (meta, null, string.Join(Environment.NewLine,
+            return (stamp, meta, null, string.Join(Environment.NewLine,
                 Directory.EnumerateFileSystemEntries(path).Take(12).Select(Path.GetFileName)));
         switch (info.Extension.ToLowerInvariant())
         {
@@ -110,14 +129,14 @@ public partial class MainWindow
                 {
                     var chars = new char[2048];
                     var text = new string(chars, 0, reader.ReadBlock(chars, 0, chars.Length));
-                    return (meta, null, text.Contains('\0') ? "" : text);
+                    return (stamp, meta, null, text.Contains('\0') ? "" : text);
                 }
             case ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tif" or ".tiff"
                 or ".pdf" or ".docx" or ".pptx" or ".xlsx":
                 var thumbnail = ShellIconLoader.PreviewThumbnail(path);
-                return (meta, thumbnail, thumbnail == null ? "系统未提供缩略图" : "");
+                return (stamp, meta, thumbnail, thumbnail == null ? "系统未提供缩略图" : "");
             default:
-                return (meta, null, "");
+                return (stamp, meta, null, "");
         }
     }
 }

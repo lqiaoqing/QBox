@@ -805,11 +805,7 @@ public partial class MainWindow : Window
                 }
                 return row;
             }).ToArray();
-            Results.ItemsSource = _rows;
-            Results.IsEnabled = true;
-            var selected = _selectionId == null ? -1 : Array.FindIndex(_rows, row => row.Hit.Candidate.Id == _selectionId);
-            Results.SelectedIndex = _rows.Length == 0 ? -1 : selected >= 0 ? selected : 0;
-            _selectionId = (Results.SelectedItem as ResultRow)?.Hit.Candidate.Id;
+            PublishSearchRows();
             EmptyPanel.Visibility = _rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             if (_rows.Length == 0) SetEmpty("没有找到匹配项", "可以尝试名称片段，或在菜单中更新索引。", false);
             // 仅预取首屏前 16 条图标，其余行在虚拟化滚动进入视口时按需加载，避免大结果集阻塞队列与 UI。
@@ -830,6 +826,22 @@ public partial class MainWindow : Window
         {
             if (_queries.IsCurrent(request)) { _searching = false; _silentRefresh = false; RefreshStatus(); }
         }
+    }
+
+    private void PublishSearchRows()
+    {
+        // 替换 ItemsSource 时 WPF 会先清空选择，预览只处理恢复选择后的最终状态。
+        Results.SelectionChanged -= OnPreviewSelectionChanged;
+        try
+        {
+            Results.ItemsSource = _rows;
+            Results.IsEnabled = true;
+            var selected = _selectionId == null ? -1 : Array.FindIndex(_rows, row => row.Hit.Candidate.Id == _selectionId);
+            Results.SelectedIndex = _rows.Length == 0 ? -1 : selected >= 0 ? selected : 0;
+            _selectionId = (Results.SelectedItem as ResultRow)?.Hit.Candidate.Id;
+        }
+        finally { Results.SelectionChanged += OnPreviewSelectionChanged; }
+        RefreshFilePreview();
     }
 
     private void OnResultRowLoaded(object sender, RoutedEventArgs e)
