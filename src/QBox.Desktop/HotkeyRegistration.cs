@@ -174,6 +174,11 @@ internal sealed class HotkeyRegistration : IDisposable
         return true;
     }
 
+    public static bool TryParseHotkeySetting(string setting, out uint modifiers, out uint virtualKey, out string display) =>
+        TryParseHotkey(setting, out modifiers, out virtualKey, out display);
+
+    public bool HasGlobalConflict(string candidate) => HasConflict(candidate, excludeSlot: -1);
+
     private bool HasConflict(string candidate, int excludeSlot)
     {
         if (string.IsNullOrWhiteSpace(candidate)) return false;

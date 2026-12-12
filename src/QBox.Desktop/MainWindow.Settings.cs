@@ -563,6 +563,72 @@ public partial class MainWindow
         realtime.Checked += (_, _) => ToggleAutoUpdate();
         realtime.Unchecked += (_, _) => ToggleAutoUpdate();
         AddSettingsRow(p, "启动时实时更新索引", realtime);
+
+        p = AddSettingsGroup(page, "文件对话框极速跳转");
+        var jumpEnabled = SettingsSwitch(_settings.DialogJumpEnabled);
+        var jumpBarSwitch = SettingsSwitch(_settings.DialogJumpShowBar);
+        jumpBarSwitch.IsEnabled = _settings.DialogJumpEnabled;
+        jumpEnabled.Click += (_, _) =>
+        {
+            var enabled = jumpEnabled.IsChecked == true;
+            _settings = _settings with { DialogJumpEnabled = enabled };
+            SaveSettings();
+            ApplyDialogJumpSettings();
+            jumpBarSwitch.IsEnabled = enabled;
+        };
+        AddSettingsRow(p, "启用文件对话框极速跳转", jumpEnabled,
+            "在系统「打开 / 保存 / 选择文件夹」对话框中支持快速切换目录与双击 Ctrl 联动");
+
+        jumpBarSwitch.Click += (_, _) =>
+        {
+            _settings = _settings with { DialogJumpShowBar = jumpBarSwitch.IsChecked == true };
+            SaveSettings();
+            ApplyDialogJumpSettings();
+        };
+        AddSettingsRow(p, "显示对话框底部吸附轻条", jumpBarSwitch,
+            "弹出文件对话框时在边缘自动贴合快搜与常用目录条，不抢占输入焦点");
+
+        var jumpPresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+G", "Ctrl + G（默认）"),
+            new KeyValuePair<string, string>("Alt+G", "Alt + G"),
+            new KeyValuePair<string, string>("Ctrl+Shift+G", "Ctrl + Shift + G"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        AddSettingsRow(p, "一键切目录快捷键", BuildHotkeySelector(
+            jumpPresets,
+            _settings.DialogJumpHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetDialogJumpHotkey,
+            () => _settings.DialogJumpHotkey,
+            () => HotkeyRegistration.FormatClipboardDisplay(_settings.DialogJumpHotkey)),
+            "仅在系统文件对话框处于前台时接管，不占用浏览器或编辑器内的同名快捷键");
+
+        var actionChoices = new[]
+        {
+            new KeyValuePair<string, string>(QBox.Core.DialogJump.DialogJumpRules.ActionFill, "填入文件名并定位（推荐）"),
+            new KeyValuePair<string, string>(QBox.Core.DialogJump.DialogJumpRules.ActionOpen, "填入文件名并直接打开")
+        };
+        var fileActionCombo = new ComboBox
+        {
+            Width = 210,
+            ItemsSource = actionChoices,
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(_settings.DialogJumpFileAction)
+        };
+        fileActionCombo.SelectionChanged += (_, _) =>
+        {
+            if (fileActionCombo.SelectedValue is string actionKey)
+            {
+                _settings = _settings with { DialogJumpFileAction = actionKey };
+                SaveSettings();
+                ApplyDialogJumpSettings();
+            }
+        };
+        AddSettingsRow(p, "搜到具体文件按 Enter 动作", fileActionCombo,
+            "「另存为」场景下跳转文件夹时始终自动保留已输入的文件名");
+
         p = AddSettingsGroup(page, "索引");
         AddSettingsRow(p, "当前目录", SettingsValue(_indexDirectory));
 

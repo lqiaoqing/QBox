@@ -28,6 +28,7 @@ internal static class DesktopDefaults
     public const string PinClipboardHotkey = "Ctrl+Shift+D1";
     public const string TranslateHotkey = "Ctrl+D2";
     public const string NotesHotkey = "Ctrl+D3";
+    public const string DialogJumpHotkey = "Ctrl+G";
     public const string TranslateOpenAiBaseUrl = "https://api.deepseek.com/v1";
 }
 
@@ -67,7 +68,11 @@ public sealed record DesktopSettings(
     string? NotesStorageDirectory = null,
     double? NotesQuickLeft = null,
     double? NotesQuickTop = null,
-    string NotesDraft = "");
+    string NotesDraft = "",
+    bool DialogJumpEnabled = true,
+    bool DialogJumpShowBar = true,
+    string DialogJumpHotkey = DesktopDefaults.DialogJumpHotkey,
+    string DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.ActionFill);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -148,7 +153,9 @@ internal sealed class DesktopStore(string stateDirectory)
                 TranslateOpenAiModel = settings.TranslateOpenAiModel ?? "deepseek-chat",
                 TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? "",
                 NotesHotkey = settings.NotesHotkey ?? DesktopDefaults.NotesHotkey,
-                NotesDraft = settings.NotesDraft ?? ""
+                NotesDraft = settings.NotesDraft ?? "",
+                DialogJumpHotkey = settings.DialogJumpHotkey ?? DesktopDefaults.DialogJumpHotkey,
+                DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(settings.DialogJumpFileAction)
             };
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)

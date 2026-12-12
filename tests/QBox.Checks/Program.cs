@@ -38,6 +38,7 @@ NtfsIndexChecks.Run(checks);
 ControlGestureChecks.Run(checks);
 ClipboardChecks.Run(checks);
 NotesChecks.Run(checks);
+DialogJumpChecks.Run(checks);
 TranslationChecks.Run(checks);
 await TranslationChecks.RunCoordinatorAsync(checks);
 CaptureChecks.Run(checks);

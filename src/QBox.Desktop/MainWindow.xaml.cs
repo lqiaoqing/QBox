@@ -153,6 +153,7 @@ public partial class MainWindow : Window
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
         InitializeTranslation();
         InitializeNotes();
+        InitializeDialogJump();
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log,
             _store.SettingsUnavailable ? int.MaxValue : _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
@@ -253,6 +254,7 @@ public partial class MainWindow : Window
     private void ShowWorkbenchPage(string page)
     {
         if (_quitting) return;
+        SetDialogJumpSession(null);
         var wasVisible = IsVisible;
         if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
         _chrome.TryExpandToFull();
@@ -271,10 +273,10 @@ public partial class MainWindow : Window
     }
     private void ToggleSearch()
     {
-        if (!IsVisible) { ShowSearch(); return; }
+        if (!IsVisible) { TryEnterDialogJumpSession(); ShowSearch(); return; }
         if (WindowState == WindowState.Minimized || !IsActive)
         {
-            if (_chrome.Kind != SearchChromeKind.Full) { ShowSearch(); return; }
+            if (_chrome.Kind != SearchChromeKind.Full) { TryEnterDialogJumpSession(); ShowSearch(); return; }
             // 最小化的工作台仍然满足 IsVisible，先恢复窗口，才能激活并聚焦搜索框。
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             SetPage("Search");
@@ -290,6 +292,7 @@ public partial class MainWindow : Window
     private void OnExpandToFull(object sender, RoutedEventArgs e) => ExpandToFull();
     private void ExpandToFull()
     {
+        SetDialogJumpSession(null);
         if (!_chrome.TryExpandToFull()) return;
         SetPage("Search");
         ApplyChromeAfterKindChange();
@@ -389,6 +392,7 @@ public partial class MainWindow : Window
         if (_quitting) return;
         if (IsVisible)
         {
+            _dialogJump?.OnMainWindowShown();
             _idleReclaim.Stop();
             _indexReclaim.Stop();
             _update?.SetIdle(false);
@@ -407,6 +411,7 @@ public partial class MainWindow : Window
         // 结束前台请求而不停止索引监测；下次显示从最新视图重查，旧结果不可打开。
         // 隐藏后不保留输入，下次唤起是空的紧凑搜索框；同一次显示中切完整/快捷界面不走这里。
         UninstallOutsideMouseHook();
+        SetDialogJumpSession(null);
         _hotkey?.EnsureKeyboardHook();
         _chrome.Reset();
         _category = _displayedCategory = SearchCategory.All;
@@ -928,9 +933,26 @@ public partial class MainWindow : Window
     {
         if (_opening) return;
         _opening = true;
+        var jumpTarget = _dialogJumpSessionTarget;
         Hide();
         try
         {
+            // 对话框跳转模式下，选中本地文件夹或文件直接导航系统对话框，不改变普通搜索的打开行为。
+            if (jumpTarget != null && _dialogJump != null && candidate.AppUserModelId == null &&
+                (Directory.Exists(candidate.Target) || File.Exists(candidate.Target)))
+            {
+                var jump = await _dialogJump.JumpToPathAsync(jumpTarget, candidate.Target);
+                if (!jump.Succeeded && !jump.UsedClipboardFallback)
+                {
+                    ShowSearch();
+                    _notice = jump.Message ?? "对话框跳转失败";
+                }
+                else if (jump.UsedClipboardFallback && !string.IsNullOrEmpty(jump.Message))
+                {
+                    _tray?.ShowBalloonTip(3000, "QBox 文件对话框跳转", jump.Message, System.Windows.Forms.ToolTipIcon.Info);
+                }
+                return;
+            }
             var result = await new SearchActions(_history).ActivateAsync(candidate, query,
                 (target, token) => Task.Run(() => ShellTargetLauncher.OpenIndexed(target, token), token), _lifetime.Token);
             if (!result.Opened)
@@ -1252,15 +1274,17 @@ public partial class MainWindow : Window
     private double PreferredHeight(SearchChromeKind kind)
     {
         var border = ShellBorder.BorderThickness.Top + ShellBorder.BorderThickness.Bottom;
+        var jumpBanner = DialogJumpBanner.Visibility == Visibility.Visible
+            ? Math.Max(DialogJumpBanner.ActualHeight, 30) + DialogJumpBanner.Margin.Top + DialogJumpBanner.Margin.Bottom : 0;
         var search = Math.Max(SearchBar.ActualHeight, 44) + SearchBar.Margin.Top + SearchBar.Margin.Bottom;
         var title = TitleBar.Visibility == Visibility.Visible
             ? Math.Max(TitleBar.ActualHeight, 36) + TitleBar.Margin.Top + TitleBar.Margin.Bottom : 0;
         var status = StatusBar.Visibility == Visibility.Visible ? Math.Max(StatusBar.ActualHeight, 32) : 0;
-        if (kind == SearchChromeKind.Compact) return border + search;
+        if (kind == SearchChromeKind.Compact) return border + jumpBanner + search;
         // 快捷窗口高度按 8 行固定，多出的条目用右侧滚动条翻看；完整界面初始也按 8 行视口，并可再拉高。
         var list = ResultRowHeight * SearchChromeLayout.WindowListRows(kind) + ResultsPane.Margin.Top + ResultsPane.Margin.Bottom;
         var categories = CategoryBar.Visibility == Visibility.Visible ? CategoryBar.Height + CategoryBar.Margin.Bottom : 0;
-        return border + title + search + categories + list + status;
+        return border + title + jumpBanner + search + categories + list + status;
     }
 
     private void PlaceWindow(bool resetTop)
@@ -1627,6 +1651,7 @@ public partial class MainWindow : Window
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
         ShutdownTranslation();
         ShutdownNotes();
+        ShutdownDialogJump();
         _desktopOrganizer?.Dispose();
         _capture?.Dispose();
         _clipboardQuick?.ShutdownClose();

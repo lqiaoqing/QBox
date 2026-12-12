@@ -196,7 +196,25 @@
           </DockPanel>
         </Border>
         <ContentControl x:Name="ToolHost" Grid.Column="1" Grid.Row="1" Grid.RowSpan="4" Visibility="Collapsed"/>
-        <Grid x:Name="SearchBar" Grid.Column="1" Grid.Row="1" Margin="16,8,16,8" MinHeight="44" Background="Transparent" MouseLeftButtonDown="OnDrag">
+        <StackPanel Grid.Column="1" Grid.Row="1">
+          <!-- 系统文件对话框前台双击 Ctrl 唤起时显示此提示条，常态保持 Collapsed 不改变原窗口布局。 -->
+          <Border x:Name="DialogJumpBanner" Margin="16,8,16,0" Padding="10,5" CornerRadius="7"
+                  Background="{StaticResource WarmSelected}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1"
+                  Visibility="Collapsed">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="×" FontSize="13" Padding="5,0" Background="Transparent" BorderThickness="0"
+                      Foreground="{StaticResource WarmSelectedText}" Cursor="Hand" Focusable="False"
+                      ToolTip="退出跳转模式，切回普通搜索" Click="OnCancelDialogJumpMode"/>
+              <TextBlock DockPanel.Dock="Right" x:Name="DialogJumpBannerHint" Text="Enter 跳转 · Esc 取消" FontSize="11.5"
+                         Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center" Margin="8,0,6,0"/>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="6" Height="6" Fill="{StaticResource WarmAccent}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="DialogJumpBannerText" Text="跳转至系统文件对话框" FontSize="12" FontWeight="SemiBold"
+                           Foreground="{StaticResource WarmSelectedText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Grid x:Name="SearchBar" Margin="16,8,16,8" MinHeight="44" Background="Transparent" MouseLeftButtonDown="OnDrag">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="44"/>
             <ColumnDefinition Width="*"/>
@@ -248,7 +266,8 @@
                   Visibility="Collapsed" Click="OnCollapseToQuick" ToolTip="回到快捷窗口" AutomationProperties.Name="回到快捷窗口">
             <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
           </Button>
-        </Grid>
+          </Grid>
+        </StackPanel>
         <Grid x:Name="CategoryBar" Grid.Column="1" Grid.Row="2" Height="30" Margin="16,0,16,8"
               Visibility="Collapsed" SizeChanged="OnCategoryBarSizeChanged" AutomationProperties.Name="搜索分类">
           <StackPanel x:Name="CategoryTabs" Orientation="Horizontal"/>
