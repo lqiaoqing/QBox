@@ -93,24 +93,31 @@ internal sealed partial class DesktopOrganizer
             var monitor = DesktopDisplay.Geometry(fallback);
             var known = saved.TryGetValue(icon.Target, out var prior);
             var screen = screens.FirstOrDefault(item => item.DeviceName == (prior?.Anchor?.Monitor ?? prior?.Monitor)) ?? fallback;
-            var metrics = ScreenMetrics(screen, snapshot, state.LooseIconSize);
-            var candidate = known ? DesktopPlacement.Project(prior!, monitors, monitor, metrics.IconSize, metrics.CellHeight) :
-                DesktopPlacement.Capture(icon.Target, monitor, 0, 0, native.X, native.Y);
-            var area = screen.WorkingArea;
-            // 确保所有散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
-            if ((!known && !icon.HasNativePosition) || !area.Contains(candidate.X, candidate.Y) ||
-                !IsOnGrid(screen, snapshot, state.LooseIconSize, candidate.X, candidate.Y) ||
-                accepted.Any(item => item.Monitor == candidate.Monitor &&
-                    DesktopPlacement.Overlaps(item.X, item.Y, candidate.X, candidate.Y, metrics.CellWidth, metrics.CellHeight)))
+            var targetMonitor = DesktopDisplay.Geometry(screen);
+            var (originX, originY, metrics) = GridGeometry(screen, snapshot, state.LooseIconSize);
+            DesktopLoosePosition candidate;
+            if (known)
             {
-                var point = known || icon.HasNativePosition ? new Point(candidate.X, candidate.Y) : (Point?)null;
-                var slots = FindLooseSlots(screen, snapshot, state.LooseIconSize, accepted, point).Take(1).ToArray();
-                if (slots.Length != 0)
+                candidate = DesktopPlacement.ResolveKnown(prior!, monitors, targetMonitor, originX, originY,
+                    metrics.CellWidth, metrics.CellHeight, metrics.IconSize, accepted);
+            }
+            else
+            {
+                candidate = DesktopPlacement.Capture(icon.Target, monitor, 0, 0, native.X, native.Y);
+                var area = screen.WorkingArea;
+                // 确保所有新散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
+                if (!icon.HasNativePosition || !area.Contains(candidate.X, candidate.Y) ||
+                    !IsOnGrid(screen, snapshot, state.LooseIconSize, candidate.X, candidate.Y) ||
+                    accepted.Any(item => item.Monitor == candidate.Monitor &&
+                        DesktopPlacement.Overlaps(item.X, item.Y, candidate.X, candidate.Y, metrics.CellWidth, metrics.CellHeight)))
                 {
-                    var slot = slots[0];
-                    candidate = DesktopPlacement.Capture(icon.Target, DesktopDisplay.Geometry(screen), slot.Column, slot.Row, slot.X, slot.Y);
-                    // 拔屏后解决临时冲突时，仍保留用户原屏的锚点，方便重新接回。
-                    if (prior?.Anchor is { } anchor && anchor.Monitor != candidate.Monitor) candidate = candidate with { Anchor = anchor };
+                    var point = icon.HasNativePosition ? new Point(candidate.X, candidate.Y) : (Point?)null;
+                    var slots = FindLooseSlots(screen, snapshot, state.LooseIconSize, accepted, point).Take(1).ToArray();
+                    if (slots.Length != 0)
+                    {
+                        var slot = slots[0];
+                        candidate = DesktopPlacement.Capture(icon.Target, targetMonitor, slot.Column, slot.Row, slot.X, slot.Y);
+                    }
                 }
             }
             accepted.Add(candidate);
