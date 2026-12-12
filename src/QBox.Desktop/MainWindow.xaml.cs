@@ -108,6 +108,7 @@ public partial class MainWindow : Window
             _history = new(new UnavailableHistory(_historyWarning));
         }
         InitializeComponent();
+        InitializeCategories();
         WindowMaximizeHelper.Attach(this);
         StateChanged += (_, _) => UpdateMaximizedChrome();
 #if QBOX_GLOBAL_NAME_SHARING
@@ -403,6 +404,8 @@ public partial class MainWindow : Window
         UninstallOutsideMouseHook();
         _hotkey?.EnsureKeyboardHook();
         _chrome.Reset();
+        _category = _displayedCategory = SearchCategory.All;
+        _categoryCounts = null;
         QueryBox.Text = "";
         _resultQuery = "";
         _selectionId = null; _selectionQuery = null;
@@ -712,7 +715,10 @@ public partial class MainWindow : Window
         _notice = null;
         _autoFillTimer.Stop();
         _limit = SearchChromeLayout.ResultLimit(_chrome.Kind);
+        if (QueryBox.Text.Length == 0) _category = SearchCategory.All;
+        _categoryCounts = null;
         if (IsVisible && _chrome.OnQueryText(QueryBox.Text)) ApplyChrome();
+        else RefreshCategories();
         await SearchAsync();
     }
 
@@ -759,6 +765,9 @@ public partial class MainWindow : Window
         var shortcuts = _shortcuts;
         var applications = _applications;
         var rustEngine = _rustEngine;
+        if (rustEngine != null && Volatile.Read(ref _rustDisabled) == 0) _category = SearchCategory.All;
+        var category = _category;
+        var counts = new SearchCategories(category);
         var limit = _limit;
         var history = _history.ForQuery(query);
         try
@@ -775,7 +784,7 @@ public partial class MainWindow : Window
                         if (Interlocked.Exchange(ref _rustDisabled, 1) == 0) _store.Log(error);
                     }
                 }
-                var collector = new SearchCollector(query, limit, request.Token);
+                var collector = new SearchCollector(query, limit, request.Token, counts);
                 applications.SearchInto(collector, history, request.Token);
                 shortcuts.SearchInto(collector, history, request.Token);
                 var replaced = shortcuts.ReplacedIds(query);
@@ -791,6 +800,9 @@ public partial class MainWindow : Window
                 _selectionId = currentSelection.Hit.Candidate.Id;
             _resultVersion = request.Version;
             _resultQuery = query;
+            var categoryChanged = _displayedCategory != category;
+            _displayedCategory = category;
+            _categoryCounts = counts;
             _searchElapsed = Stopwatch.GetElapsedTime(started);
             _total = response.TotalMatches;
             _rows = response.Items.Select((hit, i) =>
@@ -806,8 +818,14 @@ public partial class MainWindow : Window
                 return row;
             }).ToArray();
             PublishSearchRows();
+            if (categoryChanged && Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
             EmptyPanel.Visibility = _rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_rows.Length == 0) SetEmpty("没有找到匹配项", "可以尝试名称片段，或在菜单中更新索引。", false);
+            if (_rows.Length == 0)
+            {
+                if (category != SearchCategory.All && counts[SearchCategory.All] > 0)
+                    SetEmpty("当前分类没有匹配项", $"选择「全部」查看 {counts[SearchCategory.All]:N0} 项匹配结果。", false);
+                else SetEmpty("没有找到匹配项", "可以尝试名称片段，或在菜单中更新索引。", false);
+            }
             // 仅预取首屏前 16 条图标，其余行在虚拟化滚动进入视口时按需加载，避免大结果集阻塞队列与 UI。
             var preloadCount = Math.Min(_rows.Length, 16);
             for (var i = 0; i < preloadCount; i++) RequestRowIcon(_rows[i], _resultVersion);
@@ -892,7 +910,8 @@ public partial class MainWindow : Window
         _ = SearchAsync();
     }
 
-    private bool CurrentResults => SearchResultActivation.CanActivateDisplayed(
+    // 切换分类时保留原预览，直到新结果就绪；期间不能打开上一个分类中的条目。
+    private bool CurrentResults => _category == _displayedCategory && SearchResultActivation.CanActivateDisplayed(
         _loading, _searching, _silentRefresh, Results.IsEnabled, _resultQuery, QueryBox.Text, _resultVersion, _inputVersion);
     private async Task OpenAsync(int index)
     {
@@ -1169,6 +1188,7 @@ public partial class MainWindow : Window
             SearchBar.Visibility = search ? Visibility.Visible : Visibility.Collapsed;
             StatusBar.Visibility = full && search ? Visibility.Visible : Visibility.Collapsed;
             ResultsPane.Visibility = search && kind != SearchChromeKind.Compact ? Visibility.Visible : Visibility.Collapsed;
+            RefreshCategories();
             ToolHost.Visibility = full && !search ? Visibility.Visible : Visibility.Collapsed;
             ResizeMode = full ? ResizeMode.CanResizeWithGrip : ResizeMode.NoResize;
             // 配合 WindowStyle="None" 移除完整可缩放模式下系统保留的顶部非客户区边框，消除双层横条。
@@ -1234,7 +1254,8 @@ public partial class MainWindow : Window
         if (kind == SearchChromeKind.Compact) return border + search;
         // 快捷窗口高度按 8 行固定，多出的条目用右侧滚动条翻看；完整界面初始也按 8 行视口，并可再拉高。
         var list = ResultRowHeight * SearchChromeLayout.WindowListRows(kind) + ResultsPane.Margin.Top + ResultsPane.Margin.Bottom;
-        return border + title + search + list + status;
+        var categories = CategoryBar.Visibility == Visibility.Visible ? CategoryBar.Height + CategoryBar.Margin.Bottom : 0;
+        return border + title + search + categories + list + status;
     }
 
     private void PlaceWindow(bool resetTop)

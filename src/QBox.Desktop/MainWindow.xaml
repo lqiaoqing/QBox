@@ -5,6 +5,30 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True" WindowStartupLocation="Manual"
         PreviewKeyDown="OnKeyDown" Closing="OnClosing" Loaded="OnLoaded" Deactivated="OnDeactivated">
   <Window.Resources>
+    <Style x:Key="CategoryTab" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Surface" Background="Transparent" CornerRadius="6" Margin="0,0,3,0">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSurface}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSelected}"/>
+                <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Geometry x:Key="SearchGlyph">M6.5,2 A4.5,4.5 0 1 0 6.5,11 A4.5,4.5 0 1 0 6.5,2 M10,10 L15,15</Geometry>
     <Style x:Key="SearchIcon" TargetType="Path">
       <Setter Property="Stretch" Value="Uniform"/>
@@ -120,6 +144,7 @@
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -154,7 +179,7 @@
           </Button>
           <Button Grid.Column="4" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Margin="0,0,8,0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
         </Grid>
-        <Border x:Name="Navigation" Grid.Row="1" Grid.RowSpan="3" Background="{StaticResource WarmShell}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,1,0" Visibility="Collapsed">
+        <Border x:Name="Navigation" Grid.Row="1" Grid.RowSpan="4" Background="{StaticResource WarmShell}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,1,0" Visibility="Collapsed">
           <DockPanel Margin="8,8,8,12">
             <Button x:Name="SettingsNav" DockPanel.Dock="Bottom" Content="设置" ToolTip="设置" AutomationProperties.Name="设置" Tag="Settings" Click="OnNavigate" Style="{StaticResource NavButton}"/>
             <StackPanel>
@@ -166,7 +191,7 @@
             </StackPanel>
           </DockPanel>
         </Border>
-        <ContentControl x:Name="ToolHost" Grid.Column="1" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed"/>
+        <ContentControl x:Name="ToolHost" Grid.Column="1" Grid.Row="1" Grid.RowSpan="4" Visibility="Collapsed"/>
         <Grid x:Name="SearchBar" Grid.Column="1" Grid.Row="1" Margin="16,8,16,8" MinHeight="44" Background="Transparent" MouseLeftButtonDown="OnDrag">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="44"/>
@@ -220,7 +245,14 @@
             <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
           </Button>
         </Grid>
-        <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="2" Margin="16,0,16,8" Visibility="Collapsed"
+        <Grid x:Name="CategoryBar" Grid.Column="1" Grid.Row="2" Height="30" Margin="16,0,16,8"
+              Visibility="Collapsed" SizeChanged="OnCategoryBarSizeChanged" AutomationProperties.Name="搜索分类">
+          <StackPanel x:Name="CategoryTabs" Orientation="Horizontal"/>
+          <Button x:Name="MoreCategories" Content="更多 ﹀" HorizontalAlignment="Right" Width="64"
+                  Style="{StaticResource WarmButton}" Padding="5,2" FontSize="13" Click="OnMoreCategories"
+                  AutomationProperties.Name="更多分类"/>
+        </Grid>
+        <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="3" Margin="16,0,16,8" Visibility="Collapsed"
               SizeChanged="OnResultsPaneResized">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
@@ -345,7 +377,7 @@
             <Button x:Name="BuildButton" Content="建立索引" Margin="0,16,0,0" Style="{StaticResource WarmPrimaryButton}" Click="OnUpdate" Visibility="Collapsed"/>
           </StackPanel>
         </Grid>
-        <Border x:Name="StatusBar" Grid.Column="1" Grid.Row="3" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" MinHeight="32" Visibility="Collapsed">
+        <Border x:Name="StatusBar" Grid.Column="1" Grid.Row="4" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" MinHeight="32" Visibility="Collapsed">
           <Grid Margin="16,6,10,6">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>

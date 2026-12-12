@@ -375,7 +375,7 @@ public sealed class VolumeIndex
                 application ? SearchItemKind.Application : SearchItemKind.File;
             var key = ((ulong)(uint)nodeIndex << 32) | (uint)i;
             if (shortcut && replacedShortcutIds?.Contains(source.Identity(key)) == true) continue;
-            collector.AddMatched(source, key, display, kind, 0, source.Signals(node, name), application, application);
+            collector.AddMatched(source, key, display, kind, 0, source.Signals(node, name), application, application, originalName: raw);
         }
         foreach (var entry in _phonetic!.Select(collector.Query.Text, cancellationToken))
         {
@@ -398,7 +398,7 @@ public sealed class VolumeIndex
             var key = ((ulong)(uint)entry.Node << 32) | (uint)entry.Name;
             if (shortcut && replacedShortcutIds?.Contains(source.Identity(key)) == true) continue;
             collector.AddMatched(source, key, display, kind, 0, source.Signals(node, name), application, application,
-                match.PhoneticMatch, supplemental: true);
+                match.PhoneticMatch, supplemental: true, originalName: raw);
         }
     }
 

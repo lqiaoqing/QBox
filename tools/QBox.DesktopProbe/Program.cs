@@ -309,7 +309,7 @@ internal static class Program
             times.Add(timer.Elapsed.TotalMilliseconds);
         }
         var wide = VolumeIndex.Create(geometry, new(7, 100), new[] { File(5, ".", true) }
-            .Concat(Enumerable.Range(20, 235).Select(n => File((ulong)n, $"qboxworkbench{n:D4}.txt"))));
+            .Concat(Enumerable.Range(20, 235).Select(n => File((ulong)n, $"qboxworkbench{n:D4}" + (n < 250 ? ".txt" : ".png")))));
         void Capture(string name)
         {
             window.UpdateLayout();
@@ -331,10 +331,32 @@ internal static class Program
         string SelectedId() => ((SearchHit)results.SelectedItem.GetType().GetProperty("Hit")!.GetValue(results.SelectedItem)!).Candidate.Id;
         var selectedId = SelectedId();
         Capture("quick-search");
+        var tabs = (StackPanel)window.FindName("CategoryTabs");
+        var more = (Button)window.FindName("MoreCategories");
+        RadioButton Tab(SearchCategory type) => tabs.Children.OfType<RadioButton>().Single(t => (SearchCategory)t.Tag == type);
+        void SelectTab(SearchCategory type, int expected)
+        {
+            typeof(RadioButton).GetMethod("OnClick", Private)!.Invoke(Tab(type), null);
+            Wait(() => !(bool)Get("_searching") && Rows() == expected);
+            Check(Tab(type).IsVisible && Tab(type).IsChecked == true && query.Text == "qboxworkbench", "category state");
+        }
+        // 快捷窗口只展示 40 行，检查首屏以外的图片和菜单中零命中的分类。
+        var counts = (SearchCategories)Get("_categoryCounts");
+        Check(counts[SearchCategory.All] == 235 && counts[SearchCategory.Image] == 5 && more.IsVisible, "category totals");
+        SelectTab(SearchCategory.Document, 40);
+        Check(SelectedId() == selectedId, "filter lost matching selection");
         typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
-        Wait(() => !(bool)Get("_searching") && Rows() == 235);
+        Wait(() => !(bool)Get("_searching") && Rows() == 230);
+        Check(Tab(SearchCategory.Document).IsChecked == true, "expansion cleared category");
+        SelectTab(SearchCategory.All, 235);
         Check(query.Text == "qboxworkbench" && SelectedId() == selectedId, "workbench expansion or auto-fill lost selection");
         Capture("workbench-search");
+        SelectTab(SearchCategory.Image, 5);
+        results.SelectedIndex = 4;
+        var lateId = SelectedId();
+        SelectTab(SearchCategory.All, 235);
+        Check(SelectedId() == lateId, "filter reset selection beyond first page");
+        results.SelectedIndex = 5;
         var setPage = typeof(MainWindow).GetMethod("SetPage", Private)!;
         setPage.Invoke(window, ["Clipboard"]);
         version = Version();
@@ -350,6 +372,16 @@ internal static class Program
         window.ShowSearch();
         Wait(() => !(bool)Get("_searching") && Rows() == SearchChromeLayout.QuickResultCap);
         Check(SelectedId() == selectedId, "return to quick search lost visible selection");
+        SelectTab(SearchCategory.Image, 5);
+        Check(Has("qboxworkbench0254.png"), "missing image beyond first page");
+        typeof(Button).GetMethod("OnClick", Private)!.Invoke(more, null);
+        var codeItem = more.ContextMenu.Items.OfType<MenuItem>().Single(i => i.Header.ToString()!.StartsWith("代码", StringComparison.Ordinal));
+        codeItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if (more.ContextMenu != null) more.ContextMenu.IsOpen = false;
+        Wait(() => !(bool)Get("_searching") && Rows() == 0);
+        Check(Tab(SearchCategory.Code).IsVisible && Tab(SearchCategory.Code).IsChecked == true, "overflow category invisible");
+        SelectTab(SearchCategory.All, 40);
+        SelectTab(SearchCategory.Document, 40);
         var icons = Get("_icons"); var iconType = icons.GetType(); var completed = 0;
         Action<System.Windows.Media.ImageSource?> callback = _ => Interlocked.Increment(ref completed);
         for (var i = 0; i < 1000; i++) iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-icon-probe-" + i + ".txt", callback, 0, false]);
@@ -361,6 +393,7 @@ internal static class Program
         iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-current-icon.txt", latestCallback, 0, false]);
         Wait(() => Volatile.Read(ref latestIcon) == 1);
         window.Hide();
+        Check((SearchCategory)Get("_category") == SearchCategory.All, "hidden search retained filter");
         System.IO.File.WriteAllText(Path.Combine(root, "../report.json"), JsonSerializer.Serialize(new
         {
             unchangedCatalogPreservedRows = true, hiddenInputAndRefreshSkipped = true,
