@@ -17,6 +17,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--capture-pipeline-only"]) { CapturePipelineProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-only"]) { DesktopVisualProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-125"]) { DesktopVisualProbe.Run(require125: true); return 0; }
         if (args is ["--desktop-boxes-only"]) return DesktopBoxProbe.Run();
@@ -36,6 +37,8 @@ internal static class Program
             return 0;
         }
         var organizationOnly = args is ["--desktop-organization-only"];
+        var previewOnly = args is ["--search-preview-only"];
+        if (previewOnly) args = ["work/search-preview/state"];
         var searchHotkeyOnly = args is ["--search-hotkey-only"];
         if (organizationOnly) args = ["work/desktop-ui-125/state"];
         if (searchHotkeyOnly) args = ["work/desktop-search-hotkey/state"];
@@ -69,6 +72,40 @@ internal static class Program
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
             [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
+        if (previewOnly)
+        {
+            // 使用同名文件验证快速切换、截断和关闭后的资源释放，不打开目标文件。
+            Set("_loaded", true);
+            window.ShowActivated = false;
+            window.Left = window.Top = -20000;
+            window.Show();
+            typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
+            var list = (ListBox)window.FindName("Results");
+            var panel = (Border)window.FindName("FilePreview");
+            var excerpt = (TextBlock)window.FindName("PreviewExcerpt");
+            var candidates = new[] { "a", "b" }.Select(id =>
+            {
+                var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, id)).FullName, "test.txt");
+                System.IO.File.WriteAllText(path, new string(id[0], 5000));
+                return new SearchCandidate(id, "test.txt", path, SearchItemKind.File);
+            });
+            var hits = new SearchEngine(new()).Search("test", candidates).Items;
+            var rowType = typeof(MainWindow).Assembly.GetType("QBox.Desktop.ResultRow")!;
+            list.ItemsSource = hits.Select((hit, i) => Activator.CreateInstance(rowType, hit, i, icon, false)).ToArray();
+            list.IsEnabled = true;
+            list.SelectedIndex = 0;
+            Check(!panel.IsVisible, "preview should be opt-in");
+            var toggle = typeof(MainWindow).GetMethod("ToggleFilePreview", Private)!;
+            toggle.Invoke(window, null);
+            list.SelectedIndex = 1;
+            Wait(() => excerpt.Text.Length > 0);
+            Check(panel.IsVisible && excerpt.Text == new string(hits[1].Candidate.Id[0], 2048), "stale preview");
+            toggle.Invoke(window, null);
+            Check(!panel.IsVisible && excerpt.Text.Length == 0, "preview not released");
+            typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
+            Console.WriteLine("Search preview passed");
+            return 0;
+        }
         if (!organizationOnly && !searchHotkeyOnly) DesktopVisualProbe.Run();
         if (!searchHotkeyOnly) DesktopProjectProbe.Run(window);
         if (organizationOnly || searchHotkeyOnly)

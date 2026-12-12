@@ -7,6 +7,27 @@ internal static class CaptureChecks
 {
     public static void Run(CheckSuite checks)
     {
+        checks.Run("截图索引暂时不可读时不覆盖历史，解除占用后先重读再新增", () =>
+        {
+            var root = Directory.CreateTempSubdirectory("qbox-capture-lock-");
+            try
+            {
+                var selection = new CaptureRect(0, 0, 1, 1);
+                var original = new CaptureHistoryStore(root.FullName).Record([1], [2], 0, 0, 1, 1, selection);
+                CaptureHistoryStore retry;
+                using (File.Open(Path.Combine(root.FullName, "history.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    retry = new CaptureHistoryStore(root.FullName);
+                    Throws<IOException>(() => retry.Record([3], [4], 0, 0, 1, 1, selection));
+                    Throws<IOException>(retry.Clear);
+                }
+                retry.Record([3], [4], 0, 0, 1, 1, selection);
+                Equal(2, retry.Count);
+                Equal(original, retry.GetAt(1)!);
+                Equal(4, root.GetFiles("*.png").Length);
+            }
+            finally { root.Delete(recursive: true); }
+        });
         checks.Run("OCR 保留合法数字和标识符，RapidOCR 跳过 WinRT 纠偏", () =>
         {
             foreach (var text in new[] { "9 警告", "19/10", "0CR123", "Fa1seFlag", "（一）标题" })

@@ -106,12 +106,12 @@ internal sealed class DesktopStore(string stateDirectory)
     public string DirectoryPath { get; } = stateDirectory;
     private string SettingsPath => Path.Combine(DirectoryPath, "settings.json");
     public string? LoadError { get; private set; }
+    public bool SettingsUnavailable { get; private set; }
 
     public DesktopSettings Load()
     {
         try
         {
-            if (!File.Exists(SettingsPath)) return new();
             // 兼容外部工具（如 PowerShell 5.1）写入的 UTF-8 BOM。
             ReadOnlySpan<byte> bytes = File.ReadAllBytes(SettingsPath);
             if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
@@ -143,9 +143,15 @@ internal sealed class DesktopStore(string stateDirectory)
                 TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? ""
             };
         }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new();
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            LoadError = "设置无法读取，原文件已保留。";
+            // 默认值只能维持本次运行，不能据此删除旧历史或覆盖用户配置。
+            SettingsUnavailable = true;
+            LoadError = "设置无法读取，已保留原文件并暂停自动清理历史。请恢复设置文件后重启。";
             Log(error);
             return new();
         }
@@ -160,6 +166,7 @@ internal sealed class DesktopStore(string stateDirectory)
 
     public void Save(DesktopSettings settings)
     {
+        if (SettingsUnavailable) throw new IOException(LoadError);
         try
         {
             WriteJson(SettingsPath, settings with

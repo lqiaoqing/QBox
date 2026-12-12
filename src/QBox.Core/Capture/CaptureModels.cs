@@ -886,7 +886,9 @@ public sealed class CaptureHistoryStore
 
     private readonly string _directory;
     private int _maxEntries;
-    private readonly List<CaptureHistoryEntry> _entries = [];
+    // 写入由截图服务串行化；只发布完整快照，避免界面枚举时受到后台写入影响。
+    private volatile CaptureHistoryEntry[] _entries = [];
+    private bool _loadBlocked;
 
     public CaptureHistoryStore(string directory, int maxEntries = DefaultMaxEntries)
     {
@@ -896,10 +898,13 @@ public sealed class CaptureHistoryStore
     }
 
     public IReadOnlyList<CaptureHistoryEntry> Entries => _entries;
-    public int Count => _entries.Count;
+    public int Count => _entries.Length;
 
-    public CaptureHistoryEntry? GetAt(int index) =>
-        index >= 0 && index < _entries.Count ? _entries[index] : null;
+    public CaptureHistoryEntry? GetAt(int index)
+    {
+        var snapshot = _entries;
+        return index >= 0 && index < snapshot.Length ? snapshot[index] : null;
+    }
 
     public string GetScreenPath(CaptureHistoryEntry entry) => Path.Combine(_directory, entry.ScreenFileName);
     public string GetCropPath(CaptureHistoryEntry entry) => Path.Combine(_directory, entry.CropFileName);
@@ -908,11 +913,11 @@ public sealed class CaptureHistoryStore
     {
         // 设置已保存时，即使索引暂时无法写入，下次记录也要使用新的容量。
         _maxEntries = Math.Max(1, maxEntries);
-        if (_entries.Count <= _maxEntries) return;
+        if (_entries.Length <= _maxEntries) return;
 
         var retained = _entries.Take(_maxEntries).ToArray();
         if (!Save(retained)) throw new IOException("无法更新截图历史索引");
-        _entries.RemoveRange(_maxEntries, _entries.Count - _maxEntries);
+        _entries = retained;
         CleanupOrphanImages();
     }
 
@@ -926,6 +931,8 @@ public sealed class CaptureHistoryStore
         CaptureRect selection,
         DateTimeOffset? timestamp = null)
     {
+        if (_loadBlocked) Load();
+        if (_loadBlocked) throw new IOException("截图历史暂不可读，原文件已保留。");
         Directory.CreateDirectory(_directory);
         var now = timestamp ?? DateTimeOffset.Now;
         var id = $"{now:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..6]}";
@@ -950,8 +957,7 @@ public sealed class CaptureHistoryStore
         }
 
         // 保留旧图片到新索引提交成功，保存失败时仍可打开旧历史。
-        _entries.Clear();
-        _entries.AddRange(next);
+        _entries = next;
         CleanupOrphanImages();
         return entry;
     }
@@ -959,9 +965,8 @@ public sealed class CaptureHistoryStore
     public bool Delete(string id)
     {
         var next = _entries.Where(e => !string.Equals(e.Id, id, StringComparison.Ordinal)).ToArray();
-        if (next.Length == _entries.Count || !Save(next)) return false;
-        _entries.Clear();
-        _entries.AddRange(next);
+        if (next.Length == _entries.Length || !Save(next)) return false;
+        _entries = next;
         CleanupOrphanImages();
         return true;
     }
@@ -969,7 +974,7 @@ public sealed class CaptureHistoryStore
     public void Clear()
     {
         if (!Save([])) throw new IOException("无法清空截图历史索引");
-        _entries.Clear();
+        _entries = [];
         CleanupOrphanImages();
     }
 
@@ -978,16 +983,22 @@ public sealed class CaptureHistoryStore
         var indexPath = Path.Combine(_directory, "history.json");
         try
         {
-            var loaded = File.Exists(indexPath)
-                ? JsonSerializer.Deserialize<List<CaptureHistoryEntry>>(File.ReadAllText(indexPath)) ?? []
-                : [];
-            _entries.AddRange(loaded.Where(item => File.Exists(GetCropPath(item))));
-            if (_entries.Count > _maxEntries) SetMaxEntries(_maxEntries);
+            var loaded = JsonSerializer.Deserialize<CaptureHistoryEntry[]>(File.ReadAllText(indexPath));
+            if (loaded == null || loaded.Any(item => item == null || string.IsNullOrEmpty(item.CropFileName)
+                || string.IsNullOrEmpty(item.ScreenFileName) || string.IsNullOrEmpty(item.Id)))
+                throw new JsonException("截图历史索引无效。");
+            _entries = loaded;
+            _loadBlocked = false;
+            if (_entries.Length > _maxEntries) SetMaxEntries(_maxEntries);
             else CleanupOrphanImages();
+        }
+        catch (Exception error) when (!_loadBlocked && error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // 首次使用没有历史文件。之前已读取失败时，文件暂时消失不能视为新库。
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
-            // 索引读写失败时保留原图，等待下次成功写入。
+            _loadBlocked = true;
         }
     }
 
@@ -1007,6 +1018,7 @@ public sealed class CaptureHistoryStore
 
     private bool Save(IReadOnlyList<CaptureHistoryEntry> entries)
     {
+        if (_loadBlocked) return false;
         var indexPath = Path.Combine(_directory, "history.json");
         var tempPath = indexPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try

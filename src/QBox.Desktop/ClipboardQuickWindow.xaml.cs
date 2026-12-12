@@ -8,6 +8,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using QBox.Core.Clipboard;
+using QBox.Core.Search;
 using QBox.Windows.Clipboard;
 
 namespace QBox.Desktop;
@@ -32,6 +33,8 @@ public partial class ClipboardQuickWindow : Window
     private nint _mouseHook;
     private bool _dragging, _closing, _suppressHideOnDeactivate, _stayOpen, _contextMenuOpen;
     private string? _selectedId, _editingId;
+    private readonly LatestQueryGate _queries = new();
+    private (int Index, bool Plain)? _pendingPaste;
 
     internal ClipboardQuickWindow(
         ClipboardService service,
@@ -80,7 +83,11 @@ public partial class ClipboardQuickWindow : Window
     private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (IsVisible) InstallMouseHook();
-        else UninstallMouseHook();
+        else
+        {
+            _queries.Cancel();
+            UninstallMouseHook();
+        }
     }
 
     private void InstallMouseHook()
@@ -136,12 +143,19 @@ public partial class ClipboardQuickWindow : Window
     private void OnServiceChanged()
     {
         if (!IsVisible) return;
-        Dispatcher.BeginInvoke(RefreshList);
+        Dispatcher.BeginInvoke(() => { if (IsVisible) RefreshList(); });
     }
 
-    private void RefreshList()
+    private async void RefreshList()
     {
-        var entries = _service.Query(SearchBox.Text, _filter, 120);
+        using var request = _queries.Begin();
+        _pendingPaste = null;
+        HistoryList.IsEnabled = false;
+        IReadOnlyList<ClipboardEntry> entries;
+        try { entries = await _service.QueryAsync(SearchBox.Text, _filter, 120, request.Token); }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { return; }
+        if (!_queries.IsCurrent(request)) return;
+        HistoryList.IsEnabled = true;
         var lastPinnedIndex = -1;
         for (var i = 0; i < entries.Count; i++)
         {
@@ -168,6 +182,12 @@ public partial class ClipboardQuickWindow : Window
         {
             _selectedId = selected.Id;
             HistoryList.ScrollIntoView(selected);
+        }
+        if (_pendingPaste is { } paste && IsVisible && IsActive)
+        {
+            _pendingPaste = null;
+            if (paste.Index < 0) PasteSelected(paste.Plain);
+            else if (paste.Index < rows.Length) PasteEntry(rows[paste.Index].Entry, paste.Plain);
         }
     }
 
@@ -286,6 +306,16 @@ public partial class ClipboardQuickWindow : Window
         {
             e.Handled = true;
             CloseAndRestoreFocus();
+            return;
+        }
+        // 快速输入后立刻回车时，只允许粘贴本次查询的结果，禁止操作旧列表。
+        if (!HistoryList.IsEnabled)
+        {
+            if (key == Key.Enter) _pendingPaste = (-1, modifiers.HasFlag(ModifierKeys.Shift));
+            else if (modifiers == ModifierKeys.Alt && key >= Key.D1 && key <= Key.D9)
+                _pendingPaste = ((int)key - (int)Key.D1, false);
+            else return;
+            e.Handled = true;
             return;
         }
         if (key == Key.Enter)

@@ -147,12 +147,13 @@ public partial class MainWindow : Window
     {
         if (_loaded) return;
         _loaded = true;
-        _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log);
+        _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log,
+            policyAvailable: !_store.SettingsUnavailable);
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
         InitializeTranslation();
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log,
-            _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
+            _store.SettingsUnavailable ? int.MaxValue : _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {
@@ -727,7 +728,11 @@ public partial class MainWindow : Window
         _icons.CancelPending();
         using var request = _queries.Begin();
         _inputVersion = request.Version;
-        if (!silent) Results.IsEnabled = false;
+        if (!silent)
+        {
+            Results.IsEnabled = false;
+            RefreshFilePreview();
+        }
         if (_loading || _indexes.Length == 0 && _applications.Count == 0)
         { _searching = false; _silentRefresh = false; return; }
         if (query.Length == 0)
@@ -923,6 +928,8 @@ public partial class MainWindow : Window
         else if (key == Key.Escape) { Hide(); e.Handled = true; }
         else if (key == Key.F11 && _chrome.Kind == SearchChromeKind.Full) { ToggleFullMaximize(); e.Handled = true; }
         else if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
+        else if (key == Key.F4 && modifiers == ModifierKeys.None && Results.SelectedItem is ResultRow && CurrentResults)
+        { e.Handled = true; ToggleFilePreview(); }
         else if (modifiers == ModifierKeys.Control && key == Key.R) { e.Handled = true; await ReloadAsync(); }
         // 本机数字组合键已与截图工具冲突；只有用户启用后才提供 Alt 数字入口。
         else if (_settings.ResultShortcuts && modifiers == ModifierKeys.Alt && key >= Key.D1 && key <= Key.D9)
@@ -959,6 +966,8 @@ public partial class MainWindow : Window
     {
         var item = _resultPressItem;
         _resultPressItem = null;
+        // 仅预览开启时单击改为选中，双击与 Enter 仍沿用原来的身份校验。
+        if (FilePreview.IsVisible) return;
         if (item == null || e.OriginalSource is not DependencyObject source) return;
         var delta = e.GetPosition(Results) - _resultPressPosition;
         var sameItem = ReferenceEquals(ItemsControl.ContainerFromElement(Results, source), item);
@@ -1018,6 +1027,7 @@ public partial class MainWindow : Window
         }
 
         AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
+        AddItem(FilePreview.IsVisible ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
@@ -1178,6 +1188,7 @@ public partial class MainWindow : Window
                 MinHeight = MaxHeight = Height;
             }
             _appliedKind = kind;
+            RefreshFilePreview();
             if (WindowState != WindowState.Maximized) PlaceWindow(false);
         }
         finally { _applyingChrome = false; }
@@ -1244,7 +1255,8 @@ public partial class MainWindow : Window
     private void RefreshStatus()
     {
         if (!IsInitialized) return;
-        var snapshot = _snapshotText + (_realtime ? " · 实时更新" : "");
+        var syncWarning = StatusBarText.FirstNonEmpty(_workerWarning, _monitorWarning, _indexWarning);
+        var snapshot = _snapshotText + (_realtime && syncWarning == null ? " · 实时更新" : "");
         var persistentWarning = StatusBarText.FirstNonEmpty(_indexWarning, _monitorWarning, _catalogWarning, _historyWarning, _workerWarning, _startupWarning);
         var hasCurrentResult = QueryBox.Text.Length != 0 && _resultQuery == QueryBox.Text;
         var summary = $"{_searchElapsed.TotalMilliseconds:0} ms · {_total:N0} 项 · 显示 {_rows.Length} · {snapshot}";
@@ -1254,7 +1266,7 @@ public partial class MainWindow : Window
             _notice,
             SearchProgress.ShowSearching(_searching, _silentRefresh),
             hasCurrentResult,
-            summary,
+            syncWarning == null ? summary : $"{syncWarning} · {summary}",
             persistentWarning,
             snapshot);
         StatusText.ToolTip = StatusText.Text;
@@ -1362,9 +1374,9 @@ public partial class MainWindow : Window
                     _updateText = status.State == "Watching" ? null : current == null ? "正在准备更新…" : $"{current.Drive} {current.Stage} · {current.Files:N0} 项";
                     if (status.State == "Watching")
                     {
-                        var failures = status.Drives.Where(d => d.Error != null).ToArray();
-                        _realtime = failures.Length == 0 && status.Drives.Length != 0;
-                        _workerWarning = failures.Length == 0 ? null : string.Join("；", failures.Select(d => d.Drive + " " + d.Error));
+                        _workerWarning = StatusBarText.IndexWarning(status.Error,
+                            status.Drives.Select(d => (d.Drive, d.Error)), _indexes.Select(i => i.Geometry.Root));
+                        _realtime = _workerWarning == null && status.Drives.Length != 0;
                     }
                     RefreshStatus();
                     if (status.State is not ("Running" or "Watching"))
@@ -1567,6 +1579,7 @@ public partial class MainWindow : Window
         _lifetime.Cancel();
         _rustEngine?.Dispose();
         _rustEngine = null;
+        _filePreviews.Dispose();
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
         ShutdownTranslation();
         _desktopOrganizer?.Dispose();

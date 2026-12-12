@@ -213,13 +213,43 @@
             <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
           </Button>
         </Grid>
-        <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="2" Margin="16,0,16,8" Visibility="Collapsed">
+        <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="2" Margin="16,0,16,8" Visibility="Collapsed"
+              SizeChanged="OnResultsPaneResized">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Border x:Name="FilePreview" Grid.Column="1" Width="276" Margin="8,0,0,0" Padding="12"
+                  Visibility="Collapsed" CornerRadius="10" Background="{StaticResource WarmSurface}"
+                  BorderBrush="{StaticResource WarmBorder}" BorderThickness="1">
+            <DockPanel>
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                <Button Content="×" DockPanel.Dock="Right" Click="OnCloseFilePreview" Style="{StaticResource WarmButton}"
+                        Padding="8,2" ToolTip="关闭预览 (F4)" AutomationProperties.Name="关闭文件预览"/>
+                <TextBlock x:Name="PreviewName" TextWrapping="Wrap" VerticalAlignment="Center" MaxHeight="44"
+                           Foreground="{StaticResource WarmInk}" FontWeight="SemiBold" FontSize="14"/>
+              </DockPanel>
+              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                <Button Content="打开" Style="{StaticResource WarmPrimaryButton}" Padding="8,4" Click="OnPreviewOpen"/>
+                <Button x:Name="PreviewLocate" Content="打开位置" Margin="5,0" Style="{StaticResource WarmButton}" Padding="8,4" Click="OnPreviewLocate"/>
+                <Button x:Name="PreviewCopy" Content="复制路径" Style="{StaticResource WarmButton}" Padding="8,4" Click="OnPreviewCopy"/>
+              </WrapPanel>
+              <ScrollViewer x:Name="PreviewScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                  <TextBlock x:Name="PreviewPath" TextWrapping="Wrap" Foreground="{StaticResource WarmMuted}" FontSize="12"/>
+                  <TextBlock x:Name="PreviewInfo" TextWrapping="Wrap" Margin="0,6,0,10" Foreground="{StaticResource WarmMuted}" FontSize="12"/>
+                  <Image x:Name="PreviewImage" MaxHeight="260" Stretch="Uniform" StretchDirection="DownOnly"/>
+                  <TextBlock x:Name="PreviewExcerpt" TextWrapping="Wrap" Foreground="{StaticResource WarmInk}" FontSize="13"/>
+                </StackPanel>
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
           <Border Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="10"/>
           <ListBox x:Name="Results" Margin="4,1,4,1" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                    MouseDoubleClick="OnResultDoubleClick" PreviewMouseLeftButtonDown="OnResultPreviewMouseLeftButtonDown"
                    PreviewMouseLeftButtonUp="OnResultPreviewMouseLeftButtonUp" PreviewMouseRightButtonDown="OnResultPreviewMouseRightButtonDown"
-                   ContextMenuOpening="OnResultContextMenuOpening" SelectionMode="Single" AutomationProperties.Name="搜索结果">
+                   ContextMenuOpening="OnResultContextMenuOpening" SelectionChanged="OnPreviewSelectionChanged" SelectionMode="Single" AutomationProperties.Name="搜索结果">
             <ListBox.Template>
               <ControlTemplate TargetType="ListBox">
                 <!-- 空查询和查询中也由外层主题卡片绘制背景，避免系统禁用模板覆盖成白色。 -->

@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using QBox.Core.Capture;
+using QBox.Core.Search;
 using QBox.Windows.Capture;
 
 namespace QBox.Desktop.Capture;
@@ -33,7 +34,7 @@ public partial class CaptureOverlayWindow : Window
     private readonly CapturedScreen _liveScreen;
     private CapturedScreen _screen;
     private readonly CaptureRegionHistory _regionHistory;
-    private readonly CaptureHistoryStore _historyStore;
+    private readonly CaptureHistoryEntry[] _history;
     private readonly Func<CaptureHistoryEntry, CapturedScreen?> _loadHistoryScreen;
     private readonly Action<CapturedScreen, CaptureRect, BitmapSource> _recordHistory;
     private readonly UiElementInspector _inspector = new();
@@ -90,6 +91,7 @@ public partial class CaptureOverlayWindow : Window
     private Polyline? _activePolyline;
     private TextBox? _activeTextBox;
 
+    private readonly LatestQueryGate _ocrGate = new();
     private BitmapSource? _latestOcrBitmap;
     private CaptureOcrResult? _latestOcrResult;
     private CaptureOcrParagraphMode _quickParagraphMode = CaptureOcrParagraphMode.SmartParagraphs;
@@ -100,7 +102,7 @@ public partial class CaptureOverlayWindow : Window
     internal CaptureOverlayWindow(
         CapturedScreen screen,
         CaptureRegionHistory regionHistory,
-        CaptureHistoryStore historyStore,
+        CaptureHistoryEntry[] history,
         Func<CaptureHistoryEntry, CapturedScreen?> loadHistoryScreen,
         Action<CapturedScreen, CaptureRect, BitmapSource> recordHistory,
         Action<BitmapSource> onCopy,
@@ -116,7 +118,8 @@ public partial class CaptureOverlayWindow : Window
         _liveScreen = screen;
         _screen = screen;
         _regionHistory = regionHistory;
-        _historyStore = historyStore;
+        // 后台可能在选区期间写入新快照，当前会话固定使用进入时的顺序。
+        _history = history;
         _loadHistoryScreen = loadHistoryScreen;
         _recordHistory = recordHistory;
         _onCopy = onCopy;
@@ -155,7 +158,7 @@ public partial class CaptureOverlayWindow : Window
         {
             ForceForegroundFocus();
             UpdateUndoRedoButtons();
-            if (initialHistoryIndex >= 0 && initialHistoryIndex < _historyStore.Count)
+            if (initialHistoryIndex >= 0 && initialHistoryIndex < _history.Length)
             {
                 SwitchHistorySnapshot(initialHistoryIndex);
                 return;
@@ -340,6 +343,7 @@ public partial class CaptureOverlayWindow : Window
     private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (IsOverToolbar(e.OriginalSource as DependencyObject)) return;
+        CloseOcrOverlay();
         CommitActiveTextBox();
 
         var dip = e.GetPosition(RootGrid);
@@ -637,7 +641,7 @@ public partial class CaptureOverlayWindow : Window
             RedoAnnotation();
             return;
         }
-        if (mods == ModifierKeys.None && key == Key.OemComma && _historyStore.Count > 0)
+        if (mods == ModifierKeys.None && key == Key.OemComma && _history.Length > 0)
         {
             e.Handled = true;
             NavigateHistorySnapshot(+1);
@@ -714,6 +718,7 @@ public partial class CaptureOverlayWindow : Window
         }
         if (key is Key.W or Key.A or Key.S or Key.D or Key.Up or Key.Down or Key.Left or Key.Right)
         {
+            CloseOcrOverlay();
             var step = (mods & ModifierKeys.Shift) != 0 ? 10 : 1;
             var (dx, dy) = key switch
             {
@@ -757,8 +762,8 @@ public partial class CaptureOverlayWindow : Window
 
     private void NavigateHistorySnapshot(int delta)
     {
-        if (_historyStore.Count == 0) return;
-        var next = Math.Clamp(_historySnapshotIndex + delta, -1, _historyStore.Count - 1);
+        if (_history.Length == 0) return;
+        var next = Math.Clamp(_historySnapshotIndex + delta, -1, _history.Length - 1);
         if (next != _historySnapshotIndex)
             SwitchHistorySnapshot(next);
     }
@@ -783,7 +788,7 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
-        var entry = _historyStore.GetAt(index);
+        var entry = _history.ElementAtOrDefault(index);
         if (entry == null) return;
         var loaded = _loadHistoryScreen(entry);
         if (loaded == null) return;
@@ -798,12 +803,14 @@ public partial class CaptureOverlayWindow : Window
 
     private void SelectFullScreen()
     {
+        CloseOcrOverlay();
         _selection = new CaptureRect(0, 0, _screen.Width, _screen.Height);
         FinalizeSelectionOrReset();
     }
 
     private void ReuseHistoryRegion(bool cycleNext)
     {
+        CloseOcrOverlay();
         if (_regionHistory.Count == 0) return;
         var idx = cycleNext ? (_historyReuseCursor + 1) % _regionHistory.Count : 0;
         _historyReuseCursor = idx;
@@ -816,6 +823,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void ToggleCapturedCursor()
     {
+        CloseOcrOverlay();
         _showCursor = !_showCursor;
         BtnToggleCursorSide.Background = _showCursor
             ? new SolidColorBrush(Color.FromArgb(0xE6, 0x24, 0x66, 0xD1))
@@ -856,6 +864,7 @@ public partial class CaptureOverlayWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _ocrGate.Dispose();
         StopRectAnimation();
         DesktopImage.Source = null;
         CursorLayer.Source = null;
@@ -1018,8 +1027,8 @@ public partial class CaptureOverlayWindow : Window
         var dip = dipOpt ?? (_hasAnimatedRect ? _currentDipRect : PhysicalToDipRect(rect));
         var x = _showRelativeCoords ? rect.X : rect.X + _screen.VirtualLeft;
         var y = _showRelativeCoords ? rect.Y : rect.Y + _screen.VirtualTop;
-        var histTag = _historySnapshotIndex >= 0 && _historyStore.GetAt(_historySnapshotIndex) is { } he
-            ? $"历史 {_historySnapshotIndex + 1}/{_historyStore.Count} ({he.CapturedAt:HH:mm:ss}) · "
+        var histTag = _historySnapshotIndex >= 0 && _history.ElementAtOrDefault(_historySnapshotIndex) is { } he
+            ? $"历史 {_historySnapshotIndex + 1}/{_history.Length} ({he.CapturedAt:HH:mm:ss}) · "
             : "";
         var modeTag = _selection.IsEmpty && _hoverChain.Count > 0
             ? (_detectElements ? $"智能 {_hoverChainIndex + 1}/{_hoverChain.Count} · " : $"窗口 {_hoverChainIndex + 1}/{_hoverChain.Count} · ")
@@ -1588,6 +1597,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void UndoAnnotation()
     {
+        CloseOcrOverlay();
         if (_undoStack.Count == 0) return;
         var elem = _undoStack.Pop();
         if (ReferenceEquals(elem, _selectedAnnotation))
@@ -1601,6 +1611,7 @@ public partial class CaptureOverlayWindow : Window
 
     private void RedoAnnotation()
     {
+        CloseOcrOverlay();
         if (_redoStack.Count == 0) return;
         var elem = _redoStack.Pop();
         if (elem is Grid { Tag: "StepBadge" })
@@ -1676,12 +1687,14 @@ public partial class CaptureOverlayWindow : Window
             _onOpenOcrPanel(bmp, null);
             return;
         }
-        _ = Task.Run(async () =>
-        {
-            var res = await NativeWinRtOcr.RecognizeAsync(bmp);
-            if (!res.IsEmpty)
-                _onCopyOcr(res.FullText);
-        });
+        _ = CopyRecognizedTextAsync(bmp);
+    }
+
+    private async Task CopyRecognizedTextAsync(BitmapSource bmp)
+    {
+        // 识别内部已使用后台线程，回到原 Dispatcher 后再更新剪贴板与历史。
+        var res = await NativeWinRtOcr.RecognizeAsync(bmp);
+        if (!res.IsEmpty) _onCopyOcr(res.FullText);
     }
 
     private async Task ToggleInteractiveOcrAsync()
@@ -1691,6 +1704,7 @@ public partial class CaptureOverlayWindow : Window
             CloseOcrOverlay();
             return;
         }
+        if (_mode is not (InteractionMode.Hovering or InteractionMode.Selected)) return;
         var target = GetEffectiveSelection();
         if (target.IsEmpty) return;
         if (_selection.IsEmpty)
@@ -1708,11 +1722,14 @@ public partial class CaptureOverlayWindow : Window
         OcrResultPanel.Visibility = Visibility.Visible;
         PositionToolbars(true, PhysicalToDipRect(_selection));
 
-        var bmp = RenderSelectionBitmap(recordHistory: false);
-        var res = await NativeWinRtOcr.RecognizeAsync(bmp);
-        if (!IsVisible || OcrResultPanel.Visibility != Visibility.Visible) return;
-
-        _latestOcrBitmap = bmp;
+        // 从开始识别起就绑定当前位图，等待期间跳到排版面板也不能复用上次选区。
+        using var request = _ocrGate.Begin();
+        _latestOcrResult = null;
+        var bmp = _latestOcrBitmap = RenderSelectionBitmap(recordHistory: false);
+        CaptureOcrResult res;
+        try { res = await NativeWinRtOcr.RecognizeForLanguageAsync(bmp, null, null, request.Token); }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { return; }
+        if (!_ocrGate.IsCurrent(request) || !IsVisible || OcrResultPanel.Visibility != Visibility.Visible) return;
         _latestOcrResult = res;
 
         if (res.IsEmpty)
@@ -1767,6 +1784,11 @@ public partial class CaptureOverlayWindow : Window
 
     private void CloseOcrOverlay()
     {
+        if (_latestOcrBitmap == null && OcrResultPanel.Visibility != Visibility.Visible) return;
+        _ocrGate.Cancel();
+        _latestOcrBitmap = null;
+        _latestOcrResult = null;
+        OcrResultTextBox.Clear();
         OcrOverlayCanvas.Children.Clear();
         OcrOverlayCanvas.Visibility = Visibility.Collapsed;
         OcrResultPanel.Visibility = Visibility.Collapsed;
@@ -1865,8 +1887,8 @@ public partial class CaptureOverlayWindow : Window
     private void OnReuseHistoryClick(object sender, RoutedEventArgs e) => ReuseHistoryRegion(cycleNext: true);
     private void OnPrevHistorySnapshotClick(object sender, RoutedEventArgs e)
     {
-        if (_historyStore.Count == 0) return;
-        var next = (_historySnapshotIndex + 1) % _historyStore.Count;
+        if (_history.Length == 0) return;
+        var next = (_historySnapshotIndex + 1) % _history.Length;
         SwitchHistorySnapshot(next);
     }
 

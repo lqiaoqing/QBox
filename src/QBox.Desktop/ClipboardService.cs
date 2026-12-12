@@ -33,9 +33,10 @@ internal sealed class ClipboardService : IDisposable
 
     public event Action? Changed;
 
-    public ClipboardService(string stateDirectory, int maxEntries, int retentionDays, Dispatcher dispatcher, Action<Exception> log)
+    public ClipboardService(string stateDirectory, int maxEntries, int retentionDays, Dispatcher dispatcher, Action<Exception> log,
+        bool policyAvailable = true)
     {
-        _store = new ClipboardStore(Path.Combine(stateDirectory, "clipboard"), maxEntries, retentionDays);
+        _store = new ClipboardStore(Path.Combine(stateDirectory, "clipboard"), maxEntries, retentionDays, policyAvailable: policyAvailable);
         _dispatcher = dispatcher;
         _log = log;
         _saveTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
@@ -51,6 +52,10 @@ internal sealed class ClipboardService : IDisposable
     }
 
     public ClipboardStore Store => _store;
+
+    // 工作台切页会重建视图。记录的 ID 实例在置顶和排序时保持不变，移除后草稿随键回收。
+    internal sealed record Draft(string Text, int Start, int Length);
+    internal System.Runtime.CompilerServices.ConditionalWeakTable<string, Draft> Drafts { get; } = new();
 
     public void Initialize(nint hwnd)
     {
@@ -80,6 +85,16 @@ internal sealed class ClipboardService : IDisposable
     {
         PruneExpired();
         return _store.Query(query, filter, limit);
+    }
+
+    internal async Task<IReadOnlyList<ClipboardEntry>> QueryAsync(string query, ClipboardFilterKind filter,
+        int limit, CancellationToken token)
+    {
+        // 空查询只取前几行，快捷面板首次显示时同步就绪；连续输入合并后再读正文。
+        if (string.IsNullOrWhiteSpace(query)) return Query(query, filter, limit);
+        await Task.Delay(45, token);
+        PruneExpired();
+        return await Task.Run(() => _store.Query(query, filter, limit, token), token);
     }
 
     private void PruneExpired()
@@ -180,17 +195,20 @@ internal sealed class ClipboardService : IDisposable
     /// <summary>
     /// 将截图模块产出的 PNG 图像直接入库并写入系统剪贴板（同时提供 PNG 与 CF_DIB 格式）。
     /// </summary>
-    public bool PublishCapturedImage(byte[] pngBytes, int width, int height, string sourceApp = "QBox 截图")
+    public bool PublishCapturedImage(byte[] pngBytes, BitmapSource source, string sourceApp = "QBox 截图")
     {
         var entry = _store.Add(new ClipboardCapture(
             ClipboardEntryKind.Image,
             ImageBytes: pngBytes,
-            ImageWidth: width,
-            ImageHeight: height,
+            ImageWidth: source.PixelWidth,
+            ImageHeight: source.PixelHeight,
             SourceApp: sourceApp));
         if (entry == null) return false;
         ScheduleSave();
-        var written = CopyToClipboard(entry, plainTextOnly: false);
+        // 在锁定系统剪贴板之前生成兼容位图，直接复用内存中的 PNG，避免写盘后读回解码。
+        var dib = EncodeDib(source);
+        var written = NativeClipboard.WriteEntry(entry, _store, false, out var sequence, _ => dib, _hwnd, pngBytes);
+        if (written) _lastObservedSequence = _suppressedSequence = sequence;
         Changed?.Invoke();
         return written;
     }
@@ -282,9 +300,18 @@ internal sealed class ClipboardService : IDisposable
     {
         _saveTimer.Stop();
         if (!_dirty) return;
-        _dirty = false;
-        try { _store.Save(); }
-        catch (Exception error) { _log(error); }
+        try
+        {
+            _store.Save();
+            _dirty = false;
+        }
+        catch (Exception error)
+        {
+            // 不清除待写标志，临时占用解除后重试，退出时也可再次提交。
+            _log(error);
+            _saveTimer.Interval = TimeSpan.FromSeconds(10);
+            _saveTimer.Start();
+        }
     }
 
     public IDisposable SuspendCapture()
@@ -346,6 +373,7 @@ internal sealed class ClipboardService : IDisposable
     {
         _dirty = true;
         _saveTimer.Stop();
+        _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
         _saveTimer.Start();
     }
 
@@ -411,6 +439,21 @@ internal sealed class ClipboardService : IDisposable
         }
     }
 
+    private static byte[]? EncodeDib(BitmapSource source)
+    {
+        try
+        {
+            var encoder = new BmpBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(source));
+            using var output = new MemoryStream();
+            encoder.Save(output);
+            // 直接从流缓冲区剥离 BMP 的 14 字节文件头，少复制一份整图。
+            return output.Length > 14 ? output.GetBuffer().AsSpan(14, (int)output.Length - 14).ToArray() : null;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or NotSupportedException
+            or System.Runtime.InteropServices.COMException) { return null; }
+    }
+
     private static byte[]? PngToDib(byte[] png)
     {
         try
@@ -418,13 +461,7 @@ internal sealed class ClipboardService : IDisposable
             using var input = new MemoryStream(png, writable: false);
             var decoder = new PngBitmapDecoder(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
             if (decoder.Frames.Count == 0) return null;
-            var encoder = new BmpBitmapEncoder();
-            encoder.Frames.Add(decoder.Frames[0]);
-            using var output = new MemoryStream();
-            encoder.Save(output);
-            var bmp = output.ToArray();
-            // 剥离 14 字节 BITMAPFILEHEADER 即为标准 CF_DIB。
-            return bmp.Length > 14 ? bmp[14..] : null;
+            return EncodeDib(decoder.Frames[0]);
         }
         catch
         {
@@ -436,6 +473,7 @@ internal sealed class ClipboardService : IDisposable
     {
         _pruneTimer.Stop();
         FlushSave();
+        _saveTimer.Stop();
         if (_listening && _hwnd != 0)
         {
             NativeClipboard.RemoveListener(_hwnd);

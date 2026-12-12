@@ -108,12 +108,12 @@ public partial class MainWindow
         _capture.StartCapture();
     }
 
-    private async void StartCaptureFromWorkbench(int historyIndex = -1)
+    private async void StartCaptureFromWorkbench(string? historyId = null)
     {
         if (_quitting || _capture == null) return;
         Hide();
         await Task.Delay(180);
-        if (!_quitting) _capture.StartCapture(historyIndex);
+        if (!_quitting) _capture.StartCapture(historyId);
     }
 
     private void OpenTranslateWithText(string text)
@@ -612,7 +612,6 @@ public partial class MainWindow
             clearHistBtn.IsEnabled = histories.Count > 0;
             for (var i = 0; i < histories.Count; i++)
             {
-                var idx = i;
                 var entry = histories[i];
                 // 历史列表按缩略图宽度解码，避免加载所有原图。
                 var thumbBmp = capture.LoadHistoryCropBitmap(entry, decodePixelWidth: 320);
@@ -684,7 +683,7 @@ public partial class MainWindow
                     Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
                 };
                 var recapture = new MenuItem { Header = "重截" };
-                recapture.Click += (_, _) => StartCaptureFromWorkbench(idx);
+                recapture.Click += (_, _) => StartCaptureFromWorkbench(entry.Id);
                 var delete = new MenuItem { Header = "删除", Foreground = danger };
                 delete.Click += (_, _) => capture.DeleteHistoryEntry(entry.Id);
                 menu.Items.Add(recapture);

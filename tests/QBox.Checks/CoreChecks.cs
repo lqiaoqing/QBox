@@ -491,6 +491,13 @@ internal static class CoreChecks
             True(!state.CanPublish(v1));
             True(state.Complete(v1, t0.AddMilliseconds(20), succeeded: true));
         });
+        checks.Run("实时状态区分枚举失败、卷离线、仅存快照和恢复同步", () =>
+        {
+            True(StatusBarText.IndexWarning("枚举失败", [("C:", null)], ["C:"]) == "枚举失败");
+            True(StatusBarText.IndexWarning(null, [("C:", null), ("D:", "离线")], ["C:", "D:"]) == "D: 离线");
+            True(StatusBarText.IndexWarning(null, [("C:", null)], ["C:", "D:"]) == "D: 仅快照，未同步");
+            True(StatusBarText.IndexWarning(null, [("C:", null), ("D:", null)], [@"c:\", "D:"]) == null);
+        });
         checks.Run("状态栏一次性通知优先展示，持续警告不遮挡有效搜索耗时", () =>
         {
             Equal("已复制路径", StatusBarText.Format(null, false, "已复制路径", false, true, "3 ms · 10 项", "历史无法读取", "C: · 10 项"));

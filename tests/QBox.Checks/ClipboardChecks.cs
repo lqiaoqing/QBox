@@ -8,6 +8,55 @@ internal static class ClipboardChecks
 {
     public static void Run(CheckSuite checks)
     {
+        checks.Run("剪贴板索引被占用时保留旧正文，解除占用后合并会话记录", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                var text = new string('a', 6000);
+                var item = store.Add(new(ClipboardEntryKind.Text, Text: text))!;
+                store.TogglePin(item.Id);
+                store.Save();
+                var retry = new ClipboardStore(root);
+                using (File.Open(Path.Combine(root, "index.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Throws<IOException>(retry.Load);
+                    retry.Add(new(ClipboardEntryKind.Text, Text: "新记录"));
+                    Throws<IOException>(retry.Save);
+                }
+                retry.Save();
+                store.Load();
+                Equal(2, store.Count);
+                Equal(text, store.ReadText(store.FindById(item.Id)!));
+            }
+            finally { DeleteDir(root); }
+        });
+        checks.Run("编辑长文本在提交前中断或失败仍可读取原文", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                var text = new string('x', 6000);
+                var item = store.Add(new(ClipboardEntryKind.Text, Text: text))!;
+                store.Save();
+                store.UpdateText(item.Id, new string('y', 6500));
+                using (File.Open(Path.Combine(root, "index.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    // Windows 文件系统对被占用目标的替换可返回拒绝访问或共享冲突。
+                    try { store.Save(); throw new InvalidOperationException("锁定索引不应可替换"); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
+                var reopened = new ClipboardStore(root);
+                reopened.Load();
+                Equal(text, reopened.ReadText(reopened.FindById(item.Id)!));
+                reopened.UpdateText(item.Id, "已提交");
+                reopened.Save();
+                Equal(0, Directory.GetFiles(Path.Combine(root, "blobs")).Length);
+            }
+            finally { DeleteDir(root); }
+        });
         checks.Run("剪贴板备份合并升级同正文的纯文本并保留 HTML", () =>
         {
             var root = CreateTempDir();
@@ -130,6 +179,7 @@ internal static class ClipboardChecks
 
                 True(store.FindById(pinned.Id) != null);
                 True(store.FindById(expiredCandidate.Id) == null);
+                store.Save();
                 True(!File.Exists(expiredBlobPath));
                 Equal(11, store.Count); // 1 置顶 + 10 未置顶上限
             }
@@ -250,6 +300,25 @@ internal static class ClipboardChecks
                 True(hits.Count > 0);
                 True(textElapsedMs < 1500);
                 True(queryElapsedMs < 50);
+            }
+            finally { DeleteDir(root); }
+        });
+
+        checks.Run("剪贴板正文跨块匹配、编辑后缓存失效和取消", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                // 把代理对切在第一个 16K 字符块的末尾，正文后半段应仍可匹配。
+                var body = new string('a', 16383) + "🌊测AbC试" + new string('b', 4096);
+                var entry = store.Add(new(ClipboardEntryKind.Text, Text: body))!;
+                Equal(entry.Id, store.Query("a🌊测aBc试").Single().Id);
+                Equal(entry.Id, store.Query("bbb").Single().Id);
+                Throws<OperationCanceledException>(() => store.Query("abc", cancellationToken: new(true)));
+                store.UpdateText(entry.Id, "修改后");
+                Equal(0, store.Query("aaa").Count);
+                Equal(entry.Id, store.Query("xgh").Single().Id);
             }
             finally { DeleteDir(root); }
         });

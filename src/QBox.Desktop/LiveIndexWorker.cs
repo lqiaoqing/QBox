@@ -78,10 +78,11 @@ internal static class LiveIndexWorker
                     if (!retry.TryGetValue(root, out var next) || next <= DateTimeOffset.UtcNow)
                         retry[root] = DateTimeOffset.UtcNow.AddSeconds(30);
                 }
-                foreach (var gone in sessions.Keys.Where(key => !probe.ReadyRoots.Contains(key) && !probe.FailedRoots.ContainsKey(key)).ToArray())
+                foreach (var gone in drives.Keys.Where(key => !probe.ReadyRoots.Contains(key) && !probe.FailedRoots.ContainsKey(key)).ToArray())
                 {
-                    sessions[gone].Dispose(); sessions.Remove(gone);
-                    drives[gone] = new(gone, "磁盘离线，保留旧索引", 0, 0);
+                    if (sessions.Remove(gone, out var removed)) removed.Dispose();
+                    retry.Remove(gone);
+                    drives[gone] = new(gone, "磁盘离线", 0, 0, "磁盘离线，保留旧索引");
                 }
                 foreach (var root in probe.ReadyRoots)
                 {

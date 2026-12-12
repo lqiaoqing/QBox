@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,8 +20,10 @@ public sealed class ClipboardStore
     private readonly string _indexPath;
     private readonly string _blobsDirectory;
     private readonly List<ClipboardEntry> _entries = [];
-    // 缓存摘要的拼音与字符预编译对象，避免 500 条检索时重复分词。
-    private readonly Dictionary<string, PreparedApplicationName> _preparedSummaries = new(StringComparer.Ordinal);
+    // 以不可变条目为键，旧查询与编辑后的同 ID 条目不会互相覆盖，也不会阻止淘汰。
+    private readonly ConditionalWeakTable<ClipboardEntry, PreparedApplicationName> _preparedSummaries = new();
+    private bool _loadBlocked;
+    private readonly bool _policyAvailable;
     private int _maxEntries;
     private int _retentionDays;
 
@@ -27,7 +31,7 @@ public sealed class ClipboardStore
         string directory,
         int maxEntries = ClipboardLimits.DefaultMaxEntries,
         int retentionDays = ClipboardLimits.DefaultRetentionDays,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null, bool policyAvailable = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         _directory = Path.GetFullPath(directory);
@@ -36,6 +40,7 @@ public sealed class ClipboardStore
         _maxEntries = Math.Clamp(maxEntries, 10, 5000);
         _retentionDays = Math.Clamp(retentionDays, 1, 3650);
         _time = timeProvider ?? TimeProvider.System;
+        _policyAvailable = policyAvailable;
     }
 
     public string DirectoryPath => _directory;
@@ -59,33 +64,66 @@ public sealed class ClipboardStore
     {
         lock (_gate)
         {
+            _loadBlocked = true;
+            var entries = ReadIndex(allowMissing: true);
             _entries.Clear();
             _preparedSummaries.Clear();
-            if (!File.Exists(_indexPath)) return;
-            var snapshot = JsonSerializer.Deserialize<ClipboardIndexSnapshot>(File.ReadAllBytes(_indexPath), JsonOptions);
-            if (snapshot is { Version: 1, Entries: not null })
-            {
-                _entries.AddRange(snapshot.Entries.Where(IsValidEntry));
-                PruneExpiredAndExcess(_time.GetUtcNow());
-                PartitionPinnedInPlace();
-                CleanupOrphanBlobs();
-            }
+            _entries.AddRange(entries);
+            _loadBlocked = false;
+            PartitionPinnedInPlace();
+            if (PruneExpiredAndExcess(_time.GetUtcNow())) SaveLocked();
+            else if (entries.Length != 0) CleanupOrphanBlobs();
         }
+    }
+
+    private ClipboardEntry[] ReadIndex(bool allowMissing)
+    {
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<ClipboardIndexSnapshot>(File.ReadAllBytes(_indexPath), JsonOptions);
+            if (snapshot is not { Version: 1, Entries: not null } ||
+                snapshot.Entries.Any(entry => entry == null || !IsValidEntry(entry) || entry.Summary == null))
+                throw new InvalidDataException("剪贴板索引无效，已保留原文件。");
+            return snapshot.Entries;
+        }
+        catch (Exception error) when (allowMissing && error is FileNotFoundException or DirectoryNotFoundException)
+        { return []; }
     }
 
     public void Save()
     {
-        ClipboardIndexSnapshot snapshot;
-        lock (_gate)
+        lock (_gate) SaveLocked();
+    }
+
+    private void SaveLocked()
+    {
+        if (_loadBlocked)
         {
-            snapshot = new ClipboardIndexSnapshot(1, _entries.ToArray());
+            // 读取失败期间只积累新记录。重新读到完整索引后才允许覆盖和回收正文。
+            var original = ReadIndex(allowMissing: false);
+            var pending = _entries.Select(item => item.Hash).ToHashSet(StringComparer.Ordinal);
+            foreach (var item in original)
+            {
+                if (!pending.Contains(item.Hash)) _entries.Add(item);
+                else if (item.IsPinned)
+                {
+                    var index = _entries.FindIndex(entry => entry.Hash == item.Hash);
+                    _entries[index] = _entries[index] with { IsPinned = true };
+                }
+            }
+            _loadBlocked = false;
+            PartitionPinnedInPlace();
+            PruneExpiredAndExcess(_time.GetUtcNow());
         }
+        var snapshot = new ClipboardIndexSnapshot(1, _entries.ToArray());
         Directory.CreateDirectory(_directory);
         var temporary = _indexPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonOptions));
             File.Move(temporary, _indexPath, overwrite: true);
+            // 原子替换完成前，磁盘索引仍可能引用旧正文。
+            CleanupOrphanBlobs();
         }
         finally
         {
@@ -99,8 +137,7 @@ public sealed class ClipboardStore
         {
             _maxEntries = Math.Clamp(maxEntries, 10, 5000);
             _retentionDays = Math.Clamp(retentionDays, 1, 3650);
-            if (PruneExpiredAndExcess(_time.GetUtcNow()))
-                CleanupOrphanBlobs();
+            PruneExpiredAndExcess(_time.GetUtcNow());
         }
     }
 
@@ -124,8 +161,9 @@ public sealed class ClipboardStore
                     capture.Kind == ClipboardEntryKind.Html)
                 {
                     Directory.CreateDirectory(_blobsDirectory);
-                    updatedPayloadBlob = normalized.Hash + newExt;
-                    WriteBlobIfMissing(updatedPayloadBlob, newPayload, overwrite: true);
+                    // HTML 的去重键只包含纯文本，新格式需另写文件，避免改动已提交的载荷。
+                    updatedPayloadBlob = normalized.Hash + "-" + Guid.NewGuid().ToString("N") + newExt;
+                    WriteBlobIfMissing(updatedPayloadBlob, newPayload);
                     updatedKind = ClipboardEntryKind.Html;
                     updatedByteSize = normalized.TotalBytes;
                 }
@@ -147,7 +185,7 @@ public sealed class ClipboardStore
                 {
                     _entries.Insert(CountPinned(), updated);
                 }
-                if (PruneExpiredAndExcess(now)) CleanupOrphanBlobs();
+                PruneExpiredAndExcess(now);
                 return updated;
             }
 
@@ -195,38 +233,50 @@ public sealed class ClipboardStore
             _entries.Insert(CountPinned(), entry);
             PruneExpiredAndExcess(now);
             PartitionPinnedInPlace();
-            CleanupOrphanBlobs();
             return entry;
         }
     }
 
-    public IReadOnlyList<ClipboardEntry> Query(string? query, ClipboardFilterKind filter = ClipboardFilterKind.All, int limit = 200)
+    public IReadOnlyList<ClipboardEntry> Query(string? query, ClipboardFilterKind filter = ClipboardFilterKind.All,
+        int limit = 200, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var search = query?.Trim() ?? "";
+        ClipboardEntry[] snapshot;
         lock (_gate)
         {
             var filtered = _entries.Where(entry => MatchesFilter(entry.Kind, filter));
             if (search.Length == 0)
                 return filtered.Take(Math.Max(1, limit)).ToArray();
-
-            var prepared = new FuzzyMatcher().Prepare(search);
-            var numericSearch = search.All(char.IsAsciiDigit);
-            var scored = new List<(ClipboardEntry Entry, int LiteralRank, int Score)>();
-            foreach (var entry in filtered)
+            snapshot = filtered.ToArray();
+        }
+        // 磁盘正文读取与拼音打分均在锁外，避免查询阻塞采集、置顶或保存。
+        var prepared = new FuzzyMatcher().Prepare(search);
+        var numericSearch = search.All(char.IsAsciiDigit);
+        var scored = new List<(ClipboardEntry Entry, int LiteralRank, int Score)>();
+        char[]? buffer = null;
+        try
+        {
+            foreach (var entry in snapshot)
             {
-                var literalRank = GetLiteralRank(entry, search, numericSearch);
-                var score = ScoreEntry(entry, prepared);
+                cancellationToken.ThrowIfCancellationRequested();
+                var literalRank = GetLiteralRank(entry, search, numericSearch, ref buffer, cancellationToken);
+                var score = ScoreEntry(entry, prepared, cancellationToken);
                 if (literalRank > 0 || score > 0) scored.Add((entry, literalRank, score));
             }
-            return scored
-                .OrderByDescending(item => item.Entry.IsPinned)
-                .ThenByDescending(item => item.LiteralRank)
-                .ThenByDescending(item => item.Score)
-                .ThenByDescending(item => item.Entry.UpdatedAt)
-                .Take(Math.Max(1, limit))
-                .Select(item => item.Entry)
-                .ToArray();
         }
+        finally
+        {
+            if (buffer != null) ArrayPool<char>.Shared.Return(buffer, clearArray: true);
+        }
+        return scored
+            .OrderByDescending(item => item.Entry.IsPinned)
+            .ThenByDescending(item => item.LiteralRank)
+            .ThenByDescending(item => item.Score)
+            .ThenByDescending(item => item.Entry.UpdatedAt)
+            .Take(Math.Max(1, limit))
+            .Select(item => item.Entry)
+            .ToArray();
     }
 
     public ClipboardEntry? FindById(string id)
@@ -306,8 +356,6 @@ public sealed class ClipboardStore
             };
             _entries.RemoveAt(index);
             _entries.Insert(updated.IsPinned ? Math.Min(index, CountPinned()) : CountPinned(), updated);
-            _preparedSummaries.Remove(current.Id);
-            CleanupOrphanBlobs();
             return updated;
         }
     }
@@ -319,8 +367,6 @@ public sealed class ClipboardStore
             var index = _entries.FindIndex(entry => entry.Id == id);
             if (index < 0) return false;
             _entries.RemoveAt(index);
-            _preparedSummaries.Remove(id);
-            CleanupOrphanBlobs();
             return true;
         }
     }
@@ -333,7 +379,6 @@ public sealed class ClipboardStore
             if (removed > 0)
             {
                 _preparedSummaries.Clear();
-                CleanupOrphanBlobs();
             }
             return removed;
         }
@@ -347,6 +392,7 @@ public sealed class ClipboardStore
         {
             var path = Path.Combine(_blobsDirectory, entry.TextBlobName);
             if (File.Exists(path)) return File.ReadAllText(path, Encoding.UTF8);
+            return string.Empty;
         }
         if (entry.Kind == ClipboardEntryKind.Files && entry.Files is { Length: > 0 })
             return string.Join(Environment.NewLine, entry.Files);
@@ -496,7 +542,6 @@ public sealed class ClipboardStore
             _entries.Clear();
             _entries.AddRange(normalized);
             PruneExpiredAndExcess(_time.GetUtcNow());
-            CleanupOrphanBlobs();
             total = _entries.Count;
         }
 
@@ -539,7 +584,8 @@ public sealed class ClipboardStore
         Path.GetFileName(name) == name &&
         !name.Contains("..", StringComparison.Ordinal);
 
-    private int GetLiteralRank(ClipboardEntry entry, string search, bool numericSearch)
+    private int GetLiteralRank(ClipboardEntry entry, string search, bool numericSearch, ref char[]? buffer,
+        CancellationToken cancellationToken)
     {
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
         if (entry.InlineText is { } text)
@@ -554,25 +600,39 @@ public sealed class ClipboardStore
         if (entry.Summary.Contains(search, comparison)) return 1;
         if (!IsSafeBlobName(entry.TextBlobName)) return 0;
 
-        // 摘要可能截掉日志后半段。大文本只做连续匹配，避免在正文上运行模糊对齐。
-        try { return ReadText(entry).Contains(search, comparison) ? 1 : 0; }
+        // 每块保留查询长度减一的尾部，跨块的连续匹配仍与整串 Contains 一致。
+        if (search.Length > ClipboardLimits.MaxTextBytes) return 0;
+        buffer ??= ArrayPool<char>.Shared.Rent(Math.Max(16384, search.Length * 2));
+        try
+        {
+            using var file = new FileStream(Path.Combine(_blobsDirectory, entry.TextBlobName!), FileMode.Open,
+                FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.SequentialScan);
+            using var reader = new StreamReader(file, Encoding.UTF8, true, 4096);
+            var retained = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var count = reader.Read(buffer.AsSpan(retained));
+                if (count == 0) return 0;
+                var chunk = buffer.AsSpan(0, retained + count);
+                if (chunk.Contains(search.AsSpan(), comparison)) return 1;
+                retained = Math.Min(chunk.Length, search.Length - 1);
+                chunk[^retained..].CopyTo(buffer);
+            }
+        }
         catch (IOException) { return 0; }
         catch (UnauthorizedAccessException) { return 0; }
     }
 
-    private int ScoreEntry(ClipboardEntry entry, PreparedQuery query)
+    private int ScoreEntry(ClipboardEntry entry, PreparedQuery query, CancellationToken cancellationToken)
     {
-        if (!_preparedSummaries.TryGetValue(entry.Id, out var preparedSummary))
-        {
-            preparedSummary = new PreparedApplicationName(entry.Summary);
-            _preparedSummaries[entry.Id] = preparedSummary;
-        }
-        var summaryMatch = preparedSummary.Match(query, extended: true);
+        var preparedSummary = _preparedSummaries.GetValue(entry, static item => new(item.Summary));
+        var summaryMatch = preparedSummary.Match(query, cancellationToken, extended: true);
         if (summaryMatch.Score > 0) return summaryMatch.Score;
 
         if (entry.InlineText != null && !string.Equals(entry.InlineText, entry.Summary, StringComparison.Ordinal))
         {
-            var inlineScore = query.Score(entry.InlineText);
+            var inlineScore = query.Score(entry.InlineText, cancellationToken);
             if (inlineScore > 0) return inlineScore;
         }
 
@@ -581,7 +641,7 @@ public sealed class ClipboardStore
             var best = 0;
             foreach (var file in entry.Files)
             {
-                var score = query.Score(file);
+                var score = query.Score(file, cancellationToken);
                 if (score > best) best = score;
             }
             if (best > 0) return best;
@@ -618,13 +678,13 @@ public sealed class ClipboardStore
         lock (_gate)
         {
             if (!PruneExpiredAndExcess(_time.GetUtcNow())) return false;
-            CleanupOrphanBlobs();
             return true;
         }
     }
 
     private bool PruneExpiredAndExcess(DateTimeOffset now)
     {
+        if (!_policyAvailable || _loadBlocked) return false;
         var cutoff = now.AddDays(-_retentionDays);
         var changed = _entries.RemoveAll(entry => !entry.IsPinned && entry.UpdatedAt < cutoff) > 0;
         var unpinnedCount = _entries.Count(entry => !entry.IsPinned);
@@ -640,7 +700,6 @@ public sealed class ClipboardStore
         if (oldestUnpinned.Count > 0)
         {
             _entries.RemoveAll(entry => oldestUnpinned.Contains(entry.Id));
-            foreach (var id in oldestUnpinned) _preparedSummaries.Remove(id);
             changed = true;
         }
         return changed;
