@@ -2,19 +2,27 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using QBox.Core.Notes;
 
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// WPF FlowDocument 与标准 Markdown 之间的无损双向转换器，支撑所见即所得输入器。
+/// WPF FlowDocument 与标准 Markdown 之间的无损双向转换器：
+/// 完整继承 Span/Run 组合样式，支持紧凑列表样式、真·所见即所得待办复选框与视觉代码块。
 /// </summary>
 internal static class RichNoteSerializer
 {
-    public static readonly Color HighlightLightColor = Color.FromRgb(0xFF, 0xF0, 0xB3);
-    public static readonly Color HighlightDarkColor = Color.FromRgb(0x5F, 0x4C, 0x1E);
+    public const string TodoParagraphTag = "note-todo";
+    public const string TodoCheckTag = "note-todo-check";
+    public const string CodeParagraphTag = "note-code";
+    public const string TagRunTag = "note-tag";
+
+    public static readonly Color HighlightLightColor = Color.FromRgb(0xFF, 0xEC, 0x99);
+    public static readonly Color HighlightDarkColor = Color.FromRgb(0x63, 0x4F, 0x1D);
 
     public static SolidColorBrush CreateHighlightBrush()
     {
@@ -24,11 +32,112 @@ internal static class RichNoteSerializer
         return brush;
     }
 
-    public static bool IsHighlightBrush(Brush? brush)
+    public static bool IsHighlightBrush(object? value)
     {
-        if (brush is not SolidColorBrush solid) return false;
+        if (value is not SolidColorBrush solid) return false;
         return solid.Color == HighlightLightColor || solid.Color == HighlightDarkColor;
     }
+
+    /// <summary>
+    /// 为 FlowDocument 注入紧凑的列表与段落样式，解决 WPF 默认 List 缩进过深的问题。
+    /// </summary>
+    public static void ApplyDocumentStyles(FlowDocument document)
+    {
+        document.PagePadding = new Thickness(0);
+        document.LineHeight = 22;
+
+        var listStyle = new Style(typeof(List));
+        listStyle.Setters.Add(new Setter(Block.MarginProperty, new Thickness(0, 2, 0, 4)));
+        listStyle.Setters.Add(new Setter(Block.PaddingProperty, new Thickness(18, 0, 0, 0)));
+        listStyle.Setters.Add(new Setter(List.MarkerOffsetProperty, 6.0));
+        document.Resources[typeof(List)] = listStyle;
+
+        var paraStyle = new Style(typeof(Paragraph));
+        paraStyle.Setters.Add(new Setter(Block.MarginProperty, new Thickness(0, 0, 0, 3)));
+        document.Resources[typeof(Paragraph)] = paraStyle;
+    }
+
+    public static Paragraph CreateNormalParagraph() => new() { Margin = new Thickness(0, 0, 0, 3) };
+
+    public static Paragraph CreateTodoParagraph(bool isChecked, string text = "")
+    {
+        var para = new Paragraph
+        {
+            Tag = TodoParagraphTag,
+            Margin = new Thickness(0, 2, 0, 3)
+        };
+        var check = new CheckBox
+        {
+            Tag = TodoCheckTag,
+            IsChecked = isChecked,
+            Focusable = false,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, -2)
+        };
+        para.Inlines.Add(new InlineUIContainer(check) { BaselineAlignment = BaselineAlignment.Center });
+        if (!string.IsNullOrEmpty(text))
+            AppendFormattedInlines(para.Inlines, text);
+        else
+            para.Inlines.Add(CreatePlainRun(""));
+        return para;
+    }
+
+    public static Paragraph CreateCodeParagraph(string code = "", string? language = null)
+    {
+        var para = new Paragraph
+        {
+            Tag = CodeParagraphTag,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12.5,
+            Padding = new Thickness(10, 7, 10, 7),
+            Margin = new Thickness(0, 4, 0, 5),
+            BorderThickness = new Thickness(1)
+        };
+        para.SetResourceReference(TextElement.BackgroundProperty, "WarmCanvas");
+        para.SetResourceReference(Block.BorderBrushProperty, "WarmBorder");
+        para.SetResourceReference(TextElement.ForegroundProperty, "WarmInk");
+        para.Inlines.Add(new Run(code) { FontFamily = new FontFamily("Consolas") });
+        return para;
+    }
+
+    public static Run CreatePlainRun(string text)
+    {
+        var run = new Run(text)
+        {
+            FontWeight = FontWeights.Normal,
+            TextDecorations = null,
+            Background = Brushes.Transparent
+        };
+        run.SetResourceReference(TextElement.ForegroundProperty, "WarmInk");
+        return run;
+    }
+
+    public static Run CreateTagRun(string tagName)
+    {
+        var clean = tagName.Trim().TrimStart('#');
+        var run = new Run("#" + clean)
+        {
+            Tag = TagRunTag,
+            FontWeight = FontWeights.Medium
+        };
+        run.SetResourceReference(TextElement.ForegroundProperty, "WarmAccent");
+        return run;
+    }
+
+    public static bool TryGetTodoCheckBox(Paragraph paragraph, out CheckBox checkBox)
+    {
+        checkBox = null!;
+        if (paragraph.Inlines.FirstInline is InlineUIContainer { Child: CheckBox cb } &&
+            Equals(cb.Tag, TodoCheckTag))
+        {
+            checkBox = cb;
+            return true;
+        }
+        return false;
+    }
+
+    public static bool IsCodeParagraph(Paragraph paragraph) => Equals(paragraph.Tag, CodeParagraphTag);
 
     /// <summary>
     /// 将 RichTextBox 的 FlowDocument 序列化为标准 Markdown 正文。
@@ -36,11 +145,38 @@ internal static class RichNoteSerializer
     public static string ToMarkdown(FlowDocument document)
     {
         var lines = new List<string>();
-        foreach (var block in document.Blocks)
+        var blocks = new List<Block>(document.Blocks);
+        var i = 0;
+
+        while (i < blocks.Count)
         {
+            var block = blocks[i];
+            if (block is Paragraph codePara && IsCodeParagraph(codePara))
+            {
+                var codeLines = new List<string>();
+                while (i < blocks.Count && blocks[i] is Paragraph cp && IsCodeParagraph(cp))
+                {
+                    codeLines.Add(new TextRange(cp.ContentStart, cp.ContentEnd).Text.TrimEnd('\r', '\n'));
+                    i++;
+                }
+                lines.Add("```");
+                lines.AddRange(codeLines);
+                lines.Add("```");
+                continue;
+            }
+
             if (block is Paragraph paragraph)
             {
-                lines.Add(SerializeInlines(paragraph.Inlines));
+                if (TryGetTodoCheckBox(paragraph, out var cb))
+                {
+                    var mark = cb.IsChecked == true ? "x" : " ";
+                    var body = SerializeParagraphInlines(paragraph, skipFirstContainer: true).TrimStart();
+                    lines.Add($"- [{mark}] {body}");
+                }
+                else
+                {
+                    lines.Add(SerializeParagraphInlines(paragraph, skipFirstContainer: false));
+                }
             }
             else if (block is List list)
             {
@@ -50,12 +186,16 @@ internal static class RichNoteSerializer
                 {
                     var itemLines = new List<string>();
                     foreach (var child in item.Blocks)
-                        if (child is Paragraph p) itemLines.Add(SerializeInlines(p.Inlines));
+                    {
+                        if (child is Paragraph p)
+                            itemLines.Add(SerializeParagraphInlines(p, skipFirstContainer: false));
+                    }
                     var joined = string.Join(" ", itemLines).Trim();
                     lines.Add(ordered ? $"{idx}. {joined}" : $"- {joined}");
                     idx++;
                 }
             }
+            i++;
         }
 
         while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[^1]))
@@ -65,14 +205,15 @@ internal static class RichNoteSerializer
     }
 
     /// <summary>
-    /// 将标准 Markdown 还原为带真实富文本样式的 FlowDocument，供所见即所得编辑。
+    /// 将标准 Markdown 还原为带真实富文本样式、复选框与视觉代码块的 FlowDocument。
     /// </summary>
     public static void LoadMarkdown(FlowDocument document, string? markdown)
     {
+        ApplyDocumentStyles(document);
         document.Blocks.Clear();
         if (string.IsNullOrEmpty(markdown))
         {
-            document.Blocks.Add(new Paragraph { Margin = new Thickness(0, 0, 0, 4) });
+            document.Blocks.Add(CreateNormalParagraph());
             return;
         }
 
@@ -98,65 +239,77 @@ internal static class RichNoteSerializer
                 if (currentList == null || currentMarker != needed)
                 {
                     FlushList();
-                    currentList = new List { MarkerStyle = needed, Margin = new Thickness(0, 2, 0, 4), Padding = new Thickness(18, 0, 0, 0) };
+                    currentList = new List { MarkerStyle = needed };
                     currentMarker = needed;
                 }
-                var p = new Paragraph { Margin = new Thickness(0, 0, 0, 2) };
+                var p = CreateNormalParagraph();
                 AppendFormattedInlines(p.Inlines, block.Text);
                 currentList.ListItems.Add(new ListItem(p));
                 continue;
             }
 
             FlushList();
-            var para = new Paragraph { Margin = new Thickness(0, 0, 0, 4) };
             switch (block.Kind)
             {
                 case NoteBlockKind.Todo:
-                    AppendFormattedInlines(para.Inlines, (block.IsChecked ? "- [x] " : "- [ ] ") + block.Text);
-                    break;
-                case NoteBlockKind.Heading:
-                    var prefix = new string('#', Math.Clamp(block.Level, 1, 3)) + " ";
-                    AppendFormattedInlines(para.Inlines, prefix + block.Text);
-                    break;
-                case NoteBlockKind.Quote:
-                    AppendFormattedInlines(para.Inlines, "> " + block.Text);
+                    document.Blocks.Add(CreateTodoParagraph(block.IsChecked, block.Text));
                     break;
                 case NoteBlockKind.CodeBlock:
-                    para.Inlines.Add(new Run($"```{block.Language ?? ""}\n{block.Text}\n```") { FontFamily = new FontFamily("Consolas") });
+                    document.Blocks.Add(CreateCodeParagraph(block.Text, block.Language));
+                    break;
+                case NoteBlockKind.Heading:
+                    var hPara = CreateNormalParagraph();
+                    AppendFormattedInlines(hPara.Inlines, new string('#', Math.Clamp(block.Level, 1, 3)) + " " + block.Text);
+                    document.Blocks.Add(hPara);
+                    break;
+                case NoteBlockKind.Quote:
+                    var qPara = CreateNormalParagraph();
+                    AppendFormattedInlines(qPara.Inlines, "> " + block.Text);
+                    document.Blocks.Add(qPara);
                     break;
                 case NoteBlockKind.Divider:
-                    para.Inlines.Add(new Run("---"));
+                    var dPara = CreateNormalParagraph();
+                    dPara.Inlines.Add(CreatePlainRun("---"));
+                    document.Blocks.Add(dPara);
                     break;
                 default:
-                    AppendFormattedInlines(para.Inlines, block.Text);
+                    var p = CreateNormalParagraph();
+                    AppendFormattedInlines(p.Inlines, block.Text);
+                    document.Blocks.Add(p);
                     break;
             }
-            document.Blocks.Add(para);
         }
 
         FlushList();
         if (document.Blocks.Count == 0)
-            document.Blocks.Add(new Paragraph { Margin = new Thickness(0, 0, 0, 4) });
+            document.Blocks.Add(CreateNormalParagraph());
     }
 
-    private static void AppendFormattedInlines(InlineCollection target, string text)
+    public static void AppendFormattedInlines(InlineCollection target, string text)
     {
         foreach (var inline in NoteMarkdownParser.ParseInlines(text))
         {
-            var run = new Run(inline.Kind == NoteInlineKind.Tag ? "#" + inline.Text : inline.Text);
             if (inline.Kind == NoteInlineKind.Tag)
             {
-                run.SetResourceReference(TextElement.ForegroundProperty, "WarmAccent");
-                run.FontWeight = FontWeights.Medium;
+                target.Add(CreateTagRun(inline.Text));
+                continue;
             }
+
+            var run = new Run(inline.Text);
             if ((inline.Style & NoteInlineStyle.Bold) != 0)
                 run.FontWeight = FontWeights.Bold;
+
+            var decorations = new TextDecorationCollection();
             if ((inline.Style & NoteInlineStyle.Underline) != 0)
-                run.TextDecorations = TextDecorations.Underline;
+                decorations.Add(TextDecorations.Underline);
+            if ((inline.Style & NoteInlineStyle.Strike) != 0)
+                decorations.Add(TextDecorations.Strikethrough);
+            if (decorations.Count > 0)
+                run.TextDecorations = decorations;
+
             if ((inline.Style & NoteInlineStyle.Highlight) != 0)
                 run.Background = CreateHighlightBrush();
-            if ((inline.Style & NoteInlineStyle.Strike) != 0)
-                run.TextDecorations = TextDecorations.Strikethrough;
+
             if ((inline.Style & NoteInlineStyle.Code) != 0)
             {
                 run.FontFamily = new FontFamily("Consolas");
@@ -166,53 +319,113 @@ internal static class RichNoteSerializer
         }
     }
 
-    private static string SerializeInlines(InlineCollection inlines)
+    private static string SerializeParagraphInlines(Paragraph paragraph, bool skipFirstContainer)
     {
-        var sb = new StringBuilder();
-        foreach (var inline in inlines)
+        var segments = new List<(string Text, NoteInlineStyle Style)>();
+        var skipped = false;
+        foreach (var inline in paragraph.Inlines)
         {
-            if (inline is LineBreak)
+            if (skipFirstContainer && !skipped && inline is InlineUIContainer)
             {
-                sb.Append('\n');
+                skipped = true;
                 continue;
             }
-            if (inline is Span span)
+            CollectStyledSegments(inline, NoteInlineStyle.None, segments);
+        }
+
+        // 合并相邻同样式片段，避免生成碎裂的 **a****b** 标记。
+        var merged = new List<(string Text, NoteInlineStyle Style)>();
+        foreach (var seg in segments)
+        {
+            if (string.IsNullOrEmpty(seg.Text)) continue;
+            if (merged.Count > 0 && merged[^1].Style == seg.Style)
+                merged[^1] = (merged[^1].Text + seg.Text, seg.Style);
+            else
+                merged.Add(seg);
+        }
+
+        var sb = new StringBuilder();
+        foreach (var (text, style) in merged)
+        {
+            if (style == NoteInlineStyle.None || string.IsNullOrWhiteSpace(text))
             {
-                sb.Append(SerializeInlines(span.Inlines));
+                sb.Append(text);
                 continue;
             }
-            if (inline is not Run run || string.IsNullOrEmpty(run.Text)) continue;
-
-            var text = run.Text;
-            var isBold = run.FontWeight >= FontWeights.SemiBold && !text.TrimStart().StartsWith('#');
-            var isUnderline = run.TextDecorations != null && HasDecoration(run.TextDecorations, TextDecorationLocation.Underline);
-            var isStrike = run.TextDecorations != null && HasDecoration(run.TextDecorations, TextDecorationLocation.Strikethrough);
-            var isHighlight = IsHighlightBrush(run.Background);
-            var isCode = string.Equals(run.FontFamily?.Source, "Consolas", StringComparison.OrdinalIgnoreCase) && !text.Contains("```", StringComparison.Ordinal);
-
-            if (isCode)
+            if ((style & NoteInlineStyle.Code) != 0)
             {
                 sb.Append('`').Append(text).Append('`');
                 continue;
             }
 
-            if (isBold) sb.Append("**");
-            if (isUnderline) sb.Append("<u>");
-            if (isHighlight) sb.Append("==");
-            if (isStrike) sb.Append("~~");
-            sb.Append(text);
-            if (isStrike) sb.Append("~~");
-            if (isHighlight) sb.Append("==");
-            if (isUnderline) sb.Append("</u>");
-            if (isBold) sb.Append("**");
+            // 保留前后空白在格式标记之外，保证 Markdown 解析准确。
+            var leadLen = 0;
+            while (leadLen < text.Length && char.IsWhiteSpace(text[leadLen])) leadLen++;
+            var trailLen = 0;
+            while (trailLen < text.Length - leadLen && char.IsWhiteSpace(text[text.Length - 1 - trailLen])) trailLen++;
+            var core = text.Substring(leadLen, text.Length - leadLen - trailLen);
+            if (leadLen > 0) sb.Append(text, 0, leadLen);
+
+            if ((style & NoteInlineStyle.Bold) != 0) sb.Append("**");
+            if ((style & NoteInlineStyle.Underline) != 0) sb.Append("<u>");
+            if ((style & NoteInlineStyle.Highlight) != 0) sb.Append("==");
+            if ((style & NoteInlineStyle.Strike) != 0) sb.Append("~~");
+            sb.Append(core);
+            if ((style & NoteInlineStyle.Strike) != 0) sb.Append("~~");
+            if ((style & NoteInlineStyle.Highlight) != 0) sb.Append("==");
+            if ((style & NoteInlineStyle.Underline) != 0) sb.Append("</u>");
+            if ((style & NoteInlineStyle.Bold) != 0) sb.Append("**");
+
+            if (trailLen > 0) sb.Append(text, text.Length - trailLen, trailLen);
         }
         return sb.ToString();
     }
 
-    private static bool HasDecoration(TextDecorationCollection decorations, TextDecorationLocation location)
+    private static void CollectStyledSegments(Inline inline, NoteInlineStyle inherited, List<(string Text, NoteInlineStyle Style)> output)
     {
-        foreach (var item in decorations)
-            if (item.Location == location) return true;
-        return false;
+        if (inline is LineBreak)
+        {
+            output.Add(("\n", NoteInlineStyle.None));
+            return;
+        }
+
+        var combined = inherited | ExtractElementStyle(inline);
+
+        if (inline is Span span)
+        {
+            if (span is Bold) combined |= NoteInlineStyle.Bold;
+            if (span is Underline) combined |= NoteInlineStyle.Underline;
+            foreach (var child in span.Inlines)
+                CollectStyledSegments(child, combined, output);
+            return;
+        }
+
+        if (inline is Run run && !string.IsNullOrEmpty(run.Text))
+        {
+            // #标签 Run 仅用于视觉高亮，不额外包裹加粗符号。
+            if (Equals(run.Tag, TagRunTag) || run.Text.TrimStart().StartsWith('#'))
+                combined &= ~NoteInlineStyle.Bold;
+            output.Add((run.Text, combined));
+        }
+    }
+
+    private static NoteInlineStyle ExtractElementStyle(Inline element)
+    {
+        var style = NoteInlineStyle.None;
+        if (element.FontWeight >= FontWeights.Bold)
+            style |= NoteInlineStyle.Bold;
+        if (element.TextDecorations != null)
+        {
+            foreach (var dec in element.TextDecorations)
+            {
+                if (dec.Location == TextDecorationLocation.Underline) style |= NoteInlineStyle.Underline;
+                else if (dec.Location == TextDecorationLocation.Strikethrough) style |= NoteInlineStyle.Strike;
+            }
+        }
+        if (IsHighlightBrush(element.Background))
+            style |= NoteInlineStyle.Highlight;
+        if (string.Equals(element.FontFamily?.Source, "Consolas", StringComparison.OrdinalIgnoreCase))
+            style |= NoteInlineStyle.Code;
+        return style;
     }
 }

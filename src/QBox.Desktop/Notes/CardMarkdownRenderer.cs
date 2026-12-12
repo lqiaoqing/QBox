@@ -10,7 +10,8 @@ using QBox.Core.Notes;
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 将 NoteMarkdownParser 解析出的块与组合行内样式渲染为轻量 WPF 视觉树，同时支持默认 WarmTheme 与悬浮卡片主题色。
+/// 将 NoteMarkdownParser 解析出的块与组合行内样式渲染为 WPF 视觉树。
+/// 常规卡片默认启用只读可划选模式（支持鼠标拖选文字 + Ctrl+C 复制，且保留链接与标签点击）。
 /// </summary>
 internal static class CardMarkdownRenderer
 {
@@ -22,7 +23,9 @@ internal static class CardMarkdownRenderer
         Action<string>? onCopyCode,
         Brush? customInk = null,
         Brush? customMuted = null,
-        Brush? customAccent = null)
+        Brush? customAccent = null,
+        bool selectable = true,
+        FontFamily? customFont = null)
     {
         var panel = new StackPanel();
         var blocks = NoteMarkdownParser.ParseBlocks(card.Content);
@@ -32,18 +35,18 @@ internal static class CardMarkdownRenderer
             switch (block.Kind)
             {
                 case NoteBlockKind.Divider:
-                    var divider = new Border { Height = 1, Margin = new Thickness(0, 7, 0, 7), Opacity = 0.65 };
+                    var divider = new Border { Height = 1, Margin = new Thickness(0, 7, 0, 7), Opacity = 0.6 };
                     if (customMuted != null) divider.Background = customMuted;
                     else divider.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
                     panel.Children.Add(divider);
                     break;
 
                 case NoteBlockKind.CodeBlock:
-                    panel.Children.Add(BuildCodeBlock(block, onCopyCode));
+                    panel.Children.Add(BuildCodeBlock(block, onCopyCode, selectable));
                     break;
 
                 case NoteBlockKind.Todo:
-                    panel.Children.Add(BuildTodoRow(block, onToggleTodo, onSelectTag, customInk, customMuted, customAccent));
+                    panel.Children.Add(BuildTodoRow(block, onToggleTodo, onSelectTag, customInk, customMuted, customAccent, selectable, customFont));
                     break;
 
                 case NoteBlockKind.Quote:
@@ -55,28 +58,27 @@ internal static class CardMarkdownRenderer
                     };
                     if (customAccent != null) quoteBorder.BorderBrush = customAccent;
                     else quoteBorder.SetResourceReference(Border.BorderBrushProperty, "WarmAccent");
-                    quoteBorder.Child = CreateInlineTextBlock(block.Text, 13, "WarmMuted", onSelectTag, customMuted, customAccent);
+                    quoteBorder.Child = CreateInlineElement(block.Text, 13, "WarmMuted", onSelectTag, customMuted, customAccent, selectable, customFont);
                     panel.Children.Add(quoteBorder);
                     break;
 
                 case NoteBlockKind.Heading:
                     var size = block.Level switch { 1 => 16.0, 2 => 14.5, _ => 13.5 };
-                    var heading = CreateInlineTextBlock(block.Text, size, "WarmInk", onSelectTag, customInk, customAccent);
-                    heading.FontWeight = FontWeights.SemiBold;
+                    var heading = CreateInlineElement(block.Text, size, "WarmInk", onSelectTag, customInk, customAccent, selectable, customFont, FontWeights.SemiBold);
                     heading.Margin = new Thickness(0, 3, 0, 4);
                     panel.Children.Add(heading);
                     break;
 
                 case NoteBlockKind.Bullet:
-                    panel.Children.Add(BuildListRow("•", block.Text, onSelectTag, customInk, customAccent));
+                    panel.Children.Add(BuildListRow("•", block.Text, onSelectTag, customInk, customAccent, selectable, customFont));
                     break;
 
                 case NoteBlockKind.OrderedList:
-                    panel.Children.Add(BuildListRow($"{block.OrderNumber}.", block.Text, onSelectTag, customInk, customAccent));
+                    panel.Children.Add(BuildListRow($"{block.OrderNumber}.", block.Text, onSelectTag, customInk, customAccent, selectable, customFont));
                     break;
 
                 default:
-                    var paragraph = CreateInlineTextBlock(block.Text, 13.5, "WarmInk", onSelectTag, customInk, customAccent);
+                    var paragraph = CreateInlineElement(block.Text, 13.5, "WarmInk", onSelectTag, customInk, customAccent, selectable, customFont);
                     paragraph.Margin = new Thickness(0, 0, 0, 4);
                     panel.Children.Add(paragraph);
                     break;
@@ -89,17 +91,24 @@ internal static class CardMarkdownRenderer
         return panel;
     }
 
-    private static UIElement BuildListRow(string marker, string text, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent)
+    private static UIElement BuildListRow(
+        string marker,
+        string text,
+        Action<string>? onSelectTag,
+        Brush? customInk,
+        Brush? customAccent,
+        bool selectable,
+        FontFamily? customFont)
     {
         var grid = new Grid { Margin = new Thickness(0, 1.5, 0, 2.5) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var markerText = new TextBlock { Text = marker, FontSize = 13, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 0, 0, 0) };
+        var markerText = new TextBlock { Text = marker, FontSize = 13, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 1, 0, 0) };
         if (customAccent != null) markerText.Foreground = customAccent;
         else markerText.SetResourceReference(TextBlock.ForegroundProperty, "WarmAccent");
 
-        var body = CreateInlineTextBlock(text, 13.5, "WarmInk", onSelectTag, customInk, customAccent);
+        var body = CreateInlineElement(text, 13.5, "WarmInk", onSelectTag, customInk, customAccent, selectable, customFont);
         Grid.SetColumn(body, 1);
         grid.Children.Add(markerText);
         grid.Children.Add(body);
@@ -112,7 +121,9 @@ internal static class CardMarkdownRenderer
         Action<string>? onSelectTag,
         Brush? customInk,
         Brush? customMuted,
-        Brush? customAccent)
+        Brush? customAccent,
+        bool selectable,
+        FontFamily? customFont)
     {
         var grid = new Grid { Margin = new Thickness(0, 2, 0, 2.5) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -123,7 +134,8 @@ internal static class CardMarkdownRenderer
             IsChecked = block.IsChecked,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 2, 7, 0),
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            Focusable = false
         };
         if (onToggleTodo != null)
         {
@@ -135,18 +147,17 @@ internal static class CardMarkdownRenderer
             check.IsEnabled = false;
         }
 
-        var text = CreateInlineTextBlock(
+        var text = CreateInlineElement(
             block.Text,
             13.5,
             block.IsChecked ? "WarmMuted" : "WarmInk",
             onSelectTag,
             block.IsChecked ? customMuted : customInk,
-            customAccent);
-        if (block.IsChecked)
-        {
-            text.TextDecorations = TextDecorations.Strikethrough;
-            text.Opacity = 0.68;
-        }
+            customAccent,
+            selectable,
+            customFont,
+            strikethrough: block.IsChecked);
+        if (block.IsChecked) text.Opacity = 0.68;
 
         Grid.SetColumn(text, 1);
         grid.Children.Add(check);
@@ -154,7 +165,7 @@ internal static class CardMarkdownRenderer
         return grid;
     }
 
-    private static UIElement BuildCodeBlock(NoteBlock block, Action<string>? onCopyCode)
+    private static UIElement BuildCodeBlock(NoteBlock block, Action<string>? onCopyCode, bool selectable)
     {
         var container = new Border
         {
@@ -192,16 +203,37 @@ internal static class CardMarkdownRenderer
         sep.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
         stack.Children.Add(sep);
 
-        var codeBox = new TextBlock
+        if (selectable)
         {
-            Text = block.Text,
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Padding = new Thickness(10, 7, 10, 8)
-        };
-        codeBox.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
-        stack.Children.Add(codeBox);
+            var codeBox = new TextBox
+            {
+                Text = block.Text,
+                IsReadOnly = true,
+                BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Padding = new Thickness(10, 7, 10, 8),
+                IsTabStop = false
+            };
+            codeBox.SetResourceReference(Control.ForegroundProperty, "WarmInk");
+            ForwardMouseWheel(codeBox);
+            stack.Children.Add(codeBox);
+        }
+        else
+        {
+            var codeBlock = new TextBlock
+            {
+                Text = block.Text,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Padding = new Thickness(10, 7, 10, 8)
+            };
+            codeBlock.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+            stack.Children.Add(codeBlock);
+        }
 
         container.Child = stack;
         return container;
@@ -251,23 +283,79 @@ internal static class CardMarkdownRenderer
         return wrap;
     }
 
-    private static TextBlock CreateInlineTextBlock(
+    private static FrameworkElement CreateInlineElement(
         string text,
         double fontSize,
         string foregroundKey,
         Action<string>? onSelectTag,
         Brush? customForeground,
+        Brush? customAccent,
+        bool selectable,
+        FontFamily? customFont,
+        FontWeight? fontWeight = null,
+        bool strikethrough = false)
+    {
+        if (!selectable)
+        {
+            var tb = new TextBlock
+            {
+                FontSize = fontSize,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = fontSize * 1.58
+            };
+            if (customFont != null) tb.FontFamily = customFont;
+            if (fontWeight.HasValue) tb.FontWeight = fontWeight.Value;
+            if (strikethrough) tb.TextDecorations = TextDecorations.Strikethrough;
+            if (customForeground != null) tb.Foreground = customForeground;
+            else tb.SetResourceReference(TextBlock.ForegroundProperty, foregroundKey);
+            PopulateInlines(tb.Inlines, text, fontSize, onSelectTag, customAccent);
+            return tb;
+        }
+
+        // 只读无边框 RichTextBox：允许自由划选任意字词并 Ctrl+C 复制，同时保留 #标签 和链接点击。
+        var para = new Paragraph
+        {
+            Margin = new Thickness(0),
+            LineHeight = fontSize * 1.56
+        };
+        if (strikethrough) para.TextDecorations = TextDecorations.Strikethrough;
+        PopulateInlines(para.Inlines, text, fontSize, onSelectTag, customAccent);
+
+        var doc = new FlowDocument(para)
+        {
+            PagePadding = new Thickness(0),
+            FontSize = fontSize
+        };
+        if (customFont != null) doc.FontFamily = customFont;
+
+        var rtb = new RichTextBox(doc)
+        {
+            IsReadOnly = true,
+            IsDocumentEnabled = true,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0),
+            Margin = new Thickness(-2, 0, 0, 0),
+            FontSize = fontSize,
+            IsTabStop = false,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        if (customFont != null) rtb.FontFamily = customFont;
+        if (fontWeight.HasValue) rtb.FontWeight = fontWeight.Value;
+        if (customForeground != null) rtb.Foreground = customForeground;
+        else rtb.SetResourceReference(Control.ForegroundProperty, foregroundKey);
+        ForwardMouseWheel(rtb);
+        return rtb;
+    }
+
+    private static void PopulateInlines(
+        InlineCollection target,
+        string text,
+        double fontSize,
+        Action<string>? onSelectTag,
         Brush? customAccent)
     {
-        var block = new TextBlock
-        {
-            FontSize = fontSize,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = fontSize * 1.54
-        };
-        if (customForeground != null) block.Foreground = customForeground;
-        else block.SetResourceReference(TextBlock.ForegroundProperty, foregroundKey);
-
         foreach (var inline in NoteMarkdownParser.ParseInlines(text))
         {
             if (inline.Kind == NoteInlineKind.Tag)
@@ -278,7 +366,7 @@ internal static class CardMarkdownRenderer
                 if (customAccent != null) tagLink.Foreground = customAccent;
                 else tagLink.SetResourceReference(TextElement.ForegroundProperty, "WarmAccent");
                 if (onSelectTag != null) tagLink.Click += (_, _) => onSelectTag(tagName);
-                block.Inlines.Add(tagLink);
+                target.Add(tagLink);
                 continue;
             }
 
@@ -293,7 +381,7 @@ internal static class CardMarkdownRenderer
                     try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
                     catch { }
                 };
-                block.Inlines.Add(link);
+                target.Add(link);
                 continue;
             }
 
@@ -319,9 +407,25 @@ internal static class CardMarkdownRenderer
                 run.SetResourceReference(TextElement.BackgroundProperty, "WarmResult");
             }
 
-            block.Inlines.Add(run);
+            target.Add(run);
         }
+    }
 
-        return block;
+    private static void ForwardMouseWheel(UIElement element)
+    {
+        // 避免只读文本框拦截滚轮事件，确保卡片流列表可以流畅上下滚动。
+        element.PreviewMouseWheel += (sender, e) =>
+        {
+            if (e.Handled || sender is not DependencyObject dep) return;
+            e.Handled = true;
+            var parent = VisualTreeHelper.GetParent(dep) as UIElement;
+            if (parent == null) return;
+            var forwarded = new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+            {
+                RoutedEvent = UIElement.MouseWheelEvent,
+                Source = sender
+            };
+            parent.RaiseEvent(forwarded);
+        };
     }
 }

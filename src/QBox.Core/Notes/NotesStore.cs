@@ -19,6 +19,7 @@ public sealed class NotesStore
     private readonly string _cardsDirectory;
     private readonly string _assetsDirectory;
     private readonly List<NoteCard> _cards = [];
+    private readonly HashSet<string> _pinnedTags = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConditionalWeakTable<NoteCard, PreparedApplicationName> _preparedSearchText = new();
     private bool _loadBlocked;
 
@@ -46,10 +47,13 @@ public sealed class NotesStore
         lock (_gate)
         {
             _loadBlocked = true;
-            var loaded = ReadIndex(allowMissing: true);
+            var (loaded, pinnedTags) = ReadIndex(allowMissing: true);
             _cards.Clear();
+            _pinnedTags.Clear();
             _preparedSearchText.Clear();
             _cards.AddRange(loaded);
+            foreach (var tag in pinnedTags)
+                if (!string.IsNullOrWhiteSpace(tag)) _pinnedTags.Add(tag.Trim());
             _loadBlocked = false;
             SortCardsLocked();
             if (loaded.Length > 0) CleanupOrphanAssetsLocked();
@@ -465,10 +469,175 @@ public sealed class NotesStore
                 }
             }
             return [.. counts
-                .OrderByDescending(pair => pair.Value)
-                .ThenBy(pair => displayNames[pair.Key], StringComparer.OrdinalIgnoreCase)
-                .Select(pair => new NoteTagCount(displayNames[pair.Key], pair.Value))];
+                .Select(pair => new NoteTagCount(displayNames[pair.Key], pair.Value, _pinnedTags.Contains(pair.Key)))
+                .OrderByDescending(item => item.IsPinned)
+                .ThenByDescending(item => item.Count)
+                .ThenBy(item => item.Tag, StringComparer.OrdinalIgnoreCase)];
         }
+    }
+
+    /// <summary>
+    /// 置顶或取消置顶指定标签。
+    /// </summary>
+    public bool TogglePinTag(string tag)
+    {
+        var clean = CleanTagName(tag);
+        if (clean.Length == 0) return false;
+        lock (_gate)
+        {
+            var pinned = !_pinnedTags.Remove(clean);
+            if (pinned) _pinnedTags.Add(clean);
+            SaveIndexLocked();
+            return pinned;
+        }
+    }
+
+    /// <summary>
+    /// 批量重命名标签：精确替换所有未删除卡片正文中的 #旧标签（自动跳过代码块与 URL 锚点）。
+    /// </summary>
+    public int RenameTag(string oldTag, string newTag)
+    {
+        var src = CleanTagName(oldTag);
+        var dst = CleanTagName(newTag);
+        if (src.Length == 0 || dst.Length == 0 || string.Equals(src, dst, StringComparison.Ordinal))
+            return 0;
+
+        var changed = 0;
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            for (var i = 0; i < _cards.Count; i++)
+            {
+                var card = _cards[i];
+                if (card.IsDeleted || !card.Tags.Any(t => string.Equals(t, src, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                var nextContent = ReplaceTagInMarkdown(card.Content, src, dst);
+                if (string.Equals(nextContent, card.Content, StringComparison.Ordinal)) continue;
+                var updated = BuildCard(
+                    card.Id,
+                    nextContent,
+                    card.Attachments,
+                    card.SourceTitle,
+                    card.IsPinned,
+                    card.IsArchived,
+                    card.IsDeleted,
+                    card.DeletedAt,
+                    card.CreatedAt,
+                    now);
+                _cards[i] = updated;
+                WriteMarkdownLocked(updated);
+                changed++;
+            }
+
+            if (_pinnedTags.Remove(src)) _pinnedTags.Add(dst);
+            if (changed > 0 || _pinnedTags.Contains(dst))
+            {
+                SortCardsLocked();
+                SaveIndexLocked();
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// 删除标签：支持仅移除卡片中的 #标签（保留卡片正文），或将含该标签的卡片一并移入回收站。
+    /// </summary>
+    public int DeleteTag(string tag, bool moveCardsToTrash)
+    {
+        var clean = CleanTagName(tag);
+        if (clean.Length == 0) return 0;
+
+        var affected = 0;
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            for (var i = 0; i < _cards.Count; i++)
+            {
+                var card = _cards[i];
+                if (card.IsDeleted || !card.Tags.Any(t => string.Equals(t, clean, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                if (moveCardsToTrash)
+                {
+                    var trashed = card with { IsDeleted = true, IsPinned = false, DeletedAt = now, UpdatedAt = now };
+                    _cards[i] = trashed;
+                    WriteMarkdownLocked(trashed);
+                    affected++;
+                }
+                else
+                {
+                    var stripped = RemoveTagFromMarkdown(card.Content, clean);
+                    var updated = BuildCard(
+                        card.Id,
+                        stripped,
+                        card.Attachments,
+                        card.SourceTitle,
+                        card.IsPinned,
+                        card.IsArchived,
+                        card.IsDeleted,
+                        card.DeletedAt,
+                        card.CreatedAt,
+                        now);
+                    _cards[i] = updated;
+                    WriteMarkdownLocked(updated);
+                    affected++;
+                }
+            }
+
+            var removedPin = _pinnedTags.Remove(clean);
+            if (affected > 0 || removedPin)
+            {
+                SortCardsLocked();
+                SaveIndexLocked();
+            }
+        }
+        return affected;
+    }
+
+    private static string CleanTagName(string? tag) => (tag ?? "").Trim().TrimStart('#').Trim('/');
+
+    private static string ReplaceTagInMarkdown(string markdown, string oldTag, string newTag)
+    {
+        var lines = NoteMarkdownParser.NormalizeLineEndings(markdown).Split('\n');
+        var inCode = false;
+        var pattern = $@"(?<=^|[\s，。、；：！？（(\[【])#{System.Text.RegularExpressions.Regex.Escape(oldTag)}(?=$|[\s，。、；：！？）)\]】])";
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].TrimStart().StartsWith("```", StringComparison.Ordinal))
+            {
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) continue;
+            lines[i] = System.Text.RegularExpressions.Regex.Replace(
+                lines[i],
+                pattern,
+                "#" + newTag,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+        return string.Join('\n', lines);
+    }
+
+    private static string RemoveTagFromMarkdown(string markdown, string tag)
+    {
+        var lines = NoteMarkdownParser.NormalizeLineEndings(markdown).Split('\n');
+        var inCode = false;
+        var pattern = $@"(?<=^|[\s，。、；：！？（(\[【])#{System.Text.RegularExpressions.Regex.Escape(tag)}(?=$|[\s，。、；：！？）)\]】])[ \t]*";
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].TrimStart().StartsWith("```", StringComparison.Ordinal))
+            {
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) continue;
+            lines[i] = System.Text.RegularExpressions.Regex.Replace(
+                lines[i],
+                pattern,
+                "",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase).TrimEnd();
+        }
+        return string.Join('\n', lines).Trim();
     }
 
     private int ScoreCard(NoteCard card, string rawQuery, PreparedQuery preparedQuery, CancellationToken cancellationToken)
@@ -565,7 +734,7 @@ public sealed class NotesStore
         });
     }
 
-    private NoteCard[] ReadIndex(bool allowMissing)
+    private (NoteCard[] Cards, string[] PinnedTags) ReadIndex(bool allowMissing)
     {
         try
         {
@@ -573,11 +742,11 @@ public sealed class NotesStore
             if (snapshot is not { Version: 1, Cards: not null } ||
                 snapshot.Cards.Any(card => card == null || string.IsNullOrWhiteSpace(card.Id) || card.Content == null || card.Tags == null || card.Attachments == null))
                 throw new InvalidDataException("速记索引格式无效，已保留原文件。");
-            return snapshot.Cards;
+            return (snapshot.Cards, snapshot.PinnedTags ?? []);
         }
         catch (Exception error) when (allowMissing && error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return [];
+            return ([], []);
         }
     }
 
@@ -619,16 +788,18 @@ public sealed class NotesStore
     {
         if (_loadBlocked)
         {
-            var original = ReadIndex(allowMissing: false);
+            var (original, pinnedTags) = ReadIndex(allowMissing: false);
             var existingIds = _cards.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var item in original)
                 if (!existingIds.Contains(item.Id)) _cards.Add(item);
+            foreach (var tag in pinnedTags)
+                if (!string.IsNullOrWhiteSpace(tag)) _pinnedTags.Add(tag.Trim());
             _loadBlocked = false;
             SortCardsLocked();
         }
 
         Directory.CreateDirectory(_directory);
-        var snapshot = new NotesIndexSnapshot(1, [.. _cards]);
+        var snapshot = new NotesIndexSnapshot(1, [.. _cards], [.. _pinnedTags]);
         var temp = _indexPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

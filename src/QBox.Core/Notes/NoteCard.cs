@@ -38,7 +38,7 @@ public sealed record NoteQuery(
 /// <summary>
 /// 聚合后的标签计数项。
 /// </summary>
-public sealed record NoteTagCount(string Tag, int Count);
+public sealed record NoteTagCount(string Tag, int Count, bool IsPinned = false);
 
 /// <summary>
 /// 速记侧栏各视图的实时计数汇总。
@@ -77,9 +77,9 @@ public sealed record NoteCard(
 }
 
 /// <summary>
-/// 速记索引快照（用于 index.json 原子持久化）。
+/// 速记索引快照（用于 index.json 原子持久化，向后兼容旧版缺省 PinnedTags）。
 /// </summary>
-internal sealed record NotesIndexSnapshot(int Version, NoteCard[] Cards);
+internal sealed record NotesIndexSnapshot(int Version, NoteCard[] Cards, string[]? PinnedTags = null);
 
 /// <summary>
 /// Markdown 块级元素类型。

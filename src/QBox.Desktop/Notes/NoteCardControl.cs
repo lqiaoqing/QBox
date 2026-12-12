@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,7 +10,10 @@ using QBox.Core.Notes;
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 单张速记卡片视图：柔和阴影层次、极简时间头部、右上角 ··· 分组菜单（底部含字数与修改时间）及双击编辑。
+/// 单张速记卡片视图：
+/// - 日期与字数统计在同一栏展示，清爽不重复；
+/// - 右上角直接在 ··· 左侧展示「复制」「编辑」图标（快捷浮窗另含「回贴」），其余操作收纳进无灰边带图标的 ··· 浮层菜单；
+/// - 正文支持自由划选与 Ctrl+C 复制；双击顶部日期栏或点击编辑图标即在原卡片位置展开编辑。
 /// </summary>
 internal sealed class NoteCardControl : Border
 {
@@ -27,7 +31,7 @@ internal sealed class NoteCardControl : Border
     {
         CornerRadius = new CornerRadius(11);
         BorderThickness = new Thickness(1);
-        Padding = new Thickness(15, 12, 15, 13);
+        Padding = new Thickness(15, 11, 15, 13);
         Margin = new Thickness(0, 0, 0, 12);
         Effect = new DropShadowEffect
         {
@@ -41,24 +45,46 @@ internal sealed class NoteCardControl : Border
 
         var root = new StackPanel();
 
-        // 顶部极简元信息行：左侧时间/状态，右侧悬停回贴（仅浮窗）+ ··· 菜单按钮
-        var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 8) };
+        // 顶部元信息与快捷操作行
+        var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 8), Background = Brushes.Transparent };
 
         var rightZone = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        Button? pasteBackBtn = null;
-        if (showPasteBack && onPasteBack != null && !card.IsDeleted)
+        var quickHoverControls = new List<UIElement>();
+
+        if (!card.IsDeleted)
         {
-            pasteBackBtn = NotesThemeHelpers.CreatePillButton("回贴", () => onPasteBack(card), accentSoft: true, cornerRadius: 6);
-            pasteBackBtn.FontSize = 11.5;
-            pasteBackBtn.Padding = new Thickness(8, 2.5, 8, 2.5);
-            pasteBackBtn.Margin = new Thickness(0, 0, 4, 0);
-            pasteBackBtn.Opacity = 0;
-            rightZone.Children.Add(pasteBackBtn);
+            if (showPasteBack && onPasteBack != null)
+            {
+                var pasteBtn = NotesThemeHelpers.CreatePillButton("回贴", () => onPasteBack(card), accentSoft: true, cornerRadius: 6);
+                pasteBtn.FontSize = 11.5;
+                pasteBtn.Padding = new Thickness(8, 2.5, 8, 2.5);
+                pasteBtn.Margin = new Thickness(0, 0, 3, 0);
+                pasteBtn.Opacity = 0;
+                rightZone.Children.Add(pasteBtn);
+                quickHoverControls.Add(pasteBtn);
+            }
+
+            // 直接在 ··· 左侧提供「复制」与「编辑」矢量图标，无需点开二级菜单。
+            var copyBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.CopyGlyph, null, "复制正文", () =>
+            {
+                if (service.CopyTextToClipboard(card.Content)) onNotify?.Invoke("已复制卡片正文");
+            }, size: 26, glyphSize: 13.5);
+            copyBtn.Opacity = 0.55;
+            rightZone.Children.Add(copyBtn);
+            quickHoverControls.Add(copyBtn);
+
+            if (onEdit != null)
+            {
+                var editBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.EditGlyph, null, "原位编辑卡片", () => onEdit(card), size: 26, glyphSize: 13.5);
+                editBtn.Opacity = 0.55;
+                rightZone.Children.Add(editBtn);
+                quickHoverControls.Add(editBtn);
+            }
         }
 
         var moreBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.MoreDotsGlyph, null, "更多操作", () => { }, size: 26);
         moreBtn.Margin = new Thickness(0);
-        moreBtn.Click += (_, _) => OpenCardMenu(moreBtn, card, service, showPasteBack, onEdit, onPasteBack, onNotify);
+        moreBtn.Click += (_, _) => OpenMoreMenu(moreBtn, card, service, onNotify);
         rightZone.Children.Add(moreBtn);
         DockPanel.SetDock(rightZone, Dock.Right);
         header.Children.Add(rightZone);
@@ -71,7 +97,8 @@ internal sealed class NoteCardControl : Border
                 IsChecked = isSelected,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                Focusable = false
             };
             check.Click += (_, _) => onSelectChanged?.Invoke(card, check.IsChecked == true);
             meta.Children.Add(check);
@@ -91,15 +118,16 @@ internal sealed class NoteCardControl : Border
             meta.Children.Add(pinBadge);
         }
 
-        var timeText = new TextBlock
+        // 日期与字数统计同一栏展示
+        var dateAndWords = new TextBlock
         {
-            Text = card.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+            Text = $"{card.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}  ·  {card.WordCount} 字",
             FontSize = 11.5,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 7, 0)
         };
-        timeText.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
-        meta.Children.Add(timeText);
+        dateAndWords.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        meta.Children.Add(dateAndWords);
 
         if (!string.IsNullOrWhiteSpace(card.SourceTitle))
         {
@@ -111,7 +139,7 @@ internal sealed class NoteCardControl : Border
             sourceBadge.SetResourceReference(BackgroundProperty, "WarmResult");
             var sourceText = new TextBlock
             {
-                Text = card.SourceTitle.Length > 20 ? card.SourceTitle[..20] + "…" : card.SourceTitle,
+                Text = card.SourceTitle.Length > 18 ? card.SourceTitle[..18] + "…" : card.SourceTitle,
                 FontSize = 10.5
             };
             sourceText.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
@@ -120,9 +148,17 @@ internal sealed class NoteCardControl : Border
         }
 
         header.Children.Add(meta);
+        header.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount == 2 && !card.IsDeleted && onEdit != null)
+            {
+                e.Handled = true;
+                onEdit(card);
+            }
+        };
         root.Children.Add(header);
 
-        // 顶部柔和标签胶囊（参考 Flomo 卡片顶部气泡）
+        // 顶部柔和标签胶囊
         if (card.Tags.Length > 0)
         {
             var tagWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -139,7 +175,7 @@ internal sealed class NoteCardControl : Border
             root.Children.Add(tagWrap);
         }
 
-        // Markdown 渲染正文
+        // 可划选的 Markdown 渲染正文
         root.Children.Add(CardMarkdownRenderer.Render(
             card,
             service,
@@ -148,92 +184,53 @@ internal sealed class NoteCardControl : Border
             code =>
             {
                 if (service.CopyTextToClipboard(code)) onNotify?.Invoke("已复制代码块");
-            }));
+            },
+            selectable: true));
 
         Child = root;
 
         MouseEnter += (_, _) =>
         {
             if (!isSelected) SetResourceReference(BorderBrushProperty, "WarmAccent");
-            if (pasteBackBtn != null) pasteBackBtn.Opacity = 1.0;
+            foreach (var ctrl in quickHoverControls) ctrl.Opacity = 1.0;
         };
         MouseLeave += (_, _) =>
         {
             if (!isSelected) SetResourceReference(BorderBrushProperty, "WarmBorder");
-            if (pasteBackBtn != null) pasteBackBtn.Opacity = 0.0;
-        };
-        MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.ClickCount == 2 && !card.IsDeleted && onEdit != null)
-            {
-                e.Handled = true;
-                onEdit(card);
-            }
+            foreach (var ctrl in quickHoverControls)
+                ctrl.Opacity = ctrl is Button { Content: string } ? 0.0 : 0.55;
         };
     }
 
-    private static void OpenCardMenu(
-        Button anchor,
-        NoteCard card,
-        NotesService service,
-        bool showPasteBack,
-        Action<NoteCard>? onEdit,
-        Action<NoteCard>? onPasteBack,
-        Action<string>? onNotify)
+    private static void OpenMoreMenu(Button anchor, NoteCard card, NotesService service, Action<string>? onNotify)
     {
-        var menu = new ContextMenu { PlacementTarget = anchor };
-
-        void AddItem(string header, Action action, bool danger = false)
-        {
-            var item = new MenuItem { Header = header };
-            if (danger) item.SetResourceReference(Control.ForegroundProperty, "WarmDanger");
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
-        }
-
+        var entries = new List<NoteMenuEntry>();
         if (card.IsDeleted)
         {
-            AddItem("恢复卡片", () =>
+            entries.Add(new("恢复卡片", NotesThemeHelpers.RestoreGlyph, () =>
             {
                 service.RestoreFromTrash(card.Id);
                 onNotify?.Invoke("已恢复卡片");
-            });
-            AddItem("彻底删除", () =>
+            }));
+            entries.Add(new(null, null, null, IsSeparator: true));
+            entries.Add(new("彻底删除", NotesThemeHelpers.TrashGlyph, () =>
             {
                 service.DeletePermanently(card.Id);
                 onNotify?.Invoke("已彻底删除卡片");
-            }, danger: true);
+            }, Danger: true));
         }
         else
         {
-            AddItem("悬浮卡片", () => service.PinToScreen(card));
-            if (onEdit != null) AddItem("编辑", () => onEdit(card));
-            AddItem("复制正文", () =>
-            {
-                if (service.CopyTextToClipboard(card.Content)) onNotify?.Invoke("已复制卡片正文");
-            });
-            if (showPasteBack && onPasteBack != null)
-                AddItem("回贴到原窗口", () => onPasteBack(card));
-
-            menu.Items.Add(new Separator());
-            AddItem(card.IsPinned ? "取消置顶" : "置顶", () => service.TogglePin(card.Id));
-            AddItem(card.IsArchived ? "取消归档" : "归档", () => service.ToggleArchive(card.Id));
-
-            menu.Items.Add(new Separator());
-            AddItem("移入回收站", () =>
+            entries.Add(new("悬浮卡片", NotesThemeHelpers.FloatCardGlyph, () => service.PinToScreen(card)));
+            entries.Add(new(card.IsPinned ? "取消置顶" : "置顶卡片", NotesThemeHelpers.PinGlyph, () => service.TogglePin(card.Id)));
+            entries.Add(new(card.IsArchived ? "取消归档" : "归档", NotesThemeHelpers.ArchiveGlyph, () => service.ToggleArchive(card.Id)));
+            entries.Add(new(null, null, null, IsSeparator: true));
+            entries.Add(new("移入回收站", NotesThemeHelpers.TrashGlyph, () =>
             {
                 service.MoveToTrash(card.Id);
                 onNotify?.Invoke("已移入回收站，可随时恢复");
-            }, danger: true);
+            }, Danger: true));
         }
-
-        // 菜单底部信息区：字数统计 + 修改日期（参考图 6）
-        menu.Items.Add(new Separator());
-        var wordInfo = new MenuItem { Header = $"字数统计：{card.WordCount}", IsEnabled = false };
-        var editInfo = new MenuItem { Header = $"编辑于 {card.UpdatedAt.ToLocalTime():MM-dd HH:mm}", IsEnabled = false };
-        menu.Items.Add(wordInfo);
-        menu.Items.Add(editInfo);
-
-        menu.IsOpen = true;
+        NotesThemeHelpers.ShowIconPopupMenu(anchor, entries, minWidth: 146);
     }
 }

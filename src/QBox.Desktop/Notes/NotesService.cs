@@ -142,6 +142,27 @@ internal sealed class NotesService
         return count;
     }
 
+    public bool TogglePinTag(string tag)
+    {
+        var pinned = _store.TogglePinTag(tag);
+        NotifyChanged();
+        return pinned;
+    }
+
+    public int RenameTag(string oldTag, string newTag)
+    {
+        var changed = _store.RenameTag(oldTag, newTag);
+        if (changed > 0) NotifyChanged();
+        return changed;
+    }
+
+    public int DeleteTag(string tag, bool moveCardsToTrash)
+    {
+        var affected = _store.DeleteTag(tag, moveCardsToTrash);
+        NotifyChanged();
+        return affected;
+    }
+
     public bool Delete(string id) => MoveToTrash(id) != null;
 
     public NoteCard MergeCards(IReadOnlyList<string> cardIds, bool archiveOriginals = true)

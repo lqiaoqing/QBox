@@ -12,7 +12,7 @@ using Screen = System.Windows.Forms.Screen;
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// Ctrl+3 唤起的独立速记快捷浮窗：带搜索图标与提示词、所见即所得输入器、卡片悬停回贴与 ··· 菜单。
+/// Ctrl+3 唤起的独立速记快捷浮窗：支持原位卡片编辑、带图标搜索框、卡片文字划选、一键回贴与复制/编辑直出图标。
 /// </summary>
 internal sealed class NotesQuickWindow : Window
 {
@@ -35,6 +35,7 @@ internal sealed class NotesQuickWindow : Window
     private nint _mouseHook;
     private bool _stayOpen, _closing, _dragging;
     private string? _selectedTag;
+    private string? _editingCardId;
 
     public NotesQuickWindow(
         NotesService service,
@@ -50,7 +51,7 @@ internal sealed class NotesQuickWindow : Window
 
         Title = "QBox 速记";
         Width = 476;
-        Height = 570;
+        Height = 576;
         MinWidth = 390;
         MinHeight = 420;
         WindowStyle = WindowStyle.None;
@@ -69,7 +70,6 @@ internal sealed class NotesQuickWindow : Window
 
         var dock = new DockPanel { LastChildFill = true };
 
-        // 顶栏：标题 + 带图标与占位提示的搜索框 + 抓取 / 固定 / 展开工作台
         var topBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(12, 8, 10, 8) };
         topBar.SetResourceReference(Border.BackgroundProperty, "WarmShell");
         topBar.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
@@ -111,7 +111,6 @@ internal sealed class NotesQuickWindow : Window
         DockPanel.SetDock(topBar, Dock.Top);
         dock.Children.Add(topBar);
 
-        // 顶部所见即所得输入器
         var composerWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(11, 10, 11, 10) };
         composerWrap.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         _composer = new NoteComposerControl(_service, compact: true);
@@ -120,7 +119,6 @@ internal sealed class NotesQuickWindow : Window
         DockPanel.SetDock(composerWrap, Dock.Top);
         dock.Children.Add(composerWrap);
 
-        // 底部提示栏
         var footer = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 5, 12, 5) };
         footer.SetResourceReference(Border.BackgroundProperty, "WarmShell");
         footer.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
@@ -129,14 +127,13 @@ internal sealed class NotesQuickWindow : Window
         escHint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         DockPanel.SetDock(escHint, Dock.Right);
         footerDock.Children.Add(escHint);
-        _footerStatus = new TextBlock { Text = "悬停卡片可一键回贴或点击 ··· 查看更多", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        _footerStatus = new TextBlock { Text = "悬停卡片可一键回贴、复制或原位编辑", FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
         _footerStatus.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         footerDock.Children.Add(_footerStatus);
         footer.Child = footerDock;
         DockPanel.SetDock(footer, Dock.Bottom);
         dock.Children.Add(footer);
 
-        // 卡片流主体
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
         _cardList = new StackPanel();
         scroll.Content = _cardList;
@@ -155,6 +152,7 @@ internal sealed class NotesQuickWindow : Window
     {
         _target = ClipboardTargetPaster.CaptureTarget();
         _selectedTag = null;
+        _editingCardId = null;
         _searchBox.Text = "";
         _composer.LoadDraft();
         RefreshList();
@@ -189,7 +187,7 @@ internal sealed class NotesQuickWindow : Window
         {
             var empty = new TextBlock
             {
-                Text = _selectedTag != null ? $"标签 #{_selectedTag} 下暂无卡片（再次点击清除筛选）" : "暂无速记卡片，直接在上方输入并按 Ctrl+Enter 存入。",
+                Text = _selectedTag != null ? $"标签 #{_selectedTag} 下暂无卡片（再次点击清除筛选）" : "暂无速记卡片，在上方输入内容并按 Ctrl+Enter 存入。",
                 FontSize = 12.5,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Margin = new Thickness(0, 26, 0, 14),
@@ -204,6 +202,32 @@ internal sealed class NotesQuickWindow : Window
         for (var i = 0; i < limit; i++)
         {
             var card = cards[i];
+            if (string.Equals(_editingCardId, card.Id, StringComparison.Ordinal))
+            {
+                var inlineEditor = new NoteComposerControl(
+                    _service,
+                    compact: true,
+                    inlineEdit: true,
+                    editCard: card,
+                    onCancelInline: () =>
+                    {
+                        _editingCardId = null;
+                        RefreshList();
+                    },
+                    onSavedInline: () =>
+                    {
+                        _editingCardId = null;
+                        RefreshList();
+                    })
+                {
+                    Margin = new Thickness(0, 0, 0, 10)
+                };
+                inlineEditor.SubmittedNotice += SetFooterStatus;
+                _cardList.Children.Add(inlineEditor);
+                Dispatcher.BeginInvoke(inlineEditor.FocusInput);
+                continue;
+            }
+
             _cardList.Children.Add(new NoteCardControl(
                 card,
                 _service,
@@ -211,11 +235,16 @@ internal sealed class NotesQuickWindow : Window
                 batchMode: false,
                 isSelected: false,
                 onSelectChanged: null,
-                onEdit: c => _composer.BeginEdit(c),
+                onEdit: c =>
+                {
+                    _editingCardId = c.Id;
+                    RefreshList();
+                },
                 onPasteBack: PasteCardBack,
                 onSelectTag: tag =>
                 {
                     _selectedTag = string.Equals(_selectedTag, tag, StringComparison.OrdinalIgnoreCase) ? null : tag;
+                    _editingCardId = null;
                     SetFooterStatus(_selectedTag != null ? $"已按 #{_selectedTag} 筛选" : "已显示全部卡片");
                     RefreshList();
                 },
@@ -285,8 +314,15 @@ internal sealed class NotesQuickWindow : Window
             _searchBox.SelectAll();
             return;
         }
-        if (e.Key == Key.Escape && !_composer.IsEditing)
+        if (e.Key == Key.Escape)
         {
+            if (_editingCardId != null)
+            {
+                e.Handled = true;
+                _editingCardId = null;
+                RefreshList();
+                return;
+            }
             e.Handled = true;
             Hide();
             if (_target.WindowHandle != 0)
