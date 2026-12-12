@@ -106,7 +106,8 @@ public partial class MainWindow
         editor.Initialize(_translation!.Coordinator, () => _settings,
             (primary, compare, enabled) => SaveTranslationEngines(primary, compare, enabled, quick),
             ShowTranslationInstaller, ShowTranslationSettings,
-            quick ? null : () => ShowTranslationQuick("", new WindowInteropHelper(this).Handle));
+            quick ? null : () => ShowTranslationQuick("", new WindowInteropHelper(this).Handle),
+            SaveToNotes);
         return editor;
     }
 

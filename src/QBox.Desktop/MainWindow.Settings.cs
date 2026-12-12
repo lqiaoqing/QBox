@@ -17,7 +17,7 @@ namespace QBox.Desktop;
 
 public partial class MainWindow
 {
-    private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation }
+    private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation, Notes }
     private enum ProductUpdatePhase { Idle, Available, Downloading, Installing, Retry }
 
     private static readonly Version InstalledProductVersion = new(typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
@@ -68,6 +68,7 @@ public partial class MainWindow
             (SettingsCategory.Clipboard, "剪贴板", AddClipboardSettings),
             (SettingsCategory.Capture, "截图与贴图", AddCaptureSettings),
             (SettingsCategory.Translation, "翻译", AddTranslationSettings),
+            (SettingsCategory.Notes, "速记", AddNotesSettings),
             (SettingsCategory.Desktop, "桌面整理", AddDesktopSettings)
         };
         // 同一次打开设置时保留已编辑但尚未保存的内容，切换分类只更换显示区域。

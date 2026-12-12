@@ -256,12 +256,14 @@
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="OcrStatusText" Text="OCR 文字识别" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
             <Button Grid.Column="1" Content="排版面板 ↗" Style="{StaticResource ToolBtn}" Width="74" Height="26" FontSize="11.5" Foreground="{StaticResource WarmSelectedText}" FontWeight="SemiBold" ToolTip="打开 PixPin 风格双栏文本识别与排版面板" Click="OnOcrOpenWorkbenchClick"/>
             <Button Grid.Column="2" Content="复制全部" Style="{StaticResource ToolBtn}" Width="60" Height="26" FontSize="11.5" Foreground="{StaticResource WarmSelectedText}" Click="OnOcrCopyAllClick"/>
             <Button Grid.Column="3" Content="转翻译" Style="{StaticResource ToolBtn}" Width="46" Height="26" FontSize="11.5" Click="OnOcrTranslateClick"/>
-            <Button Grid.Column="4" Content="×" Style="{StaticResource ToolBtn}" Width="24" Height="26" FontSize="13" Click="OnOcrCloseClick"/>
+            <Button Grid.Column="4" Content="存速记" Style="{StaticResource ToolBtn}" Width="46" Height="26" FontSize="11.5" Click="OnOcrSaveNotesClick"/>
+            <Button Grid.Column="5" Content="×" Style="{StaticResource ToolBtn}" Width="24" Height="26" FontSize="13" Click="OnOcrCloseClick"/>
           </Grid>
           <!-- 快速排版模式条 -->
           <StackPanel Orientation="Horizontal" Margin="0,0,0,6">

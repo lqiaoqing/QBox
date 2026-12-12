@@ -48,6 +48,8 @@ public partial class MainWindow
         _registeredHotkeyCapture = null;
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
             previousClipboardView.Detach();
+        if (ToolHost.Content is QBox.Desktop.Notes.NotesWorkbenchView previousNotesView)
+            previousNotesView.Detach();
         _previewOpen = false;
         var previousPage = _page;
         _page = page;
@@ -72,7 +74,7 @@ public partial class MainWindow
     internal void ToggleClipboard()
     {
         if (_quitting || _clipboard == null) return;
-        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, OpenTranslateWithText);
+        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, OpenTranslateWithText, SaveToNotes);
         if (_clipboardQuick.IsVisible)
         {
             _clipboardQuick.Hide();
@@ -176,7 +178,15 @@ public partial class MainWindow
                     _clipboardFilter = filter;
                     _clipboardSelected = selected;
                 },
-                OpenTranslateWithText);
+                OpenTranslateWithText,
+                SaveToNotes);
+        }
+        if (page == "Notes" && _notes != null)
+        {
+            return new QBox.Desktop.Notes.NotesWorkbenchView(
+                _notes,
+                HotkeyRegistration.FormatClipboardDisplay(_settings.NotesHotkey),
+                ToggleNotes);
         }
         if (page == "Capture" && _capture != null)
             return BuildRealCapturePage();

@@ -19,6 +19,7 @@ internal sealed class CaptureService : IDisposable
     private readonly Func<string?> _getSaveDirectory;
     private readonly Action<Exception> _log;
     private readonly Action<string>? _openTranslate;
+    private readonly Action<string?, string, byte[]?>? _saveToNotes;
     private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly CaptureRegionHistory _regionHistory = new();
     private readonly CaptureHistoryStore _historyStore;
@@ -45,13 +46,15 @@ internal sealed class CaptureService : IDisposable
         int historyMaxEntries,
         string? stateDirectory = null,
         Action<string>? openTranslate = null,
-        Action<bool>? onEnhancedEngineChanged = null)
+        Action<bool>? onEnhancedEngineChanged = null,
+        Action<string?, string, byte[]?>? saveToNotes = null)
     {
         _clipboard = clipboard;
         _getSaveDirectory = getSaveDirectory;
         _log = log;
         _openTranslate = openTranslate;
         _onEnhancedEngineChanged = onEnhancedEngineChanged;
+        _saveToNotes = saveToNotes;
         var baseDir = string.IsNullOrWhiteSpace(stateDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox")
             : stateDirectory;
@@ -87,6 +90,7 @@ internal sealed class CaptureService : IDisposable
                 CopyColorText,
                 CopyOcrText,
                 _openTranslate,
+                text => _saveToNotes?.Invoke(text, "来自截图 OCR", null),
                 (bmp, res) => OpenOcrWorkbench(bmp, res, autoCopyWhenReady: res == null),
                 () => _preferOpenOcrPanelOnShiftC,
                 (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),

@@ -152,10 +152,12 @@ public partial class MainWindow : Window
             policyAvailable: !_store.SettingsUnavailable);
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
         InitializeTranslation();
+        InitializeNotes();
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log,
             _store.SettingsUnavailable ? int.MaxValue : _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
-            enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
+            enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); },
+            SaveToNotes);
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {
             if (!_quitting) _hotkey?.EnsureKeyboardHook();
@@ -166,7 +168,7 @@ public partial class MainWindow : Window
             }
         });
         _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
-            () => DesktopOrganization.ToggleArrangement(), CaptureRegisteredHotkey);
+            () => DesktopOrganization.ToggleArrangement(), ToggleNotes, CaptureRegisteredHotkey);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
@@ -180,6 +182,8 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "贴图快捷键注册失败"));
         if (!_hotkey.SetTranslate(_settings.TranslateHotkey))
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
+        if (!_hotkey.SetNotes(_settings.NotesHotkey))
+            _store.Log(new Win32Exception(_hotkey.LastError, "速记快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
         _ = MonitorProductUpdatesAsync(_lifetime.Token);
@@ -205,6 +209,7 @@ public partial class MainWindow : Window
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("打开搜索", null, (_, _) => Dispatcher.BeginInvoke(ShowSearch));
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
+        menu.Items.Add("打开速记", null, (_, _) => Dispatcher.BeginInvoke(ToggleNotes));
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
         var visibility = menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.ToggleVisibility()));
@@ -1621,6 +1626,7 @@ public partial class MainWindow : Window
         _filePreviews.Dispose();
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
         ShutdownTranslation();
+        ShutdownNotes();
         _desktopOrganizer?.Dispose();
         _capture?.Dispose();
         _clipboardQuick?.ShutdownClose();

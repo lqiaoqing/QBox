@@ -42,6 +42,7 @@ public partial class CaptureOverlayWindow : Window
     private readonly Action<string> _onCopyColor;
     private readonly Action<string> _onCopyOcr;
     private readonly Action<string>? _onTranslateOcr;
+    private readonly Action<string>? _onSaveOcrToNotes;
     private readonly Action<BitmapSource, CaptureOcrResult?> _onOpenOcrPanel;
     private readonly Func<bool> _getPreferOpenOcrPanel;
     private readonly Action<BitmapSource, double, double, double, double> _onPin;
@@ -109,6 +110,7 @@ public partial class CaptureOverlayWindow : Window
         Action<string> onCopyColor,
         Action<string> onCopyOcr,
         Action<string>? onTranslateOcr,
+        Action<string>? onSaveOcrToNotes,
         Action<BitmapSource, CaptureOcrResult?> onOpenOcrPanel,
         Func<bool> getPreferOpenOcrPanel,
         Action<BitmapSource, double, double, double, double> onPin,
@@ -126,6 +128,7 @@ public partial class CaptureOverlayWindow : Window
         _onCopyColor = onCopyColor;
         _onCopyOcr = onCopyOcr;
         _onTranslateOcr = onTranslateOcr;
+        _onSaveOcrToNotes = onSaveOcrToNotes;
         _onOpenOcrPanel = onOpenOcrPanel;
         _getPreferOpenOcrPanel = getPreferOpenOcrPanel;
         _onPin = onPin;
@@ -1936,6 +1939,14 @@ public partial class CaptureOverlayWindow : Window
         _onCopyOcr(text);
         Close();
         _onTranslateOcr?.Invoke(text);
+    }
+
+    private void OnOcrSaveNotesClick(object sender, RoutedEventArgs e)
+    {
+        var text = OcrResultTextBox.Text.Trim();
+        if (text.Length == 0 || text == EmptyOcrPlaceholder) return;
+        _onSaveOcrToNotes?.Invoke(text);
+        OcrStatusText.Text = "✓ 已存入速记";
     }
 
     private void OnOcrCloseClick(object sender, RoutedEventArgs e) => CloseOcrOverlay();

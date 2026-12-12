@@ -26,6 +26,7 @@ public partial class ClipboardQuickWindow : Window
     private readonly ClipboardService _service;
     private readonly Action<string, ClipboardFilterKind, string?> _expandToWorkbench;
     private readonly Action<string> _openTranslation;
+    private readonly Action<string?, string, byte[]?>? _saveToNotes;
     private readonly MouseHookCallback _mouseCallback;
     private ClipboardFilterKind _filter = ClipboardFilterKind.All;
     private ClipboardTargetPaster.TargetAnchor _target;
@@ -39,11 +40,13 @@ public partial class ClipboardQuickWindow : Window
     internal ClipboardQuickWindow(
         ClipboardService service,
         Action<string, ClipboardFilterKind, string?> expandToWorkbench,
-        Action<string> openTranslation)
+        Action<string> openTranslation,
+        Action<string?, string, byte[]?>? saveToNotes = null)
     {
         _service = service;
         _expandToWorkbench = expandToWorkbench;
         _openTranslation = openTranslation;
+        _saveToNotes = saveToNotes;
         _mouseCallback = OnGlobalMouse;
         InitializeComponent();
         IsVisibleChanged += OnVisibilityChanged;
@@ -270,6 +273,7 @@ public partial class ClipboardQuickWindow : Window
             Add("编辑文本 (Ctrl+E)", () => OpenOverlay(row, edit: true));
             Add("翻译", () => TranslateRow(row));
         }
+        if (_saveToNotes != null) Add("存为速记", () => SaveRowToNotes(row));
         Add("删除", () => _service.Delete(row.Id));
 
         _contextMenuOpen = true;
@@ -436,6 +440,22 @@ public partial class ClipboardQuickWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return;
         Hide();
         _openTranslation(text);
+    }
+
+    private void SaveRowToNotes(ClipboardItemRow row)
+    {
+        if (_saveToNotes == null) return;
+        if (row.Entry.Kind == ClipboardEntryKind.Image)
+        {
+            var path = _service.Store.GetImageBlobPath(row.Entry);
+            var bytes = path != null ? System.IO.File.ReadAllBytes(path) : null;
+            if (bytes is { Length: > 0 })
+                _saveToNotes(row.Entry.Summary, "来自剪贴板", bytes);
+            return;
+        }
+        var text = _service.Store.ReadText(row.Entry);
+        if (!string.IsNullOrWhiteSpace(text))
+            _saveToNotes(text, "来自剪贴板", null);
     }
 
     private void OnRowDeleteClick(object sender, RoutedEventArgs e)

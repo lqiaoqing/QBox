@@ -16,6 +16,7 @@ public partial class ClipboardWorkbenchView : UserControl
     private readonly ClipboardService _service;
     private readonly Action _openQuickPanel;
     private readonly Action<string> _openTranslation;
+    private readonly Action<string?, string, byte[]?>? _saveToNotes;
     private readonly Action<string, string, string> _syncState;
     private string _searchText;
     private string _filterLabel;
@@ -34,7 +35,8 @@ public partial class ClipboardWorkbenchView : UserControl
         string hotkeyDisplay,
         Action openQuickPanel,
         Action<string, string, string> syncState,
-        Action<string> openTranslation)
+        Action<string> openTranslation,
+        Action<string?, string, byte[]?>? saveToNotes = null)
     {
         _service = service;
         _searchText = initialSearch;
@@ -43,6 +45,7 @@ public partial class ClipboardWorkbenchView : UserControl
         _openQuickPanel = openQuickPanel;
         _syncState = syncState;
         _openTranslation = openTranslation;
+        _saveToNotes = saveToNotes;
 
         InitializeComponent();
         QuickPanelBtn.Content = hotkeyDisplay == "已禁用" ? "快捷面板" : $"快捷面板 ({hotkeyDisplay})";
@@ -298,6 +301,28 @@ public partial class ClipboardWorkbenchView : UserControl
         if (entry?.Kind is not (ClipboardEntryKind.Text or ClipboardEntryKind.Html)) return;
         var text = DetailEditor.Text;
         if (!string.IsNullOrWhiteSpace(text)) _openTranslation(text);
+    }
+
+    private void OnSaveToNotesClick(object sender, RoutedEventArgs e)
+    {
+        if (_saveToNotes == null) return;
+        var entry = _service.Store.FindById(_selectedId);
+        if (entry == null) return;
+        if (entry.Kind == ClipboardEntryKind.Image)
+        {
+            var path = _service.Store.GetImageBlobPath(entry);
+            var bytes = path != null ? System.IO.File.ReadAllBytes(path) : null;
+            if (bytes is { Length: > 0 })
+            {
+                _saveToNotes(entry.Summary, "来自剪贴板", bytes);
+                ActionNotice.Text = "已存入速记";
+            }
+            return;
+        }
+        var text = entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html ? DetailEditor.Text : _service.Store.ReadText(entry);
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _saveToNotes(text, "来自剪贴板", null);
+        ActionNotice.Text = "已存入速记";
     }
 
     private void OnSaveEditClick(object sender, RoutedEventArgs e)

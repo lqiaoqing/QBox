@@ -16,8 +16,9 @@ internal sealed class HotkeyRegistration : IDisposable
     private readonly Action? _pinClipboardTrigger;
     private readonly Action? _translateTrigger;
     private readonly Action? _desktopBoxesToggle;
+    private readonly Action? _notesToggle;
     private readonly Func<string, bool>? _captureRegisteredHotkey;
-    private int _id, _clipboardId, _captureId, _pinClipboardId, _translateId, _desktopBoxesId;
+    private int _id, _clipboardId, _captureId, _pinClipboardId, _translateId, _desktopBoxesId, _notesId;
     private int _nextId = 0x5140;
     private nint _keyboardHook;
     private DoubleControlDetector _doubleControl = new();
@@ -33,6 +34,8 @@ internal sealed class HotkeyRegistration : IDisposable
     public string TranslateDisplay { get; private set; } = "未启用";
     public string TranslateSetting { get; private set; } = "";
     public string DesktopBoxesSetting { get; private set; } = "";
+    public string NotesDisplay { get; private set; } = "未启用";
+    public string NotesSetting { get; private set; } = "";
     public ushort TranslateVirtualKey => TryParseHotkey(TranslateSetting, out _, out var key, out _) ? (ushort)key : (ushort)0;
     public int LastError { get; private set; }
 
@@ -44,6 +47,7 @@ internal sealed class HotkeyRegistration : IDisposable
         Action? pinClipboardTrigger = null,
         Action? translateTrigger = null,
         Action? desktopBoxesToggle = null,
+        Action? notesToggle = null,
         Func<string, bool>? captureRegisteredHotkey = null)
     {
         _handle = new WindowInteropHelper(window).Handle;
@@ -54,6 +58,7 @@ internal sealed class HotkeyRegistration : IDisposable
         _pinClipboardTrigger = pinClipboardTrigger;
         _translateTrigger = translateTrigger;
         _desktopBoxesToggle = desktopBoxesToggle;
+        _notesToggle = notesToggle;
         _captureRegisteredHotkey = captureRegisteredHotkey;
         _keyboardCallback = OnKeyboard;
         _source.AddHook(Hook);
@@ -124,6 +129,9 @@ internal sealed class HotkeyRegistration : IDisposable
     public bool SetDesktopBoxes(string setting) =>
         SetAuxSlot(ref _desktopBoxesId, value => DesktopBoxesSetting = value, _ => { }, DesktopBoxesSetting, setting, 5);
 
+    public bool SetNotes(string setting) =>
+        SetAuxSlot(ref _notesId, value => NotesSetting = value, value => NotesDisplay = value, NotesSetting, setting, 6);
+
     public static string FormatTranslateDisplay(string setting) => FormatClipboardDisplay(setting);
 
     public static bool IsValidTranslateSetting([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? setting) =>
@@ -175,7 +183,8 @@ internal sealed class HotkeyRegistration : IDisposable
                (excludeSlot != 2 && Same(CaptureSetting)) ||
                (excludeSlot != 3 && Same(PinClipboardSetting)) ||
                (excludeSlot != 4 && Same(TranslateSetting)) ||
-               (excludeSlot != 5 && Same(DesktopBoxesSetting));
+               (excludeSlot != 5 && Same(DesktopBoxesSetting)) ||
+               (excludeSlot != 6 && Same(NotesSetting));
     }
 
     public static string FormatSearchDisplay(string setting) =>
@@ -354,6 +363,7 @@ internal sealed class HotkeyRegistration : IDisposable
             var id when id == _pinClipboardId => (PinClipboardSetting, _pinClipboardTrigger),
             var id when id == _translateId => (TranslateSetting, _translateTrigger),
             var id when id == _desktopBoxesId => (DesktopBoxesSetting, _desktopBoxesToggle),
+            var id when id == _notesId => (NotesSetting, _notesToggle),
             _ => null
         };
         if (slot is not { } registered) return 0;
@@ -372,6 +382,7 @@ internal sealed class HotkeyRegistration : IDisposable
         if (_keyboardHook != 0) { UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
         if (_translateId != 0) { UnregisterHotKey(_handle, _translateId); _translateId = 0; }
         if (_desktopBoxesId != 0) { UnregisterHotKey(_handle, _desktopBoxesId); _desktopBoxesId = 0; }
+        if (_notesId != 0) { UnregisterHotKey(_handle, _notesId); _notesId = 0; }
         _source.RemoveHook(Hook);
     }
 

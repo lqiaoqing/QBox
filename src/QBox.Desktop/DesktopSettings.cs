@@ -27,6 +27,7 @@ internal static class DesktopDefaults
     public const string CaptureHotkey = "Ctrl+D1";
     public const string PinClipboardHotkey = "Ctrl+Shift+D1";
     public const string TranslateHotkey = "Ctrl+D2";
+    public const string NotesHotkey = "Ctrl+D3";
     public const string TranslateOpenAiBaseUrl = "https://api.deepseek.com/v1";
 }
 
@@ -61,7 +62,12 @@ public sealed record DesktopSettings(
     string TranslateOpenAiApiKey = "",
     string TranslateOpenAiModel = "deepseek-chat",
     string TranslateOpenAiPrompt = "",
-    string Appearance = QBoxTheme.Light);
+    string Appearance = QBoxTheme.Light,
+    string NotesHotkey = DesktopDefaults.NotesHotkey,
+    string? NotesStorageDirectory = null,
+    double? NotesQuickLeft = null,
+    double? NotesQuickTop = null,
+    string NotesDraft = "");
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -140,7 +146,9 @@ internal sealed class DesktopStore(string stateDirectory)
                 TranslateOpenAiApiKey = ReadTranslationKey(settings.TranslateOpenAiApiKey),
                 TranslateOpenAiBaseUrl = settings.TranslateOpenAiBaseUrl ?? DesktopDefaults.TranslateOpenAiBaseUrl,
                 TranslateOpenAiModel = settings.TranslateOpenAiModel ?? "deepseek-chat",
-                TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? ""
+                TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? "",
+                NotesHotkey = settings.NotesHotkey ?? DesktopDefaults.NotesHotkey,
+                NotesDraft = settings.NotesDraft ?? ""
             };
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
