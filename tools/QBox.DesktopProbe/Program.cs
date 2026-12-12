@@ -79,7 +79,11 @@ internal static class Program
             window.ShowActivated = false;
             window.Left = window.Top = -20000;
             window.Show();
-            typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
+            var previewSwitch = (CheckBox)window.FindName("FilePreviewSwitch");
+            Check(previewSwitch.IsVisible && previewSwitch.IsChecked == false, "quick preview switch");
+            // 从快捷窗口预先开启，尚无选中项时开关应保持开启。
+            typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
+            Check(previewSwitch.IsChecked == true, "preview switch without selection");
             var list = (ListBox)window.FindName("Results");
             var panel = (Border)window.FindName("FilePreview");
             var excerpt = (TextBlock)window.FindName("PreviewExcerpt");
@@ -94,14 +98,16 @@ internal static class Program
             list.ItemsSource = hits.Select((hit, i) => Activator.CreateInstance(rowType, hit, i, icon, false)).ToArray();
             list.IsEnabled = true;
             list.SelectedIndex = 0;
-            Check(!panel.IsVisible, "preview should be opt-in");
             var toggle = typeof(MainWindow).GetMethod("ToggleFilePreview", Private)!;
-            toggle.Invoke(window, null);
             list.SelectedIndex = 1;
             Wait(() => excerpt.Text.Length > 0);
             Check(panel.IsVisible && excerpt.Text == new string(hits[1].Candidate.Id[0], 2048), "stale preview");
             toggle.Invoke(window, null);
-            Check(!panel.IsVisible && excerpt.Text.Length == 0, "preview not released");
+            Check(previewSwitch.IsChecked == false && !panel.IsVisible && excerpt.Text.Length == 0, "preview not released");
+            toggle.Invoke(window, null);
+            Check(previewSwitch.IsChecked == true && panel.IsVisible, "preview switch out of sync");
+            typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
+            Check(!panel.IsVisible && previewSwitch.IsChecked == false, "switch did not close preview");
             typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
             Console.WriteLine("Search preview passed");
             return 0;

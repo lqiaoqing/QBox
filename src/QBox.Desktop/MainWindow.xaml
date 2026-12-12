@@ -171,9 +171,10 @@
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="44"/>
             <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="44"/>
           </Grid.ColumnDefinitions>
-          <Border Grid.ColumnSpan="3" CornerRadius="9" BorderThickness="1"
+          <Border Grid.ColumnSpan="4" CornerRadius="9" BorderThickness="1"
                   Background="{StaticResource WarmSurface}" IsHitTestVisible="False">
             <Border.Style>
               <Style TargetType="Border">
@@ -203,12 +204,18 @@
               </Style>
             </TextBlock.Style>
           </TextBlock>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                      ToolTip="搜索预览 (F4) · 开启后单击预览，双击或按 Enter 打开">
+            <TextBlock Text="预览" Foreground="{StaticResource WarmMuted}" FontSize="13" VerticalAlignment="Center" Margin="4,0,5,0"/>
+            <CheckBox x:Name="FilePreviewSwitch" Style="{StaticResource WarmSettingsSwitch}" Click="OnFilePreviewSwitch"
+                      AutomationProperties.Name="搜索预览" AutomationProperties.AcceleratorKey="F4"/>
+          </StackPanel>
           <!-- 跳转箭头放在搜索行右侧：快捷模式显示展开，完整工作台搜索页显示收起回快捷窗口。 -->
-          <Button x:Name="ExpandFullButton" Grid.Column="2" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
+          <Button x:Name="ExpandFullButton" Grid.Column="3" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
                   Click="OnExpandToFull" ToolTip="完整界面" AutomationProperties.Name="打开完整界面">
             <Path Style="{StaticResource SwitchChevron}" Data="M1,5 L6,1 L11,5"/>
           </Button>
-          <Button x:Name="CollapseQuickButton" Grid.Column="2" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
+          <Button x:Name="CollapseQuickButton" Grid.Column="3" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
                   Visibility="Collapsed" Click="OnCollapseToQuick" ToolTip="回到快捷窗口" AutomationProperties.Name="回到快捷窗口">
             <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
           </Button>

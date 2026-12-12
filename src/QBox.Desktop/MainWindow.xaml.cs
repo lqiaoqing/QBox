@@ -928,7 +928,7 @@ public partial class MainWindow : Window
         else if (key == Key.Escape) { Hide(); e.Handled = true; }
         else if (key == Key.F11 && _chrome.Kind == SearchChromeKind.Full) { ToggleFullMaximize(); e.Handled = true; }
         else if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
-        else if (key == Key.F4 && modifiers == ModifierKeys.None && Results.SelectedItem is ResultRow && CurrentResults)
+        else if (key == Key.F4 && modifiers == ModifierKeys.None)
         { e.Handled = true; ToggleFilePreview(); }
         else if (modifiers == ModifierKeys.Control && key == Key.R) { e.Handled = true; await ReloadAsync(); }
         // 本机数字组合键已与截图工具冲突；只有用户启用后才提供 Alt 数字入口。
@@ -1027,7 +1027,7 @@ public partial class MainWindow : Window
         }
 
         AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
-        AddItem(FilePreview.IsVisible ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
+        AddItem(FilePreviewSwitch.IsChecked == true ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
