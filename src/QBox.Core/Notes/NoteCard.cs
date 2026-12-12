@@ -41,6 +41,22 @@ public sealed record NoteQuery(
 public sealed record NoteTagCount(string Tag, int Count, bool IsPinned = false);
 
 /// <summary>
+/// 标签重命名操作状态。
+/// </summary>
+public enum TagRenameStatus
+{
+    Success,
+    Duplicate,
+    Invalid,
+    Unchanged
+}
+
+/// <summary>
+/// 标签重命名结果。
+/// </summary>
+public sealed record TagRenameResult(TagRenameStatus Status, int UpdatedCards);
+
+/// <summary>
 /// 速记侧栏各视图的实时计数汇总。
 /// </summary>
 public sealed record NoteStats(

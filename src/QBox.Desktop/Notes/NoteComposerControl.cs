@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -13,12 +14,15 @@ namespace QBox.Desktop.Notes;
 
 /// <summary>
 /// Flomo 风格所见即所得卡片输入器（支持顶部新建模式与卡片原位编辑模式）：
-/// - 所有工具栏与格式按钮均 Focusable=False，绝不抢占 RichTextBox 焦点或清空选区；
-/// - 真·所见即所得：加粗/下划线/荧光高亮/紧凑列表/可勾选待办/视觉代码块/彩色 #标签；
-/// - 实时统计总字数，支持 # 标签弹窗联想与 Ctrl+V 直接贴图。
+/// - 光标与「随便记点什么...」对齐零重叠；
+/// - # 弹窗锚定在光标正下方不遮挡输入，且输入框内手打 #标签 实时着色；
+/// - B/U/高亮 支持无选区输入态开关（后续打字含中文 IME 自动生效）；
+/// - 待办/无序列表/有序列表/代码块在同行严格互斥，非相邻行不同列表自由共存，待办原地转换且 Enter 自动续接。
 /// </summary>
 internal sealed class NoteComposerControl : UserControl
 {
+    private static readonly Regex LiveTagRegex = new(@"https?://[^\s<>()""'）)】]+|(?<![A-Za-z0-9_/#])#([\p{L}\p{N}_/\-]+)", RegexOptions.Compiled);
+
     private readonly NotesService _service;
     private readonly bool _compact;
     private readonly bool _inlineEdit;
@@ -41,7 +45,12 @@ internal sealed class NoteComposerControl : UserControl
     private string? _editingCardId;
     private string? _pendingSourceTitle;
     private bool _suppressDraftSync;
-    private bool _pendingHighlightTyping;
+    private bool _applyingInternalFormat;
+    private bool _isImeComposing;
+    private bool _typingBold;
+    private bool _typingUnderline;
+    private bool _typingHighlight;
+    private bool _userLockedTypingStyle;
 
     public NoteComposerControl(
         NotesService service,
@@ -75,10 +84,11 @@ internal sealed class NoteComposerControl : UserControl
 
         var root = new StackPanel();
 
-        // 所见即所得编辑区 + 精简占位词「随便记点什么...」
+        // 所见即所得编辑区 + 校准对齐后的「随便记点什么...」占位词
         var editorHost = new Grid();
         var doc = new FlowDocument();
         RichNoteSerializer.ApplyDocumentStyles(doc);
+        doc.PagePadding = new Thickness(0, 0, 0, 0);
         doc.Blocks.Add(RichNoteSerializer.CreateNormalParagraph());
 
         _editor = new RichTextBox
@@ -97,20 +107,28 @@ internal sealed class NoteComposerControl : UserControl
         _editor.SetResourceReference(Control.ForegroundProperty, "WarmInk");
         _editor.SetResourceReference(RichTextBox.CaretBrushProperty, "WarmAccent");
         _editor.TextChanged += OnEditorTextChanged;
-        _editor.SelectionChanged += (_, _) => UpdateFormatButtonStates();
+        _editor.SelectionChanged += OnEditorSelectionChanged;
         _editor.PreviewKeyDown += OnEditorPreviewKeyDown;
         _editor.PreviewTextInput += OnEditorPreviewTextInput;
+        _editor.PreviewMouseLeftButtonDown += (_, _) => _userLockedTypingStyle = false;
         _editor.GotKeyboardFocus += (_, _) => outer.SetResourceReference(Border.BorderBrushProperty, "WarmAccent");
-        _editor.LostKeyboardFocus += (_, _) => outer.SetResourceReference(Border.BorderBrushProperty, (compact || inlineEdit) ? "WarmAccent" : "WarmBorder");
+        _editor.LostKeyboardFocus += (_, _) =>
+        {
+            outer.SetResourceReference(Border.BorderBrushProperty, (compact || inlineEdit) ? "WarmAccent" : "WarmBorder");
+            HighlightTagsInActiveParagraph();
+        };
+        TextCompositionManager.AddPreviewTextInputStartHandler(_editor, (_, _) => _isImeComposing = true);
+        TextCompositionManager.AddPreviewTextInputHandler(_editor, (_, _) => _isImeComposing = false);
         DataObject.AddPastingHandler(_editor, OnEditorPasting);
 
+        // RichTextBox 内置内容宿主左侧有约 6px 内边距，占位词左移对齐后光标干净落在首字之前无重叠。
         _placeholder = new TextBlock
         {
             Text = "随便记点什么...",
             FontSize = compact ? 13 : 13.5,
             IsHitTestVisible = false,
-            Opacity = 0.68,
-            Margin = new Thickness(2, 1, 0, 0)
+            Opacity = 0.65,
+            Margin = new Thickness(8, 2, 0, 0)
         };
         _placeholder.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
 
@@ -168,7 +186,7 @@ internal sealed class NoteComposerControl : UserControl
         footer.Children.Add(rightZone);
 
         var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _tagButton = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.TagGlyph, null, "插入 #标签（弹出已有标签列表）", ToggleTagPopup, focusable: false, glyphSize: 13.5);
+        _tagButton = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.TagGlyph, null, "插入 #标签（弹出已有标签列表）", ToggleTagPopupFromToolbar, focusable: false, glyphSize: 13.5);
         tools.Children.Add(_tagButton);
         tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.ImageGlyph, null, "贴入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard, focusable: false));
 
@@ -176,11 +194,11 @@ internal sealed class NoteComposerControl : UserControl
         sep.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
         tools.Children.Add(sep);
 
-        _formatButton = NotesThemeHelpers.CreateIconButton(null, "Aa", "文字格式（加粗 / 下划线 / 荧光高亮）", ToggleFormatPopup, focusable: false);
+        _formatButton = NotesThemeHelpers.CreateIconButton(null, "Aa", "文字格式（点击开启后对后续输入生效）", ToggleFormatPopup, focusable: false);
         tools.Children.Add(_formatButton);
-        tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.BulletListGlyph, null, "无序列表", () => ApplyListCommand(EditingCommands.ToggleBullets), focusable: false));
-        tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.OrderedListGlyph, null, "有序列表", () => ApplyListCommand(EditingCommands.ToggleNumbering), focusable: false));
-        tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.TodoGlyph, null, "待办清单（所见即所得）", InsertTodoParagraph, focusable: false));
+        tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.BulletListGlyph, null, "无序列表", () => ToggleListOnCurrentLine(TextMarkerStyle.Disc), focusable: false));
+        tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.OrderedListGlyph, null, "有序列表", () => ToggleListOnCurrentLine(TextMarkerStyle.Decimal), focusable: false));
+        tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.TodoGlyph, null, "待办清单（当前行原地转换，Enter 自动续接）", ToggleTodoOnCurrentLine, focusable: false));
         tools.Children.Add(NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.CodeGlyph, null, "代码块（所见即所得）", InsertCodeBlockParagraph, focusable: false));
         footer.Children.Add(tools);
 
@@ -188,7 +206,6 @@ internal sealed class NoteComposerControl : UserControl
         outer.Child = root;
         Content = outer;
 
-        // Aa 悬浮格式胶囊 Popup（全部 Focusable=False，绝不抢焦点）
         _boldBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.BoldGlyph, null, "加粗 (Ctrl+B)", ToggleRichBold, size: 30, focusable: false, glyphSize: 14, glyphThickness: 1.8);
         _underlineBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.UnderlineGlyph, null, "下划线 (Ctrl+U)", ToggleRichUnderline, size: 30, focusable: false, glyphSize: 14, glyphThickness: 1.55);
         _highlightBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.HighlighterGlyph, null, "荧光高亮", ToggleRichHighlight, size: 30, focusable: false, glyphSize: 15, glyphThickness: 1.45);
@@ -216,12 +233,18 @@ internal sealed class NoteComposerControl : UserControl
     {
         if (_inlineEdit || _editingCardId != null) return;
         _suppressDraftSync = true;
+        _applyingInternalFormat = true;
         try
         {
             RichNoteSerializer.LoadMarkdown(_editor.Document, _service.Draft);
+            _editor.Document.PagePadding = new Thickness(0);
             UpdatePlaceholderAndCount();
         }
-        finally { _suppressDraftSync = false; }
+        finally
+        {
+            _applyingInternalFormat = false;
+            _suppressDraftSync = false;
+        }
     }
 
     public void AppendGrabbedText(string text, string? windowTitle)
@@ -230,7 +253,13 @@ internal sealed class NoteComposerControl : UserControl
         var current = RichNoteSerializer.ToMarkdown(_editor.Document);
         var quoted = text.Contains('\n') ? text : $"> {text}";
         var next = string.IsNullOrWhiteSpace(current) ? quoted : current.TrimEnd() + "\n\n" + quoted;
-        RichNoteSerializer.LoadMarkdown(_editor.Document, next);
+        _applyingInternalFormat = true;
+        try
+        {
+            RichNoteSerializer.LoadMarkdown(_editor.Document, next);
+            _editor.Document.PagePadding = new Thickness(0);
+        }
+        finally { _applyingInternalFormat = false; }
         if (!string.IsNullOrWhiteSpace(windowTitle))
             _pendingSourceTitle = windowTitle;
         UpdatePlaceholderAndCount();
@@ -243,12 +272,18 @@ internal sealed class NoteComposerControl : UserControl
         _pendingAttachments.Clear();
         _pendingAttachments.AddRange(card.Attachments);
         _suppressDraftSync = true;
+        _applyingInternalFormat = true;
         try
         {
             RichNoteSerializer.LoadMarkdown(_editor.Document, card.Content);
+            _editor.Document.PagePadding = new Thickness(0);
             UpdatePlaceholderAndCount();
         }
-        finally { _suppressDraftSync = false; }
+        finally
+        {
+            _applyingInternalFormat = false;
+            _suppressDraftSync = false;
+        }
         RebuildAttachmentStrip();
     }
 
@@ -276,14 +311,22 @@ internal sealed class NoteComposerControl : UserControl
         _service.Create(markdown, source, _pendingAttachments);
         _pendingSourceTitle = null;
         _pendingAttachments.Clear();
+        _typingBold = _typingUnderline = _typingHighlight = _userLockedTypingStyle = false;
+        UpdateFormatButtonStates();
         RebuildAttachmentStrip();
         _suppressDraftSync = true;
+        _applyingInternalFormat = true;
         try
         {
             RichNoteSerializer.LoadMarkdown(_editor.Document, "");
+            _editor.Document.PagePadding = new Thickness(0);
             UpdatePlaceholderAndCount();
         }
-        finally { _suppressDraftSync = false; }
+        finally
+        {
+            _applyingInternalFormat = false;
+            _suppressDraftSync = false;
+        }
         _service.UpdateDraft("");
         SubmittedNotice?.Invoke("已存入新卡片");
         return true;
@@ -310,8 +353,8 @@ internal sealed class NoteComposerControl : UserControl
         return new Popup
         {
             PlacementTarget = _formatButton,
-            Placement = PlacementMode.Top,
-            VerticalOffset = -5,
+            Placement = PlacementMode.Bottom,
+            VerticalOffset = 4,
             StaysOpen = false,
             AllowsTransparency = true,
             Child = border
@@ -328,7 +371,7 @@ internal sealed class NoteComposerControl : UserControl
         };
         var border = new Border
         {
-            Width = 176,
+            Width = 180,
             CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(4, 5, 4, 5),
@@ -338,11 +381,11 @@ internal sealed class NoteComposerControl : UserControl
         border.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
         border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
 
+        // 锚定到编辑器光标正下方，向下弹出不遮挡当前输入内容。
         return new Popup
         {
-            PlacementTarget = _tagButton,
-            Placement = PlacementMode.Top,
-            VerticalOffset = -5,
+            PlacementTarget = _editor,
+            Placement = PlacementMode.Relative,
             StaysOpen = false,
             AllowsTransparency = true,
             Child = border
@@ -356,14 +399,15 @@ internal sealed class NoteComposerControl : UserControl
         _formatPopup.IsOpen = !_formatPopup.IsOpen;
     }
 
-    private void ToggleTagPopup()
+    private void ToggleTagPopupFromToolbar()
     {
         _formatPopup.IsOpen = false;
         if (_tagPopup.IsOpen) { _tagPopup.IsOpen = false; return; }
-        OpenTagPopup(fromTypedHash: false);
+        if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
+        OpenTagPopupAtCaret(fromTypedHash: false);
     }
 
-    private void OpenTagPopup(bool fromTypedHash)
+    private void OpenTagPopupAtCaret(bool fromTypedHash)
     {
         _tagPopupList.Children.Clear();
         var header = new TextBlock { Text = "选择已有标签", FontSize = 11, Margin = new Thickness(8, 2, 8, 4) };
@@ -404,6 +448,19 @@ internal sealed class NoteComposerControl : UserControl
                 _tagPopupList.Children.Add(btn);
             }
         }
+
+        // 计算光标矩形，把弹窗精准摆在 # 所在位置的正下方。
+        var caretRect = _editor.CaretPosition.GetCharacterRect(LogicalDirection.Forward);
+        if (!caretRect.IsEmpty && !double.IsInfinity(caretRect.Left) && !double.IsInfinity(caretRect.Bottom))
+        {
+            _tagPopup.HorizontalOffset = Math.Max(0, caretRect.Left - 4);
+            _tagPopup.VerticalOffset = Math.Max(22, caretRect.Bottom + 4);
+        }
+        else
+        {
+            _tagPopup.HorizontalOffset = 6;
+            _tagPopup.VerticalOffset = 26;
+        }
         _tagPopup.IsOpen = true;
     }
 
@@ -411,91 +468,127 @@ internal sealed class NoteComposerControl : UserControl
     {
         _tagPopup.IsOpen = false;
         _editor.Focus();
-
-        if (replacePrecedingHash)
+        _applyingInternalFormat = true;
+        try
         {
-            var before = _editor.CaretPosition.GetPositionAtOffset(-1);
-            if (before != null)
+            if (replacePrecedingHash)
             {
-                var range = new TextRange(before, _editor.CaretPosition);
-                if (range.Text == "#") range.Text = "";
+                var before = _editor.CaretPosition.GetPositionAtOffset(-1, LogicalDirection.Backward);
+                if (before != null)
+                {
+                    var range = new TextRange(before, _editor.CaretPosition);
+                    if (range.Text == "#") range.Text = "";
+                }
+            }
+
+            var caret = _editor.CaretPosition;
+            var tagRun = RichNoteSerializer.CreateTagRun(tagName);
+            var spaceRun = RichNoteSerializer.CreatePlainRun(" ");
+
+            var paragraph = caret.Paragraph;
+            if (paragraph == null)
+            {
+                paragraph = RichNoteSerializer.CreateNormalParagraph();
+                _editor.Document.Blocks.Add(paragraph);
+                paragraph.Inlines.Add(tagRun);
+                paragraph.Inlines.Add(spaceRun);
+                _editor.CaretPosition = spaceRun.ContentEnd;
+            }
+            else if (caret.Parent is Run splitRun)
+            {
+                var nextRun = splitRun.SplitText(caret);
+                paragraph.Inlines.InsertBefore(nextRun, tagRun);
+                paragraph.Inlines.InsertAfter(tagRun, spaceRun);
+                _editor.CaretPosition = spaceRun.ContentEnd;
+            }
+            else
+            {
+                paragraph.Inlines.Add(tagRun);
+                paragraph.Inlines.Add(spaceRun);
+                _editor.CaretPosition = spaceRun.ContentEnd;
             }
         }
-
-        var caret = _editor.CaretPosition;
-        var tagRun = RichNoteSerializer.CreateTagRun(tagName);
-        var spaceRun = RichNoteSerializer.CreatePlainRun(" ");
-
-        var paragraph = caret.Paragraph;
-        if (paragraph == null)
-        {
-            paragraph = RichNoteSerializer.CreateNormalParagraph();
-            _editor.Document.Blocks.Add(paragraph);
-            paragraph.Inlines.Add(tagRun);
-            paragraph.Inlines.Add(spaceRun);
-            _editor.CaretPosition = spaceRun.ContentEnd;
-        }
-        else if (caret.Parent is Run splitRun)
-        {
-            var nextRun = splitRun.SplitText(caret);
-            paragraph.Inlines.InsertBefore(nextRun, tagRun);
-            paragraph.Inlines.InsertAfter(tagRun, spaceRun);
-            _editor.CaretPosition = spaceRun.ContentEnd;
-        }
-        else
-        {
-            paragraph.Inlines.Add(tagRun);
-            paragraph.Inlines.Add(spaceRun);
-            _editor.CaretPosition = spaceRun.ContentEnd;
-        }
+        finally { _applyingInternalFormat = false; }
         UpdatePlaceholderAndCount();
+        SyncDraftIfNeeded();
     }
+
+    // ==================== 字体格式输入态开关（无选区后续打字生效，有选区即时生效） ====================
 
     private void ToggleRichBold()
     {
         if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
-        var current = _editor.Selection.GetPropertyValue(TextElement.FontWeightProperty);
-        var isBold = current != DependencyProperty.UnsetValue && current is FontWeight fw && fw >= FontWeights.Bold;
-        _editor.Selection.ApplyPropertyValue(TextElement.FontWeightProperty, isBold ? FontWeights.Normal : FontWeights.Bold);
+        _typingBold = !_typingBold;
+        _userLockedTypingStyle = true;
+        if (!_editor.Selection.IsEmpty)
+        {
+            _applyingInternalFormat = true;
+            try { _editor.Selection.ApplyPropertyValue(TextElement.FontWeightProperty, _typingBold ? FontWeights.Bold : FontWeights.Normal); }
+            finally { _applyingInternalFormat = false; }
+            SyncDraftIfNeeded();
+        }
         UpdateFormatButtonStates();
     }
 
     private void ToggleRichUnderline()
     {
         if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
-        var current = _editor.Selection.GetPropertyValue(Inline.TextDecorationsProperty);
-        var isUnder = HasUnderline(current);
-        _editor.Selection.ApplyPropertyValue(Inline.TextDecorationsProperty, isUnder ? null : TextDecorations.Underline);
+        _typingUnderline = !_typingUnderline;
+        _userLockedTypingStyle = true;
+        if (!_editor.Selection.IsEmpty)
+        {
+            _applyingInternalFormat = true;
+            try { _editor.Selection.ApplyPropertyValue(Inline.TextDecorationsProperty, _typingUnderline ? TextDecorations.Underline : null); }
+            finally { _applyingInternalFormat = false; }
+            SyncDraftIfNeeded();
+        }
         UpdateFormatButtonStates();
     }
 
     private void ToggleRichHighlight()
     {
         if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
-        var current = _editor.Selection.GetPropertyValue(TextElement.BackgroundProperty);
-        var isHl = RichNoteSerializer.IsHighlightBrush(current);
-        if (_editor.Selection.IsEmpty)
+        _typingHighlight = !_typingHighlight;
+        _userLockedTypingStyle = true;
+        if (!_editor.Selection.IsEmpty)
         {
-            _pendingHighlightTyping = !_pendingHighlightTyping;
-            _editor.Selection.ApplyPropertyValue(TextElement.BackgroundProperty, _pendingHighlightTyping ? RichNoteSerializer.CreateHighlightBrush() : Brushes.Transparent);
+            _applyingInternalFormat = true;
+            try { _editor.Selection.ApplyPropertyValue(TextElement.BackgroundProperty, _typingHighlight ? RichNoteSerializer.CreateHighlightBrush() : Brushes.Transparent); }
+            finally { _applyingInternalFormat = false; }
+            SyncDraftIfNeeded();
         }
-        else
+        UpdateFormatButtonStates();
+    }
+
+    private void OnEditorSelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_applyingInternalFormat) return;
+        if (!_editor.Selection.IsEmpty || !_userLockedTypingStyle)
         {
-            _editor.Selection.ApplyPropertyValue(TextElement.BackgroundProperty, isHl ? Brushes.Transparent : RichNoteSerializer.CreateHighlightBrush());
-            _pendingHighlightTyping = !isHl;
+            _typingBold = _editor.Selection.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight fw && fw >= FontWeights.Bold;
+            _typingUnderline = HasUnderline(_editor.Selection.GetPropertyValue(Inline.TextDecorationsProperty));
+            _typingHighlight = RichNoteSerializer.IsHighlightBrush(_editor.Selection.GetPropertyValue(TextElement.BackgroundProperty));
         }
         UpdateFormatButtonStates();
     }
 
     private void UpdateFormatButtonStates()
     {
-        var isBold = _editor.Selection.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight fw && fw >= FontWeights.Bold;
-        var isUnder = HasUnderline(_editor.Selection.GetPropertyValue(Inline.TextDecorationsProperty));
-        var isHl = RichNoteSerializer.IsHighlightBrush(_editor.Selection.GetPropertyValue(TextElement.BackgroundProperty)) || (_editor.Selection.IsEmpty && _pendingHighlightTyping);
+        SetFormatButtonVisual(_boldBtn, NotesThemeHelpers.BoldGlyph, _typingBold, 14, 1.8);
+        SetFormatButtonVisual(_underlineBtn, NotesThemeHelpers.UnderlineGlyph, _typingUnderline, 14, 1.55);
+        SetFormatButtonVisual(_highlightBtn, NotesThemeHelpers.HighlighterGlyph, _typingHighlight, 15, 1.45);
 
-        SetFormatButtonVisual(_boldBtn, NotesThemeHelpers.BoldGlyph, isBold, 14, 1.8);
-        SetFormatButtonVisual(_underlineBtn, NotesThemeHelpers.UnderlineGlyph, isUnder, 14, 1.55);
-        SetFormatButtonVisual(_highlightBtn, NotesThemeHelpers.HighlighterGlyph, isHl, 15, 1.45);
+        var anyActive = _typingBold || _typingUnderline || _typingHighlight;
+        if (anyActive)
+        {
+            _formatButton.SetResourceReference(Control.BackgroundProperty, "WarmSelected");
+            _formatButton.SetResourceReference(Control.ForegroundProperty, "WarmSelectedText");
+        }
+        else
+        {
+            _formatButton.Background = Brushes.Transparent;
+            _formatButton.SetResourceReference(Control.ForegroundProperty, "WarmMuted");
+        }
     }
 
     private static void SetFormatButtonVisual(Button btn, string glyph, bool active, double glyphSize, double thickness)
@@ -515,75 +608,350 @@ internal sealed class NoteComposerControl : UserControl
         return false;
     }
 
-    private void ApplyListCommand(RoutedUICommand command)
+    // ==================== 列表与待办：同行严格互斥、原地转换、非相邻共存 ====================
+
+    /// <summary>
+    /// 把位于 ListItem 内的段落干净拆出列表，保留上下其他列表项不变。
+    /// </summary>
+    private Paragraph ExtractParagraphFromList(Paragraph para)
     {
-        if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
-        command.Execute(null, _editor);
+        if (para.Parent is not ListItem item || item.Parent is not List list)
+            return para;
+
+        var items = new List<ListItem>(list.ListItems);
+        var idx = items.IndexOf(item);
+        var markerStyle = list.MarkerStyle;
+
+        var beforeList = new List { MarkerStyle = markerStyle };
+        var afterList = new List { MarkerStyle = markerStyle };
+        for (var i = 0; i < items.Count; i++)
+        {
+            list.ListItems.Remove(items[i]);
+            if (i < idx) beforeList.ListItems.Add(items[i]);
+            else if (i > idx) afterList.ListItems.Add(items[i]);
+        }
+
+        item.Blocks.Remove(para);
+        if (beforeList.ListItems.Count > 0)
+            _editor.Document.Blocks.InsertBefore(list, beforeList);
+        _editor.Document.Blocks.InsertBefore(list, para);
+        if (afterList.ListItems.Count > 0)
+            _editor.Document.Blocks.InsertBefore(list, afterList);
+        _editor.Document.Blocks.Remove(list);
+        return para;
     }
 
-    private void InsertTodoParagraph()
+    private static void StripTodoFromParagraph(Paragraph para)
+    {
+        if (RichNoteSerializer.TryGetTodoCheckBox(para, out _) && para.Inlines.FirstInline is InlineUIContainer container)
+            para.Inlines.Remove(container);
+        if (Equals(para.Tag, RichNoteSerializer.TodoParagraphTag))
+            para.Tag = null;
+    }
+
+    private static void StripCodeStyleFromParagraph(Paragraph para)
+    {
+        if (!RichNoteSerializer.IsCodeParagraph(para)) return;
+        para.Tag = null;
+        para.ClearValue(TextElement.FontFamilyProperty);
+        para.ClearValue(TextElement.FontSizeProperty);
+        para.ClearValue(Block.PaddingProperty);
+        para.ClearValue(Block.BorderThicknessProperty);
+        para.ClearValue(TextElement.BackgroundProperty);
+        para.ClearValue(Block.BorderBrushProperty);
+        para.Margin = new Thickness(0, 0, 0, 3);
+    }
+
+    /// <summary>
+    /// 在当前行原地切换待办复选框（绝不另起新行，且先自动退出列表以避免 1. ☐ 重叠）。
+    /// </summary>
+    private void ToggleTodoOnCurrentLine()
     {
         if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
-        var currentPara = _editor.CaretPosition.Paragraph;
-        if (currentPara != null && RichNoteSerializer.TryGetTodoCheckBox(currentPara, out _))
+        var para = _editor.CaretPosition.Paragraph;
+        if (para == null)
         {
-            // 已经在待办行中再点一次：取消当前行的待办复选框
-            if (currentPara.Inlines.FirstInline is InlineUIContainer container)
-                currentPara.Inlines.Remove(container);
-            currentPara.Tag = null;
-            return;
+            para = RichNoteSerializer.CreateNormalParagraph();
+            _editor.Document.Blocks.Add(para);
         }
 
-        var todoPara = RichNoteSerializer.CreateTodoParagraph(false);
-        if (currentPara != null && string.IsNullOrWhiteSpace(new TextRange(currentPara.ContentStart, currentPara.ContentEnd).Text) &&
-            currentPara.Parent is FlowDocument)
+        _applyingInternalFormat = true;
+        try
         {
-            _editor.Document.Blocks.InsertAfter(currentPara, todoPara);
-            _editor.Document.Blocks.Remove(currentPara);
+            if (RichNoteSerializer.TryGetTodoCheckBox(para, out _))
+            {
+                StripTodoFromParagraph(para);
+                _editor.CaretPosition = para.ContentEnd;
+            }
+            else
+            {
+                // 同行互斥：若当前行在无序/有序列表中，先将其拆出列表再转为待办。
+                para = ExtractParagraphFromList(para);
+                StripCodeStyleFromParagraph(para);
+
+                var check = new CheckBox
+                {
+                    Tag = RichNoteSerializer.TodoCheckTag,
+                    IsChecked = false,
+                    Focusable = false,
+                    Cursor = Cursors.Hand,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, -2)
+                };
+                var container = new InlineUIContainer(check) { BaselineAlignment = BaselineAlignment.Center };
+                para.Tag = RichNoteSerializer.TodoParagraphTag;
+                para.Margin = new Thickness(0, 2, 0, 3);
+
+                if (para.Inlines.FirstInline != null)
+                    para.Inlines.InsertBefore(para.Inlines.FirstInline, container);
+                else
+                {
+                    para.Inlines.Add(container);
+                    para.Inlines.Add(RichNoteSerializer.CreatePlainRun(""));
+                }
+                _editor.CaretPosition = para.ContentEnd;
+            }
         }
-        else if (currentPara?.Parent is FlowDocument)
+        finally { _applyingInternalFormat = false; }
+
+        UpdatePlaceholderAndCount();
+        SyncDraftIfNeeded();
+    }
+
+    /// <summary>
+    /// 在当前行切换无序/有序列表：先清除同行待办（彻底杜绝重叠），非相邻行不同列表自由共存。
+    /// </summary>
+    private void ToggleListOnCurrentLine(TextMarkerStyle targetMarker)
+    {
+        if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
+        var para = _editor.CaretPosition.Paragraph;
+        if (para == null)
         {
-            _editor.Document.Blocks.InsertAfter(currentPara, todoPara);
+            para = RichNoteSerializer.CreateNormalParagraph();
+            _editor.Document.Blocks.Add(para);
+        }
+
+        _applyingInternalFormat = true;
+        try
+        {
+            StripTodoFromParagraph(para);
+            StripCodeStyleFromParagraph(para);
+
+            if (para.Parent is ListItem currentItem && currentItem.Parent is List currentList)
+            {
+                if (currentList.MarkerStyle == targetMarker)
+                {
+                    // 同类型列表再次点击：退出列表恢复普通段落。
+                    para = ExtractParagraphFromList(para);
+                    _editor.CaretPosition = para.ContentEnd;
+                }
+                else
+                {
+                    // 切换为另一种列表样式：将本行拆出后创建独立目标列表。
+                    para = ExtractParagraphFromList(para);
+                    WrapParagraphInList(para, targetMarker);
+                    _editor.CaretPosition = para.ContentEnd;
+                }
+            }
+            else
+            {
+                WrapParagraphInList(para, targetMarker);
+                _editor.CaretPosition = para.ContentEnd;
+            }
+        }
+        finally { _applyingInternalFormat = false; }
+
+        UpdatePlaceholderAndCount();
+        SyncDraftIfNeeded();
+    }
+
+    private void WrapParagraphInList(Paragraph para, TextMarkerStyle marker)
+    {
+        var prevBlock = para.PreviousBlock;
+        var nextBlock = para.NextBlock;
+        _editor.Document.Blocks.Remove(para);
+        var newItem = new ListItem(para);
+
+        // 仅当紧邻上方块是同类型列表时并入，确保非相邻行或不同样式列表彼此完全独立共存。
+        if (prevBlock is List prevList && prevList.MarkerStyle == marker)
+        {
+            prevList.ListItems.Add(newItem);
+            if (nextBlock is List nextList && nextList.MarkerStyle == marker)
+            {
+                foreach (var item in new List<ListItem>(nextList.ListItems))
+                {
+                    nextList.ListItems.Remove(item);
+                    prevList.ListItems.Add(item);
+                }
+                _editor.Document.Blocks.Remove(nextList);
+            }
+        }
+        else if (nextBlock is List nextList && nextList.MarkerStyle == marker)
+        {
+            nextList.ListItems.InsertBefore(nextList.ListItems.FirstListItem, newItem);
         }
         else
         {
-            _editor.Document.Blocks.Add(todoPara);
+            var newList = new List { MarkerStyle = marker };
+            newList.ListItems.Add(newItem);
+            if (prevBlock != null)
+                _editor.Document.Blocks.InsertAfter(prevBlock, newList);
+            else if (nextBlock != null)
+                _editor.Document.Blocks.InsertBefore(nextBlock, newList);
+            else
+                _editor.Document.Blocks.Add(newList);
         }
-        _editor.CaretPosition = todoPara.ContentEnd;
-        UpdatePlaceholderAndCount();
     }
 
     private void InsertCodeBlockParagraph()
     {
         if (!_editor.IsKeyboardFocusWithin) _editor.Focus();
         var currentPara = _editor.CaretPosition.Paragraph;
-        var codePara = RichNoteSerializer.CreateCodeParagraph();
-        var afterPara = RichNoteSerializer.CreateNormalParagraph();
-        if (currentPara?.Parent is FlowDocument)
+        _applyingInternalFormat = true;
+        try
         {
-            _editor.Document.Blocks.InsertAfter(currentPara, codePara);
-            _editor.Document.Blocks.InsertAfter(codePara, afterPara);
+            if (currentPara != null)
+                currentPara = ExtractParagraphFromList(currentPara);
+
+            var codePara = RichNoteSerializer.CreateCodeParagraph();
+            var afterPara = RichNoteSerializer.CreateNormalParagraph();
+            if (currentPara?.Parent is FlowDocument)
+            {
+                _editor.Document.Blocks.InsertAfter(currentPara, codePara);
+                _editor.Document.Blocks.InsertAfter(codePara, afterPara);
+            }
+            else
+            {
+                _editor.Document.Blocks.Add(codePara);
+                _editor.Document.Blocks.Add(afterPara);
+            }
+            _editor.CaretPosition = codePara.ContentStart;
         }
-        else
-        {
-            _editor.Document.Blocks.Add(codePara);
-            _editor.Document.Blocks.Add(afterPara);
-        }
-        _editor.CaretPosition = codePara.ContentStart;
+        finally { _applyingInternalFormat = false; }
         UpdatePlaceholderAndCount();
+        SyncDraftIfNeeded();
     }
+
+    // ==================== 实时输入事件：格式应用、#标签着色与待办回车续接 ====================
 
     private void OnEditorPreviewTextInput(object sender, TextCompositionEventArgs e)
     {
-        if (e.Text == "#" && _service.GetTagCounts().Length > 0)
-            Dispatcher.BeginInvoke(() => OpenTagPopup(fromTypedHash: true));
+        if (e.Text == "#")
+            Dispatcher.BeginInvoke(() => OpenTagPopupAtCaret(fromTypedHash: true));
     }
 
     private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
     {
+        if (_applyingInternalFormat) return;
+
+        // 1. 将当前开启的输入态字体样式（B/U/高亮）实时套用到新输入的文字（兼容中文 IME 提交）。
+        if (!_isImeComposing && (_typingBold || _typingUnderline || _typingHighlight))
+        {
+            var hasAdded = false;
+            foreach (var change in e.Changes)
+                if (change.AddedLength > 0) { hasAdded = true; break; }
+
+            if (hasAdded)
+            {
+                _applyingInternalFormat = true;
+                try
+                {
+                    foreach (var change in e.Changes)
+                    {
+                        if (change.AddedLength <= 0) continue;
+                        var start = _editor.Document.ContentStart.GetPositionAtOffset(change.Offset, LogicalDirection.Forward);
+                        var end = _editor.Document.ContentStart.GetPositionAtOffset(change.Offset + change.AddedLength, LogicalDirection.Backward);
+                        if (start == null || end == null || start.CompareTo(end) >= 0) continue;
+                        var range = new TextRange(start, end);
+                        if (string.IsNullOrEmpty(range.Text)) continue;
+                        if (_typingBold) range.ApplyPropertyValue(TextElement.FontWeightProperty, FontWeights.Bold);
+                        if (_typingUnderline) range.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Underline);
+                        if (_typingHighlight) range.ApplyPropertyValue(TextElement.BackgroundProperty, RichNoteSerializer.CreateHighlightBrush());
+                    }
+                }
+                finally { _applyingInternalFormat = false; }
+            }
+        }
+
+        // 2. 输入框内手打 #标签 时实时着色（非 IME 组词期间）。
+        if (!_isImeComposing)
+            HighlightTagsInActiveParagraph();
+
         UpdatePlaceholderAndCount();
-        if (!_suppressDraftSync && !_inlineEdit && _editingCardId == null)
-            _service.UpdateDraft(RichNoteSerializer.ToMarkdown(_editor.Document));
+        SyncDraftIfNeeded();
+    }
+
+    private void HighlightTagsInActiveParagraph()
+    {
+        if (_applyingInternalFormat || _isImeComposing) return;
+        var para = _editor.CaretPosition.Paragraph;
+        if (para == null || RichNoteSerializer.IsCodeParagraph(para)) return;
+
+        var paraText = new TextRange(para.ContentStart, para.ContentEnd).Text;
+        if (!paraText.Contains('#')) return;
+
+        _applyingInternalFormat = true;
+        try
+        {
+            var inkBrush = (Brush)Application.Current.FindResource("WarmInk");
+            var accentBrush = (Brush)Application.Current.FindResource("WarmAccent");
+            var runs = new List<Run>();
+            CollectRuns(para.Inlines, runs);
+
+            foreach (var run in runs)
+            {
+                var text = run.Text;
+                if (string.IsNullOrEmpty(text)) continue;
+
+                var matches = LiveTagRegex.Matches(text);
+                var hasAnyTag = false;
+                foreach (Match m in matches)
+                    if (m.Groups[1].Success) { hasAnyTag = true; break; }
+
+                if (!hasAnyTag)
+                {
+                    if (Equals(run.Tag, RichNoteSerializer.TagRunTag))
+                    {
+                        run.Tag = null;
+                        run.Foreground = inkBrush;
+                    }
+                    continue;
+                }
+
+                // 整段 Run 恰好就是一个标签：直接着强调色，无需拆节点，零光标抖动。
+                if (matches.Count == 1 && matches[0].Groups[1].Success && matches[0].Index == 0 && matches[0].Length == text.Length)
+                {
+                    run.Tag = RichNoteSerializer.TagRunTag;
+                    run.Foreground = accentBrush;
+                    continue;
+                }
+
+                // 混合文本：利用 TextRange 对匹配的 #标签子区间精确着色，其余重置为正常文字色。
+                var fullRange = new TextRange(run.ContentStart, run.ContentEnd);
+                fullRange.ApplyPropertyValue(TextElement.ForegroundProperty, inkBrush);
+                foreach (Match m in matches)
+                {
+                    if (!m.Groups[1].Success) continue;
+                    var tagStart = run.ContentStart.GetPositionAtOffset(m.Index, LogicalDirection.Forward);
+                    var tagEnd = run.ContentStart.GetPositionAtOffset(m.Index + m.Length, LogicalDirection.Backward);
+                    if (tagStart != null && tagEnd != null && tagStart.CompareTo(tagEnd) < 0)
+                    {
+                        var tagRange = new TextRange(tagStart, tagEnd);
+                        tagRange.ApplyPropertyValue(TextElement.ForegroundProperty, accentBrush);
+                    }
+                }
+            }
+        }
+        finally { _applyingInternalFormat = false; }
+    }
+
+    private static void CollectRuns(InlineCollection inlines, List<Run> output)
+    {
+        foreach (var inline in inlines)
+        {
+            if (inline is Run r) output.Add(r);
+            else if (inline is Span s) CollectRuns(s.Inlines, output);
+        }
     }
 
     private void OnEditorPreviewKeyDown(object sender, KeyEventArgs e)
@@ -595,27 +963,73 @@ internal sealed class NoteComposerControl : UserControl
             return;
         }
 
-        // 待办行内按 Enter：非空行自动续接下一个复选框，空待办行退出待办模式。
+        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
+            _userLockedTypingStyle = false;
+
+        // 待办行内按 Enter：非空行在光标处拆分并自动续接下一项待办；空待办行按 Enter 退出待办模式。
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
         {
             var para = _editor.CaretPosition.Paragraph;
             if (para != null && RichNoteSerializer.TryGetTodoCheckBox(para, out _))
             {
                 e.Handled = true;
-                var lineText = new TextRange(para.ContentStart, para.ContentEnd).Text.Trim();
-                if (string.IsNullOrEmpty(lineText))
+                _applyingInternalFormat = true;
+                try
                 {
-                    if (para.Inlines.FirstInline is InlineUIContainer c) para.Inlines.Remove(c);
-                    para.Tag = null;
+                    para = ExtractParagraphFromList(para);
+                    var container = (InlineUIContainer)para.Inlines.FirstInline;
+                    var afterCheckStart = container.ContentEnd;
+                    var allText = new TextRange(afterCheckStart, para.ContentEnd).Text.Trim();
+
+                    if (string.IsNullOrEmpty(allText))
+                    {
+                        StripTodoFromParagraph(para);
+                        _editor.CaretPosition = para.ContentStart;
+                    }
+                    else
+                    {
+                        var caret = _editor.CaretPosition;
+                        var trailingText = caret.CompareTo(afterCheckStart) >= 0
+                            ? new TextRange(caret, para.ContentEnd).Text
+                            : "";
+                        if (!string.IsNullOrEmpty(trailingText))
+                            new TextRange(caret, para.ContentEnd).Text = "";
+
+                        var nextTodo = RichNoteSerializer.CreateTodoParagraph(false, trailingText);
+                        _editor.Document.Blocks.InsertAfter(para, nextTodo);
+                        var nextStart = ((InlineUIContainer)nextTodo.Inlines.FirstInline).ContentEnd;
+                        _editor.CaretPosition = string.IsNullOrEmpty(trailingText) ? nextTodo.ContentEnd : nextStart;
+                    }
                 }
-                else
-                {
-                    var nextTodo = RichNoteSerializer.CreateTodoParagraph(false);
-                    _editor.Document.Blocks.InsertAfter(para, nextTodo);
-                    _editor.CaretPosition = nextTodo.ContentEnd;
-                }
+                finally { _applyingInternalFormat = false; }
                 UpdatePlaceholderAndCount();
+                SyncDraftIfNeeded();
                 return;
+            }
+        }
+
+        // 在待办复选框紧右侧按 Backspace：退出待办恢复为普通段落。
+        if (e.Key == Key.Back && _editor.Selection.IsEmpty)
+        {
+            var para = _editor.CaretPosition.Paragraph;
+            if (para != null && RichNoteSerializer.TryGetTodoCheckBox(para, out _) &&
+                para.Inlines.FirstInline is InlineUIContainer container)
+            {
+                var beforeCaret = new TextRange(container.ContentEnd, _editor.CaretPosition).Text;
+                if (beforeCaret.Length == 0)
+                {
+                    e.Handled = true;
+                    _applyingInternalFormat = true;
+                    try
+                    {
+                        StripTodoFromParagraph(para);
+                        _editor.CaretPosition = para.ContentStart;
+                    }
+                    finally { _applyingInternalFormat = false; }
+                    UpdatePlaceholderAndCount();
+                    SyncDraftIfNeeded();
+                    return;
+                }
             }
         }
 
@@ -708,12 +1122,18 @@ internal sealed class NoteComposerControl : UserControl
         }
     }
 
+    private void SyncDraftIfNeeded()
+    {
+        if (!_suppressDraftSync && !_inlineEdit && _editingCardId == null)
+            _service.UpdateDraft(RichNoteSerializer.ToMarkdown(_editor.Document));
+    }
+
     private void UpdatePlaceholderAndCount()
     {
         var hasSpecialBlock = false;
         foreach (var b in _editor.Document.Blocks)
         {
-            if (b is Paragraph p && (RichNoteSerializer.TryGetTodoCheckBox(p, out _) || RichNoteSerializer.IsCodeParagraph(p)))
+            if (b is List || (b is Paragraph p && (RichNoteSerializer.TryGetTodoCheckBox(p, out _) || RichNoteSerializer.IsCodeParagraph(p))))
             {
                 hasSpecialBlock = true;
                 break;

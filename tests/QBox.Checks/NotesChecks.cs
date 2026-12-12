@@ -155,14 +155,14 @@ internal static class NotesChecks
             finally { DeleteDir(root); }
         });
 
-        checks.Run("速记标签管理：置顶排序、重命名（跳过代码块）与仅删标签/删标签和卡片", () =>
+        checks.Run("速记标签管理：置顶排序、同名拦截、重命名（含紧邻中文/加粗并跳过代码块和URL）与删标", () =>
         {
             var root = CreateTempDir();
             try
             {
                 var store = new NotesStore(root);
-                var c1 = store.Create("正文 #旧标签 参考\n```\n#旧标签 代码内不变\n```", "手动速记");
-                var c2 = store.Create("另一条 #热门 #旧标签", "手动速记");
+                var c1 = store.Create("放大收到#旧标签 参考 https://example.com#旧标签\n```\n#旧标签 代码内不变\n```", "手动速记");
+                var c2 = store.Create("另一条 **#旧标签** #热门", "手动速记");
                 var c3 = store.Create("高频 #热门", "手动速记");
 
                 // 置顶低频标签后应排在首位
@@ -171,11 +171,24 @@ internal static class NotesChecks
                 Equal("旧标签", tags[0].Tag);
                 True(tags[0].IsPinned);
 
-                // 重命名标签并保留置顶状态，且代码块内注释不受影响
-                Equal(2, store.RenameTag("旧标签", "新标签"));
+                // 重命名为已存在的同名标签应被拦截且不修改任何卡片
+                var dup = store.RenameTag("旧标签", "热门");
+                Equal(TagRenameStatus.Duplicate, dup.Status);
+                Equal(0, dup.UpdatedCards);
+                True(store.GetById(c1.Id)!.Tags.Contains("旧标签"));
+
+                // 合法重命名：同步更新正文与卡片 Tags，保留置顶状态，且代码块与 URL 锚点不变
+                var renamed = store.RenameTag("旧标签", "新标签");
+                Equal(TagRenameStatus.Success, renamed.Status);
+                Equal(2, renamed.UpdatedCards);
                 var updated1 = store.GetById(c1.Id)!;
-                True(updated1.Content.Contains("正文 #新标签 参考"));
+                var updated2 = store.GetById(c2.Id)!;
+                True(updated1.Content.Contains("放大收到#新标签"));
+                True(updated1.Content.Contains("https://example.com#旧标签"));
                 True(updated1.Content.Contains("#旧标签 代码内不变"));
+                True(updated1.Tags.Contains("新标签"));
+                True(updated2.Content.Contains("**#新标签**"));
+                True(updated2.Tags.Contains("新标签"));
                 Equal("新标签", store.GetTagCounts()[0].Tag);
                 True(store.GetTagCounts()[0].IsPinned);
 
@@ -184,7 +197,7 @@ internal static class NotesChecks
                 var stripped1 = store.GetById(c1.Id)!;
                 True(!stripped1.IsDeleted);
                 Equal(0, stripped1.Tags.Length);
-                True(stripped1.Content.Contains("正文"));
+                True(stripped1.Content.Contains("放大收到"));
 
                 // 删除标签和卡片：批量移入回收站
                 Equal(2, store.DeleteTag("热门", moveCardsToTrash: true));

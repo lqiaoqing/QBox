@@ -8,8 +8,9 @@ namespace QBox.Core.Notes;
 /// </summary>
 public static partial class NoteMarkdownParser
 {
-    [GeneratedRegex(@"(?<=^|[\s，。、；：！？（(\[【])#([\p{L}\p{N}_/\-]+)", RegexOptions.Multiline)]
-    private static partial Regex TagRegex();
+    // 统一标签匹配边界：跳过 URL 锚点（https://...#sec）与代码块，支持行首、空白、标点、格式符号或中文后紧跟 #标签。
+    [GeneratedRegex(@"https?://[^\s<>()""'）)】]+|(?<![A-Za-z0-9_/#])#([\p{L}\p{N}_/\-]+)", RegexOptions.Multiline)]
+    private static partial Regex TagOrUrlRegex();
 
     [GeneratedRegex(@"^(\s*[-*]\s+)\[([ xX])\](\s+.*)$")]
     private static partial Regex TodoLineRegex();
@@ -17,11 +18,11 @@ public static partial class NoteMarkdownParser
     [GeneratedRegex(@"^(\s*)(\d+)\.\s+(.*)$")]
     private static partial Regex OrderedLineRegex();
 
-    [GeneratedRegex(@"(https?://[^\s<>()""'）)】]+|(?<=^|[\s，。、；：！？（(\[【])#[\p{L}\p{N}_/\-]+)")]
+    [GeneratedRegex(@"(https?://[^\s<>()""'）)】]+|(?<![A-Za-z0-9_/#])#[\p{L}\p{N}_/\-]+)")]
     private static partial Regex LeafTokenRegex();
 
     /// <summary>
-    /// 从正文中提取去重后的 #标签列表（自动跳过围栏代码块内容）。
+    /// 从正文中提取去重后的 #标签列表（自动跳过围栏代码块与 URL 锚点）。
     /// </summary>
     public static string[] ExtractTags(string? markdown)
     {
@@ -40,14 +41,81 @@ public static partial class NoteMarkdownParser
             }
             if (inCode) continue;
 
-            foreach (Match match in TagRegex().Matches(line))
+            foreach (Match match in TagOrUrlRegex().Matches(line))
             {
+                if (!match.Groups[1].Success) continue;
                 var tag = match.Groups[1].Value.Trim('/');
                 if (tag.Length == 0 || tag.Length > 48) continue;
                 if (seen.Add(tag)) tags.Add(tag);
             }
         }
         return [.. tags];
+    }
+
+    /// <summary>
+    /// 使用与 ExtractTags 完全一致的边界规则替换正文中的 #oldTag 为 #newTag（自动跳过代码块与 URL 锚点）。
+    /// </summary>
+    public static string ReplaceTag(string markdown, string oldTag, string newTag)
+    {
+        if (string.IsNullOrEmpty(markdown)) return markdown;
+        var src = oldTag.Trim().TrimStart('#').Trim('/');
+        var dst = newTag.Trim().TrimStart('#').Trim('/');
+        if (src.Length == 0 || dst.Length == 0) return markdown;
+
+        var lines = NormalizeLineEndings(markdown).Split('\n');
+        var inCode = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (IsFenceLine(lines[i]))
+            {
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) continue;
+            lines[i] = TagOrUrlRegex().Replace(lines[i], match =>
+            {
+                if (!match.Groups[1].Success) return match.Value;
+                var matched = match.Groups[1].Value.Trim('/');
+                return string.Equals(matched, src, StringComparison.OrdinalIgnoreCase)
+                    ? "#" + dst
+                    : match.Value;
+            });
+        }
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// 使用与 ExtractTags 完全一致的边界规则移除正文中的 #tag（自动跳过代码块与 URL 锚点）。
+    /// </summary>
+    public static string RemoveTag(string markdown, string tag)
+    {
+        if (string.IsNullOrEmpty(markdown)) return markdown;
+        var target = tag.Trim().TrimStart('#').Trim('/');
+        if (target.Length == 0) return markdown;
+
+        var lines = NormalizeLineEndings(markdown).Split('\n');
+        var inCode = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (IsFenceLine(lines[i]))
+            {
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) continue;
+            var replaced = TagOrUrlRegex().Replace(lines[i], match =>
+            {
+                if (!match.Groups[1].Success) return match.Value;
+                var matched = match.Groups[1].Value.Trim('/');
+                return string.Equals(matched, target, StringComparison.OrdinalIgnoreCase)
+                    ? ""
+                    : match.Value;
+            });
+            while (replaced.Contains("  ", StringComparison.Ordinal))
+                replaced = replaced.Replace("  ", " ", StringComparison.Ordinal);
+            lines[i] = replaced.TrimEnd();
+        }
+        return string.Join('\n', lines).Trim();
     }
 
     /// <summary>

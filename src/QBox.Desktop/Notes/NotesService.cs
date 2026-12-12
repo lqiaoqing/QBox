@@ -149,11 +149,11 @@ internal sealed class NotesService
         return pinned;
     }
 
-    public int RenameTag(string oldTag, string newTag)
+    public TagRenameResult RenameTag(string oldTag, string newTag)
     {
-        var changed = _store.RenameTag(oldTag, newTag);
-        if (changed > 0) NotifyChanged();
-        return changed;
+        var result = _store.RenameTag(oldTag, newTag);
+        if (result.Status == TagRenameStatus.Success) NotifyChanged();
+        return result;
     }
 
     public int DeleteTag(string tag, bool moveCardsToTrash)

@@ -493,25 +493,37 @@ public sealed class NotesStore
     }
 
     /// <summary>
-    /// 批量重命名标签：精确替换所有未删除卡片正文中的 #旧标签（自动跳过代码块与 URL 锚点）。
+    /// 批量重命名标签：校验同名冲突并同步替换所有未删除卡片正文中的 #旧标签（与 ExtractTags 规则完全一致）。
     /// </summary>
-    public int RenameTag(string oldTag, string newTag)
+    public TagRenameResult RenameTag(string oldTag, string newTag)
     {
         var src = CleanTagName(oldTag);
         var dst = CleanTagName(newTag);
-        if (src.Length == 0 || dst.Length == 0 || string.Equals(src, dst, StringComparison.Ordinal))
-            return 0;
+        if (src.Length == 0 || dst.Length == 0 || dst.Length > 48 || dst.Any(char.IsWhiteSpace))
+            return new(TagRenameStatus.Invalid, 0);
+        if (string.Equals(src, dst, StringComparison.Ordinal))
+            return new(TagRenameStatus.Unchanged, 0);
 
         var changed = 0;
         lock (_gate)
         {
+            // 若新名称已存在于其他未删除卡片的标签中（忽略大小写且非自身仅大小写调整），拦截并提示同名冲突。
+            if (!string.Equals(src, dst, StringComparison.OrdinalIgnoreCase))
+            {
+                var duplicateExists = _cards.Any(card =>
+                    !card.IsDeleted &&
+                    card.Tags.Any(t => string.Equals(t, dst, StringComparison.OrdinalIgnoreCase)));
+                if (duplicateExists)
+                    return new(TagRenameStatus.Duplicate, 0);
+            }
+
             var now = _time.GetUtcNow();
             for (var i = 0; i < _cards.Count; i++)
             {
                 var card = _cards[i];
                 if (card.IsDeleted || !card.Tags.Any(t => string.Equals(t, src, StringComparison.OrdinalIgnoreCase)))
                     continue;
-                var nextContent = ReplaceTagInMarkdown(card.Content, src, dst);
+                var nextContent = NoteMarkdownParser.ReplaceTag(card.Content, src, dst);
                 if (string.Equals(nextContent, card.Content, StringComparison.Ordinal)) continue;
                 var updated = BuildCard(
                     card.Id,
@@ -529,14 +541,15 @@ public sealed class NotesStore
                 changed++;
             }
 
-            if (_pinnedTags.Remove(src)) _pinnedTags.Add(dst);
-            if (changed > 0 || _pinnedTags.Contains(dst))
+            var wasPinned = _pinnedTags.Remove(src);
+            if (wasPinned) _pinnedTags.Add(dst);
+            if (changed > 0 || wasPinned)
             {
                 SortCardsLocked();
                 SaveIndexLocked();
             }
         }
-        return changed;
+        return new(TagRenameStatus.Success, changed);
     }
 
     /// <summary>
@@ -566,7 +579,7 @@ public sealed class NotesStore
                 }
                 else
                 {
-                    var stripped = RemoveTagFromMarkdown(card.Content, clean);
+                    var stripped = NoteMarkdownParser.RemoveTag(card.Content, clean);
                     var updated = BuildCard(
                         card.Id,
                         stripped,
@@ -595,50 +608,6 @@ public sealed class NotesStore
     }
 
     private static string CleanTagName(string? tag) => (tag ?? "").Trim().TrimStart('#').Trim('/');
-
-    private static string ReplaceTagInMarkdown(string markdown, string oldTag, string newTag)
-    {
-        var lines = NoteMarkdownParser.NormalizeLineEndings(markdown).Split('\n');
-        var inCode = false;
-        var pattern = $@"(?<=^|[\s，。、；：！？（(\[【])#{System.Text.RegularExpressions.Regex.Escape(oldTag)}(?=$|[\s，。、；：！？）)\]】])";
-        for (var i = 0; i < lines.Length; i++)
-        {
-            if (lines[i].TrimStart().StartsWith("```", StringComparison.Ordinal))
-            {
-                inCode = !inCode;
-                continue;
-            }
-            if (inCode) continue;
-            lines[i] = System.Text.RegularExpressions.Regex.Replace(
-                lines[i],
-                pattern,
-                "#" + newTag,
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        }
-        return string.Join('\n', lines);
-    }
-
-    private static string RemoveTagFromMarkdown(string markdown, string tag)
-    {
-        var lines = NoteMarkdownParser.NormalizeLineEndings(markdown).Split('\n');
-        var inCode = false;
-        var pattern = $@"(?<=^|[\s，。、；：！？（(\[【])#{System.Text.RegularExpressions.Regex.Escape(tag)}(?=$|[\s，。、；：！？）)\]】])[ \t]*";
-        for (var i = 0; i < lines.Length; i++)
-        {
-            if (lines[i].TrimStart().StartsWith("```", StringComparison.Ordinal))
-            {
-                inCode = !inCode;
-                continue;
-            }
-            if (inCode) continue;
-            lines[i] = System.Text.RegularExpressions.Regex.Replace(
-                lines[i],
-                pattern,
-                "",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase).TrimEnd();
-        }
-        return string.Join('\n', lines).Trim();
-    }
 
     private int ScoreCard(NoteCard card, string rawQuery, PreparedQuery preparedQuery, CancellationToken cancellationToken)
     {

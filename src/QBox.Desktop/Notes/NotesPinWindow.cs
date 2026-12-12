@@ -62,6 +62,7 @@ internal sealed class NotesPinWindow : Window
     private readonly Border _cardStage;
     private readonly Grid _stageHost;
     private readonly WrapPanel _themeBar;
+    private readonly Button _footerMoodButton;
     private readonly TextBlock _statusLabel;
     private PinTheme _currentTheme = Themes[0];
     private FooterMoodKind _footerMood = FooterMoodKind.TimeNote;
@@ -132,9 +133,17 @@ internal sealed class NotesPinWindow : Window
         copyTxtBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
         copyTxtBtn.Margin = new Thickness(0, 0, 4, 0);
 
+        // 始终在顶栏提供「脚标」切换按钮，即使切到「纯净留白」也能随时一键切回，且不影响高清图导出。
+        _footerMoodButton = NotesThemeHelpers.CreatePillButton("脚标·时光", CycleFooterMood, cornerRadius: 6);
+        _footerMoodButton.FontSize = 11;
+        _footerMoodButton.Padding = new Thickness(7, 3.5, 7, 3.5);
+        _footerMoodButton.Margin = new Thickness(0, 0, 4, 0);
+        _footerMoodButton.ToolTip = "切换底部脚标（时光随笔 / 文艺金句 / 简洁字数 / 纯净留白）";
+
         var closeBtn = NotesThemeHelpers.CreateIconButton(null, "×", "关闭悬浮卡片 (Esc)", Close, size: 24);
         closeBtn.Margin = new Thickness(0);
 
+        rightBtns.Children.Add(_footerMoodButton);
         rightBtns.Children.Add(copyImgBtn);
         rightBtns.Children.Add(saveImgBtn);
         rightBtns.Children.Add(copyTxtBtn);
@@ -440,20 +449,7 @@ internal sealed class NotesPinWindow : Window
         }
         else
         {
-            // 纯净留白模式下提供极轻不可见点击热区，方便用户再次切回其他脚标
-            var restoreHint = new TextBlock
-            {
-                Text = "·",
-                FontSize = 11,
-                Foreground = mutedBrush,
-                Opacity = 0.25,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 10, 0, 0),
-                Cursor = Cursors.Hand,
-                ToolTip = "点击切换卡片脚标风格"
-            };
-            restoreHint.MouseLeftButtonUp += (_, _) => CycleFooterMood();
-            contentStack.Children.Add(restoreHint);
+            // 纯净留白模式不放任何多余视觉元素，随时可通过顶部「脚标·留白」按钮切回。
         }
 
         // 5. 外框组装（手札使用双细线画框，票根带左右半圆缺口）
@@ -603,6 +599,13 @@ internal sealed class NotesPinWindow : Window
                 _ => FooterMoodKind.TimeNote
             };
         }
+        _footerMoodButton.Content = _footerMood switch
+        {
+            FooterMoodKind.TimeNote => "脚标·时光",
+            FooterMoodKind.LiteraryQuote => "脚标·金句",
+            FooterMoodKind.SimpleWordCount => "脚标·简洁",
+            _ => "脚标·留白"
+        };
         RenderCard(_currentCard);
     }
 

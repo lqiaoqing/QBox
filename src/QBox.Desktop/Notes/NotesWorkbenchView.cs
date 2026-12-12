@@ -290,14 +290,21 @@ internal sealed class NotesWorkbenchView : UserControl
 
     private UIElement CreateTagRailRow(NoteTagCount tag, bool isSelected)
     {
-        var grid = new Grid { Margin = new Thickness(0, 0, 0, 2) };
-        var rowSurface = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 5.5, 6, 5.5), Cursor = Cursors.Hand };
+        // 锁定行高与右侧槽位尺寸，用 Visibility.Hidden 替代 Collapsed，彻底消除鼠标上下滑过时的排版抖动。
+        var rowSurface = new Border
+        {
+            Height = 32,
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(10, 0, 6, 0),
+            Margin = new Thickness(0, 0, 0, 2),
+            Cursor = Cursors.Hand
+        };
         if (isSelected) rowSurface.SetResourceReference(Border.BackgroundProperty, "WarmSelected");
         else rowSurface.Background = Brushes.Transparent;
 
-        var dock = new DockPanel { LastChildFill = true };
+        var dock = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center };
 
-        var rightZone = new Grid { Margin = new Thickness(4, 0, 0, 0) };
+        var rightZone = new Grid { Width = 26, Height = 22, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         var countText = new TextBlock
         {
             Text = tag.Count.ToString(),
@@ -309,7 +316,8 @@ internal sealed class NotesWorkbenchView : UserControl
         };
         var moreBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.MoreDotsGlyph, null, "管理标签", () => { }, size: 22, glyphSize: 13);
         moreBtn.Margin = new Thickness(0);
-        moreBtn.Visibility = Visibility.Collapsed;
+        moreBtn.HorizontalAlignment = HorizontalAlignment.Right;
+        moreBtn.Visibility = Visibility.Hidden;
         moreBtn.Click += (_, e) =>
         {
             e.Handled = true;
@@ -343,13 +351,13 @@ internal sealed class NotesWorkbenchView : UserControl
         rowSurface.MouseEnter += (_, _) =>
         {
             if (!isSelected) rowSurface.SetResourceReference(Border.BackgroundProperty, "WarmResult");
-            countText.Visibility = Visibility.Collapsed;
+            countText.Visibility = Visibility.Hidden;
             moreBtn.Visibility = Visibility.Visible;
         };
         rowSurface.MouseLeave += (_, _) =>
         {
             if (!isSelected) rowSurface.Background = Brushes.Transparent;
-            moreBtn.Visibility = Visibility.Collapsed;
+            moreBtn.Visibility = Visibility.Hidden;
             countText.Visibility = Visibility.Visible;
         };
         rowSurface.MouseLeftButtonUp += (_, _) =>
@@ -365,8 +373,7 @@ internal sealed class NotesWorkbenchView : UserControl
             OpenTagMenu(rowSurface, tag);
         };
 
-        grid.Children.Add(rowSurface);
-        return grid;
+        return rowSurface;
     }
 
     private void OpenTagMenu(UIElement anchor, NoteTagCount tag)
@@ -381,12 +388,29 @@ internal sealed class NotesWorkbenchView : UserControl
             new("重命名标签", NotesThemeHelpers.EditGlyph, () =>
             {
                 var owner = Window.GetWindow(this);
-                var nextName = NotesThemeHelpers.ShowTagRenameDialog(owner, tag.Tag);
+                var existingTags = _service.GetTagCounts();
+                var nextName = NotesThemeHelpers.ShowTagRenameDialog(owner, tag.Tag, candidate =>
+                {
+                    if (!string.Equals(candidate, tag.Tag, StringComparison.OrdinalIgnoreCase) &&
+                        existingTags.Any(item => string.Equals(item.Tag, candidate, StringComparison.OrdinalIgnoreCase)))
+                        return $"已存在同名标签 #{candidate}，请换一个名称。";
+                    return null;
+                });
                 if (string.IsNullOrWhiteSpace(nextName) || string.Equals(nextName, tag.Tag, StringComparison.Ordinal)) return;
-                var changed = _service.RenameTag(tag.Tag, nextName);
+                var result = _service.RenameTag(tag.Tag, nextName);
+                if (result.Status == TagRenameStatus.Duplicate)
+                {
+                    ShowStatus($"改名失败：已存在同名标签 #{nextName}");
+                    return;
+                }
+                if (result.Status != TagRenameStatus.Success)
+                {
+                    ShowStatus("标签改名失败，请检查名称是否合法");
+                    return;
+                }
                 if (string.Equals(_selectedTag, tag.Tag, StringComparison.OrdinalIgnoreCase))
                     _selectedTag = nextName;
-                ShowStatus($"已将 #{tag.Tag} 重命名为 #{nextName}（更新 {changed} 张卡片）");
+                ShowStatus($"已将 #{tag.Tag} 重命名为 #{nextName}（同步更新 {result.UpdatedCards} 张卡片）");
             }),
             new(null, null, null, IsSeparator: true),
             new("仅删除标签", NotesThemeHelpers.TrashGlyph, () =>

@@ -254,14 +254,14 @@ internal static class NotesThemeHelpers
     }
 
     /// <summary>
-    /// 轻量标签重命名弹窗。
+    /// 轻量标签重命名弹窗：支持自定义校验（如拦截同名标签）并在对话框内直接给出红色错误提示。
     /// </summary>
-    public static string? ShowTagRenameDialog(Window? owner, string oldTag)
+    public static string? ShowTagRenameDialog(Window? owner, string oldTag, Func<string, string?>? validate = null)
     {
         var dialog = new Window
         {
             Title = "重命名标签",
-            Width = 320,
+            Width = 336,
             SizeToContent = SizeToContent.Height,
             WindowStyle = WindowStyle.None,
             ResizeMode = ResizeMode.NoResize,
@@ -286,28 +286,64 @@ internal static class NotesThemeHelpers
             Text = oldTag,
             FontSize = 13,
             Padding = new Thickness(8, 6, 8, 6),
-            Margin = new Thickness(0, 0, 0, 12)
+            Margin = new Thickness(0, 0, 0, 6)
         };
         input.SetResourceReference(Control.BackgroundProperty, "WarmCanvas");
         input.SetResourceReference(Control.ForegroundProperty, "WarmInk");
         input.SetResourceReference(Control.BorderBrushProperty, "WarmBorder");
         stack.Children.Add(input);
 
-        string? result = null;
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        buttons.Children.Add(CreatePillButton("取消", () => dialog.Close(), focusable: true));
-        var confirmBtn = CreatePillButton("确认重命名", () =>
+        var errorText = new TextBlock
         {
-            result = input.Text.Trim().TrimStart('#');
+            FontSize = 11.5,
+            Margin = new Thickness(0, 0, 0, 10),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed
+        };
+        errorText.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
+        stack.Children.Add(errorText);
+
+        string? result = null;
+        void TryConfirm()
+        {
+            var candidate = input.Text.Trim().TrimStart('#').Trim('/');
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                errorText.Text = "标签名称不能为空。";
+                errorText.Visibility = Visibility.Visible;
+                return;
+            }
+            if (candidate.Any(char.IsWhiteSpace))
+            {
+                errorText.Text = "标签名称不能包含空格。";
+                errorText.Visibility = Visibility.Visible;
+                return;
+            }
+            if (validate != null && validate(candidate) is { Length: > 0 } err)
+            {
+                errorText.Text = err;
+                errorText.Visibility = Visibility.Visible;
+                return;
+            }
+            result = candidate;
             dialog.Close();
-        }, primary: true, focusable: true);
+        }
+
+        input.TextChanged += (_, _) =>
+        {
+            if (errorText.Visibility == Visibility.Visible) errorText.Visibility = Visibility.Collapsed;
+        };
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 0) };
+        buttons.Children.Add(CreatePillButton("取消", () => dialog.Close(), focusable: true));
+        var confirmBtn = CreatePillButton("确认重命名", TryConfirm, primary: true, focusable: true);
         confirmBtn.Margin = new Thickness(0);
         buttons.Children.Add(confirmBtn);
         stack.Children.Add(buttons);
 
         input.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter) { result = input.Text.Trim().TrimStart('#'); dialog.Close(); }
+            if (e.Key == Key.Enter) { e.Handled = true; TryConfirm(); }
             else if (e.Key == Key.Escape) dialog.Close();
         };
 
