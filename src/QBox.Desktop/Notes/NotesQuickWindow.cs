@@ -169,6 +169,8 @@ internal sealed class NotesQuickWindow : Window
     {
         _closing = true;
         UninstallMouseHook();
+        _composer.Detach();
+        _service.FlushDraft();
         _service.Changed -= RefreshList;
         Close();
     }
@@ -387,14 +389,19 @@ internal sealed class NotesQuickWindow : Window
 
     private void HideIfAllowed()
     {
-        if (_closing || _stayOpen || _dragging || !IsVisible) return;
+        if (_closing || _stayOpen || _dragging || NotesThemeHelpers.HasOpenPopup || !IsVisible) return;
+        _service.FlushDraft();
         Hide();
     }
 
     private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (IsVisible) InstallMouseHook();
-        else UninstallMouseHook();
+        else
+        {
+            _service.FlushDraft();
+            UninstallMouseHook();
+        }
     }
 
     private void InstallMouseHook()
@@ -413,7 +420,7 @@ internal sealed class NotesQuickWindow : Window
     private nint OnGlobalMouse(int code, nint message, nint data)
     {
         if (code >= 0 && (message == WmLButtonDown || message == WmRButtonDown || message == WmMButtonDown) &&
-            IsVisible && !_stayOpen && !_dragging)
+            IsVisible && !_stayOpen && !_dragging && !NotesThemeHelpers.HasOpenPopup)
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != 0 && GetWindowRect(hwnd, out var rect))

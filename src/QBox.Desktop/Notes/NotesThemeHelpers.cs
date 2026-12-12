@@ -23,6 +23,19 @@ internal sealed record NoteMenuEntry(
 /// </summary>
 internal static class NotesThemeHelpers
 {
+    private static int _openPopupCount;
+
+    /// <summary>
+    /// 供快捷浮窗全局鼠标钩子查询当前是否有速记子菜单/弹窗处于打开状态，避免点击弹出项时误收起浮窗。
+    /// </summary>
+    public static bool HasOpenPopup => _openPopupCount > 0;
+
+    public static void TrackPopup(Popup popup)
+    {
+        popup.Opened += (_, _) => _openPopupCount++;
+        popup.Closed += (_, _) => { if (_openPopupCount > 0) _openPopupCount--; };
+    }
+
     public const string SearchGlyph = "M7,2 A5,5 0 1 0 7,12 A5,5 0 1 0 7,2 M11,11 L15.5,15.5";
     public const string ImageGlyph = "M2.5,3.5 H15.5 Q16.5,3.5 16.5,4.5 V13.5 Q16.5,14.5 15.5,14.5 H2.5 Q1.5,14.5 1.5,13.5 V4.5 Q1.5,3.5 2.5,3.5 Z M6,7.2 A1.2,1.2 0 1 0 6,7.21 M2.5,13 L6.2,9.5 L9,12 L11.5,9.5 L15.5,13";
     public const string BulletListGlyph = "M6.5,4.5 H15.5 M6.5,9 H15.5 M6.5,13.5 H15.5 M2.8,4.5 A0.8,0.8 0 1 0 2.8,4.51 M2.8,9 A0.8,0.8 0 1 0 2.8,9.01 M2.8,13.5 A0.8,0.8 0 1 0 2.8,13.51";
@@ -184,6 +197,7 @@ internal static class NotesThemeHelpers
             StaysOpen = false,
             AllowsTransparency = true
         };
+        TrackPopup(popup);
 
         var stack = new StackPanel();
         foreach (var entry in entries)
@@ -350,8 +364,62 @@ internal static class NotesThemeHelpers
         shell.Child = stack;
         dialog.Content = shell;
         dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
-        dialog.ShowDialog();
+        _openPopupCount++;
+        try { dialog.ShowDialog(); }
+        finally { if (_openPopupCount > 0) _openPopupCount--; }
         return string.IsNullOrWhiteSpace(result) ? null : result;
+    }
+
+    /// <summary>
+    /// 轻量二次确认弹窗（用于清空回收站等不可逆操作防误触）。
+    /// </summary>
+    public static bool ShowConfirmDialog(Window? owner, string title, string message, string confirmLabel, bool danger = true)
+    {
+        var dialog = new Window
+        {
+            Title = title,
+            Width = 340,
+            SizeToContent = SizeToContent.Height,
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+            ShowInTaskbar = false,
+            Owner = owner,
+            FontFamily = new FontFamily("Microsoft YaHei UI")
+        };
+        dialog.SetResourceReference(Window.BackgroundProperty, "WarmCanvas");
+        dialog.SetResourceReference(Window.ForegroundProperty, "WarmInk");
+
+        var shell = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 14, 16, 14) };
+        shell.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
+        shell.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+        var desc = new TextBlock { Text = message, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) };
+        desc.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        stack.Children.Add(desc);
+
+        var confirmed = false;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(CreatePillButton("取消", () => dialog.Close(), focusable: true));
+        var okBtn = CreatePillButton(confirmLabel, () => { confirmed = true; dialog.Close(); }, primary: !danger, danger: danger, focusable: true);
+        if (danger)
+        {
+            okBtn.SetResourceReference(Control.BackgroundProperty, "WarmDangerSurface");
+            okBtn.SetResourceReference(Control.BorderBrushProperty, "WarmDanger");
+        }
+        okBtn.Margin = new Thickness(0);
+        buttons.Children.Add(okBtn);
+        stack.Children.Add(buttons);
+
+        dialog.KeyDown += (_, e) => { if (e.Key == Key.Escape) dialog.Close(); };
+        shell.Child = stack;
+        dialog.Content = shell;
+        _openPopupCount++;
+        try { dialog.ShowDialog(); }
+        finally { if (_openPopupCount > 0) _openPopupCount--; }
+        return confirmed;
     }
 
     public static (Border Container, TextBox Input) CreateSearchBox(string placeholder, Action<string> onChanged, double fontSize = 12.5, double height = 30)

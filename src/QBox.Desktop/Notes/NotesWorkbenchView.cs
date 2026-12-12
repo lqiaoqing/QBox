@@ -21,6 +21,7 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly TextBox _searchBox;
     private readonly ComboBox _sortCombo;
     private readonly NoteComposerControl _composer;
+    private readonly ScrollViewer _mainScroll;
     private readonly StackPanel _cardList;
     private readonly Button _batchButton;
     private readonly Border _batchBar;
@@ -33,6 +34,7 @@ internal sealed class NotesWorkbenchView : UserControl
     private NoteSortKind _sort = NoteSortKind.UpdatedDesc;
     private string? _selectedTag;
     private string? _editingCardId;
+    private int _visibleLimit = 50;
     private bool _batchMode;
     private bool _updatingTagCombo;
 
@@ -119,7 +121,11 @@ internal sealed class NotesWorkbenchView : UserControl
         DockPanel.SetDock(rightTools, Dock.Right);
         topDock.Children.Add(rightTools);
 
-        var (searchBorder, searchInput) = NotesThemeHelpers.CreateSearchBox("搜索笔记、#标签或拼音... (Ctrl+F)", _ => RefreshCardsOnly(), fontSize: 12.5, height: 30);
+        var (searchBorder, searchInput) = NotesThemeHelpers.CreateSearchBox("搜索笔记、#标签或拼音... (Ctrl+F)", _ =>
+        {
+            _visibleLimit = 50;
+            RefreshCardsOnly(preserveScroll: false);
+        }, fontSize: 12.5, height: 30);
         searchBorder.MaxWidth = 360;
         searchBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
         searchBorder.Margin = new Thickness(0, 0, 12, 0);
@@ -186,8 +192,8 @@ internal sealed class NotesWorkbenchView : UserControl
         DockPanel.SetDock(_statusText, Dock.Bottom);
         rightDock.Children.Add(_statusText);
 
-        // 主滚动区：顶部独立新建发卡框 + 卡片流（支持原位展开编辑）
-        var mainScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
+        // 主滚动区：顶部独立新建发卡框 + 分批渲染卡片流（保持滚动位置不回顶）
+        _mainScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
         var mainStack = new StackPanel();
 
         _composer = new NoteComposerControl(_service, compact: false) { Margin = new Thickness(0, 0, 0, 16) };
@@ -197,8 +203,8 @@ internal sealed class NotesWorkbenchView : UserControl
         _cardList = new StackPanel();
         mainStack.Children.Add(_cardList);
 
-        mainScroll.Content = mainStack;
-        rightDock.Children.Add(mainScroll);
+        _mainScroll.Content = mainStack;
+        rightDock.Children.Add(_mainScroll);
 
         Grid.SetColumn(rightDock, 1);
         root.Children.Add(rightDock);
@@ -221,7 +227,12 @@ internal sealed class NotesWorkbenchView : UserControl
             ShowStatus(_service.LoadWarning);
     }
 
-    public void Detach() => _service.Changed -= RefreshAll;
+    public void Detach()
+    {
+        _service.Changed -= RefreshAll;
+        _composer.Detach();
+        _service.FlushDraft();
+    }
 
     private void RefreshAll()
     {
@@ -254,8 +265,10 @@ internal sealed class NotesWorkbenchView : UserControl
                 _filter = currentKind;
                 _selectedTag = null;
                 _editingCardId = null;
+                _visibleLimit = 50;
                 if (currentKind == NoteFilterKind.Trash && _batchMode) ToggleBatchMode();
                 RefreshAll();
+                _mainScroll.ScrollToTop();
             }));
         }
 
@@ -419,18 +432,19 @@ internal sealed class NotesWorkbenchView : UserControl
                 if (string.Equals(_selectedTag, tag.Tag, StringComparison.OrdinalIgnoreCase)) _selectedTag = null;
                 ShowStatus($"已从 {count} 张卡片中移除 #{tag.Tag}（正文已保留）");
             }, Danger: true),
-            new("删除标签和卡片", NotesThemeHelpers.TrashGlyph, () =>
+            new($"删除标签和 {tag.Count} 张卡片", NotesThemeHelpers.TrashGlyph, () =>
             {
                 var count = _service.DeleteTag(tag.Tag, moveCardsToTrash: true);
                 if (string.Equals(_selectedTag, tag.Tag, StringComparison.OrdinalIgnoreCase)) _selectedTag = null;
-                ShowStatus($"已将 #{tag.Tag} 下的 {count} 张卡片移入回收站");
+                ShowStatus($"已将 #{tag.Tag} 下的 {count} 张卡片移入回收站（可随时恢复）");
             }, Danger: true)
         };
         NotesThemeHelpers.ShowIconPopupMenu(anchor, entries, minWidth: 162);
     }
 
-    private void RefreshCardsOnly()
+    private void RefreshCardsOnly(bool preserveScroll = true)
     {
+        var savedOffset = preserveScroll ? _mainScroll.VerticalOffset : 0;
         var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
         _composer.Visibility = isTrash ? Visibility.Collapsed : Visibility.Visible;
         _trashBar.Visibility = isTrash ? Visibility.Visible : Visibility.Collapsed;
@@ -457,9 +471,10 @@ internal sealed class NotesWorkbenchView : UserControl
             return;
         }
 
-        foreach (var card in cards)
+        var countToShow = Math.Min(cards.Length, _visibleLimit);
+        for (var i = 0; i < countToShow; i++)
         {
-            // 原位编辑：在当前卡片位置直接展开所见即所得编辑器，不动顶部新建框。
+            var card = cards[i];
             if (!isTrash && string.Equals(_editingCardId, card.Id, StringComparison.Ordinal))
             {
                 var inlineEditor = new NoteComposerControl(
@@ -510,12 +525,29 @@ internal sealed class NotesWorkbenchView : UserControl
                     _selectedTag = string.Equals(_selectedTag, tag, StringComparison.OrdinalIgnoreCase) ? null : tag;
                     _filter = NoteFilterKind.All;
                     _editingCardId = null;
+                    _visibleLimit = 50;
                     RefreshAll();
+                    _mainScroll.ScrollToTop();
                 },
                 onNotify: ShowStatus));
         }
 
+        if (cards.Length > countToShow)
+        {
+            var remaining = cards.Length - countToShow;
+            var moreBtn = NotesThemeHelpers.CreatePillButton($"加载更多（还有 {remaining} 张）", () =>
+            {
+                _visibleLimit += 50;
+                RefreshCardsOnly();
+            }, cornerRadius: 8);
+            moreBtn.HorizontalAlignment = HorizontalAlignment.Center;
+            moreBtn.Margin = new Thickness(0, 4, 0, 12);
+            _cardList.Children.Add(moreBtn);
+        }
+
         UpdateBatchButtons();
+        if (preserveScroll && savedOffset > 0)
+            Dispatcher.BeginInvoke(() => _mainScroll.ScrollToVerticalOffset(savedOffset));
     }
 
     private void ToggleBatchMode()
@@ -592,8 +624,21 @@ internal sealed class NotesWorkbenchView : UserControl
 
     private void EmptyTrash()
     {
+        var trashCount = _service.GetStats().Trash;
+        if (trashCount == 0)
+        {
+            ShowStatus("回收站已经是空的");
+            return;
+        }
+        var ok = NotesThemeHelpers.ShowConfirmDialog(
+            Window.GetWindow(this),
+            "清空回收站",
+            $"确定要永久删除回收站中的 {trashCount} 张卡片吗？此操作不可恢复。",
+            "确认清空",
+            danger: true);
+        if (!ok) return;
         var count = _service.EmptyTrash();
-        ShowStatus(count > 0 ? $"已彻底清空回收站中的 {count} 张卡片" : "回收站已经是空的");
+        ShowStatus($"已彻底清空回收站中的 {count} 张卡片");
     }
 
     private void UpdateBatchButtons()

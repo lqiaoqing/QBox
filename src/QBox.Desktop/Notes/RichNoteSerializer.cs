@@ -12,35 +12,50 @@ namespace QBox.Desktop.Notes;
 
 /// <summary>
 /// WPF FlowDocument 与标准 Markdown 之间的无损双向转换器：
-/// 完整继承 Span/Run 组合样式，支持紧凑列表样式、真·所见即所得待办复选框与视觉代码块。
+/// - 使用动态响应浅/深色主题的共享高亮画刷；
+/// - 使用显式 Tag 区分行内代码与代码块，杜绝代码块换行后被误包反引号；
+/// - 完整继承 Span/Run 组合样式，支持紧凑列表与真·所见即所得待办/代码块。
 /// </summary>
 internal static class RichNoteSerializer
 {
     public const string TodoParagraphTag = "note-todo";
     public const string TodoCheckTag = "note-todo-check";
     public const string CodeParagraphTag = "note-code";
+    public const string InlineCodeRunTag = "note-inline-code";
     public const string TagRunTag = "note-tag";
 
     public static readonly Color HighlightLightColor = Color.FromRgb(0xFF, 0xEC, 0x99);
     public static readonly Color HighlightDarkColor = Color.FromRgb(0x63, 0x4F, 0x1D);
 
-    public static SolidColorBrush CreateHighlightBrush()
+    private static readonly SolidColorBrush SharedHighlightBrush = InitHighlightBrush();
+
+    public static SolidColorBrush HighlightBrush => SharedHighlightBrush;
+
+    private static SolidColorBrush InitHighlightBrush()
     {
-        var isDark = QBoxTheme.Current["Canvas"].R < 0x80;
-        var brush = new SolidColorBrush(isDark ? HighlightDarkColor : HighlightLightColor);
-        brush.Freeze();
+        var brush = new SolidColorBrush(CurrentHighlightColor());
+        QBoxTheme.Current.PropertyChanged += (_, _) =>
+        {
+            var next = CurrentHighlightColor();
+            if (Application.Current?.Dispatcher is { HasShutdownStarted: false } dispatcher)
+            {
+                if (dispatcher.CheckAccess()) brush.Color = next;
+                else dispatcher.BeginInvoke(() => brush.Color = next);
+            }
+        };
         return brush;
     }
 
+    private static Color CurrentHighlightColor() =>
+        QBoxTheme.Current["Canvas"].R < 0x80 ? HighlightDarkColor : HighlightLightColor;
+
     public static bool IsHighlightBrush(object? value)
     {
+        if (ReferenceEquals(value, SharedHighlightBrush)) return true;
         if (value is not SolidColorBrush solid) return false;
         return solid.Color == HighlightLightColor || solid.Color == HighlightDarkColor;
     }
 
-    /// <summary>
-    /// 为 FlowDocument 注入紧凑的列表与段落样式，解决 WPF 默认 List 缩进过深的问题。
-    /// </summary>
     public static void ApplyDocumentStyles(FlowDocument document)
     {
         document.PagePadding = new Thickness(0);
@@ -90,14 +105,14 @@ internal static class RichNoteSerializer
             Tag = CodeParagraphTag,
             FontFamily = new FontFamily("Consolas"),
             FontSize = 12.5,
-            Padding = new Thickness(10, 7, 10, 7),
-            Margin = new Thickness(0, 4, 0, 5),
+            Padding = new Thickness(10, 6, 10, 6),
+            Margin = new Thickness(0, 3, 0, 3),
             BorderThickness = new Thickness(1)
         };
         para.SetResourceReference(TextElement.BackgroundProperty, "WarmCanvas");
         para.SetResourceReference(Block.BorderBrushProperty, "WarmBorder");
         para.SetResourceReference(TextElement.ForegroundProperty, "WarmInk");
-        para.Inlines.Add(new Run(code) { FontFamily = new FontFamily("Consolas") });
+        para.Inlines.Add(new Run(code));
         return para;
     }
 
@@ -139,9 +154,6 @@ internal static class RichNoteSerializer
 
     public static bool IsCodeParagraph(Paragraph paragraph) => Equals(paragraph.Tag, CodeParagraphTag);
 
-    /// <summary>
-    /// 将 RichTextBox 的 FlowDocument 序列化为标准 Markdown 正文。
-    /// </summary>
     public static string ToMarkdown(FlowDocument document)
     {
         var lines = new List<string>();
@@ -204,9 +216,6 @@ internal static class RichNoteSerializer
         return string.Join('\n', lines);
     }
 
-    /// <summary>
-    /// 将标准 Markdown 还原为带真实富文本样式、复选框与视觉代码块的 FlowDocument。
-    /// </summary>
     public static void LoadMarkdown(FlowDocument document, string? markdown)
     {
         ApplyDocumentStyles(document);
@@ -255,7 +264,9 @@ internal static class RichNoteSerializer
                     document.Blocks.Add(CreateTodoParagraph(block.IsChecked, block.Text));
                     break;
                 case NoteBlockKind.CodeBlock:
-                    document.Blocks.Add(CreateCodeParagraph(block.Text, block.Language));
+                    var codeLines = NoteMarkdownParser.NormalizeLineEndings(block.Text).Split('\n');
+                    foreach (var cl in codeLines)
+                        document.Blocks.Add(CreateCodeParagraph(cl, block.Language));
                     break;
                 case NoteBlockKind.Heading:
                     var hPara = CreateNormalParagraph();
@@ -308,10 +319,11 @@ internal static class RichNoteSerializer
                 run.TextDecorations = decorations;
 
             if ((inline.Style & NoteInlineStyle.Highlight) != 0)
-                run.Background = CreateHighlightBrush();
+                run.Background = HighlightBrush;
 
             if ((inline.Style & NoteInlineStyle.Code) != 0)
             {
+                run.Tag = InlineCodeRunTag;
                 run.FontFamily = new FontFamily("Consolas");
                 run.SetResourceReference(TextElement.BackgroundProperty, "WarmResult");
             }
@@ -333,7 +345,6 @@ internal static class RichNoteSerializer
             CollectStyledSegments(inline, NoteInlineStyle.None, segments);
         }
 
-        // 合并相邻同样式片段，避免生成碎裂的 **a****b** 标记。
         var merged = new List<(string Text, NoteInlineStyle Style)>();
         foreach (var seg in segments)
         {
@@ -358,7 +369,6 @@ internal static class RichNoteSerializer
                 continue;
             }
 
-            // 保留前后空白在格式标记之外，保证 Markdown 解析准确。
             var leadLen = 0;
             while (leadLen < text.Length && char.IsWhiteSpace(text[leadLen])) leadLen++;
             var trailLen = 0;
@@ -402,7 +412,6 @@ internal static class RichNoteSerializer
 
         if (inline is Run run && !string.IsNullOrEmpty(run.Text))
         {
-            // #标签 Run 仅用于视觉高亮，不额外包裹加粗符号。
             if (Equals(run.Tag, TagRunTag) || run.Text.TrimStart().StartsWith('#'))
                 combined &= ~NoteInlineStyle.Bold;
             output.Add((run.Text, combined));
@@ -424,7 +433,8 @@ internal static class RichNoteSerializer
         }
         if (IsHighlightBrush(element.Background))
             style |= NoteInlineStyle.Highlight;
-        if (string.Equals(element.FontFamily?.Source, "Consolas", StringComparison.OrdinalIgnoreCase))
+        // 仅明确标记为行内代码的 Run 才序列化反引号，彻底杜绝代码块或普通等宽行误包 `...`。
+        if (Equals(element.Tag, InlineCodeRunTag))
             style |= NoteInlineStyle.Code;
         return style;
     }

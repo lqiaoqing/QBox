@@ -64,10 +64,10 @@ internal sealed class NoteCardControl : Border
                 quickHoverControls.Add(pasteBtn);
             }
 
-            // 直接在 ··· 左侧提供「复制」与「编辑」矢量图标，无需点开二级菜单。
-            var copyBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.CopyGlyph, null, "复制正文", () =>
+            // 直接在 ··· 左侧提供「复制」与「编辑」矢量图标，复制默认输出无格式符号的干净纯文本。
+            var copyBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.CopyGlyph, null, "复制纯文本", () =>
             {
-                if (service.CopyTextToClipboard(card.Content)) onNotify?.Invoke("已复制卡片正文");
+                if (service.CopyCardPlainText(card)) onNotify?.Invoke("已复制纯文本");
             }, size: 26, glyphSize: 13.5);
             copyBtn.Opacity = 0.55;
             rightZone.Children.Add(copyBtn);
@@ -222,6 +222,10 @@ internal sealed class NoteCardControl : Border
         else
         {
             entries.Add(new("悬浮卡片", NotesThemeHelpers.FloatCardGlyph, () => service.PinToScreen(card)));
+            entries.Add(new("复制 Markdown", NotesThemeHelpers.CodeGlyph, () =>
+            {
+                if (service.CopyCardMarkdown(card)) onNotify?.Invoke("已复制 Markdown 原文");
+            }));
             entries.Add(new(card.IsPinned ? "取消置顶" : "置顶卡片", NotesThemeHelpers.PinGlyph, () => service.TogglePin(card.Id)));
             entries.Add(new(card.IsArchived ? "取消归档" : "归档", NotesThemeHelpers.ArchiveGlyph, () => service.ToggleArchive(card.Id)));
             entries.Add(new(null, null, null, IsSeparator: true));

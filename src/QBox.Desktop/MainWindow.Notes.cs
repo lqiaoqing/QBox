@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Media.Imaging;
 using QBox.Core.Notes;
 using QBox.Desktop.Notes;
 using QBox.Desktop.Translation;
@@ -26,15 +27,30 @@ public partial class MainWindow
             directory,
             Dispatcher,
             _store.Log,
-            () => _settings.NotesDraft,
-            draft =>
-            {
-                if (string.Equals(_settings.NotesDraft, draft, StringComparison.Ordinal)) return;
-                _settings = _settings with { NotesDraft = draft };
-                SaveSettings();
-            },
+            _settings.NotesDraft,
             PinNoteToScreen,
+            PinAttachmentBitmapToScreen,
             GrabSelectionForNotesAsync);
+    }
+
+    private void PinAttachmentBitmapToScreen(BitmapSource bitmap)
+    {
+        if (_quitting || _capture == null) return;
+        var cursor = System.Windows.Forms.Cursor.Position;
+        var area = System.Windows.Forms.Screen.FromPoint(cursor).WorkingArea;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        var scaleX = dpi.DpiScaleX <= 0 ? 1.0 : dpi.DpiScaleX;
+        var scaleY = dpi.DpiScaleY <= 0 ? 1.0 : dpi.DpiScaleY;
+        var dipW = bitmap.PixelWidth / scaleX;
+        var dipH = bitmap.PixelHeight / scaleY;
+        var maxW = (area.Width / scaleX) * 0.78;
+        var maxH = (area.Height / scaleY) * 0.78;
+        var ratio = Math.Min(1.0, Math.Min(maxW / Math.Max(1, dipW), maxH / Math.Max(1, dipH)));
+        var targetW = Math.Max(120, dipW * ratio);
+        var targetH = Math.Max(90, dipH * ratio);
+        var left = (area.Left / scaleX) + ((area.Width / scaleX) - targetW) / 2.0;
+        var top = (area.Top / scaleY) + ((area.Height / scaleY) - targetH) / 2.0;
+        _capture.CreatePin(bitmap, left, top, targetW, targetH);
     }
 
     private string ResolveNotesDirectory() =>
@@ -114,6 +130,7 @@ public partial class MainWindow
 
     private void ShutdownNotes()
     {
+        _notes?.FlushDraft();
         foreach (var pin in _pinnedNoteWindows.ToArray())
             pin.Close();
         _pinnedNoteWindows.Clear();

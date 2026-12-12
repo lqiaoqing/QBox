@@ -712,8 +712,8 @@ internal sealed class NotesPinWindow : Window
 
     private void CopyCardText()
     {
-        if (_service.CopyTextToClipboard(_currentCard.Content))
-            _statusLabel.Text = "✓ 已复制文字";
+        if (_service.CopyCardPlainText(_currentCard))
+            _statusLabel.Text = "✓ 已复制纯文本";
     }
 
     private void OnHeaderDrag(object sender, MouseButtonEventArgs e)

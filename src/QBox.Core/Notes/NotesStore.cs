@@ -16,11 +16,13 @@ public sealed class NotesStore
     private readonly TimeProvider _time;
     private readonly string _directory;
     private readonly string _indexPath;
+    private readonly string _draftPath;
     private readonly string _cardsDirectory;
     private readonly string _assetsDirectory;
     private readonly List<NoteCard> _cards = [];
     private readonly HashSet<string> _pinnedTags = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConditionalWeakTable<NoteCard, PreparedApplicationName> _preparedSearchText = new();
+    private NoteDraft _draft = NoteDraft.Empty;
     private bool _loadBlocked;
 
     public NotesStore(string directory, TimeProvider? timeProvider = null)
@@ -28,6 +30,7 @@ public sealed class NotesStore
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         _directory = Path.GetFullPath(directory);
         _indexPath = Path.Combine(_directory, "index.json");
+        _draftPath = Path.Combine(_directory, "draft.json");
         _cardsDirectory = Path.Combine(_directory, "cards");
         _assetsDirectory = Path.Combine(_directory, "assets");
         _time = timeProvider ?? TimeProvider.System;
@@ -55,8 +58,46 @@ public sealed class NotesStore
             foreach (var tag in pinnedTags)
                 if (!string.IsNullOrWhiteSpace(tag)) _pinnedTags.Add(tag.Trim());
             _loadBlocked = false;
+            _draft = ReadDraftLocked();
             SortCardsLocked();
             if (loaded.Length > 0) CleanupOrphanAssetsLocked();
+        }
+    }
+
+    public NoteDraft LoadDraft()
+    {
+        lock (_gate) return _draft;
+    }
+
+    public void SaveDraft(NoteDraft draft)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        var clean = new NoteDraft(draft.Text ?? "", NormalizeAttachments(draft.Attachments));
+        lock (_gate)
+        {
+            _draft = clean;
+            Directory.CreateDirectory(_directory);
+            var temp = _draftPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(clean, JsonOptions));
+                File.Move(temp, _draftPath, overwrite: true);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+    }
+
+    private NoteDraft ReadDraftLocked()
+    {
+        try
+        {
+            if (!File.Exists(_draftPath)) return NoteDraft.Empty;
+            var loaded = JsonSerializer.Deserialize<NoteDraft>(File.ReadAllBytes(_draftPath), JsonOptions);
+            return loaded == null ? NoteDraft.Empty : new NoteDraft(loaded.Text ?? "", NormalizeAttachments(loaded.Attachments));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return NoteDraft.Empty;
         }
     }
 
@@ -781,8 +822,10 @@ public sealed class NotesStore
     private void CleanupOrphanAssetsLocked()
     {
         if (_loadBlocked || !Directory.Exists(_assetsDirectory)) return;
+        // 草稿中待发送的图片附件也必须视为已引用，防止清理孤立附件时误删草稿贴图。
         var referenced = _cards
             .SelectMany(card => card.Attachments)
+            .Concat(_draft.Attachments)
             .Select(ResolveAttachmentPath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

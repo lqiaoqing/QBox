@@ -93,6 +93,14 @@ public sealed record NoteCard(
 }
 
 /// <summary>
+/// 速记未发送草稿（独立保存在 draft.json，避免每次按键重写 settings.json，同时保留待发送图片附件）。
+/// </summary>
+public sealed record NoteDraft(string Text, string[] Attachments)
+{
+    public static NoteDraft Empty { get; } = new("", []);
+}
+
+/// <summary>
 /// 速记索引快照（用于 index.json 原子持久化，向后兼容旧版缺省 PinnedTags）。
 /// </summary>
 internal sealed record NotesIndexSnapshot(int Version, NoteCard[] Cards, string[]? PinnedTags = null);

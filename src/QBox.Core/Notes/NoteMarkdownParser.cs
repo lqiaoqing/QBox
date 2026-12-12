@@ -119,6 +119,57 @@ public static partial class NoteMarkdownParser
     }
 
     /// <summary>
+    /// 将 Markdown 正文转换为去除格式标记（**、<u>、==、~~、`、```）的干净纯文本，
+    /// 保留换行、列表前缀、待办状态与 #标签，适用于常规「复制」与「回贴」。
+    /// </summary>
+    public static string ToPlainText(string? markdown)
+    {
+        if (string.IsNullOrEmpty(markdown)) return "";
+        var blocks = ParseBlocks(markdown);
+        if (blocks.Count == 0) return "";
+        var lines = new List<string>(blocks.Count);
+        foreach (var block in blocks)
+        {
+            switch (block.Kind)
+            {
+                case NoteBlockKind.Divider:
+                    lines.Add("---");
+                    break;
+                case NoteBlockKind.CodeBlock:
+                    lines.Add(block.Text);
+                    break;
+                case NoteBlockKind.Todo:
+                    lines.Add((block.IsChecked ? "[x] " : "[ ] ") + FlattenInlines(block.Text));
+                    break;
+                case NoteBlockKind.Bullet:
+                    lines.Add("• " + FlattenInlines(block.Text));
+                    break;
+                case NoteBlockKind.OrderedList:
+                    lines.Add($"{block.OrderNumber}. " + FlattenInlines(block.Text));
+                    break;
+                case NoteBlockKind.Quote:
+                    lines.Add(FlattenInlines(block.Text));
+                    break;
+                default:
+                    lines.Add(FlattenInlines(block.Text));
+                    break;
+            }
+        }
+        return string.Join('\n', lines);
+    }
+
+    private static string FlattenInlines(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (var inline in ParseInlines(text))
+        {
+            if (inline.Kind == NoteInlineKind.Tag) sb.Append('#').Append(inline.Text);
+            else sb.Append(inline.Text);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// 统计去除 Markdown 语法标记与空白后的可读字数。
     /// </summary>
     public static int CountWords(string? markdown)

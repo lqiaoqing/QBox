@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -13,57 +15,95 @@ using QBox.Windows.Clipboard;
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 速记桌面服务：协调 NotesStore 持久化、UI 变更通知、图片编码保存、文本回贴与草稿同步。
+/// 速记桌面服务：协调 NotesStore 持久化、400ms 防抖草稿（文本+附件）、原图贴图展示、纯文本回贴与变更通知。
 /// </summary>
 internal sealed class NotesService
 {
     private readonly Dispatcher _dispatcher;
     private readonly Action<Exception> _log;
-    private readonly Func<string> _getDraft;
-    private readonly Action<string> _saveDraft;
     private readonly Action<NoteCard> _pinCardToScreen;
+    private readonly Action<BitmapSource> _pinImageToScreen;
     private readonly Func<nint, Task<string?>> _grabSelectionAsync;
+    private readonly DispatcherTimer _draftTimer;
     private NotesStore _store;
+    private NoteDraft _draft = NoteDraft.Empty;
+    private bool _draftDirty;
     private string? _loadWarning;
 
     public NotesService(
         string storageDirectory,
         Dispatcher dispatcher,
         Action<Exception> log,
-        Func<string> getDraft,
-        Action<string> saveDraft,
+        string? legacySettingsDraft,
         Action<NoteCard> pinCardToScreen,
+        Action<BitmapSource> pinImageToScreen,
         Func<nint, Task<string?>> grabSelectionAsync)
     {
         _dispatcher = dispatcher;
         _log = log;
-        _getDraft = getDraft;
-        _saveDraft = saveDraft;
         _pinCardToScreen = pinCardToScreen;
+        _pinImageToScreen = pinImageToScreen;
         _grabSelectionAsync = grabSelectionAsync;
+        _draftTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(400) };
+        _draftTimer.Tick += (_, _) => FlushDraft();
         _store = new NotesStore(storageDirectory);
-        LoadStore();
+        LoadStore(legacySettingsDraft);
     }
 
     public event Action? Changed;
+    public event Action<object?>? DraftChanged;
 
     public string StorageDirectory => _store.DirectoryPath;
     public string? LoadWarning => _loadWarning;
-    public string Draft => _getDraft();
+    public NoteDraft CurrentDraft => _draft;
 
-    public void UpdateDraft(string draft)
+    /// <summary>
+    /// 防抖保存未发送草稿（正文 + 待发送图片附件）至独立的 notes/draft.json，避免每次按键重写 settings.json。
+    /// </summary>
+    public void UpdateDraft(string text, IReadOnlyList<string> attachments, object? source, bool immediate = false)
     {
-        try { _saveDraft(draft ?? ""); }
+        var cleanAttachments = attachments
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var next = new NoteDraft(text ?? "", cleanAttachments);
+        if (string.Equals(_draft.Text, next.Text, StringComparison.Ordinal) &&
+            _draft.Attachments.SequenceEqual(next.Attachments, StringComparer.OrdinalIgnoreCase))
+            return;
+
+        _draft = next;
+        _draftDirty = true;
+        DraftChanged?.Invoke(source);
+
+        if (immediate)
+        {
+            FlushDraft();
+        }
+        else
+        {
+            _draftTimer.Stop();
+            _draftTimer.Start();
+        }
+    }
+
+    public void FlushDraft()
+    {
+        _draftTimer.Stop();
+        if (!_draftDirty) return;
+        _draftDirty = false;
+        try { _store.SaveDraft(_draft); }
         catch (Exception error) { _log(error); }
     }
 
     public void SwitchStorageDirectory(string nextDirectory)
     {
+        FlushDraft();
         var full = Path.GetFullPath(nextDirectory);
         if (string.Equals(full, _store.DirectoryPath, StringComparison.OrdinalIgnoreCase)) return;
         _store = new NotesStore(full);
-        LoadStore();
+        LoadStore(null);
         NotifyChanged();
+        DraftChanged?.Invoke(null);
     }
 
     public NoteCard[] Query(NoteQuery? query = null) => _store.Query(query);
@@ -163,8 +203,6 @@ internal sealed class NotesService
         return affected;
     }
 
-    public bool Delete(string id) => MoveToTrash(id) != null;
-
     public NoteCard MergeCards(IReadOnlyList<string> cardIds, bool archiveOriginals = true)
     {
         var merged = _store.MergeCards(cardIds, archiveOriginals);
@@ -172,9 +210,6 @@ internal sealed class NotesService
         return merged;
     }
 
-    /// <summary>
-    /// 供剪贴板、截图、翻译等其他模块一键调用，将内容或图片直接存为一张速记卡片。
-    /// </summary>
     public NoteCard? SaveFromExternal(string? content, string sourceTitle, byte[]? imageBytes = null)
     {
         try
@@ -192,9 +227,6 @@ internal sealed class NotesService
         }
     }
 
-    /// <summary>
-    /// 从当前 WPF 剪贴板读取图片并去重保存到本地 assets/ 目录。
-    /// </summary>
     public string? TrySaveClipboardImage()
     {
         try
@@ -242,6 +274,42 @@ internal sealed class NotesService
         }
     }
 
+    /// <summary>
+    /// 无损加载附件原始分辨率位图，供贴图浮窗清晰展示与滚轮缩放。
+    /// </summary>
+    public BitmapImage? LoadFullImage(string relativePath)
+    {
+        try
+        {
+            var fullPath = _store.ResolveAttachmentPath(relativePath);
+            if (!File.Exists(fullPath)) return null;
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.UriSource = new Uri(fullPath, UriKind.Absolute);
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception error)
+        {
+            _log(error);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 点击速记中的图片附件时，复用 QBox 贴图浮窗（支持缩放、拖动、双击关闭、OCR 与右键复制保存）展示。
+    /// </summary>
+    public void PreviewAttachmentAsPin(string relativePath)
+    {
+        var full = LoadFullImage(relativePath);
+        if (full != null)
+            _pinImageToScreen(full);
+        else
+            OpenAttachmentFile(relativePath);
+    }
+
     public bool CopyTextToClipboard(string text)
     {
         if (string.IsNullOrEmpty(text)) return false;
@@ -257,9 +325,20 @@ internal sealed class NotesService
         }
     }
 
+    /// <summary>
+    /// 复制去除格式标记的干净纯文本（适用于聊天框、文档等日常粘贴）。
+    /// </summary>
+    public bool CopyCardPlainText(NoteCard card)
+    {
+        var plain = NoteMarkdownParser.ToPlainText(card.Content);
+        return CopyTextToClipboard(string.IsNullOrEmpty(plain) ? card.Content : plain);
+    }
+
+    public bool CopyCardMarkdown(NoteCard card) => CopyTextToClipboard(card.Content);
+
     public void PasteCardToTarget(NoteCard card, nint targetWindow)
     {
-        if (!CopyTextToClipboard(card.Content)) return;
+        if (!CopyCardPlainText(card)) return;
         if (targetWindow == 0) return;
         _ = Task.Run(() =>
         {
@@ -268,9 +347,6 @@ internal sealed class NotesService
         });
     }
 
-    /// <summary>
-    /// 方案 A 的按需抓取入口：从唤起浮窗前的前台窗口读取当前选中文字。
-    /// </summary>
     public async Task<(string Text, string WindowTitle)> GrabSelectionFromWindowAsync(nint targetWindow)
     {
         var title = GetWindowTitle(targetWindow);
@@ -310,23 +386,17 @@ internal sealed class NotesService
         catch (Exception error) { _log(error); }
     }
 
-    public static string FormatRelativeTime(DateTimeOffset utcTime)
-    {
-        var local = utcTime.ToLocalTime();
-        var now = DateTimeOffset.Now;
-        var span = now - local;
-        if (span.TotalMinutes < 1) return "刚刚";
-        if (span.TotalHours < 1) return $"{(int)span.TotalMinutes} 分钟前";
-        if (local.Date == now.Date) return $"今天 {local:HH:mm}";
-        if (local.Date == now.Date.AddDays(-1)) return $"昨天 {local:HH:mm}";
-        return local.Year == now.Year ? local.ToString("MM-dd HH:mm") : local.ToString("yyyy-MM-dd HH:mm");
-    }
-
-    private void LoadStore()
+    private void LoadStore(string? legacySettingsDraft)
     {
         try
         {
             _store.Load();
+            _draft = _store.LoadDraft();
+            if (string.IsNullOrEmpty(_draft.Text) && _draft.Attachments.Length == 0 && !string.IsNullOrEmpty(legacySettingsDraft))
+            {
+                _draft = new NoteDraft(legacySettingsDraft, []);
+                _store.SaveDraft(_draft);
+            }
             _loadWarning = null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)

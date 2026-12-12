@@ -208,6 +208,38 @@ internal static class NotesChecks
             }
             finally { DeleteDir(root); }
         });
+
+        checks.Run("速记纯文本导出：去除格式符号并保留结构、待办与 #标签", () =>
+        {
+            var md = "1. **加粗**与<u>下划线</u>和==高亮== #想法\n- [ ] 待办事项\n```\necho hi\n```";
+            var plain = NoteMarkdownParser.ToPlainText(md);
+            Equal("1. 加粗与下划线和高亮 #想法\n[ ] 待办事项\necho hi", plain);
+        });
+
+        checks.Run("速记草稿持久化：独立保存 draft.json 且孤立清理保护草稿贴图", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new NotesStore(root);
+                var img = store.SaveAttachment([137, 80, 78, 71, 9, 8, 7, 6], ".png");
+                var card = store.Create("临时卡片", "手动速记");
+                store.SaveDraft(new NoteDraft("未发送草稿 #待定", [img]));
+
+                // 即使删除所有正式卡片，草稿引用的图片附件也不应被误删
+                store.DeletePermanently(card.Id);
+                True(File.Exists(store.ResolveAttachmentPath(img)));
+
+                // 重新加载后草稿正文与待发送图片完好恢复
+                var reloaded = new NotesStore(root);
+                reloaded.Load();
+                var loadedDraft = reloaded.LoadDraft();
+                Equal("未发送草稿 #待定", loadedDraft.Text);
+                Equal(1, loadedDraft.Attachments.Length);
+                Equal(img, loadedDraft.Attachments[0]);
+            }
+            finally { DeleteDir(root); }
+        });
     }
 
     private static string CreateTempDir()
