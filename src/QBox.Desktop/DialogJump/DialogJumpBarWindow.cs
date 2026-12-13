@@ -26,6 +26,7 @@ internal sealed class DialogJumpBarWindow : Window
     private const double OuterPaddingBottom = 10;
 
     private readonly Func<string, FileDialogKind, int, CancellationToken, Task<IReadOnlyList<SearchHit>>> _searchProvider;
+    private readonly Func<bool> _isIndexReady;
     private readonly Action<string> _onJumpPath;
     private readonly Action _onExplorerButtonClick;
     private readonly Func<Task<IReadOnlyList<DialogJumpEntry>>> _loadQuickEntries;
@@ -38,6 +39,7 @@ internal sealed class DialogJumpBarWindow : Window
     private readonly TextBlock _placeholderText;
     private readonly Button _explorerButton;
     private readonly TextBlock _explorerLabel;
+    private readonly Border _hotkeyChip;
     private readonly TextBlock _hotkeyBadge;
     private readonly Button _menuButton;
     private readonly Border _toastOverlay;
@@ -63,12 +65,14 @@ internal sealed class DialogJumpBarWindow : Window
     private FileDialogKind _dialogKind = FileDialogKind.OpenFile;
     private DialogJumpFileAction _fileAction = DialogJumpFileAction.FillOnly;
     private string _hotkeyDisplay = "Ctrl+G";
+    private long _menuClosedAtTicks;
     private bool _allowClose;
 
     public bool IsAnyPopupOpen => _searchPopup.IsOpen || _menuPopup.IsOpen;
 
     public DialogJumpBarWindow(
         Func<string, FileDialogKind, int, CancellationToken, Task<IReadOnlyList<SearchHit>>> searchProvider,
+        Func<bool> isIndexReady,
         Action<string> onJumpPath,
         Action onExplorerButtonClick,
         Func<Task<IReadOnlyList<DialogJumpEntry>>> loadQuickEntries,
@@ -77,6 +81,7 @@ internal sealed class DialogJumpBarWindow : Window
         Action onReturnFocusToDialog)
     {
         _searchProvider = searchProvider;
+        _isIndexReady = isIndexReady;
         _onJumpPath = onJumpPath;
         _onExplorerButtonClick = onExplorerButtonClick;
         _loadQuickEntries = loadQuickEntries;
@@ -220,17 +225,17 @@ internal sealed class DialogJumpBarWindow : Window
         _explorerLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         explorerContent.Children.Add(_explorerLabel);
 
-        var hotkeyChip = new Border
+        _hotkeyChip = new Border
         {
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(4, 1, 4, 1),
             VerticalAlignment = VerticalAlignment.Center
         };
-        hotkeyChip.SetResourceReference(Border.BackgroundProperty, "WarmShell");
+        _hotkeyChip.SetResourceReference(Border.BackgroundProperty, "WarmShell");
         _hotkeyBadge = new TextBlock { Text = _hotkeyDisplay, FontSize = 10.5, FontWeight = FontWeights.Medium };
         _hotkeyBadge.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
-        hotkeyChip.Child = _hotkeyBadge;
-        explorerContent.Children.Add(hotkeyChip);
+        _hotkeyChip.Child = _hotkeyBadge;
+        explorerContent.Children.Add(_hotkeyChip);
 
         _explorerButton = CreateBarButton(explorerContent, "一键切换到最近打开的资源管理器目录");
         _explorerButton.Click += (_, _) => _onExplorerButtonClick();
@@ -242,13 +247,14 @@ internal sealed class DialogJumpBarWindow : Window
         var menuText = new TextBlock { Text = "目录", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         menuText.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         menuContent.Children.Add(menuText);
-        menuContent.Children.Add(new TextBlock
+        var menuArrow = new TextBlock
         {
             Text = " ▾",
             FontSize = 10,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = (Brush)Application.Current.FindResource("WarmMuted")
-        });
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        menuArrow.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        menuContent.Children.Add(menuArrow);
         _menuButton = CreateBarButton(menuContent, "查看已打开的资源管理器、收藏与最近跳转目录");
         _menuButton.Margin = new Thickness(2, 0, 2, 0);
         _menuButton.Click += async (_, _) => await ToggleQuickMenuAsync();
@@ -350,6 +356,7 @@ internal sealed class DialogJumpBarWindow : Window
             _menuPopupBorder.Focus();
             Keyboard.Focus(_menuPopupBorder);
         };
+        _menuPopup.Closed += (_, _) => _menuClosedAtTicks = Environment.TickCount64;
 
         _toastTimer.Tick += (_, _) =>
         {
@@ -386,7 +393,7 @@ internal sealed class DialogJumpBarWindow : Window
         _hotkeyDisplay = string.IsNullOrWhiteSpace(hotkeyDisplay) ? "未启用" : hotkeyDisplay;
         _fileAction = fileAction;
         _hotkeyBadge.Text = _hotkeyDisplay;
-        _hotkeyBadge.Visibility = string.IsNullOrWhiteSpace(hotkeyDisplay) ? Visibility.Collapsed : Visibility.Visible;
+        _hotkeyChip.Visibility = string.IsNullOrWhiteSpace(hotkeyDisplay) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     public void UpdateContext(FileDialogKind kind, string? topExplorerFolder)
@@ -413,62 +420,65 @@ internal sealed class DialogJumpBarWindow : Window
     }
 
     /// <summary>
-    /// 按目标对话框的物理屏幕矩形（DWM 可见边界）精准定位吸附条，并在底部空间不足时自动切到顶部。
+    /// 按目标对话框的物理屏幕矩形（DWM 可见边界）与目标窗口真实 DPI 精准定位吸附条，
+    /// 兼容多显示器混合 DPI，并在底部空间不足时自动切到顶部。
     /// </summary>
-    public void PositionForDialog(DialogJumpRect dialogPhysicalBounds, bool showWithoutActivating)
+    public void PositionForDialog(nint dialogHwnd, DialogJumpRect dialogPhysicalBounds, bool showWithoutActivating)
     {
         if (!dialogPhysicalBounds.IsValid) return;
 
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-        var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        // 优先取目标对话框自身 DPI，避免吸附条未显示或跨屏时误用主屏 DPI 导致错位。
+        var targetScale = GetDialogDpiScale(dialogHwnd);
+        var dialogDipWidth = Math.Max(320, dialogPhysicalBounds.Width / targetScale);
+        var cardDipWidth = Math.Clamp(dialogDipWidth, 420, 820);
+        var totalDipWidth = cardDipWidth + OuterPaddingLeft + OuterPaddingRight;
+        var totalDipHeight = CardHeight + OuterPaddingTop + OuterPaddingBottom;
 
-        var dialogLeft = dialogPhysicalBounds.Left / scaleX;
-        var dialogTop = dialogPhysicalBounds.Top / scaleY;
-        var dialogRight = dialogPhysicalBounds.Right / scaleX;
-        var dialogBottom = dialogPhysicalBounds.Bottom / scaleY;
-        var dialogWidth = Math.Max(320, dialogRight - dialogLeft);
+        var physPadLeft = (int)Math.Round(OuterPaddingLeft * targetScale);
+        var physPadTop = (int)Math.Round(OuterPaddingTop * targetScale);
+        var physPadRight = (int)Math.Round(OuterPaddingRight * targetScale);
+        var physCardHeight = (int)Math.Round(CardHeight * targetScale);
+        var physTotalWidth = (int)Math.Round(totalDipWidth * targetScale);
+        var physTotalHeight = (int)Math.Round(totalDipHeight * targetScale);
+        var physGap = (int)Math.Round(4 * targetScale);
+        var physCardWidth = physTotalWidth - physPadLeft - physPadRight;
 
-        var cardWidth = Math.Clamp(dialogWidth, 420, 820);
-        var targetLeft = dialogLeft + (dialogWidth - cardWidth) / 2.0 - OuterPaddingLeft;
+        var workPhys = GetMonitorWorkAreaPhysical(dialogPhysicalBounds);
+        var physLeft = dialogPhysicalBounds.Left + (dialogPhysicalBounds.Width - physCardWidth) / 2 - physPadLeft;
+        var minPhysLeft = workPhys.Left - physPadLeft + physGap;
+        var maxPhysLeft = Math.Max(minPhysLeft, workPhys.Right - physTotalWidth + physPadRight - physGap);
+        physLeft = Math.Clamp(physLeft, minPhysLeft, maxPhysLeft);
 
-        // 获取对话框所在显示器的工作区，防止吸附条超出任务栏或屏幕边界。
-        var workArea = GetMonitorWorkAreaDip(dialogPhysicalBounds, scaleX, scaleY);
-        var totalHeight = CardHeight + OuterPaddingTop + OuterPaddingBottom;
-        var totalWidth = cardWidth + OuterPaddingLeft + OuterPaddingRight;
-
-        var preferBottomTop = dialogBottom + 4 - OuterPaddingTop;
-        double targetTop;
-        if (preferBottomTop + CardHeight + OuterPaddingTop <= workArea.Bottom - 2)
-            targetTop = preferBottomTop;
+        var preferBottomTop = dialogPhysicalBounds.Bottom + physGap - physPadTop;
+        int physTop;
+        if (preferBottomTop + physCardHeight + physPadTop <= workPhys.Bottom - 2)
+            physTop = preferBottomTop;
         else
-            targetTop = Math.Max(workArea.Top + 2, dialogTop - CardHeight - 4 - OuterPaddingTop);
+            physTop = Math.Max(workPhys.Top + 2, dialogPhysicalBounds.Top - physCardHeight - physGap - physPadTop);
 
-        targetLeft = Math.Clamp(targetLeft, workArea.Left - OuterPaddingLeft + 4, Math.Max(workArea.Left, workArea.Right - totalWidth + OuterPaddingRight - 4));
-
-        var nextLeft = Math.Round(targetLeft);
-        var nextTop = Math.Round(targetTop);
-        if (!showWithoutActivating && (Math.Abs(Left - nextLeft) > 1 || Math.Abs(Top - nextTop) > 1))
+        var handle = new WindowInteropHelper(this).EnsureHandle();
+        var moved = GetWindowRect(handle, out var currentRect) &&
+                    (Math.Abs(currentRect.Left - physLeft) > 2 || Math.Abs(currentRect.Top - physTop) > 2);
+        if (!showWithoutActivating && moved)
         {
             // 对话框被拖动时先收起展开中的下拉浮层，避免浮层停留在旧坐标。
             _searchPopup.IsOpen = false;
             _menuPopup.IsOpen = false;
         }
-        Width = totalWidth;
-        Height = totalHeight;
-        Left = nextLeft;
-        Top = nextTop;
-        _searchPopupBorder.Width = cardWidth;
+
+        Width = totalDipWidth;
+        Height = totalDipHeight;
+        _searchPopupBorder.Width = cardDipWidth;
 
         if (!IsVisible && showWithoutActivating)
         {
             ShowActivated = false;
             Show();
-            // 使用 SWP_NOACTIVATE 确保不抢占刚弹出的系统文件对话框焦点。
-            var handle = new WindowInteropHelper(this).Handle;
-            if (handle != 0)
-                SetWindowPos(handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040);
         }
+
+        // 直接以物理像素调用 SetWindowPos（SWP_NOACTIVATE），消除混合 DPI 跨屏时的 WPF 逻辑坐标偏移。
+        if (handle != 0)
+            SetWindowPos(handle, -1, physLeft, physTop, physTotalWidth, physTotalHeight, 0x0010 | (showWithoutActivating ? 0x0040U : 0U));
     }
 
     public void HideBar()
@@ -534,7 +544,8 @@ internal sealed class DialogJumpBarWindow : Window
 
     private async Task ToggleQuickMenuAsync()
     {
-        if (_menuPopup.IsOpen)
+        // StaysOpen=false 时二次点击按钮会先在 MouseDown 关闭 Popup，再触发 Click；短时间内不再重开实现正常开关切换。
+        if (_menuPopup.IsOpen || Environment.TickCount64 - _menuClosedAtTicks < 220)
         {
             _menuPopup.IsOpen = false;
             return;
@@ -542,10 +553,26 @@ internal sealed class DialogJumpBarWindow : Window
         await OpenQuickMenuAsync();
     }
 
-    private async Task ReloadQuickMenuAsync()
+    private async Task ReloadQuickMenuAsync(string? preserveSelectedPath = null)
     {
         _menuEntries = await _loadQuickEntries();
-        _selectedMenuIndex = _menuEntries.Count > 0 ? 0 : -1;
+        if (!string.IsNullOrEmpty(preserveSelectedPath))
+        {
+            var preserved = -1;
+            for (var i = 0; i < _menuEntries.Count; i++)
+            {
+                if (string.Equals(_menuEntries[i].Path, preserveSelectedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    preserved = i;
+                    break;
+                }
+            }
+            _selectedMenuIndex = preserved >= 0 ? preserved : (_menuEntries.Count > 0 ? Math.Clamp(_selectedMenuIndex, 0, _menuEntries.Count - 1) : -1);
+        }
+        else
+        {
+            _selectedMenuIndex = _menuEntries.Count > 0 ? 0 : -1;
+        }
         RenderQuickMenu();
     }
 
@@ -678,7 +705,7 @@ internal sealed class DialogJumpBarWindow : Window
             {
                 args.Handled = true;
                 _onToggleFavorite(entry.Path);
-                await ReloadQuickMenuAsync();
+                await ReloadQuickMenuAsync(entry.Path);
             };
             Grid.SetColumn(starBtn, 2);
             rowGrid.Children.Add(starBtn);
@@ -798,7 +825,14 @@ internal sealed class DialogJumpBarWindow : Window
         var query = _searchBox.Text.Trim();
         _placeholderText.Visibility = _searchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        _searchCts?.Cancel();
+        var previousCts = _searchCts;
+        _searchCts = null;
+        if (previousCts != null)
+        {
+            previousCts.Cancel();
+            previousCts.Dispose();
+        }
+
         if (query.Length == 0)
         {
             _searchHits = [];
@@ -812,10 +846,13 @@ internal sealed class DialogJumpBarWindow : Window
         _searchCts = cts;
         try
         {
+            // 轻量防抖，避免中文输入法连续击键时每键触发全盘索引扫描。
+            await Task.Delay(55, cts.Token);
             var hits = await _searchProvider(query, _dialogKind, 8, cts.Token);
             if (cts.IsCancellationRequested) return;
             _searchHits = hits;
             _selectedSearchIndex = hits.Count > 0 ? 0 : -1;
+            _searchEmptyText.Text = _isIndexReady() ? "未找到匹配的本地目录或文件" : "索引正在加载中，请稍候…";
             RenderSearchResults();
             _searchPopup.IsOpen = true;
         }
@@ -1053,7 +1090,24 @@ internal sealed class DialogJumpBarWindow : Window
         return path;
     }
 
-    private static Rect GetMonitorWorkAreaDip(DialogJumpRect dialogRect, double scaleX, double scaleY)
+    private double GetDialogDpiScale(nint dialogHwnd)
+    {
+        if (dialogHwnd != 0)
+        {
+            try
+            {
+                var dpiVal = GetDpiForWindow(dialogHwnd);
+                if (dpiVal >= 96) return dpiVal / 96.0;
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+        }
+        var dpi = VisualTreeHelper.GetDpi(this);
+        return dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+    }
+
+    private static NativeRect GetMonitorWorkAreaPhysical(DialogJumpRect dialogRect)
     {
         var centerX = (dialogRect.Left + dialogRect.Right) / 2;
         var centerY = (dialogRect.Top + dialogRect.Bottom) / 2;
@@ -1062,15 +1116,16 @@ internal sealed class DialogJumpBarWindow : Window
         {
             var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
             if (GetMonitorInfoW(monitor, ref info))
-            {
-                return new Rect(
-                    info.WorkArea.Left / scaleX,
-                    info.WorkArea.Top / scaleY,
-                    (info.WorkArea.Right - info.WorkArea.Left) / scaleX,
-                    (info.WorkArea.Bottom - info.WorkArea.Top) / scaleY);
-            }
+                return info.WorkArea;
         }
-        return SystemParameters.WorkArea;
+        var work = SystemParameters.WorkArea;
+        return new NativeRect
+        {
+            Left = (int)Math.Round(work.Left),
+            Top = (int)Math.Round(work.Top),
+            Right = (int)Math.Round(work.Right),
+            Bottom = (int)Math.Round(work.Bottom)
+        };
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1086,6 +1141,11 @@ internal sealed class DialogJumpBarWindow : Window
         public uint Flags;
     }
 
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
     [DllImport("user32.dll")]
     private static extern nint MonitorFromPoint(NativePoint pt, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]

@@ -9,6 +9,7 @@ namespace QBox.Windows.DialogJump;
 public static class FileDialogNavigator
 {
     private const uint WmCommand = 0x0111;
+    private const uint WmNextDlgCtl = 0x0028;
     private const uint WmSetText = 0x000C;
     private const uint WmGetText = 0x000D;
     private const uint WmGetTextLength = 0x000E;
@@ -65,18 +66,15 @@ public static class FileDialogNavigator
 
         BringDialogToForeground(target.Handle);
 
-        bool navigated;
-        if (target.Kind == FileDialogKind.SelectFolder && controls.AddressToolbar != 0)
+        // 若对话框当前已处于目标目录，直接跳过重复目录导航，避免在文件名框残留路径文本。
+        var alreadyInTargetDir = controls.AddressToolbar != 0 && BreadcrumbMatchesDirectory(controls.AddressToolbar, directoryPath);
+        var navigated = alreadyInTargetDir;
+        if (!navigated)
         {
-            // 「选择文件夹」对话框直接提交 IDOK 可能直接确认关闭，优先通过地址栏切入目录。
-            navigated = await TryNavigateViaAddressBarAsync(target.Handle, controls.AddressToolbar, directoryPath).ConfigureAwait(false);
-            if (!navigated && controls.FileNameEdit != 0)
-                navigated = await TryNavigateViaFileNameEditAsync(target.Handle, controls.FileNameEdit, controls.OkButton, directoryPath).ConfigureAwait(false);
-        }
-        else
-        {
+            // 实机验证：尾斜杠 + IDOK 主通道在打开、另存为与选择文件夹三种现代对话框下均可稳定切入目录且不误关对话框；
+            // 若被特殊宿主拦截，再走带结果校验的地址栏兜底通道。
             navigated = controls.FileNameEdit != 0 &&
-                        await TryNavigateViaFileNameEditAsync(target.Handle, controls.FileNameEdit, controls.OkButton, directoryPath).ConfigureAwait(false);
+                        await TryNavigateViaFileNameEditAsync(target.Handle, controls.FileNameEdit, controls.OkButton, controls.AddressToolbar, directoryPath).ConfigureAwait(false);
             if (!navigated && controls.AddressToolbar != 0)
                 navigated = await TryNavigateViaAddressBarAsync(target.Handle, controls.AddressToolbar, directoryPath).ConfigureAwait(false);
         }
@@ -88,9 +86,7 @@ public static class FileDialogNavigator
 
         if (isFile && controls.FileNameEdit != 0 && IsWindow(controls.FileNameEdit))
         {
-            await Task.Delay(70).ConfigureAwait(false);
-            SetControlText(controls.FileNameEdit, fileName);
-            SelectFileNameStem(controls.FileNameEdit, fileName);
+            await ApplyFileNameWithSettleAsync(target.Handle, controls.FileNameEdit, fileName).ConfigureAwait(false);
 
             if (fileAction == DialogJumpFileAction.FillAndConfirm && target.Kind == FileDialogKind.OpenFile)
             {
@@ -103,16 +99,35 @@ public static class FileDialogNavigator
 
         if (!string.IsNullOrEmpty(preservedFileName) && controls.FileNameEdit != 0 && IsWindow(controls.FileNameEdit))
         {
-            await Task.Delay(65).ConfigureAwait(false);
-            SetControlText(controls.FileNameEdit, preservedFileName);
-            SelectFileNameStem(controls.FileNameEdit, preservedFileName);
+            await ApplyFileNameWithSettleAsync(target.Handle, controls.FileNameEdit, preservedFileName).ConfigureAwait(false);
             return new DialogJumpResult(true, false, $"已跳转到「{displayDir}」· 已保留文件名");
         }
 
         return new DialogJumpResult(true, false, $"已跳转到「{displayDir}」");
     }
 
-    private static async Task<bool> TryNavigateViaFileNameEditAsync(nint dialogHwnd, nint editHwnd, nint okButton, string directoryPath)
+    /// <summary>
+    /// 在目录异步加载完成后写入文件名并把焦点切回文件名框，若加载过程冲掉了文本则补写一次。
+    /// </summary>
+    private static async Task ApplyFileNameWithSettleAsync(nint dialogHwnd, nint editHwnd, string fileName)
+    {
+        await Task.Delay(90).ConfigureAwait(false);
+        if (!IsWindow(editHwnd)) return;
+        SetControlText(editHwnd, fileName);
+        await Task.Delay(55).ConfigureAwait(false);
+        if (!IsWindow(editHwnd)) return;
+        if (!string.Equals(ReadControlText(editHwnd), fileName, StringComparison.Ordinal))
+            SetControlText(editHwnd, fileName);
+        _ = PostMessageW(dialogHwnd, WmNextDlgCtl, editHwnd, 1);
+        SelectFileNameStem(editHwnd, fileName);
+    }
+
+    private static async Task<bool> TryNavigateViaFileNameEditAsync(
+        nint dialogHwnd,
+        nint editHwnd,
+        nint okButton,
+        nint addressToolbar,
+        string directoryPath)
     {
         // 追加尾随反斜杠，明确告知系统文件对话框这是目录切换而非文件名提交。
         var dirWithSlash = directoryPath.EndsWith('\\') ? directoryPath : directoryPath + "\\";
@@ -122,13 +137,15 @@ public static class FileDialogNavigator
         if (!PostMessageW(dialogHwnd, WmCommand, IdOk, okButton))
             return false;
 
-        // 轮询等待系统对话框处理目录导航并清空或改写文件名框，避免固定长延迟。
-        for (var i = 0; i < 12; i++)
+        // 轮询等待对话框清空/改写文件名框或地址栏更新到目标目录，避免固定长延迟或假成功。
+        for (var i = 0; i < 16; i++)
         {
             await Task.Delay(25).ConfigureAwait(false);
             if (!IsWindow(dialogHwnd)) return true;
             var current = ReadControlText(editHwnd);
             if (!string.Equals(current, dirWithSlash, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (addressToolbar != 0 && BreadcrumbMatchesDirectory(addressToolbar, directoryPath))
                 return true;
         }
 
@@ -150,19 +167,52 @@ public static class FileDialogNavigator
         PostMessageW(toolbarHwnd, WmLButtonUp, 0, lParam);
 
         nint addressEdit = 0;
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 12; i++)
         {
             await Task.Delay(25).ConfigureAwait(false);
             addressEdit = FindAddressBarEdit(dialogHwnd);
             if (addressEdit != 0 && IsWindowVisible(addressEdit)) break;
         }
-        if (addressEdit == 0) return false;
+        if (addressEdit == 0 || !IsWindowVisible(addressEdit)) return false;
 
         if (!SetControlText(addressEdit, directoryPath)) return false;
-        PostMessageW(addressEdit, WmKeyDown, VkReturn, 0);
-        PostMessageW(addressEdit, WmKeyUp, VkReturn, 0);
-        await Task.Delay(90).ConfigureAwait(false);
-        return true;
+        FocusControlInForeignDialog(addressEdit);
+        // 携带标准 Enter 扫描码，确保地址栏 Edit 控件识别提交而非静默忽略。
+        PostMessageW(addressEdit, WmKeyDown, VkReturn, 0x001C0001);
+        PostMessageW(addressEdit, WmKeyUp, VkReturn, unchecked((nint)0xC01C0001));
+
+        for (var i = 0; i < 16; i++)
+        {
+            await Task.Delay(25).ConfigureAwait(false);
+            if (!IsWindow(dialogHwnd)) return true;
+            if (!IsWindowVisible(addressEdit) && BreadcrumbMatchesDirectory(toolbarHwnd, directoryPath))
+                return true;
+        }
+        return false;
+    }
+
+    private static void FocusControlInForeignDialog(nint controlHwnd)
+    {
+        var currentThread = GetCurrentThreadId();
+        var targetThread = GetWindowThreadProcessId(controlHwnd, out _);
+        var attached = targetThread != 0 && targetThread != currentThread && AttachThreadInput(currentThread, targetThread, true);
+        try { _ = SetFocus(controlHwnd); }
+        finally { if (attached) AttachThreadInput(currentThread, targetThread, false); }
+    }
+
+    private static bool BreadcrumbMatchesDirectory(nint toolbarHwnd, string directoryPath)
+    {
+        var text = ReadControlText(toolbarHwnd);
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        // 典型面包屑文案形如 "地址: D:\Work\Reports" 或 "Address: D:\Work\Reports"。
+        var colonIndex = text.IndexOf(':');
+        if (colonIndex >= 0 && colonIndex + 1 < text.Length)
+        {
+            var candidate = DialogJumpRules.NormalizeDirectoryPath(text[(colonIndex + 1)..]);
+            if (candidate.Length > 0 && string.Equals(candidate, directoryPath, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return text.Contains(directoryPath, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void BringDialogToForeground(nint dialogHwnd)
@@ -249,7 +299,12 @@ public static class FileDialogNavigator
         var current = GetParent(editHwnd);
         for (var depth = 0; depth < 3 && current != 0; depth++)
         {
-            if (GetDlgCtrlID(current) is 1148 or 1152)
+            var cls = GetClassName(current);
+            if (string.Equals(cls, "Address Band Root", StringComparison.Ordinal) ||
+                string.Equals(cls, "SearchEditBoxWrapperClass", StringComparison.Ordinal))
+                return false;
+            if (GetDlgCtrlID(current) is 1148 or 1152 ||
+                string.Equals(cls, "FloatNotifySink", StringComparison.Ordinal))
                 return true;
             current = GetParent(current);
         }
@@ -373,6 +428,8 @@ public static class FileDialogNavigator
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool BringWindowToTop(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern nint SetFocus(nint hwnd);
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 }

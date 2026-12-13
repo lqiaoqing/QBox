@@ -276,7 +276,9 @@ public partial class MainWindow : Window
         if (!IsVisible) { TryEnterDialogJumpSession(); ShowSearch(); return; }
         if (WindowState == WindowState.Minimized || !IsActive)
         {
-            if (_chrome.Kind != SearchChromeKind.Full) { TryEnterDialogJumpSession(); ShowSearch(); return; }
+            // 即使工作台在后台打开或最小化，只要当前前台是系统文件对话框，双击 Ctrl 仍优先切入快捷跳转模式。
+            TryEnterDialogJumpSession();
+            if (_dialogJumpSessionTarget != null || _chrome.Kind != SearchChromeKind.Full) { ShowSearch(); return; }
             // 最小化的工作台仍然满足 IsVisible，先恢复窗口，才能激活并聚焦搜索框。
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             SetPage("Search");
@@ -937,11 +939,18 @@ public partial class MainWindow : Window
         Hide();
         try
         {
-            // 对话框跳转模式下，选中本地文件夹或文件直接导航系统对话框，不改变普通搜索的打开行为。
-            if (jumpTarget != null && _dialogJump != null && candidate.AppUserModelId == null &&
-                (Directory.Exists(candidate.Target) || File.Exists(candidate.Target)))
+            // 对话框跳转模式下，只允许跳转到本地文件夹或文件（含 .lnk 解包），绝不误启动应用程序。
+            if (jumpTarget != null && _dialogJump != null)
             {
-                var jump = await _dialogJump.JumpToPathAsync(jumpTarget, candidate.Target);
+                var jumpPath = ResolveDialogJumpCandidatePath(candidate);
+                if (jumpPath == null)
+                {
+                    SetDialogJumpSession(jumpTarget);
+                    ShowSearch();
+                    _notice = "对话框跳转模式仅支持选择文件夹或本地文件";
+                    return;
+                }
+                var jump = await _dialogJump.JumpToPathAsync(jumpTarget, jumpPath);
                 if (!jump.Succeeded && !jump.UsedClipboardFallback)
                 {
                     ShowSearch();

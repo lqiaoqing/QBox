@@ -16,6 +16,7 @@ public partial class MainWindow
             this,
             _options.StateDirectory,
             SearchLocalPathsForDialogJumpAsync,
+            () => !_loading && _liveIndexes.Length > 0,
             _store.Log);
         ApplyDialogJumpSettings();
     }
@@ -107,6 +108,59 @@ public partial class MainWindow
 
             return filtered.Take(limit).ToArray();
         }, token);
+    }
+
+    /// <summary>
+    /// 在对话框跳转模式下解析候选条目的真实本地路径：若为指向文件夹的 .lnk 快捷方式则自动解包目标目录。
+    /// </summary>
+    private static string? ResolveDialogJumpCandidatePath(SearchCandidate candidate)
+    {
+        if (candidate.AppUserModelId != null || string.IsNullOrWhiteSpace(candidate.Target))
+            return null;
+
+        if (Directory.Exists(candidate.Target))
+            return candidate.Target;
+
+        if (File.Exists(candidate.Target))
+        {
+            if (candidate.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                var resolved = TryResolveShortcutTarget(candidate.Target);
+                if (!string.IsNullOrEmpty(resolved) && (Directory.Exists(resolved) || File.Exists(resolved)))
+                    return resolved;
+            }
+            return candidate.Target;
+        }
+        return null;
+    }
+
+    private static string? TryResolveShortcutTarget(string lnkPath)
+    {
+        object? shellObj = null;
+        object? shortcutObj = null;
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return null;
+            shellObj = Activator.CreateInstance(shellType);
+            if (shellObj == null) return null;
+            dynamic shell = shellObj;
+            shortcutObj = shell.CreateShortcut(lnkPath);
+            if (shortcutObj == null) return null;
+            dynamic shortcut = shortcutObj;
+            return shortcut.TargetPath as string;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (shortcutObj != null && System.Runtime.InteropServices.Marshal.IsComObject(shortcutObj))
+                System.Runtime.InteropServices.Marshal.ReleaseComObject(shortcutObj);
+            if (shellObj != null && System.Runtime.InteropServices.Marshal.IsComObject(shellObj))
+                System.Runtime.InteropServices.Marshal.ReleaseComObject(shellObj);
+        }
     }
 
     /// <summary>

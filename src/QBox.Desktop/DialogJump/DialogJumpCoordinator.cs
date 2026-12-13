@@ -24,11 +24,13 @@ internal sealed class DialogJumpCoordinator : IDisposable
     private readonly DialogJumpStore _store;
     private readonly FileDialogDetector _detector;
     private readonly Func<string, FileDialogKind, int, CancellationToken, Task<IReadOnlyList<SearchHit>>> _searchProvider;
+    private readonly Func<bool> _isIndexReady;
     private readonly Action<Exception> _log;
 
     private DialogJumpBarWindow? _bar;
     private DialogJumpTarget? _activeTarget;
     private nint _dismissedDialogHandle;
+    private string? _lastTopExplorerFolder;
     private bool _enabled;
     private bool _showBar;
     private string _hotkeySetting = DesktopDefaults.DialogJumpHotkey;
@@ -41,6 +43,7 @@ internal sealed class DialogJumpCoordinator : IDisposable
         Window hostWindow,
         string stateDirectory,
         Func<string, FileDialogKind, int, CancellationToken, Task<IReadOnlyList<SearchHit>>> searchProvider,
+        Func<bool> isIndexReady,
         Action<Exception> log)
     {
         _hostWindow = hostWindow;
@@ -49,6 +52,7 @@ internal sealed class DialogJumpCoordinator : IDisposable
         _hostSource = HwndSource.FromHwnd(_hostHandle)!;
         _store = new DialogJumpStore(stateDirectory);
         _searchProvider = searchProvider;
+        _isIndexReady = isIndexReady;
         _log = log;
 
         _detector = new FileDialogDetector(IsCompanionWindow);
@@ -184,7 +188,8 @@ internal sealed class DialogJumpCoordinator : IDisposable
     private void OnDialogActivated(DialogJumpTarget target)
     {
         if (_disposed || !_enabled) return;
-        if (_activeTarget?.Handle != target.Handle)
+        // 只有切换到全新的不同对话框时才重置忽略记录，同一对话框失焦再切回保持隐藏。
+        if (_dismissedDialogHandle != 0 && _dismissedDialogHandle != target.Handle)
             _dismissedDialogHandle = 0;
 
         _activeTarget = target;
@@ -199,7 +204,7 @@ internal sealed class DialogJumpCoordinator : IDisposable
         if (_disposed || !_enabled || _activeTarget == null || _activeTarget.Handle != hwnd) return;
         _activeTarget = _activeTarget with { Bounds = bounds };
         if (_bar != null && _bar.IsVisible)
-            _bar.PositionForDialog(bounds, showWithoutActivating: false);
+            _bar.PositionForDialog(hwnd, bounds, showWithoutActivating: false);
     }
 
     private void OnDialogDeactivated(nint hwnd)
@@ -230,8 +235,9 @@ internal sealed class DialogJumpCoordinator : IDisposable
         bar.UpdatePreferences(
             string.IsNullOrWhiteSpace(_hotkeySetting) ? "" : HotkeyRegistration.FormatClipboardDisplay(_hotkeySetting),
             _fileAction);
-        bar.UpdateContext(target.Kind, topExplorerFolder: null);
-        bar.PositionForDialog(target.Bounds, showWithoutActivating: true);
+        // 保留上次缓存的资源管理器目录名，避免对话框重新激活时按钮先闪成「常用目录」再闪回。
+        bar.UpdateContext(target.Kind, _lastTopExplorerFolder);
+        bar.PositionForDialog(target.Handle, target.Bounds, showWithoutActivating: true);
 
         // 异步刷新顶部资源管理器目录名称，绝不阻塞对话框首次显示。
         _ = RefreshExplorerBadgeAsync(target.Handle, target.Kind);
@@ -245,7 +251,8 @@ internal sealed class DialogJumpCoordinator : IDisposable
             await _dispatcher.InvokeAsync(() =>
             {
                 if (_disposed || _activeTarget == null || _activeTarget.Handle != expectedHandle || _bar == null) return;
-                _bar.UpdateContext(kind, openFolders.Count > 0 ? openFolders[0] : null);
+                _lastTopExplorerFolder = openFolders.Count > 0 ? openFolders[0] : null;
+                _bar.UpdateContext(kind, _lastTopExplorerFolder);
             });
         }
         catch (Exception error)
@@ -259,6 +266,7 @@ internal sealed class DialogJumpCoordinator : IDisposable
         if (_bar != null) return _bar;
         _bar = new DialogJumpBarWindow(
             _searchProvider,
+            _isIndexReady,
             path =>
             {
                 if (_activeTarget != null) _ = JumpToPathAsync(_activeTarget, path);
@@ -309,11 +317,12 @@ internal sealed class DialogJumpCoordinator : IDisposable
         var bar = GetOrCreateBar();
         if (!bar.IsVisible)
         {
+            _lastTopExplorerFolder = openFolders.Count > 0 ? openFolders[0] : null;
             bar.UpdatePreferences(
                 string.IsNullOrWhiteSpace(_hotkeySetting) ? "" : HotkeyRegistration.FormatClipboardDisplay(_hotkeySetting),
                 _fileAction);
-            bar.UpdateContext(target.Kind, openFolders.Count > 0 ? openFolders[0] : null);
-            bar.PositionForDialog(target.Bounds, showWithoutActivating: false);
+            bar.UpdateContext(target.Kind, _lastTopExplorerFolder);
+            bar.PositionForDialog(target.Handle, target.Bounds, showWithoutActivating: false);
         }
         await bar.OpenQuickMenuAsync();
     }

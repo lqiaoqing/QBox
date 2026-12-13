@@ -91,6 +91,8 @@ public static class ExplorerFolderCatalog
 
                     string? url = item.LocationURL as string;
                     var localPath = TryExtractLocalPath(url);
+                    if (localPath.Length == 0)
+                        localPath = TryExtractDocumentPath(item);
                     if (localPath.Length == 0 || !Directory.Exists(localPath)) continue;
 
                     var isActiveTab = false;
@@ -134,6 +136,44 @@ public static class ExplorerFolderCatalog
                 Marshal.ReleaseComObject(windowsObj);
             if (shellObj != null && Marshal.IsComObject(shellObj))
                 Marshal.ReleaseComObject(shellObj);
+        }
+    }
+
+    private static string TryExtractDocumentPath(dynamic webBrowser)
+    {
+        object? docObj = null;
+        object? folderObj = null;
+        object? selfObj = null;
+        try
+        {
+            // 部分系统已知文件夹（如桌面/下载/OneDrive）的 LocationURL 可能为空，兜底读取 Document.Folder.Self.Path。
+            docObj = webBrowser.Document;
+            if (docObj == null) return "";
+            dynamic doc = docObj;
+            folderObj = doc.Folder;
+            if (folderObj == null) return "";
+            dynamic folder = folderObj;
+            selfObj = folder.Self;
+            if (selfObj == null) return "";
+            dynamic self = selfObj;
+            string? raw = self.Path as string;
+            if (string.IsNullOrWhiteSpace(raw) || raw.StartsWith("::", StringComparison.Ordinal))
+                return "";
+            return DialogJumpRules.NormalizeDirectoryPath(raw);
+        }
+        catch (COMException)
+        {
+            return "";
+        }
+        catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+        {
+            return "";
+        }
+        finally
+        {
+            if (selfObj != null && Marshal.IsComObject(selfObj)) Marshal.ReleaseComObject(selfObj);
+            if (folderObj != null && Marshal.IsComObject(folderObj)) Marshal.ReleaseComObject(folderObj);
+            if (docObj != null && Marshal.IsComObject(docObj)) Marshal.ReleaseComObject(docObj);
         }
     }
 

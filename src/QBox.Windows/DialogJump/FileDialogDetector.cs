@@ -19,7 +19,6 @@ public sealed class FileDialogDetector : IDisposable
     private const uint EventObjectHide = 0x8003;
     private const uint EventObjectLocationChange = 0x800B;
     private const uint WineventOutOfContext = 0x0000;
-    private const uint WineventSkipOwnProcess = 0x0002;
     private const int ObjidWindow = 0;
     private const int ChildidSelf = 0;
 
@@ -146,7 +145,9 @@ public sealed class FileDialogDetector : IDisposable
 
     private void AddHook(uint eventMin, uint eventMax)
     {
-        var hook = SetWinEventHook(eventMin, eventMax, 0, _callback, 0, 0, WineventOutOfContext | WineventSkipOwnProcess);
+        // 不跳过自身进程：当用户从文件对话框切回 QBox 主窗口/速记/翻译/剪贴板时需立刻收起吸附条，
+        // 仅由 _isCompanionWindow 白名单放行吸附条本身及其下拉浮层。
+        var hook = SetWinEventHook(eventMin, eventMax, 0, _callback, 0, 0, WineventOutOfContext);
         if (hook != 0) _hooks.Add(hook);
     }
 
@@ -274,6 +275,11 @@ public sealed class FileDialogDetector : IDisposable
         {
             state.HasFileNameControl = true;
         }
+        else if (ctrlId == 1001 && string.Equals(cls, "Edit", StringComparison.OrdinalIgnoreCase) && IsInsideFloatNotifySink(child))
+        {
+            // Win10/11 现代「另存为」对话框（IFileSaveDialog）的文件名框位于 FloatNotifySink -> ComboBox -> Edit(1001)。
+            state.HasFileNameControl = true;
+        }
         else if (ctrlId == 14148 && string.Equals(cls, "Edit", StringComparison.OrdinalIgnoreCase))
         {
             state.HasFolderTree = true;
@@ -284,6 +290,22 @@ public sealed class FileDialogDetector : IDisposable
         }
 
         return true;
+    }
+
+    private static bool IsInsideFloatNotifySink(nint hwnd)
+    {
+        var current = GetParent(hwnd);
+        for (var depth = 0; depth < 3 && current != 0; depth++)
+        {
+            var cls = GetWindowClassName(current);
+            if (string.Equals(cls, "FloatNotifySink", StringComparison.Ordinal))
+                return true;
+            if (string.Equals(cls, "Address Band Root", StringComparison.Ordinal) ||
+                string.Equals(cls, "SearchEditBoxWrapperClass", StringComparison.Ordinal))
+                return false;
+            current = GetParent(current);
+        }
+        return false;
     }
 
     private static unsafe string GetWindowClassName(nint hwnd)
@@ -384,6 +406,8 @@ public sealed class FileDialogDetector : IDisposable
     private static extern bool EnumChildWindows(nint parent, EnumWindowsProc callback, nint lParam);
     [DllImport("user32.dll")]
     private static extern int GetDlgCtrlID(nint hwnd);
+    [DllImport("user32.dll")]
+    private static extern nint GetParent(nint hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern unsafe int GetClassNameW(nint hwnd, char* buffer, int maxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
