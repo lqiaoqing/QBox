@@ -234,6 +234,10 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   let tagPopupOpen = false;
   let lastReportedMd = '';
   let lastHeight = 0;
+  // 空光标选色后的待生效高亮色：null = 跟随当前节点，'' = 强制纯文本，'yellow'|... = 下次输入自动包入对应 <mark>
+  let pendingHighlightColor = null;
+  let compStartNode = null;
+  let compStartOffset = 0;
 
   // 源码视图内置撤回/重做快照栈（解决重绘行时冲毁浏览器原生 Undo 栈的问题）
   let srcUndoStack = [];
@@ -510,12 +514,15 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   }
 
   // ==================== WYSIWYG HTML -> Markdown ====================
-  function serializeInlineNode(node) {
+  function serializeInlineNode(node, inHighlight = false) {
     if (node.nodeType === Node.TEXT_NODE) return node.nodeValue.replace(/\u200B/g, '');
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const tag = node.tagName;
     if (tag === 'BR') return '\n';
     if (tag === 'INPUT') return '';
+
+    const isMark = tag === 'MARK';
+    const nextInHl = inHighlight || isMark;
 
     let inner = '';
     const children = Array.from(node.childNodes);
@@ -523,7 +530,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       const c = children[idx];
       // 忽略块/行内末尾用于撑开空行的占位 <br>
       if (c.nodeType === Node.ELEMENT_NODE && c.tagName === 'BR' && idx === children.length - 1) continue;
-      inner += serializeInlineNode(c);
+      inner += serializeInlineNode(c, nextInHl);
     }
     if (!inner) return '';
 
@@ -539,7 +546,8 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     const italic = tag === 'I' || tag === 'EM' || style.fontStyle === 'italic';
     const under = tag === 'U' || (style.textDecoration || '').includes('underline') || (style.textDecorationLine || '').includes('underline');
     const strike = tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || (style.textDecoration || '').includes('line-through') || (style.textDecorationLine || '').includes('line-through');
-    const hlColor = tag === 'MARK' ? (node.getAttribute('data-hl') || 'yellow') : '';
+    // 防止嵌套 <mark> 输出 ==== 导致整行高亮配对错位
+    const hlColor = (isMark && !inHighlight) ? (node.getAttribute('data-hl') || 'yellow') : '';
 
     let res = inner;
     if (hlColor) {
@@ -553,13 +561,17 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   }
 
   function serializeChildrenInlines(el) {
+    // 合并相邻同色 <mark>，避免产生无意义的 ==a====b==
     let s = '';
     const children = Array.from(el.childNodes);
     for (let idx = 0; idx < children.length; idx++) {
       const c = children[idx];
-      // 忽略段落末尾用于占位的单个 <br>
       if (c.nodeType === Node.ELEMENT_NODE && c.tagName === 'BR' && idx === children.length - 1) continue;
-      s += serializeInlineNode(c);
+      const part = serializeInlineNode(c, false);
+      if (!part) continue;
+      // 若两段不同颜色的高亮紧邻（上段以 == 结尾且下段以 == 开头），中间补一个半角空格避免 ==== 解析错位
+      if (s.endsWith('==') && part.startsWith('==')) s += ' ';
+      s += part;
     }
     return s;
   }
@@ -650,12 +662,12 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     const range = sel.getRangeAt(0);
     const validColor = VALID_HL.has(colorKey) ? colorKey : '';
 
-    if (range.isCollapsed) {
+    if (range.collapsed) {
       const existingMark = findAncestorMark(range.startContainer);
       // 清除高亮，或对同一颜色再次点击即取消
       if (!validColor || (existingMark && (existingMark.getAttribute('data-hl') || 'yellow') === validColor)) {
+        pendingHighlightColor = '';
         if (existingMark) {
-          // 在光标处拆分 <mark>，将光标移到 <mark> 外部的全新纯文本节点，彻底断开高亮继承
           const afterRange = document.createRange();
           afterRange.setStart(range.startContainer, range.startOffset);
           afterRange.setEnd(existingMark, existingMark.childNodes.length);
@@ -683,50 +695,32 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         return;
       }
 
-      // 空光标开启高亮或切换高亮色
+      // 空光标开启或切换高亮色：若正在旧色 <mark> 内则先跳出，设置 pendingHighlightColor 由下次真实输入（中英文）自动包裹
       if (existingMark) {
-        if ((existingMark.textContent || '').replace(/\u200B/g, '').length === 0) {
-          existingMark.setAttribute('data-hl', validColor);
-          return;
-        }
-        // 在已有高亮中切另一种颜色：先拆分再插入新色 <mark>
         const afterRange = document.createRange();
         afterRange.setStart(range.startContainer, range.startOffset);
         afterRange.setEnd(existingMark, existingMark.childNodes.length);
         const trailingFrag = afterRange.extractContents();
-
-        const newMark = document.createElement('mark');
-        newMark.setAttribute('data-hl', validColor);
-        const z = document.createTextNode('\u200B');
-        newMark.appendChild(z);
-        existingMark.after(newMark);
-
+        const exitText = document.createTextNode('\u200B');
+        existingMark.after(exitText);
         if ((trailingFrag.textContent || '').replace(/\u200B/g, '').length > 0) {
           const trailingMark = document.createElement('mark');
           trailingMark.setAttribute('data-hl', existingMark.getAttribute('data-hl') || 'yellow');
           trailingMark.appendChild(trailingFrag);
-          newMark.after(trailingMark);
+          exitText.after(trailingMark);
         }
+        if ((existingMark.textContent || '').replace(/\u200B/g, '').length === 0) existingMark.remove();
         const nr = document.createRange();
-        nr.setStart(z, 1);
+        nr.setStart(exitText, 1);
         nr.collapse(true);
         sel.removeAllRanges();
         sel.addRange(nr);
-        return;
       }
-
-      const mark = document.createElement('mark');
-      mark.setAttribute('data-hl', validColor);
-      const z = document.createTextNode('\u200B');
-      mark.appendChild(z);
-      range.insertNode(mark);
-      const nr = document.createRange();
-      nr.setStart(z, 1);
-      nr.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nr);
+      pendingHighlightColor = validColor;
       return;
     }
+
+    pendingHighlightColor = null;
 
     // 非空选区：先处理如果完全在单个 <mark> 内部
     const startMark = findAncestorMark(range.startContainer);
@@ -799,6 +793,53 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       sel.removeAllRanges();
       sel.addRange(nr);
     }
+  }
+
+  function applyPendingHighlightToInsertedText(insertedText) {
+    if (!pendingHighlightColor || !insertedText || isSourceMode) return false;
+    const sel = window.getSelection();
+    if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return false;
+    let node = sel.anchorNode;
+    let endOff = sel.anchorOffset;
+    // Chromium 在空 <p><br></p> 插入文本后，anchorNode 常指向 <p> 元素节点而非新创建的 TextNode
+    if (node && node.nodeType === Node.ELEMENT_NODE && endOff > 0) {
+      const prev = node.childNodes[endOff - 1];
+      if (prev && prev.nodeType === Node.TEXT_NODE) {
+        node = prev;
+        endOff = prev.nodeValue.length;
+      }
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE) return false;
+    if (findAncestorMark(node)) {
+      pendingHighlightColor = null;
+      return false;
+    }
+    const startOff = Math.max(0, endOff - insertedText.length);
+    const actual = node.nodeValue.slice(startOff, endOff);
+    if (!actual) return false;
+
+    const prefix = node.nodeValue.slice(0, startOff);
+    const suffix = node.nodeValue.slice(endOff);
+    const parent = node.parentNode;
+
+    const mark = document.createElement('mark');
+    mark.setAttribute('data-hl', pendingHighlightColor);
+    const txt = document.createTextNode(actual);
+    mark.appendChild(txt);
+
+    if (prefix) parent.insertBefore(document.createTextNode(prefix), node);
+    parent.insertBefore(mark, node);
+    if (suffix) parent.insertBefore(document.createTextNode(suffix), node);
+    parent.removeChild(node);
+
+    // 将光标留在已包含真实文字的 <mark> 内部末尾，后续中英文打字自然延续高亮
+    const nr = document.createRange();
+    nr.setStart(txt, txt.nodeValue.length);
+    nr.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nr);
+    pendingHighlightColor = null;
+    return true;
   }
 
   // ==================== Obsidian 源码视图渲染与撤回栈 ====================
@@ -1181,7 +1222,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       return;
     }
 
-    let bold = false, italic = false, underline = false, strike = false, highlightColor = '', heading = 0;
+    let bold = false, italic = false, underline = false, strike = false, highlightColor = pendingHighlightColor || '', heading = 0;
     try {
       bold = document.queryCommandState('bold');
       italic = document.queryCommandState('italic');
@@ -1192,7 +1233,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         let cur = sel.anchorNode;
         while (cur && cur !== wysiwyg) {
           if (cur.nodeType === Node.ELEMENT_NODE) {
-            if (cur.tagName === 'MARK' && !highlightColor) highlightColor = cur.getAttribute('data-hl') || 'yellow';
+            if (cur.tagName === 'MARK' && pendingHighlightColor === null && !highlightColor) {
+              highlightColor = cur.getAttribute('data-hl') || 'yellow';
+            }
             if (cur.tagName === 'H1') heading = 1;
             else if (cur.tagName === 'H2') heading = 2;
             else if (cur.tagName === 'H3') heading = 3;
@@ -1239,21 +1282,83 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   }
 
   function placeCaretAtEnd(el) {
+    const target = (el === wysiwyg && wysiwyg.lastElementChild) ? wysiwyg.lastElementChild : el;
     const sel = window.getSelection();
     const range = document.createRange();
-    range.selectNodeContents(el);
+    range.selectNodeContents(target);
     range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
   }
 
-  // ==================== 排版视图块级辅助与 Typora 触发 ====================
+  // ==================== 排版视图块级互斥拆解与 Typora 触发 ====================
   function findCurrentBlock() {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return null;
     let node = sel.anchorNode;
+    if (node === wysiwyg) {
+      if (wysiwyg.children.length === 0) return null;
+      const idx = Math.min(Math.max(0, sel.anchorOffset - 1), wysiwyg.children.length - 1);
+      return wysiwyg.children[idx];
+    }
     while (node && node.parentNode !== wysiwyg) node = node.parentNode;
     return node && node.nodeType === Node.ELEMENT_NODE ? node : null;
+  }
+
+  function findAncestorElement(node, tagName) {
+    let cur = node;
+    while (cur && cur !== wysiwyg) {
+      if (cur.nodeType === Node.ELEMENT_NODE && cur.tagName === tagName) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  // 若光标位于列表某一项 <li> 内，仅把当前 <li> 从 <ul>/<ol> 中安全拆分出来变成独立 <p>，
+  // 彻底杜绝点 H 放大整张列表、或点待办与列表重叠的 Bug。
+  function extractCurrentLineAsParagraph() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return findCurrentBlock();
+
+    const li = findAncestorElement(sel.anchorNode, 'LI');
+    if (li && li.parentElement && (li.parentElement.tagName === 'UL' || li.parentElement.tagName === 'OL')) {
+      const list = li.parentElement;
+      const listTag = list.tagName;
+      const items = Array.from(list.children).filter(c => c.tagName === 'LI');
+      const idx = items.indexOf(li);
+
+      const p = document.createElement('p');
+      p.innerHTML = li.innerHTML || '<br>';
+
+      const beforeItems = items.slice(0, idx);
+      const afterItems = items.slice(idx + 1);
+
+      if (beforeItems.length > 0) {
+        const beforeList = document.createElement(listTag);
+        beforeItems.forEach(item => beforeList.appendChild(item));
+        wysiwyg.insertBefore(beforeList, list);
+      }
+      wysiwyg.insertBefore(p, list);
+      if (afterItems.length > 0) {
+        const afterList = document.createElement(listTag);
+        afterItems.forEach(item => afterList.appendChild(item));
+        wysiwyg.insertBefore(afterList, list);
+      }
+      wysiwyg.removeChild(list);
+      placeCaretAtEnd(p);
+      return p;
+    }
+
+    const block = findCurrentBlock();
+    if (block && block.classList.contains('todo-item')) {
+      const txt = block.querySelector('.todo-text');
+      const p = document.createElement('p');
+      p.innerHTML = (txt && txt.innerHTML) ? txt.innerHTML : '<br>';
+      wysiwyg.replaceChild(p, block);
+      placeCaretAtEnd(p);
+      return p;
+    }
+    return block;
   }
 
   function convertBlockTag(block, newTag) {
@@ -1274,28 +1379,51 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       placeCaretAtEnd(p);
       return;
     }
-    const html = block ? block.innerHTML : '<br>';
+    // 若当前在列表项中，先只把当前行拆成独立 <p> 再转待办，绝不与列表重叠
+    const lineBlock = extractCurrentLineAsParagraph();
+    const html = lineBlock ? lineBlock.innerHTML : '<br>';
     const div = document.createElement('div');
     div.className = 'todo-item';
     div.setAttribute('data-checked', 'false');
     div.innerHTML = '<input type="checkbox" contenteditable="false"><span class="todo-text">' + (html || '<br>') + '</span>';
-    if (block) wysiwyg.replaceChild(div, block);
+    if (lineBlock) wysiwyg.replaceChild(div, lineBlock);
     else wysiwyg.appendChild(div);
     placeCaretAtEnd(div.querySelector('.todo-text'));
+  }
+
+  function toggleListInWysiwyg(ordered) {
+    const block = findCurrentBlock();
+    // 若当前在待办行，先剥离待办复选框恢复 <p>，再转列表，杜绝 ☐ 与 •/1. 重叠
+    if (block && block.classList.contains('todo-item')) {
+      extractCurrentLineAsParagraph();
+    }
+    document.execCommand(ordered ? 'insertOrderedList' : 'insertUnorderedList');
   }
 
   function toggleQuoteInWysiwyg() {
     const block = findCurrentBlock();
     if (block && block.tagName === 'BLOCKQUOTE') {
       convertBlockTag(block, 'p');
-    } else if (block) {
-      convertBlockTag(block, 'blockquote');
+      return;
+    }
+    const lineBlock = extractCurrentLineAsParagraph();
+    if (lineBlock) {
+      convertBlockTag(lineBlock, 'blockquote');
     } else {
       const bq = document.createElement('blockquote');
       bq.innerHTML = '<br>';
       wysiwyg.appendChild(bq);
       placeCaretAtEnd(bq);
     }
+  }
+
+  function cycleHeadingInWysiwyg() {
+    const lineBlock = extractCurrentLineAsParagraph();
+    if (!lineBlock) return;
+    if (lineBlock.tagName === 'H1') convertBlockTag(lineBlock, 'h2');
+    else if (lineBlock.tagName === 'H2') convertBlockTag(lineBlock, 'h3');
+    else if (lineBlock.tagName === 'H3') convertBlockTag(lineBlock, 'p');
+    else convertBlockTag(lineBlock, 'h1');
   }
 
   function insertCodeBlockInWysiwyg(lang = '') {
@@ -1307,9 +1435,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     pre.appendChild(code);
     const after = document.createElement('p');
     after.innerHTML = '<br>';
-    const block = findCurrentBlock();
+    const block = extractCurrentLineAsParagraph();
     if (block) {
-      if ((block.textContent || '').trim() === '') {
+      if ((block.textContent || '').replace(/\u200B/g, '').trim() === '') {
         wysiwyg.replaceChild(pre, block);
       } else {
         block.after(pre);
@@ -1574,17 +1702,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         }
         break;
       }
-      case 'heading': {
-        const block = findCurrentBlock();
-        if (!block) break;
-        if (block.tagName === 'H1') convertBlockTag(block, 'h2');
-        else if (block.tagName === 'H2') convertBlockTag(block, 'h3');
-        else if (block.tagName === 'H3') convertBlockTag(block, 'p');
-        else convertBlockTag(block, 'h1');
-        break;
-      }
-      case 'bullet': document.execCommand('insertUnorderedList'); break;
-      case 'ordered': document.execCommand('insertOrderedList'); break;
+      case 'heading': cycleHeadingInWysiwyg(); break;
+      case 'bullet': toggleListInWysiwyg(false); break;
+      case 'ordered': toggleListInWysiwyg(true); break;
       case 'todo': toggleTodoInWysiwyg(); break;
       case 'quote': toggleQuoteInWysiwyg(); break;
       case 'codeblock': insertCodeBlockInWysiwyg(); break;
@@ -1681,8 +1801,11 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       }
     }
 
+    // 拦截浏览器刷新/打印/开发者工具等快捷键，同时保持方向键与编辑键畅通
+    if (e.key === 'F5' || e.key === 'F12') { e.preventDefault(); return; }
     if (e.ctrlKey && !e.altKey) {
       const k = e.key.toLowerCase();
+      if (k === 'r' || k === 'p' || (e.shiftKey && (k === 'i' || k === 'j' || k === 'c'))) { e.preventDefault(); return; }
       if (e.key === 'Enter') { e.preventDefault(); post({ type: 'submit' }); return; }
       if (e.key === '/' || e.code === 'Slash') { e.preventDefault(); setMode(!isSourceMode); return; }
       if (k === 'f') { e.preventDefault(); post({ type: 'search' }); return; }
@@ -1781,6 +1904,24 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
             notifyChange();
             return;
           }
+          if (block.tagName === 'H1' || block.tagName === 'H2' || block.tagName === 'H3') {
+            // 标题末尾回车恢复普通段落，避免新行继续黏在标题字号
+            const sel = window.getSelection();
+            if (sel && sel.isCollapsed && sel.rangeCount > 0) {
+              const tailR = document.createRange();
+              tailR.setStart(sel.anchorNode, sel.anchorOffset);
+              tailR.setEnd(block, block.childNodes.length);
+              if (tailR.toString().replace(/\u200B/g, '').length === 0) {
+                e.preventDefault();
+                const p = document.createElement('p');
+                p.innerHTML = '<br>';
+                block.after(p);
+                placeCaretAtEnd(p);
+                notifyChange();
+                return;
+              }
+            }
+          }
           if (block.tagName === 'BLOCKQUOTE' && text === '') {
             e.preventDefault();
             convertBlockTag(block, 'p');
@@ -1792,6 +1933,27 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
 
       if (e.key === 'Backspace') {
         const block = findCurrentBlock();
+        if (block && (block.tagName === 'H1' || block.tagName === 'H2' || block.tagName === 'H3')) {
+          const sel = window.getSelection();
+          if (sel && sel.isCollapsed && sel.rangeCount > 0) {
+            const pre = document.createRange();
+            pre.selectNodeContents(block);
+            pre.setEnd(sel.anchorNode, sel.anchorOffset);
+            if (pre.toString().replace(/\u200B/g, '').length === 0) {
+              e.preventDefault();
+              const p = document.createElement('p');
+              p.innerHTML = block.innerHTML || '<br>';
+              wysiwyg.replaceChild(p, block);
+              const r = document.createRange();
+              r.setStart(p, 0);
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              notifyChange();
+              return;
+            }
+          }
+        }
         if (block && block.classList.contains('todo-item')) {
           const txtEl = block.querySelector('.todo-text');
           const sel = window.getSelection();
@@ -1880,29 +2042,50 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     const pasteLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 
     if (isSourceMode) {
-      const pos = getSourceCaretPosition();
+      const sel = window.getSelection();
+      let startPos = getSourceCaretPosition();
+      let endPos = startPos;
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        const r = sel.getRangeAt(0);
+        const locate = (container, offset) => {
+          let lineEl = container;
+          while (lineEl && lineEl.parentNode !== source) lineEl = lineEl.parentNode;
+          const children = Array.from(source.children);
+          const lineIdx = lineEl ? Math.max(0, children.indexOf(lineEl)) : 0;
+          if (!lineEl) return { line: lineIdx, offset: 0 };
+          const pre = document.createRange();
+          pre.selectNodeContents(lineEl);
+          pre.setEnd(container, offset);
+          return { line: lineIdx, offset: pre.toString().length };
+        };
+        startPos = locate(r.startContainer, r.startOffset);
+        endPos = locate(r.endContainer, r.endOffset);
+      }
+
       const beforeMd = sourceToMarkdown();
-      pushSourceUndoSnapshot(beforeMd, pos);
+      pushSourceUndoSnapshot(beforeMd, startPos);
       const lines = beforeMd.split('\n');
-      const idx = Math.max(0, Math.min(pos.line, lines.length - 1));
-      const cur = lines[idx] || '';
-      const head = cur.slice(0, pos.offset);
-      const tail = cur.slice(pos.offset);
+      const sIdx = Math.max(0, Math.min(startPos.line, lines.length - 1));
+      const eIdx = Math.max(sIdx, Math.min(endPos.line, lines.length - 1));
+      const head = (lines[sIdx] || '').slice(0, startPos.offset);
+      const tail = (lines[eIdx] || '').slice(endPos.offset);
+      const replaceCount = eIdx - sIdx + 1;
+
       if (pasteLines.length === 1) {
-        lines[idx] = head + pasteLines[0] + tail;
+        lines.splice(sIdx, replaceCount, head + pasteLines[0] + tail);
         const nextMd = lines.join('\n');
         lastSrcSnapshotMd = nextMd;
         renderSourceFromMarkdown(nextMd);
-        setSourceCaretPosition(idx, head.length + pasteLines[0].length);
+        setSourceCaretPosition(sIdx, head.length + pasteLines[0].length);
       } else {
         const first = head + pasteLines[0];
         const last = pasteLines[pasteLines.length - 1] + tail;
         const mid = pasteLines.slice(1, -1);
-        lines.splice(idx, 1, first, ...mid, last);
+        lines.splice(sIdx, replaceCount, first, ...mid, last);
         const nextMd = lines.join('\n');
         lastSrcSnapshotMd = nextMd;
         renderSourceFromMarkdown(nextMd);
-        setSourceCaretPosition(idx + pasteLines.length - 1, pasteLines[pasteLines.length - 1].length);
+        setSourceCaretPosition(sIdx + pasteLines.length - 1, pasteLines[pasteLines.length - 1].length);
       }
       notifyChange();
       return;
@@ -1932,16 +2115,20 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       isComposing = true;
       updateEmptyFlagImmediate();
     });
-    ed.addEventListener('compositionend', () => {
+    ed.addEventListener('compositionend', e => {
       isComposing = false;
-      if (isSourceMode) refreshSourceHighlightPreservingCaret();
-      else tryTyporaInlineAndTagTrigger();
+      if (isSourceMode) {
+        refreshSourceHighlightPreservingCaret();
+      } else {
+        if (pendingHighlightColor && e.data) applyPendingHighlightToInsertedText(e.data);
+        tryTyporaInlineAndTagTrigger();
+      }
       checkTagTriggerAfterInput();
       notifyChange();
     });
     ed.addEventListener('keydown', onKeyDown);
     ed.addEventListener('paste', handlePaste);
-    ed.addEventListener('input', () => {
+    ed.addEventListener('input', e => {
       // 即使处于中文输入法组词中，也立即隐藏占位提示词并实时更新预估字数，杜绝文字与提示重叠
       updateEmptyFlagImmediate();
       reportHeight();
@@ -1953,6 +2140,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (isSourceMode) {
         refreshSourceHighlightPreservingCaret();
       } else {
+        if (pendingHighlightColor && e.data && e.inputType === 'insertText') {
+          applyPendingHighlightToInsertedText(e.data);
+        }
         tryTyporaInlineAndTagTrigger();
       }
       checkTagTriggerAfterInput();
@@ -1960,6 +2150,14 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     });
     ed.addEventListener('focus', () => post({ type: 'focus', focused: true }));
     ed.addEventListener('blur', () => post({ type: 'focus', focused: false }));
+  });
+
+  // 鼠标点击或方向键移到别处时清除一次性 pendingHighlightColor，确保工具栏灯与光标真实位置一致
+  wysiwyg.addEventListener('mousedown', () => { pendingHighlightColor = null; });
+  wysiwyg.addEventListener('keyup', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      pendingHighlightColor = null;
+    }
   });
 
   wysiwyg.addEventListener('change', e => {

@@ -73,6 +73,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         MaxHeight = _maxEditorHeight;
         Height = _minEditorHeight;
 
+        // 禁止 WPF 外层 ScrollViewer / KeyboardNavigation 拦截方向键与 Tab，确保 WebView2 内光标移动畅通。
+        KeyboardNavigation.SetDirectionalNavigation(this, KeyboardNavigationMode.None);
+        KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.None);
+
         QBoxTheme.Current.PropertyChanged += OnThemeChanged;
         Loaded += OnHostLoaded;
     }
@@ -124,7 +128,11 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             return;
         }
         if (_webReady)
+        {
+            // 点完 WPF 工具栏按钮或 Popup 色板后，必须由 C# 显式把 Win32 键盘焦点还给 WebView2，否则方向键与后续打字会丢失。
+            _webView?.Focus();
             PostJson(new { type = "exec", cmd = command, arg });
+        }
     }
 
     public void NotifyTagPopupState(bool open)
@@ -145,7 +153,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             return;
         }
         if (_webReady)
+        {
+            _webView?.Focus();
             PostJson(new { type = "insertTag", tag = tagName, fromTypedHash });
+        }
     }
 
     public void FocusEditor(bool toEnd = true)
@@ -200,6 +211,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         {
             DefaultBackgroundColor = ToDrawingColor(QBoxTheme.Current["Surface"])
         };
+        KeyboardNavigation.SetDirectionalNavigation(wv, KeyboardNavigationMode.None);
+        KeyboardNavigation.SetTabNavigation(wv, KeyboardNavigationMode.None);
         _webView = wv;
         Children.Clear();
         Children.Add(wv);
@@ -212,7 +225,9 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         settings.AreDevToolsEnabled = false;
         settings.IsStatusBarEnabled = false;
         settings.IsZoomControlEnabled = false;
-        settings.AreBrowserAcceleratorKeysEnabled = false;
+        // 保持 AreBrowserAcceleratorKeysEnabled = true，确保 WebView2 正常接管方向键/编辑键不被 WPF ScrollViewer 抢走；
+        // 多余的浏览器快捷键（F5/F12/Ctrl+R/Ctrl+P 等）由前端 keydown 精准拦截。
+        settings.AreBrowserAcceleratorKeysEnabled = true;
         settings.IsBuiltInErrorPageEnabled = false;
 
         wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;

@@ -1,5 +1,14 @@
 # 版本说明
 
+## 1.3.21
+
+- 彻底修复速记 WebView2 编辑器多组实机交互问题并通过真实 Chromium 自动化 E2E 回归验证：
+  - 修复键盘方向键（`↑ ↓ ← →`）无法移动光标的问题：恢复 `AreBrowserAcceleratorKeysEnabled` 并在 `NoteWebEditorHost` / `WebView2` 禁止外层 WPF `ScrollViewer` 拦截方向键导航，同时点击工具栏按钮或弹出层后由 C# 显式将 Win32 键盘焦点归还给 `WebView2`（并由前端精准屏蔽 `F5/F12/Ctrl+R/Ctrl+P`）；
+  - 修复排版视图空光标选高亮色无法输入高亮（`Range.collapsed` 属性误写 + 空段落 `anchorNode` 为元素节点），以及相邻/嵌套 `<mark>` 序列化产生 `====` 导致 `[green]===` / `=[blue]...` 错乱的问题；
+  - 重构排版视图块级互斥拆解（`extractCurrentLineAsParagraph`）：在列表项上点 `H` 标题仅转换当前项不再连坐放大整个列表，列表与待办互转严格互斥彻底杜绝 `☐ •` 重叠；
+  - 修复标题行尾回车自动切回普通段落、标题行首退格退回正文、以及源码视图跨多行选区粘贴残留旧文本的问题；
+  - 发布产物配置 `AllowedReferenceRelatedFileExtensions=none`，清理 `releases/` 下多余的 `Microsoft.Web.WebView2.*.xml` IDE 注释文件。
+
 ## 1.3.20
 
 - 修复速记 WebView2 编辑器全部 9 项审查出的体验与功能问题：
