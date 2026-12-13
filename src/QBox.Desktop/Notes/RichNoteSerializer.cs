@@ -27,33 +27,65 @@ internal static class RichNoteSerializer
     public static readonly Color HighlightLightColor = Color.FromRgb(0xFF, 0xEC, 0x99);
     public static readonly Color HighlightDarkColor = Color.FromRgb(0x63, 0x4F, 0x1D);
 
-    private static readonly SolidColorBrush SharedHighlightBrush = InitHighlightBrush();
-
-    public static SolidColorBrush HighlightBrush => SharedHighlightBrush;
-
-    private static SolidColorBrush InitHighlightBrush()
+    private static readonly Dictionary<string, (Color Light, Color Dark)> HighlightPalette = new(StringComparer.OrdinalIgnoreCase)
     {
-        var brush = new SolidColorBrush(CurrentHighlightColor());
-        QBoxTheme.Current.PropertyChanged += (_, _) =>
-        {
-            var next = CurrentHighlightColor();
-            if (Application.Current?.Dispatcher is { HasShutdownStarted: false } dispatcher)
-            {
-                if (dispatcher.CheckAccess()) brush.Color = next;
-                else dispatcher.BeginInvoke(() => brush.Color = next);
-            }
-        };
-        return brush;
+        ["yellow"] = (Color.FromRgb(0xFF, 0xEC, 0x99), Color.FromRgb(0x63, 0x4F, 0x1D)),
+        ["green"] = (Color.FromRgb(0xD3, 0xF9, 0xD8), Color.FromRgb(0x23, 0x4B, 0x31)),
+        ["blue"] = (Color.FromRgb(0xD0, 0xEB, 0xFF), Color.FromRgb(0x1E, 0x3F, 0x5A)),
+        ["pink"] = (Color.FromRgb(0xFF, 0xD6, 0xE7), Color.FromRgb(0x5A, 0x28, 0x3E)),
+        ["purple"] = (Color.FromRgb(0xE5, 0xDB, 0xFF), Color.FromRgb(0x3F, 0x2E, 0x5C))
+    };
+
+    private static readonly Dictionary<string, SolidColorBrush> SharedHighlightBrushes = InitHighlightBrushes();
+
+    public static SolidColorBrush HighlightBrush => SharedHighlightBrushes["yellow"];
+
+    public static SolidColorBrush GetHighlightBrush(string? colorName)
+    {
+        if (!string.IsNullOrWhiteSpace(colorName) && SharedHighlightBrushes.TryGetValue(colorName, out var brush))
+            return brush;
+        return SharedHighlightBrushes["yellow"];
     }
 
-    private static Color CurrentHighlightColor() =>
-        QBoxTheme.Current["Canvas"].R < 0x80 ? HighlightDarkColor : HighlightLightColor;
+    public static Color GetHighlightColor(string colorName, bool isDark)
+    {
+        if (HighlightPalette.TryGetValue(colorName, out var pair))
+            return isDark ? pair.Dark : pair.Light;
+        return isDark ? HighlightDarkColor : HighlightLightColor;
+    }
+
+    private static Dictionary<string, SolidColorBrush> InitHighlightBrushes()
+    {
+        var isDark = QBoxTheme.Current["Canvas"].R < 0x80;
+        var map = new Dictionary<string, SolidColorBrush>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, pair) in HighlightPalette)
+            map[key] = new SolidColorBrush(isDark ? pair.Dark : pair.Light);
+
+        QBoxTheme.Current.PropertyChanged += (_, _) =>
+        {
+            var darkNow = QBoxTheme.Current["Canvas"].R < 0x80;
+            void Update()
+            {
+                foreach (var (k, p) in HighlightPalette)
+                    map[k].Color = darkNow ? p.Dark : p.Light;
+            }
+            if (Application.Current?.Dispatcher is { HasShutdownStarted: false } dispatcher)
+            {
+                if (dispatcher.CheckAccess()) Update();
+                else dispatcher.BeginInvoke(Update);
+            }
+        };
+        return map;
+    }
 
     public static bool IsHighlightBrush(object? value)
     {
-        if (ReferenceEquals(value, SharedHighlightBrush)) return true;
         if (value is not SolidColorBrush solid) return false;
-        return solid.Color == HighlightLightColor || solid.Color == HighlightDarkColor;
+        foreach (var b in SharedHighlightBrushes.Values)
+            if (ReferenceEquals(value, b)) return true;
+        foreach (var pair in HighlightPalette.Values)
+            if (solid.Color == pair.Light || solid.Color == pair.Dark) return true;
+        return false;
     }
 
     public static void ApplyDocumentStyles(FlowDocument document)

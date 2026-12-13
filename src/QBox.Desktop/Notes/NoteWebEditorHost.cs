@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -22,12 +21,25 @@ internal readonly record struct NoteEditorFormatState(
     bool Underline,
     bool Strike,
     bool Highlight,
+    string HighlightColor,
     int HeadingLevel);
+
+/// <summary>
+/// 前端上报的光标处 #标签 联想弹窗请求。
+/// </summary>
+internal readonly record struct NoteTagPopupRequest(
+    bool Open,
+    double CaretX,
+    double CaretY,
+    double LineHeight,
+    string Query,
+    bool FromTypedHash);
 
 /// <summary>
 /// WebView2 双视图速记编辑器宿主控件：
 /// - 共享进程级懒加载 CoreWebView2Environment，首帧即预设背景色避免白屏闪烁；
-/// - 维护 C# ↔ JS JSON 消息桥，支持排版视图 / Obsidian 源码视图实时互切与自适应增高；
+/// - 维护 C# ↔ JS JSON 消息桥，支持排版视图 / Obsidian 源码视图实时互切、5 色高亮与自适应增高；
+/// - 将 #标签 弹窗坐标与键盘导航桥接至 WPF 顶层 Popup，彻底避免被 WebView2 视口高度裁剪；
 /// - 若系统缺少 WebView2 运行时，自动优雅降级为纯文本 TextBox 确保零崩溃。
 /// </summary>
 internal sealed class NoteWebEditorHost : Grid, IDisposable
@@ -48,7 +60,6 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private bool _pendingFocusToEnd;
     private bool _isSourceMode;
     private string _currentMarkdown = "";
-    private NoteTagCount[] _latestTags = [];
 
     public NoteWebEditorHost(string storageDirectory, bool compact)
     {
@@ -67,12 +78,16 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     }
 
     public event Action<string, int>? MarkdownChanged;
+    public event Action<int>? LiveWordCountChanged;
     public event Action<NoteEditorFormatState>? ActiveFormatChanged;
     public event Action<bool>? ModeChanged;
     public event Action<bool>? EditorFocusChanged;
+    public event Action<NoteTagPopupRequest>? TagPopupRequested;
+    public event Action<string>? TagPopupNavigationKey;
     public event Action? SubmitRequested;
     public event Action? EscapeRequested;
     public event Action? PasteImageRequested;
+    public event Action? SearchRequested;
 
     public bool IsSourceMode => _isSourceMode;
     public string CurrentMarkdown => _fallbackBox != null ? _fallbackBox.Text : _currentMarkdown;
@@ -90,12 +105,6 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             PostJson(new { type = "setMarkdown", markdown = _currentMarkdown });
     }
 
-    public void SetTags(NoteTagCount[] tags)
-    {
-        _latestTags = tags ?? [];
-        if (_webReady) PushTagsToWeb();
-    }
-
     public void SetMode(bool sourceMode)
     {
         _isSourceMode = sourceMode;
@@ -111,11 +120,32 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     {
         if (_fallbackBox != null)
         {
-            ExecuteFallbackCommand(command);
+            ExecuteFallbackCommand(command, arg);
             return;
         }
         if (_webReady)
             PostJson(new { type = "exec", cmd = command, arg });
+    }
+
+    public void NotifyTagPopupState(bool open)
+    {
+        if (_webReady)
+            PostJson(new { type = "tagPopupState", open });
+    }
+
+    public void InsertTag(string tagName, bool fromTypedHash)
+    {
+        if (_fallbackBox != null)
+        {
+            var start = _fallbackBox.SelectionStart;
+            var insert = "#" + tagName + " ";
+            _fallbackBox.SelectedText = insert;
+            _fallbackBox.CaretIndex = start + insert.Length;
+            _fallbackBox.Focus();
+            return;
+        }
+        if (_webReady)
+            PostJson(new { type = "insertTag", tag = tagName, fromTypedHash });
     }
 
     public void FocusEditor(bool toEnd = true)
@@ -205,7 +235,6 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                 case "ready":
                     _webReady = true;
                     PushThemeToWeb();
-                    PushTagsToWeb();
                     if (_isSourceMode)
                         PostJson(new { type = "setMode", isSourceMode = true });
                     PostJson(new { type = "setMarkdown", markdown = _currentMarkdown });
@@ -217,11 +246,16 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                     break;
 
                 case "changed":
-                    _currentMarkdown = root.TryGetProperty("markdown", out var mdProp) ? (mdProp.GetString() ?? "") : "";
+                    _currentMarkdown = GetString(root, "markdown");
                     var wc = root.TryGetProperty("wordCount", out var wcProp) && wcProp.TryGetInt32(out var parsedWc)
                         ? parsedWc
                         : NoteMarkdownParser.CountWords(_currentMarkdown);
                     MarkdownChanged?.Invoke(_currentMarkdown, wc);
+                    break;
+
+                case "wordCount":
+                    if (root.TryGetProperty("wordCount", out var liveWc) && liveWc.TryGetInt32(out var lwc))
+                        LiveWordCountChanged?.Invoke(lwc);
                     break;
 
                 case "format":
@@ -231,6 +265,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                         Underline: GetBool(root, "underline"),
                         Strike: GetBool(root, "strike"),
                         Highlight: GetBool(root, "highlight"),
+                        HighlightColor: GetString(root, "highlightColor"),
                         HeadingLevel: root.TryGetProperty("heading", out var hProp) && hProp.TryGetInt32(out var hl) ? hl : 0));
                     break;
 
@@ -253,6 +288,20 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                     }
                     break;
 
+                case "tagPopup":
+                    TagPopupRequested?.Invoke(new NoteTagPopupRequest(
+                        Open: GetBool(root, "open"),
+                        CaretX: GetDouble(root, "x"),
+                        CaretY: GetDouble(root, "y"),
+                        LineHeight: Math.Max(18, GetDouble(root, "lineHeight", 20)),
+                        Query: GetString(root, "query"),
+                        FromTypedHash: GetBool(root, "fromTypedHash")));
+                    break;
+
+                case "tagNav":
+                    TagPopupNavigationKey?.Invoke(GetString(root, "key"));
+                    break;
+
                 case "focus":
                     EditorFocusChanged?.Invoke(GetBool(root, "focused"));
                     break;
@@ -267,6 +316,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
                 case "pasteImage":
                     PasteImageRequested?.Invoke();
+                    break;
+
+                case "search":
+                    SearchRequested?.Invoke();
                     break;
             }
         }
@@ -293,7 +346,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private void PushThemeToWeb()
     {
         var theme = QBoxTheme.Current;
-        var hlColor = theme["Canvas"].R < 0x80 ? RichNoteSerializer.HighlightDarkColor : RichNoteSerializer.HighlightLightColor;
+        var isDark = theme["Canvas"].R < 0x80;
         PostJson(new
         {
             type = "setTheme",
@@ -305,18 +358,14 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             result = ToCssHex(theme["Result"]),
             selected = ToCssHex(theme["Selected"]),
             codeBg = ToCssHex(theme["Canvas"]),
-            hl = ToCssHex(hlColor),
+            hlYellow = ToCssHex(RichNoteSerializer.GetHighlightColor("yellow", isDark)),
+            hlGreen = ToCssHex(RichNoteSerializer.GetHighlightColor("green", isDark)),
+            hlBlue = ToCssHex(RichNoteSerializer.GetHighlightColor("blue", isDark)),
+            hlPink = ToCssHex(RichNoteSerializer.GetHighlightColor("pink", isDark)),
+            hlPurple = ToCssHex(RichNoteSerializer.GetHighlightColor("purple", isDark)),
             fontSize = _fontSize,
             minHeight = _minEditorHeight - 6
         });
-    }
-
-    private void PushTagsToWeb()
-    {
-        var items = new List<object>(_latestTags.Length);
-        foreach (var t in _latestTags)
-            items.Add(new { tag = t.Tag, count = t.Count });
-        PostJson(new { type = "setTags", tags = items });
     }
 
     private void PostJson(object payload)
@@ -363,6 +412,11 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                 e.Handled = true;
                 SubmitRequested?.Invoke();
             }
+            else if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                SearchRequested?.Invoke();
+            }
             else if (e.Key == Key.Escape)
             {
                 e.Handled = true;
@@ -378,7 +432,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         Height = double.NaN;
     }
 
-    private void ExecuteFallbackCommand(string command)
+    private void ExecuteFallbackCommand(string command, string? arg)
     {
         if (_fallbackBox == null) return;
         var sel = _fallbackBox.SelectedText;
@@ -388,7 +442,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             "italic" => $"*{sel}*",
             "underline" => $"<u>{sel}</u>",
             "strike" => $"~~{sel}~~",
-            "highlight" => $"=={sel}==",
+            "highlight" => string.IsNullOrEmpty(arg) ? sel : (arg == "yellow" ? $"=={sel}==" : $"==[{arg}]{sel}=="),
             "heading" => $"# {sel}",
             "bullet" => $"- {sel}",
             "ordered" => $"1. {sel}",
@@ -427,6 +481,12 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
     private static bool GetBool(JsonElement root, string name) =>
         root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.True;
+
+    private static string GetString(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? (prop.GetString() ?? "") : "";
+
+    private static double GetDouble(JsonElement root, string name, double fallback = 0) =>
+        root.TryGetProperty(name, out var prop) && prop.TryGetDouble(out var v) ? v : fallback;
 
     private static string ToCssHex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
 

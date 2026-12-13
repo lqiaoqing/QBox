@@ -380,11 +380,11 @@ public static partial class NoteMarkdownParser
     {
         if (string.IsNullOrEmpty(text)) return [];
         var result = new List<NoteInline>();
-        ParseInlineRecursive(text, NoteInlineStyle.None, result);
+        ParseInlineRecursive(text, NoteInlineStyle.None, null, result);
         return result;
     }
 
-    private static void ParseInlineRecursive(string text, NoteInlineStyle inherited, List<NoteInline> output)
+    private static void ParseInlineRecursive(string text, NoteInlineStyle inherited, string? highlightColor, List<NoteInline> output)
     {
         var i = 0;
         var plainStart = 0;
@@ -392,7 +392,7 @@ public static partial class NoteMarkdownParser
         void FlushPlain(int end)
         {
             if (end <= plainStart) return;
-            EmitLeafTokens(text[plainStart..end], inherited, output);
+            EmitLeafTokens(text[plainStart..end], inherited, highlightColor, output);
         }
 
         while (i < text.Length)
@@ -404,7 +404,7 @@ public static partial class NoteMarkdownParser
                 if (close > i + 1)
                 {
                     FlushPlain(i);
-                    output.Add(new NoteInline(NoteInlineKind.Text, text[(i + 1)..close], inherited | NoteInlineStyle.Code));
+                    output.Add(new NoteInline(NoteInlineKind.Text, text[(i + 1)..close], inherited | NoteInlineStyle.Code, HighlightColor: highlightColor));
                     i = close + 1;
                     plainStart = i;
                     continue;
@@ -414,7 +414,7 @@ public static partial class NoteMarkdownParser
             if (TryMatchNamedLink(text, i, out var linkLabel, out var linkUrl, out var linkNext))
             {
                 FlushPlain(i);
-                output.Add(new NoteInline(NoteInlineKind.Link, linkLabel, inherited, linkUrl));
+                output.Add(new NoteInline(NoteInlineKind.Link, linkLabel, inherited, linkUrl, highlightColor));
                 i = linkNext;
                 plainStart = i;
                 continue;
@@ -423,7 +423,7 @@ public static partial class NoteMarkdownParser
             if (TryMatchDelimited(text, i, "**", "**", out var innerEnd, out var nextIndex))
             {
                 FlushPlain(i);
-                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Bold, output);
+                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Bold, highlightColor, output);
                 i = nextIndex;
                 plainStart = i;
                 continue;
@@ -431,7 +431,7 @@ public static partial class NoteMarkdownParser
             if (TryMatchSingleAsteriskItalic(text, i, out innerEnd, out nextIndex))
             {
                 FlushPlain(i);
-                ParseInlineRecursive(text[(i + 1)..innerEnd], inherited | NoteInlineStyle.Italic, output);
+                ParseInlineRecursive(text[(i + 1)..innerEnd], inherited | NoteInlineStyle.Italic, highlightColor, output);
                 i = nextIndex;
                 plainStart = i;
                 continue;
@@ -439,7 +439,13 @@ public static partial class NoteMarkdownParser
             if (TryMatchDelimited(text, i, "==", "==", out innerEnd, out nextIndex))
             {
                 FlushPlain(i);
-                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Highlight, output);
+                var rawInner = text[(i + 2)..innerEnd];
+                var hlColor = "yellow";
+                var innerContent = ExtractHighlightColorPrefix(rawInner, out var parsedColor)
+                    ? rawInner[(parsedColor.Length + 2)..]
+                    : rawInner;
+                if (!string.IsNullOrEmpty(parsedColor)) hlColor = parsedColor;
+                ParseInlineRecursive(innerContent, inherited | NoteInlineStyle.Highlight, hlColor, output);
                 i = nextIndex;
                 plainStart = i;
                 continue;
@@ -447,7 +453,7 @@ public static partial class NoteMarkdownParser
             if (TryMatchDelimited(text, i, "<u>", "</u>", out innerEnd, out nextIndex))
             {
                 FlushPlain(i);
-                ParseInlineRecursive(text[(i + 3)..innerEnd], inherited | NoteInlineStyle.Underline, output);
+                ParseInlineRecursive(text[(i + 3)..innerEnd], inherited | NoteInlineStyle.Underline, highlightColor, output);
                 i = nextIndex;
                 plainStart = i;
                 continue;
@@ -455,7 +461,7 @@ public static partial class NoteMarkdownParser
             if (TryMatchDelimited(text, i, "~~", "~~", out innerEnd, out nextIndex))
             {
                 FlushPlain(i);
-                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Strike, output);
+                ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Strike, highlightColor, output);
                 i = nextIndex;
                 plainStart = i;
                 continue;
@@ -465,6 +471,21 @@ public static partial class NoteMarkdownParser
         }
 
         FlushPlain(text.Length);
+    }
+
+    private static bool ExtractHighlightColorPrefix(string raw, out string colorName)
+    {
+        colorName = "";
+        if (raw.Length < 4 || raw[0] != '[') return false;
+        var close = raw.IndexOf(']', 1);
+        if (close <= 1 || close >= raw.Length - 1) return false;
+        var candidate = raw[1..close].ToLowerInvariant();
+        if (candidate is "yellow" or "green" or "blue" or "pink" or "purple")
+        {
+            colorName = candidate;
+            return true;
+        }
+        return false;
     }
 
     private static bool TryMatchDelimited(string text, int start, string open, string close, out int innerEnd, out int nextIndex)
@@ -480,26 +501,26 @@ public static partial class NoteMarkdownParser
         return true;
     }
 
-    private static void EmitLeafTokens(string segment, NoteInlineStyle style, List<NoteInline> output)
+    private static void EmitLeafTokens(string segment, NoteInlineStyle style, string? highlightColor, List<NoteInline> output)
     {
         var cursor = 0;
         foreach (Match match in LeafTokenRegex().Matches(segment))
         {
             if (match.Index > cursor)
-                output.Add(new NoteInline(NoteInlineKind.Text, segment[cursor..match.Index], style));
+                output.Add(new NoteInline(NoteInlineKind.Text, segment[cursor..match.Index], style, HighlightColor: highlightColor));
 
             var val = match.Value;
             if (val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || val.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                output.Add(new NoteInline(NoteInlineKind.Link, val, style));
+                output.Add(new NoteInline(NoteInlineKind.Link, val, style, HighlightColor: highlightColor));
             else if (val.StartsWith('#') && val.Length > 1)
-                output.Add(new NoteInline(NoteInlineKind.Tag, val[1..], style));
+                output.Add(new NoteInline(NoteInlineKind.Tag, val[1..], style, HighlightColor: highlightColor));
             else
-                output.Add(new NoteInline(NoteInlineKind.Text, val, style));
+                output.Add(new NoteInline(NoteInlineKind.Text, val, style, HighlightColor: highlightColor));
 
             cursor = match.Index + match.Length;
         }
         if (cursor < segment.Length)
-            output.Add(new NoteInline(NoteInlineKind.Text, segment[cursor..], style));
+            output.Add(new NoteInline(NoteInlineKind.Text, segment[cursor..], style, HighlightColor: highlightColor));
     }
 
     /// <summary>

@@ -114,6 +114,7 @@ internal sealed class NotesQuickWindow : Window
         var composerWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(11, 10, 11, 10) };
         composerWrap.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
         _composer = new NoteComposerControl(_service, compact: true);
+        _composer.SearchRequested += () => { _searchBox.Focus(); _searchBox.SelectAll(); };
         _composer.SubmittedNotice += SetFooterStatus;
         composerWrap.Child = _composer;
         DockPanel.SetDock(composerWrap, Dock.Top);

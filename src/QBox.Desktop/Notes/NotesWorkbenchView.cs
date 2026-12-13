@@ -197,6 +197,7 @@ internal sealed class NotesWorkbenchView : UserControl
         var mainStack = new StackPanel();
 
         _composer = new NoteComposerControl(_service, compact: false) { Margin = new Thickness(0, 0, 0, 16) };
+        _composer.SearchRequested += () => { _searchBox.Focus(); _searchBox.SelectAll(); };
         _composer.SubmittedNotice += ShowStatus;
         mainStack.Children.Add(_composer);
 

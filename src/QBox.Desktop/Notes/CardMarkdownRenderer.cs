@@ -598,7 +598,7 @@ internal static class CardMarkdownRenderer
                 run.TextDecorations = decorations;
 
             if ((inline.Style & NoteInlineStyle.Highlight) != 0)
-                run.Background = RichNoteSerializer.HighlightBrush;
+                run.Background = RichNoteSerializer.GetHighlightBrush(inline.HighlightColor);
 
             if ((inline.Style & NoteInlineStyle.Code) != 0)
             {

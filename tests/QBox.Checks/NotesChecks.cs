@@ -273,6 +273,14 @@ internal static class NotesChecks
             True(plain.Contains("QBox 主页"));
             True(plain.Contains("1 | 速记 | 已完成"));
             True(NoteMarkdownParser.CountWords(md) > 20);
+
+            // 验证多色高亮解析与纯文本剥离
+            var hlMd = "==默认黄== 与 ==[green]柔绿高亮== 和 ==[blue]浅蓝==";
+            var hlInlines = NoteMarkdownParser.ParseInlines(hlMd);
+            True(hlInlines.Any(x => x.Text == "默认黄" && x.HighlightColor == "yellow"));
+            True(hlInlines.Any(x => x.Text == "柔绿高亮" && x.HighlightColor == "green"));
+            True(hlInlines.Any(x => x.Text == "浅蓝" && x.HighlightColor == "blue"));
+            Equal("默认黄 与 柔绿高亮 和 浅蓝", NoteMarkdownParser.ToPlainText(hlMd));
         });
     }
 

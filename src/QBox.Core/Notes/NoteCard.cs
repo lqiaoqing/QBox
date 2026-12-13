@@ -160,6 +160,11 @@ public enum NoteInlineKind
 }
 
 /// <summary>
-/// 解析后的 Markdown 行内片段，可同时携带多种组合样式；命名链接时 Url 为目标地址。
+/// 解析后的 Markdown 行内片段，可同时携带多种组合样式；命名链接时 Url 为目标地址，多色高亮时 HighlightColor 为色名。
 /// </summary>
-public sealed record NoteInline(NoteInlineKind Kind, string Text, NoteInlineStyle Style = NoteInlineStyle.None, string? Url = null);
+public sealed record NoteInline(
+    NoteInlineKind Kind,
+    string Text,
+    NoteInlineStyle Style = NoteInlineStyle.None,
+    string? Url = null,
+    string? HighlightColor = null);

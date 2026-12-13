@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Shapes;
 using QBox.Core.Notes;
 
 namespace QBox.Desktop.Notes;
@@ -12,11 +15,20 @@ namespace QBox.Desktop.Notes;
 /// <summary>
 /// WebView2 双视图速记输入器（顶部新建模式 & 卡片原位编辑模式）：
 /// - 支持「所见即所得排版视图」与「Obsidian 源码高亮视图」两种视图直接编辑，Ctrl+/ 或点击图标一键无损互切；
-/// - 完整支持标题、加粗、斜体、下划线、删除线、荧光高亮、无序/有序列表、待办、引用、代码块与 #标签 联想；
-/// - 保持 WarmTheme 暖纸外观、图片附件缩略图条（点击原图贴图）与 400ms 防抖草稿跨窗口同步。
+/// - 完整支持标题、加粗、斜体、下划线、删除线、5 色荧光高亮（含一键清除）、无序/有序列表、待办、引用与代码块；
+/// - 使用 WPF 顶层 Popup 锚定光标位置弹出 #标签 联想与高亮色板，彻底避免被 WebView2 视口高度裁剪。
 /// </summary>
 internal sealed class NoteComposerControl : UserControl
 {
+    private static readonly (string Key, string Label)[] HighlightSwatches =
+    [
+        ("yellow", "暖黄高亮"),
+        ("green", "柔绿高亮"),
+        ("blue", "浅蓝高亮"),
+        ("pink", "淡粉高亮"),
+        ("purple", "浅紫高亮")
+    ];
+
     private readonly NotesService _service;
     private readonly bool _compact;
     private readonly bool _inlineEdit;
@@ -33,7 +45,13 @@ internal sealed class NoteComposerControl : UserControl
     private readonly Button _strikeBtn;
     private readonly Button _highlightBtn;
     private readonly Button _modeToggleBtn;
+    private readonly Popup _tagPopup;
+    private readonly StackPanel _tagPopupList;
+    private readonly Popup _highlightPopup;
     private readonly List<string> _pendingAttachments = [];
+    private NoteTagCount[] _filteredTags = [];
+    private int _tagSelectedIndex;
+    private bool _tagFromTypedHash;
     private string? _editingCardId;
     private string? _pendingSourceTitle;
     private bool _suppressDraftSync;
@@ -73,13 +91,17 @@ internal sealed class NoteComposerControl : UserControl
 
         _editor = new NoteWebEditorHost(service.StorageDirectory, compact);
         _editor.MarkdownChanged += OnEditorMarkdownChanged;
+        _editor.LiveWordCountChanged += wc => { if (_wordCountText != null) _wordCountText.Text = wc.ToString(); };
         _editor.ActiveFormatChanged += UpdateFormatButtonStates;
         _editor.ModeChanged += _ => UpdateModeToggleVisual();
         _editor.EditorFocusChanged += focused =>
             outer.SetResourceReference(Border.BorderBrushProperty, (focused || compact || inlineEdit) ? "WarmAccent" : "WarmBorder");
+        _editor.TagPopupRequested += OnTagPopupRequested;
+        _editor.TagPopupNavigationKey += OnTagPopupNavKey;
         _editor.SubmitRequested += () => Submit();
         _editor.EscapeRequested += OnEditorEscapeRequested;
         _editor.PasteImageRequested += PasteImageFromClipboard;
+        _editor.SearchRequested += () => SearchRequested?.Invoke();
         root.Children.Add(_editor);
 
         _attachmentStrip = new WrapPanel { Margin = new Thickness(0, 7, 0, 2), Visibility = Visibility.Collapsed };
@@ -170,7 +192,7 @@ internal sealed class NoteComposerControl : UserControl
         _italicBtn = AddTool(NotesThemeHelpers.ItalicGlyph, "斜体 (Ctrl+I)", () => _editor.ExecuteCommand("italic"), toolGlyphSize, 1.5);
         _underlineBtn = AddTool(NotesThemeHelpers.UnderlineGlyph, "下划线 (Ctrl+U)", () => _editor.ExecuteCommand("underline"), toolGlyphSize, 1.55);
         _strikeBtn = AddTool(NotesThemeHelpers.StrikeGlyph, "删除线 (Ctrl+Shift+X)", () => _editor.ExecuteCommand("strike"), toolGlyphSize, 1.45);
-        _highlightBtn = AddTool(NotesThemeHelpers.HighlighterGlyph, "荧光高亮 (Ctrl+Shift+H)", () => _editor.ExecuteCommand("highlight"), toolGlyphSize + 0.8, 1.45);
+        _highlightBtn = AddTool(NotesThemeHelpers.HighlighterGlyph, "荧光高亮（点击选择 5 种高亮色或清除高亮）", ToggleHighlightPopup, toolGlyphSize + 0.8, 1.45);
         AddSep();
 
         AddTool(NotesThemeHelpers.BulletListGlyph, "无序列表（行首 - + 空格）", () => _editor.ExecuteCommand("bullet"));
@@ -184,8 +206,10 @@ internal sealed class NoteComposerControl : UserControl
         outer.Child = root;
         Content = outer;
 
-        _service.Changed += RefreshTagList;
-        RefreshTagList();
+        _tagPopupList = new StackPanel();
+        _tagPopup = BuildTagPopup(_tagPopupList);
+        _highlightPopup = BuildHighlightPopup();
+
         UpdateModeToggleVisual();
 
         if (editCard != null)
@@ -195,12 +219,15 @@ internal sealed class NoteComposerControl : UserControl
 
         Unloaded += (_, _) =>
         {
+            _tagPopup.IsOpen = false;
+            _highlightPopup.IsOpen = false;
             // 原位编辑卡片在关闭或刷新列表移出视觉树时及时释放 WebView2，避免进程泄漏。
             if (_inlineEdit) Detach();
         };
     }
 
     public event Action<string>? SubmittedNotice;
+    public event Action? SearchRequested;
 
     public bool IsEditing => _editingCardId != null;
 
@@ -208,7 +235,8 @@ internal sealed class NoteComposerControl : UserControl
     {
         if (_detached) return;
         _detached = true;
-        _service.Changed -= RefreshTagList;
+        _tagPopup.IsOpen = false;
+        _highlightPopup.IsOpen = false;
         if (!_inlineEdit)
             _service.DraftChanged -= OnExternalDraftChanged;
         _editor.Dispose();
@@ -251,6 +279,9 @@ internal sealed class NoteComposerControl : UserControl
 
     public bool Submit()
     {
+        CloseTagPopup();
+        _highlightPopup.IsOpen = false;
+
         var markdown = _editor.CurrentMarkdown.TrimEnd();
         if (string.IsNullOrWhiteSpace(markdown) && _pendingAttachments.Count == 0)
         {
@@ -287,6 +318,281 @@ internal sealed class NoteComposerControl : UserControl
         return true;
     }
 
+    // ==================== WPF 顶层 #标签 联想弹窗（永不被 WebView2 裁剪） ====================
+
+    private Popup BuildTagPopup(StackPanel listHost)
+    {
+        var scroll = new ScrollViewer
+        {
+            MaxHeight = 200,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = listHost
+        };
+        var border = new Border
+        {
+            Width = 186,
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(4, 5, 4, 5),
+            Child = scroll,
+            Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Opacity = 0.16, Color = Colors.Black }
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
+        border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+
+        var popup = new Popup
+        {
+            PlacementTarget = _editor,
+            Placement = PlacementMode.Relative,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            Child = border
+        };
+        popup.Closed += (_, _) => _editor.NotifyTagPopupState(false);
+        NotesThemeHelpers.TrackPopup(popup);
+        return popup;
+    }
+
+    private void OnTagPopupRequested(NoteTagPopupRequest req)
+    {
+        if (!req.Open)
+        {
+            CloseTagPopup();
+            return;
+        }
+
+        _highlightPopup.IsOpen = false;
+        _tagFromTypedHash = req.FromTypedHash;
+        var all = _service.GetTagCounts();
+        var q = req.Query.Trim();
+        _filteredTags = string.IsNullOrEmpty(q)
+            ? all.Take(12).ToArray()
+            : all.Where(t => t.Tag.Contains(q, StringComparison.OrdinalIgnoreCase)).Take(12).ToArray();
+
+        if (_filteredTags.Length == 0 && req.FromTypedHash)
+        {
+            CloseTagPopup();
+            return;
+        }
+
+        _tagSelectedIndex = 0;
+        RenderTagPopupItems();
+
+        var maxX = Math.Max(0, _editor.ActualWidth - 190);
+        _tagPopup.HorizontalOffset = Math.Clamp(req.CaretX, 0, maxX);
+        _tagPopup.VerticalOffset = Math.Max(18, req.CaretY + req.LineHeight + 4);
+        _tagPopup.IsOpen = true;
+        _editor.NotifyTagPopupState(true);
+    }
+
+    private void OnTagPopupNavKey(string key)
+    {
+        if (!_tagPopup.IsOpen) return;
+        switch (key)
+        {
+            case "Escape":
+                CloseTagPopup();
+                break;
+            case "ArrowDown":
+                if (_filteredTags.Length > 0)
+                {
+                    _tagSelectedIndex = (_tagSelectedIndex + 1) % _filteredTags.Length;
+                    RenderTagPopupItems();
+                }
+                break;
+            case "ArrowUp":
+                if (_filteredTags.Length > 0)
+                {
+                    _tagSelectedIndex = (_tagSelectedIndex - 1 + _filteredTags.Length) % _filteredTags.Length;
+                    RenderTagPopupItems();
+                }
+                break;
+            case "Enter":
+                if (_filteredTags.Length > 0 && _tagSelectedIndex >= 0 && _tagSelectedIndex < _filteredTags.Length)
+                {
+                    var chosen = _filteredTags[_tagSelectedIndex].Tag;
+                    var fromTyped = _tagFromTypedHash;
+                    CloseTagPopup();
+                    _editor.InsertTag(chosen, fromTyped);
+                }
+                else
+                {
+                    CloseTagPopup();
+                }
+                break;
+        }
+    }
+
+    private void RenderTagPopupItems()
+    {
+        _tagPopupList.Children.Clear();
+        if (_filteredTags.Length == 0)
+        {
+            var hint = new TextBlock
+            {
+                Text = "暂无已有标签，直接输入 #名称 即可创建",
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(8, 6, 8, 6)
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            _tagPopupList.Children.Add(hint);
+            return;
+        }
+
+        var header = new TextBlock { Text = "选择已有标签", FontSize = 11, Margin = new Thickness(8, 2, 8, 4) };
+        header.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        _tagPopupList.Children.Add(header);
+
+        for (var i = 0; i < _filteredTags.Length; i++)
+        {
+            var item = _filteredTags[i];
+            var selected = i == _tagSelectedIndex;
+            var row = new DockPanel { LastChildFill = true };
+            var countTb = new TextBlock
+            {
+                Text = item.Count.ToString(),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            countTb.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            DockPanel.SetDock(countTb, Dock.Right);
+            row.Children.Add(countTb);
+
+            var nameTb = new TextBlock
+            {
+                Text = "#" + item.Tag,
+                FontSize = 12.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            nameTb.SetResourceReference(TextBlock.ForegroundProperty, selected ? "WarmSelectedText" : "WarmInk");
+            row.Children.Add(nameTb);
+
+            var btn = new Button
+            {
+                Content = row,
+                Padding = new Thickness(8, 5, 8, 5),
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                Focusable = false,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Template = NotesThemeHelpers.CreateFlatButtonTemplate(6, HorizontalAlignment.Stretch)
+            };
+            if (selected) btn.SetResourceReference(Control.BackgroundProperty, "WarmSelected");
+            else btn.Background = Brushes.Transparent;
+
+            var chosen = item.Tag;
+            var fromTyped = _tagFromTypedHash;
+            btn.Click += (_, _) =>
+            {
+                CloseTagPopup();
+                _editor.InsertTag(chosen, fromTyped);
+            };
+            _tagPopupList.Children.Add(btn);
+        }
+    }
+
+    private void CloseTagPopup()
+    {
+        if (_tagPopup.IsOpen) _tagPopup.IsOpen = false;
+        _editor.NotifyTagPopupState(false);
+    }
+
+    // ==================== 5 色荧光高亮选择器 + 一键清除 ====================
+
+    private Popup BuildHighlightPopup()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        foreach (var (key, label) in HighlightSwatches)
+        {
+            var colorKey = key;
+            var dot = new Ellipse
+            {
+                Width = 16,
+                Height = 16,
+                Fill = RichNoteSerializer.GetHighlightBrush(colorKey),
+                StrokeThickness = 1
+            };
+            dot.SetResourceReference(Shape.StrokeProperty, "WarmBorder");
+
+            var btn = new Button
+            {
+                Content = dot,
+                Width = 26,
+                Height = 26,
+                Margin = new Thickness(0, 0, 2, 0),
+                ToolTip = label,
+                Cursor = Cursors.Hand,
+                Focusable = false,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Template = NotesThemeHelpers.CreateFlatButtonTemplate(6)
+            };
+            btn.Click += (_, _) =>
+            {
+                _highlightPopup.IsOpen = false;
+                _editor.ExecuteCommand("highlight", colorKey);
+            };
+            row.Children.Add(btn);
+        }
+
+        var sep = new Border { Width = 1, Height = 14, Margin = new Thickness(3, 0, 4, 0), Opacity = 0.7 };
+        sep.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
+        row.Children.Add(sep);
+
+        var clearBtn = new Button
+        {
+            Content = new TextBlock { Text = "清除", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center },
+            Padding = new Thickness(7, 4, 7, 4),
+            ToolTip = "清除当前高亮 / 恢复普通背景",
+            Cursor = Cursors.Hand,
+            Focusable = false,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Template = NotesThemeHelpers.CreateFlatButtonTemplate(6)
+        };
+        clearBtn.SetResourceReference(Control.ForegroundProperty, "WarmMuted");
+        clearBtn.Click += (_, _) =>
+        {
+            _highlightPopup.IsOpen = false;
+            _editor.ExecuteCommand("highlight", "");
+        };
+        row.Children.Add(clearBtn);
+
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 4, 6, 4),
+            Child = row,
+            Effect = new DropShadowEffect { BlurRadius = 12, ShadowDepth = 2, Opacity = 0.14, Color = Colors.Black }
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
+        border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+
+        var popup = new Popup
+        {
+            PlacementTarget = _highlightBtn,
+            Placement = PlacementMode.Bottom,
+            VerticalOffset = 4,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            Child = border
+        };
+        NotesThemeHelpers.TrackPopup(popup);
+        return popup;
+    }
+
+    private void ToggleHighlightPopup()
+    {
+        CloseTagPopup();
+        _highlightPopup.IsOpen = !_highlightPopup.IsOpen;
+    }
+
+    // ==================== 内部同步与附件 ====================
+
     private void LoadCardForEdit(NoteCard card)
     {
         _editingCardId = card.Id;
@@ -312,13 +618,6 @@ internal sealed class NoteComposerControl : UserControl
         LoadDraft();
     }
 
-    private void RefreshTagList()
-    {
-        if (_detached) return;
-        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(RefreshTagList); return; }
-        _editor.SetTags(_service.GetTagCounts());
-    }
-
     private void OnEditorMarkdownChanged(string markdown, int wordCount)
     {
         _wordCountText.Text = wordCount.ToString();
@@ -327,12 +626,13 @@ internal sealed class NoteComposerControl : UserControl
 
     private void OnEditorEscapeRequested()
     {
+        if (_highlightPopup.IsOpen) { _highlightPopup.IsOpen = false; return; }
+        if (_tagPopup.IsOpen) { CloseTagPopup(); return; }
         if (_inlineEdit)
         {
             _onCancelInline?.Invoke();
             return;
         }
-        // 快捷浮窗内按 Esc 时交由父窗口收起。
         if (_compact && Window.GetWindow(this) is NotesQuickWindow quick)
             quick.Hide();
     }
@@ -351,7 +651,15 @@ internal sealed class NoteComposerControl : UserControl
         SetButtonActive(_italicBtn, NotesThemeHelpers.ItalicGlyph, state.Italic, glyphSize, 1.5);
         SetButtonActive(_underlineBtn, NotesThemeHelpers.UnderlineGlyph, state.Underline, glyphSize, 1.55);
         SetButtonActive(_strikeBtn, NotesThemeHelpers.StrikeGlyph, state.Strike, glyphSize, 1.45);
-        SetButtonActive(_highlightBtn, NotesThemeHelpers.HighlighterGlyph, state.Highlight, glyphSize + 0.8, 1.45);
+        if (state.Highlight)
+        {
+            _highlightBtn.Background = RichNoteSerializer.GetHighlightBrush(state.HighlightColor);
+            _highlightBtn.Content = NotesThemeHelpers.CreateGlyph(NotesThemeHelpers.HighlighterGlyph, glyphSize + 0.8, "WarmInk", 1.45);
+        }
+        else
+        {
+            SetButtonActive(_highlightBtn, NotesThemeHelpers.HighlighterGlyph, false, glyphSize + 0.8, 1.45);
+        }
     }
 
     private void UpdateModeToggleVisual()
