@@ -420,7 +420,16 @@ public static partial class NoteMarkdownParser
                 continue;
             }
 
-            if (TryMatchDelimited(text, i, "**", "**", out var innerEnd, out var nextIndex))
+            // 与编辑器的序列化顺序一致，先识别整组粗斜体，避免单个星号落入正文。
+            if (TryMatchDelimited(text, i, "***", "***", out var innerEnd, out var nextIndex))
+            {
+                FlushPlain(i);
+                ParseInlineRecursive(text[(i + 3)..innerEnd], inherited | NoteInlineStyle.Bold | NoteInlineStyle.Italic, highlightColor, output);
+                i = nextIndex;
+                plainStart = i;
+                continue;
+            }
+            if (TryMatchDelimited(text, i, "**", "**", out innerEnd, out nextIndex))
             {
                 FlushPlain(i);
                 ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Bold, highlightColor, output);

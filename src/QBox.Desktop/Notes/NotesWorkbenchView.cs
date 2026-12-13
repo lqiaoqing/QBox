@@ -193,7 +193,7 @@ internal sealed class NotesWorkbenchView : UserControl
         rightDock.Children.Add(_statusText);
 
         // 主滚动区：顶部独立新建发卡框 + 分批渲染卡片流（保持滚动位置不回顶）
-        _mainScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
+        _mainScroll = new NoteScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(18, 14, 18, 18) };
         var mainStack = new StackPanel();
 
         _composer = new NoteComposerControl(_service, compact: false) { Margin = new Thickness(0, 0, 0, 16) };

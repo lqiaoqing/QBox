@@ -12,6 +12,16 @@ using QBox.Core.Notes;
 
 namespace QBox.Desktop.Notes;
 
+// WebView2 先把加速键交给 WPF。外层滚动容器若处理方向键，浏览器就收不到原始键。
+internal sealed class NoteScrollViewer : ScrollViewer
+{
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.OriginalSource is WebView2 or NoteWebEditorHost || Keyboard.FocusedElement is WebView2) return;
+        base.OnKeyDown(e);
+    }
+}
+
 /// <summary>
 /// 编辑器当前光标处的活动格式快照（用于驱动工具栏高亮状态灯）。
 /// </summary>
@@ -114,7 +124,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         _isSourceMode = sourceMode;
         LastPreferredSourceMode = sourceMode;
         if (_webReady)
+        {
+            _webView?.Focus();
             PostJson(new { type = "setMode", isSourceMode = _isSourceMode });
+        }
         ModeChanged?.Invoke(_isSourceMode);
     }
 

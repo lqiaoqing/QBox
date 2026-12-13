@@ -274,6 +274,15 @@ internal static class NotesChecks
             True(plain.Contains("1 | 速记 | 已完成"));
             True(NoteMarkdownParser.CountWords(md) > 20);
 
+            // 颜色边界不能往正文添加空格，组合样式在卡片中仍要保留全部标记。
+            var combined = NoteMarkdownParser.ParseInlines("***<u>组合</u>***").Single();
+            Equal("组合", combined.Text);
+            Equal(NoteInlineStyle.Bold | NoteInlineStyle.Italic | NoteInlineStyle.Underline, combined.Style);
+            var adjacent = NoteMarkdownParser.ParseInlines("==[green]123====[blue]45==6");
+            Equal("123456", string.Concat(adjacent.Select(x => x.Text)));
+            Equal("green", adjacent[0].HighlightColor!);
+            Equal("blue", adjacent[1].HighlightColor!);
+
             // 验证多色高亮解析与纯文本剥离
             var hlMd = "==默认黄== 与 ==[green]柔绿高亮== 和 ==[blue]浅蓝==";
             var hlInlines = NoteMarkdownParser.ParseInlines(hlMd);

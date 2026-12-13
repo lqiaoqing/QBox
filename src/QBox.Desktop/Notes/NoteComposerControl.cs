@@ -165,7 +165,7 @@ internal sealed class NoteComposerControl : UserControl
         DockPanel.SetDock(rightZone, Dock.Right);
         footer.Children.Add(rightZone);
 
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var tools = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var btnMargin = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 2, 0);
 
         Button AddTool(string glyph, string tooltip, Action onClick, double? glyphSizeOverride = null, double thickness = 1.45)
@@ -201,6 +201,17 @@ internal sealed class NoteComposerControl : UserControl
         AddTool(NotesThemeHelpers.QuoteGlyph, "引用块（行首 > + 空格）", () => _editor.ExecuteCommand("quote"));
         AddTool(NotesThemeHelpers.CodeGlyph, "代码块（``` + 回车）", () => _editor.ExecuteCommand("codeblock"));
 
+        // 工具放不下时将操作区整体移到下一行，保证行内编辑也能点到最后一个按钮。
+        tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var toolsWidth = tools.DesiredSize.Width;
+        rightZone.HorizontalAlignment = HorizontalAlignment.Right;
+        void ArrangeFooter()
+        {
+            var stacked = footer.ActualWidth < toolsWidth + rightZone.DesiredSize.Width + 4;
+            DockPanel.SetDock(rightZone, stacked ? Dock.Bottom : Dock.Right);
+        }
+        footer.SizeChanged += (_, _) => ArrangeFooter();
+        rightZone.SizeChanged += (_, _) => ArrangeFooter();
         footer.Children.Add(tools);
         root.Children.Add(footer);
         outer.Child = root;

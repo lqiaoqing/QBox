@@ -236,13 +236,10 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   let lastHeight = 0;
   // 空光标选色后的待生效高亮色：null = 跟随当前节点，'' = 强制纯文本，'yellow'|... = 下次输入自动包入对应 <mark>
   let pendingHighlightColor = null;
-  let compStartNode = null;
-  let compStartOffset = 0;
 
-  // 源码视图内置撤回/重做快照栈（解决重绘行时冲毁浏览器原生 Undo 栈的问题）
-  let srcUndoStack = [];
-  let srcRedoStack = [];
-  let lastSrcSnapshotMd = '';
+  // 两种视图共享按操作记录的历史。快照只属于当前卡片，不复用浏览器的跨编辑历史。
+  let undoStack = [], redoStack = [], current = null;
+  let restoring = false;
 
   function post(msg) {
     if (window.chrome && window.chrome.webview) {
@@ -336,6 +333,17 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
               continue;
             }
           }
+        }
+      }
+      // 组合强调需要先于双星号解析，否则两端会残留可见星号。
+      if (text.startsWith('***', i)) {
+        const close = text.indexOf('***', i + 3);
+        if (close > i + 3) {
+          flushPlain(i);
+          out += '<strong><em>' + renderInlinesHtml(text.slice(i + 3, close)) + '</em></strong>';
+          i = close + 3;
+          plainStart = i;
+          continue;
         }
       }
       if (text.startsWith('**', i)) {
@@ -569,8 +577,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (c.nodeType === Node.ELEMENT_NODE && c.tagName === 'BR' && idx === children.length - 1) continue;
       const part = serializeInlineNode(c, false);
       if (!part) continue;
-      // 若两段不同颜色的高亮紧邻（上段以 == 结尾且下段以 == 开头），中间补一个半角空格避免 ==== 解析错位
-      if (s.endsWith('==') && part.startsWith('==')) s += ' ';
+      // 相邻高亮由各自的结束和起始标记分隔，不插入用户没输入的空格。
       s += part;
     }
     return s;
@@ -594,7 +601,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (tag === 'HR') { lines.push('---'); continue; }
       if (tag === 'PRE') {
         const lang = node.getAttribute('data-lang') || '';
-        const code = (node.innerText || '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+        const code = extractLineText(bodyOf(node));
         lines.push('```' + lang);
         lines.push(code);
         lines.push('```');
@@ -626,15 +633,15 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       }
       if (node.classList && node.classList.contains('todo-item')) {
         const cb = node.querySelector('input[type="checkbox"]');
-        const txt = node.querySelector('.todo-text');
         const mark = (cb && cb.checked) ? 'x' : ' ';
-        lines.push('- [' + mark + '] ' + (txt ? serializeChildrenInlines(txt) : ''));
+        // 原生全选覆盖或退格可能把文字留在复选框旁。始终序列化整行，INPUT 本身不输出。
+        lines.push((cb ? '- [' + mark + '] ' : '') + serializeChildrenInlines(node));
         continue;
       }
       lines.push(serializeChildrenInlines(node));
     }
 
-    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+
     return lines.join('\n');
   }
 
@@ -722,77 +729,48 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
 
     pendingHighlightColor = null;
 
-    // 非空选区：先处理如果完全在单个 <mark> 内部
+    // 不能把跨段落的选区整个塞进 mark。每行分别截取前、中、后三段，
+    // 保留原来的加粗等外层样式，待办框和列表容器不参与行内标色。
+    const points = selectionAt();
+    if (!points) return;
+    const [a,b] = points, rows = rowsOf(wysiwyg);
     const startMark = findAncestorMark(range.startContainer);
-    const endMark = findAncestorMark(range.endContainer);
-    if (startMark && startMark === endMark) {
-      const oldColor = startMark.getAttribute('data-hl') || 'yellow';
-      const beforeRange = document.createRange();
-      beforeRange.setStart(startMark, 0);
-      beforeRange.setEnd(range.startContainer, range.startOffset);
-      const afterRange = document.createRange();
-      afterRange.setStart(range.endContainer, range.endOffset);
-      afterRange.setEnd(startMark, startMark.childNodes.length);
-
-      const selectedFrag = range.extractContents();
-      const beforeFrag = beforeRange.extractContents();
-      const afterFrag = afterRange.extractContents();
-
-      const parent = startMark.parentNode;
-      if ((beforeFrag.textContent || '').replace(/\u200B/g, '').length > 0) {
-        const bm = document.createElement('mark');
-        bm.setAttribute('data-hl', oldColor);
-        bm.appendChild(beforeFrag);
-        parent.insertBefore(bm, startMark);
+    const clear = !validColor || (startMark && startMark === findAncestorMark(range.endContainer)
+      && (startMark.dataset.hl || 'yellow') === validColor);
+    const changes = [];
+    for (let i=a.line; i<=b.line; i++) {
+      if (rows[i].matches('table,pre,hr')) continue;
+      const row = bodyOf(rows[i]);
+      const start = i === a.line ? a.offset : 0;
+      const end = i === b.line ? b.offset : row.textContent.length;
+      if (start >= end) continue;
+      function slice(lo, hi) {
+        const copy = row.cloneNode(true);
+        const r = document.createRange();
+        r.selectNodeContents(copy);
+        r.setStart(...textPoint(copy, hi));
+        r.deleteContents();
+        r.selectNodeContents(copy);
+        r.setEnd(...textPoint(copy, lo));
+        r.deleteContents();
+        return copy;
       }
-
-      let focusNode = null;
-      if (validColor && validColor !== oldColor) {
-        const nm = document.createElement('mark');
-        nm.setAttribute('data-hl', validColor);
-        nm.appendChild(selectedFrag);
-        parent.insertBefore(nm, startMark);
-        focusNode = nm;
-      } else {
-        const span = document.createElement('span');
-        span.appendChild(selectedFrag);
-        parent.insertBefore(span, startMark);
-        focusNode = span;
+      const before = slice(0,start), middle = slice(start,end), after = slice(end,row.textContent.length);
+      middle.querySelectorAll('mark').forEach(unwrapElement);
+      const fragment = document.createDocumentFragment();
+      fragment.append(...before.childNodes);
+      if (clear) fragment.append(...middle.childNodes);
+      else {
+        const mark = document.createElement('mark');
+        mark.dataset.hl = validColor;
+        mark.append(...middle.childNodes);
+        fragment.append(mark);
       }
-
-      if ((afterFrag.textContent || '').replace(/\u200B/g, '').length > 0) {
-        const am = document.createElement('mark');
-        am.setAttribute('data-hl', oldColor);
-        am.appendChild(afterFrag);
-        parent.insertBefore(am, startMark);
-      }
-      parent.removeChild(startMark);
-
-      if (focusNode) {
-        const nr = document.createRange();
-        nr.selectNodeContents(focusNode);
-        if (focusNode.tagName === 'SPAN') unwrapElement(focusNode);
-        sel.removeAllRanges();
-        sel.addRange(nr);
-      }
-      return;
+      fragment.append(...after.childNodes);
+      changes.push([row, fragment]);
     }
-
-    // 跨节点选区：提取选区内容，先剥离内部所有 <mark>
-    const frag = range.extractContents();
-    frag.querySelectorAll('mark').forEach(unwrapElement);
-    if (!validColor) {
-      range.insertNode(frag);
-    } else {
-      const mark = document.createElement('mark');
-      mark.setAttribute('data-hl', validColor);
-      mark.appendChild(frag);
-      range.insertNode(mark);
-      const nr = document.createRange();
-      nr.selectNodeContents(mark);
-      sel.removeAllRanges();
-      sel.addRange(nr);
-    }
+    for (const [row, fragment] of changes) row.replaceChildren(fragment);
+    restoreSelection(points);
   }
 
   function applyPendingHighlightToInsertedText(insertedText) {
@@ -899,6 +877,17 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
               continue;
             }
           }
+        }
+      }
+      // 组合强调需要先于双星号解析，否则两端会残留可见星号。
+      if (text.startsWith('***', i)) {
+        const close = text.indexOf('***', i + 3);
+        if (close > i + 3) {
+          flushPlain(i);
+          out += '<span class="md-sym">***</span><strong><em>' + highlightSourceInline(text.slice(i + 3, close)) + '</em></strong><span class="md-sym">***</span>';
+          i = close + 3;
+          plainStart = i;
+          continue;
         }
       }
       if (text.startsWith('**', i)) {
@@ -1124,40 +1113,141 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     sel.addRange(range);
   }
 
-  function pushSourceUndoSnapshot(md, pos) {
-    if (md === lastSrcSnapshotMd) return;
-    srcUndoStack.push({ md: lastSrcSnapshotMd, line: pos.line, offset: pos.offset });
-    if (srcUndoStack.length > 100) srcUndoStack.shift();
-    srcRedoStack = [];
-    lastSrcSnapshotMd = md;
+  // 统一使用逻辑行和文字偏移。列表容器末尾是最后一项末尾，不能把整张列表当作一行。
+  function rowsOf(ed) {
+    return Array.from(ed.children).flatMap(el => el.matches('ul,ol') ? Array.from(el.children) : [el]);
   }
 
-  function undoSource() {
-    if (srcUndoStack.length === 0) return;
-    const curPos = getSourceCaretPosition();
-    srcRedoStack.push({ md: sourceToMarkdown(), line: curPos.line, offset: curPos.offset });
-    const prev = srcUndoStack.pop();
-    lastSrcSnapshotMd = prev.md;
-    renderSourceFromMarkdown(prev.md);
-    setSourceCaretPosition(prev.line, prev.offset);
-    notifyChange();
+  function bodyOf(row) {
+    if (row.matches('.todo-item')) return row.querySelector(':scope > .todo-text') || row;
+    if (row.matches('pre')) return row.querySelector(':scope > code') || row;
+    return row;
   }
 
-  function redoSource() {
-    if (srcRedoStack.length === 0) return;
-    const curPos = getSourceCaretPosition();
-    srcUndoStack.push({ md: sourceToMarkdown(), line: curPos.line, offset: curPos.offset });
-    const next = srcRedoStack.pop();
-    lastSrcSnapshotMd = next.md;
-    renderSourceFromMarkdown(next.md);
-    setSourceCaretPosition(next.line, next.offset);
-    notifyChange();
+  function selectionAt(ed = activeEditor()) {
+    const sel = getSelection();
+    const rows = rowsOf(ed);
+    if (!sel.rangeCount || !rows.length || !ed.contains(sel.anchorNode) || !ed.contains(sel.focusNode)) return null;
+    function point(node, offset) {
+      if (node === ed || node.nodeName === 'UL' || node.nodeName === 'OL') {
+        const child = node.childNodes[Math.max(0, offset - 1)];
+        const row = child?.matches?.('ul,ol') ? (offset ? child.lastElementChild : child.firstElementChild) : child;
+        return { line: Math.max(0, rows.indexOf(row)), offset: offset ? (row?.textContent.length || 0) : 0 };
+      }
+      const line = rows.findIndex(row => row.contains(node));
+      if (line < 0) return { line: 0, offset: 0 };
+      const r = document.createRange();
+      r.selectNodeContents(rows[line]);
+      r.setEnd(node, offset);
+      return { line, offset: r.toString().length };
+    }
+    const range = sel.getRangeAt(0);
+    return [point(range.startContainer, range.startOffset), point(range.endContainer, range.endOffset)];
+  }
+
+  function textPoint(row, offset) {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let text;
+    while ((text = walker.nextNode())) {
+      if (offset <= text.length) return [text, Math.max(0, offset)];
+      offset -= text.length;
+    }
+    return [row, row.lastChild?.nodeName === 'BR' ? row.childNodes.length - 1 : row.childNodes.length];
+  }
+
+  function restoreSelection(points) {
+    const rows = rowsOf(activeEditor());
+    if (!rows.length || !points) return;
+    const locate = ({line, offset}) => textPoint(bodyOf(rows[Math.min(line, rows.length - 1)]), offset);
+    getSelection().setBaseAndExtent(...locate(points[0]), ...locate(points[1]));
+  }
+
+  function caret(line, offset) {
+    const point = {line, offset};
+    restoreSelection([point, point]);
+  }
+
+  // 源码行包含 Markdown 前缀和行内定界符。只换视图时保留原来的文字位置。
+  function mapSelection(points, md, toSource) {
+    if (!points) return null;
+    const lines = md.split('\n'), rows = rowsOf(wysiwyg);
+    const starts = [];
+    let next = 0;
+    for (const row of rows) {
+      const code = row.tagName === 'PRE';
+      starts.push(next + (code ? 1 : 0));
+      next += row.tagName === 'TABLE' ? row.rows.length + 1 : row.textContent.split('\n').length + (code ? 2 : 0);
+    }
+    return points.map(({line, offset}) => {
+      const index = toSource ? line : Math.max(0, starts.findLastIndex(n => n <= line));
+      const row = rows[index];
+      if (!row) return {line, offset};
+      // 高亮切色产生的零宽占位不会进入 Markdown，映射时扣除它们。
+      if (toSource) offset = row.textContent.slice(0, offset).replace(/\u200B/g, '').length;
+      const text = row.textContent.replace(/\u200B/g, '');
+      const part = toSource ? text.slice(0, offset).split('\n').length - 1 : Math.max(0, line - starts[index]);
+      const parts = text.split('\n'), visible = parts[part] || '';
+      const prior = parts.slice(0, part).reduce((n, s) => n + s.length + 1, 0);
+      const raw = lines[starts[index] + part] || '';
+      const prefix = row.matches('li,.todo-item,h1,h2,h3,blockquote') ? (raw.match(/^(?:[-*] \[[ xX]\] |[-*] |\d+\. |#{1,3} |> )/)?.[0].length || 0) : 0;
+      let pos = prefix, count = 0;
+      while (count < visible.length && (!toSource || count < offset - prior)) {
+        const hit = raw.indexOf(visible[count], pos);
+        if (hit < 0 || (!toSource && hit >= offset)) break;
+        pos = hit + 1;
+        count++;
+      }
+      return toSource ? {line: starts[index] + part, offset: pos} : {line: index, offset: prior + count};
+    });
+  }
+
+  function snapshot(md) {
+    return {md, source: isSourceMode, points: selectionAt(), html: isSourceMode ? null : wysiwyg.innerHTML};
+  }
+
+  function rememberSelection() {
+    if (current && !isComposing && !restoring) current.points = selectionAt() || current.points;
+  }
+
+  function recordEdit(md) {
+    if (restoring || isComposing) return;
+    if (current && current.md !== md) {
+      undoStack.push(current);
+      // 长笔记同时限制数量与累计字符数，至少允许撤销最近一次编辑。
+      let size = 0;
+      for (let i = undoStack.length - 1; i >= 0; i--) {
+        size += undoStack[i].md.length + (undoStack[i].html?.length || 0);
+        if (i < undoStack.length - 1 && (size > 4000000 || undoStack.length - i > 100)) {
+          undoStack.splice(0, i + 1);
+          break;
+        }
+      }
+      redoStack = [];
+    }
+    current = snapshot(md);
+  }
+
+  function stepHistory(redo) {
+    const from = redo ? redoStack : undoStack;
+    if (!from.length || !current) return;
+    const target = from.pop();
+    (redo ? undoStack : redoStack).push(current);
+    restoring = true;
+    try {
+      closeTagPopup();
+      pendingHighlightColor = null;
+      if (isSourceMode) renderSourceFromMarkdown(target.md);
+      else wysiwyg.innerHTML = target.html ?? markdownToWysiwygHtml(target.md);
+      activeEditor().focus();
+      restoreSelection(target.source === isSourceMode ? target.points : mapSelection(target.points, target.md, isSourceMode));
+      current = snapshot(getMarkdown());
+      notifyChange();
+    } finally { restoring = false; }
   }
 
   function refreshSourceHighlightPreservingCaret() {
     const pos = getSourceCaretPosition();
     const md = sourceToMarkdown();
-    pushSourceUndoSnapshot(md, pos);
     renderSourceFromMarkdown(md);
     setSourceCaretPosition(pos.line, pos.offset);
   }
@@ -1170,7 +1260,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   function updateEmptyFlagImmediate() {
     const ed = activeEditor();
     const hasText = (ed.textContent || '').replace(/\u200B/g, '').trim().length > 0;
-    const hasVisualBlock = !isSourceMode && !!wysiwyg.querySelector('hr, table, .todo-item, pre');
+    const hasVisualBlock = !isSourceMode && !!wysiwyg.querySelector('hr, table, .todo-item, pre, ul, ol');
     const empty = !hasText && !hasVisualBlock;
     wysiwyg.setAttribute('data-empty', empty ? 'true' : 'false');
     source.setAttribute('data-empty', empty ? 'true' : 'false');
@@ -1190,6 +1280,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     if (suppressNotify) return;
     updateEmptyFlagImmediate();
     const md = getMarkdown();
+    recordEdit(md);
     reportHeight();
     if (md !== lastReportedMd) {
       lastReportedMd = md;
@@ -1252,6 +1343,8 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     const next = !!sourceMode;
     if (next === isSourceMode) return;
     const md = getMarkdown();
+    const points = selectionAt();
+    pendingHighlightColor = null;
     suppressNotify = true;
     try {
       isSourceMode = next;
@@ -1260,18 +1353,16 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         wysiwyg.classList.add('hidden');
         source.classList.remove('hidden');
         renderSourceFromMarkdown(md);
-        srcUndoStack = [];
-        srcRedoStack = [];
-        lastSrcSnapshotMd = md;
         source.focus();
-        setSourceCaretPosition(Math.max(0, source.children.length - 1), 99999);
+        restoreSelection(mapSelection(points, md, true));
       } else {
         source.classList.add('hidden');
         wysiwyg.classList.remove('hidden');
         wysiwyg.innerHTML = markdownToWysiwygHtml(md);
         wysiwyg.focus();
-        placeCaretAtEnd(wysiwyg);
+        restoreSelection(mapSelection(points, md, false));
       }
+      current = snapshot(getMarkdown());
       updateEmptyFlagImmediate();
       reportHeight();
     } finally {
@@ -1282,7 +1373,12 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   }
 
   function placeCaretAtEnd(el) {
-    const target = (el === wysiwyg && wysiwyg.lastElementChild) ? wysiwyg.lastElementChild : el;
+    if (el === wysiwyg && el.lastElementChild) {
+      const rows = rowsOf(el);
+      caret(rows.length - 1, rows.at(-1).textContent.length);
+      return;
+    }
+    const target = el;
     const sel = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(target);
@@ -1305,125 +1401,105 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     return node && node.nodeType === Node.ELEMENT_NODE ? node : null;
   }
 
-  function findAncestorElement(node, tagName) {
-    let cur = node;
-    while (cur && cur !== wysiwyg) {
-      if (cur.nodeType === Node.ELEMENT_NODE && cur.tagName === tagName) return cur;
-      cur = cur.parentNode;
-    }
-    return null;
+  function rowKind(row) {
+    if (row.matches('li')) return row.parentElement.localName;
+    if (row.matches('.todo-item')) return 'todo';
+    return row.localName;
   }
 
-  // 若光标位于列表某一项 <li> 内，仅把当前 <li> 从 <ul>/<ol> 中安全拆分出来变成独立 <p>，
-  // 彻底杜绝点 H 放大整张列表、或点待办与列表重叠的 Bug。
-  function extractCurrentLineAsParagraph() {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return findCurrentBlock();
+  function makeRow(kind, html, checked = false) {
+    const row = document.createElement(kind === 'todo' ? 'div' : kind === 'ul' || kind === 'ol' ? 'li' : kind);
+    if (kind === 'todo') {
+      row.className = 'todo-item';
+      row.dataset.checked = String(checked);
+      row.innerHTML = '<input type="checkbox" contenteditable="false"' + (checked ? ' checked' : '') + '><span class="todo-text"></span>';
+    }
+    bodyOf(row).innerHTML = html || '<br>';
+    return row;
+  }
 
-    const li = findAncestorElement(sel.anchorNode, 'LI');
-    if (li && li.parentElement && (li.parentElement.tagName === 'UL' || li.parentElement.tagName === 'OL')) {
-      const list = li.parentElement;
-      const listTag = list.tagName;
-      const items = Array.from(list.children).filter(c => c.tagName === 'LI');
-      const idx = items.indexOf(li);
-
-      const p = document.createElement('p');
-      p.innerHTML = li.innerHTML || '<br>';
-
-      const beforeItems = items.slice(0, idx);
-      const afterItems = items.slice(idx + 1);
-
-      if (beforeItems.length > 0) {
-        const beforeList = document.createElement(listTag);
-        beforeItems.forEach(item => beforeList.appendChild(item));
-        wysiwyg.insertBefore(beforeList, list);
+  // 以顶层块和直属列表项为单位重建受影响区域。先完成离线构造，再一次替换，
+  // 避免浏览器在段落里生成嵌套列表，也避免移动旧 li 后因插入失败丢失正文。
+  function replaceRows(first, last, replacements, points) {
+    const rows = rowsOf(wysiwyg);
+    const top = r => r.matches('li') ? r.parentElement : r;
+    const start = top(rows[first]), end = top(rows[last]);
+    const fragment = document.createDocumentFragment();
+    function append(kind, node) {
+      if (kind === 'ul' || kind === 'ol') {
+        if (fragment.lastElementChild?.localName !== kind) fragment.append(document.createElement(kind));
+        fragment.lastElementChild.append(node);
+      } else fragment.append(node);
+    }
+    for (let i = 0; i < first; i++)
+      if (top(rows[i]) === start) append(rowKind(rows[i]), rows[i].cloneNode(true));
+    for (const [kind, node] of replacements) append(kind, node);
+    for (let i = last + 1; i < rows.length && top(rows[i]) === end; i++)
+      append(rowKind(rows[i]), rows[i].cloneNode(true));
+    const range = document.createRange();
+    range.setStartBefore(start);
+    range.setEndAfter(end);
+    range.deleteContents();
+    range.insertNode(fragment);
+    // 连续同类列表要共享编号和边界。
+    for (const list of wysiwyg.querySelectorAll(':scope > ul, :scope > ol')) {
+      const prev = list.previousElementSibling;
+      if (prev?.localName === list.localName) {
+        prev.append(...list.children);
+        list.remove();
       }
-      wysiwyg.insertBefore(p, list);
-      if (afterItems.length > 0) {
-        const afterList = document.createElement(listTag);
-        afterItems.forEach(item => afterList.appendChild(item));
-        wysiwyg.insertBefore(afterList, list);
-      }
-      wysiwyg.removeChild(list);
-      placeCaretAtEnd(p);
-      return p;
     }
-
-    const block = findCurrentBlock();
-    if (block && block.classList.contains('todo-item')) {
-      const txt = block.querySelector('.todo-text');
-      const p = document.createElement('p');
-      p.innerHTML = (txt && txt.innerHTML) ? txt.innerHTML : '<br>';
-      wysiwyg.replaceChild(p, block);
-      placeCaretAtEnd(p);
-      return p;
-    }
-    return block;
+    restoreSelection(points);
   }
 
-  function convertBlockTag(block, newTag) {
-    if (!block) return;
-    const el = document.createElement(newTag);
-    el.innerHTML = block.innerHTML || '<br>';
-    wysiwyg.replaceChild(el, block);
-    placeCaretAtEnd(el);
+  function selectedLines(points) {
+    const [a,b] = points;
+    return [a.line, b.line > a.line && b.offset === 0 ? b.line - 1 : b.line];
   }
 
-  function toggleTodoInWysiwyg() {
-    const block = findCurrentBlock();
-    if (block && block.classList.contains('todo-item')) {
-      const txt = block.querySelector('.todo-text');
-      const p = document.createElement('p');
-      p.innerHTML = (txt && txt.innerHTML) ? txt.innerHTML : '<br>';
-      wysiwyg.replaceChild(p, block);
-      placeCaretAtEnd(p);
+  function formatRows(target) {
+    const rows = rowsOf(wysiwyg), points = selectionAt();
+    if (!points) return;
+    const [first,last] = selectedLines(points);
+    const selected = rows.slice(first, last + 1);
+    if (selected.some(row => row.matches('table,hr,pre'))) return;
+    const kind = target === 'heading' ? ({h1:'h2',h2:'h3',h3:'p'}[rowKind(selected[0])] || 'h1')
+      : selected.every(row => rowKind(row) === target) ? 'p' : target;
+    replaceRows(first, last, selected.map(row => [kind, makeRow(kind, bodyOf(row).innerHTML, row.dataset.checked === 'true')]), points);
+  }
+
+  // 光标两侧分别保留原有行内格式；跨行替换只丢弃选中的部分。
+  function replaceVisualSelection(parts, exitEmpty = false) {
+    const points = selectionAt();
+    if (!points) return;
+    const [a,b] = points, rows = rowsOf(wysiwyg);
+    const first = rows[a.line], last = rows[b.line];
+    const kind = rowKind(first);
+    const range = getSelection().getRangeAt(0);
+    function edge(row, head) {
+      const body = bodyOf(row), r = document.createRange();
+      r.selectNodeContents(body);
+      const node = head ? range.startContainer : range.endContainer;
+      if (!body.contains(node)) return '';
+      if (head) r.setEnd(node, range.startOffset);
+      else r.setStart(node, range.endOffset);
+      const div = document.createElement('div');
+      div.append(r.cloneContents());
+      return div.textContent || div.querySelector('br:not(:last-child)') ? div.innerHTML : '';
+    }
+    const left = edge(first, true), right = edge(last, false);
+    if (exitEmpty && first === last && !left && !right) {
+      replaceRows(a.line,b.line,[['p',makeRow('p','')]],null);
+      caret(a.line,0);
       return;
     }
-    // 若当前在列表项中，先只把当前行拆成独立 <p> 再转待办，绝不与列表重叠
-    const lineBlock = extractCurrentLineAsParagraph();
-    const html = lineBlock ? lineBlock.innerHTML : '<br>';
-    const div = document.createElement('div');
-    div.className = 'todo-item';
-    div.setAttribute('data-checked', 'false');
-    div.innerHTML = '<input type="checkbox" contenteditable="false"><span class="todo-text">' + (html || '<br>') + '</span>';
-    if (lineBlock) wysiwyg.replaceChild(div, lineBlock);
-    else wysiwyg.appendChild(div);
-    placeCaretAtEnd(div.querySelector('.todo-text'));
-  }
-
-  function toggleListInWysiwyg(ordered) {
-    const block = findCurrentBlock();
-    // 若当前在待办行，先剥离待办复选框恢复 <p>，再转列表，杜绝 ☐ 与 •/1. 重叠
-    if (block && block.classList.contains('todo-item')) {
-      extractCurrentLineAsParagraph();
-    }
-    document.execCommand(ordered ? 'insertOrderedList' : 'insertUnorderedList');
-  }
-
-  function toggleQuoteInWysiwyg() {
-    const block = findCurrentBlock();
-    if (block && block.tagName === 'BLOCKQUOTE') {
-      convertBlockTag(block, 'p');
-      return;
-    }
-    const lineBlock = extractCurrentLineAsParagraph();
-    if (lineBlock) {
-      convertBlockTag(lineBlock, 'blockquote');
-    } else {
-      const bq = document.createElement('blockquote');
-      bq.innerHTML = '<br>';
-      wysiwyg.appendChild(bq);
-      placeCaretAtEnd(bq);
-    }
-  }
-
-  function cycleHeadingInWysiwyg() {
-    const lineBlock = extractCurrentLineAsParagraph();
-    if (!lineBlock) return;
-    if (lineBlock.tagName === 'H1') convertBlockTag(lineBlock, 'h2');
-    else if (lineBlock.tagName === 'H2') convertBlockTag(lineBlock, 'h3');
-    else if (lineBlock.tagName === 'H3') convertBlockTag(lineBlock, 'p');
-    else convertBlockTag(lineBlock, 'h1');
+    const replacements = parts.map((part, i) => {
+      const next = ['ol','ul','todo','blockquote'].includes(kind) || (!i && first.matches('h1,h2,h3')) ? kind : 'p';
+      const html = (i ? '' : left) + escHtml(part) + (i === parts.length-1 ? right : '');
+      return [next, makeRow(next, html, !i && first.dataset.checked === 'true')];
+    });
+    replaceRows(a.line,b.line,replacements,null);
+    caret(a.line+parts.length-1, parts.at(-1).length + (parts.length === 1 ? a.offset : 0));
   }
 
   function insertCodeBlockInWysiwyg(lang = '') {
@@ -1435,7 +1511,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     pre.appendChild(code);
     const after = document.createElement('p');
     after.innerHTML = '<br>';
-    const block = extractCurrentLineAsParagraph();
+    const selected = selectionAt();
+    if (selected && ['ul','ol','todo'].includes(rowKind(rowsOf(wysiwyg)[selected[0].line]))) formatRows('p');
+    const block = findCurrentBlock();
     if (block) {
       if ((block.textContent || '').replace(/\u200B/g, '').trim() === '') {
         wysiwyg.replaceChild(pre, block);
@@ -1467,13 +1545,13 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     const before = pre.toString().replace(/\u200B/g, '');
 
     let action = null;
-    if (before === '#') action = () => convertBlockTag(block, 'h1');
-    else if (before === '##') action = () => convertBlockTag(block, 'h2');
-    else if (before === '###') action = () => convertBlockTag(block, 'h3');
-    else if (before === '>') action = () => convertBlockTag(block, 'blockquote');
-    else if (before === '-' || before === '*') action = () => document.execCommand('insertUnorderedList');
-    else if (before === '1.') action = () => document.execCommand('insertOrderedList');
-    else if (before === '[]' || before === '[ ]') action = () => toggleTodoInWysiwyg();
+    if (before === '#') action = () => formatRows('h1');
+    else if (before === '##') action = () => formatRows('h2');
+    else if (before === '###') action = () => formatRows('h3');
+    else if (before === '>') action = () => formatRows('blockquote');
+    else if (before === '-' || before === '*') action = () => formatRows('ul');
+    else if (before === '1.') action = () => formatRows('ol');
+    else if (before === '[]' || before === '[ ]') action = () => formatRows('todo');
 
     if (!action) return false;
     e.preventDefault();
@@ -1579,12 +1657,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     const selectedText = sel.toString();
 
     function wrapSelection(open, close) {
-      const beforeMd = sourceToMarkdown();
-      pushSourceUndoSnapshot(beforeMd, pos);
       if (selectedText) {
         document.execCommand('insertText', false, open + selectedText + close);
         const afterMd = sourceToMarkdown();
-        lastSrcSnapshotMd = afterMd;
         const afterPos = getSourceCaretPosition();
         renderSourceFromMarkdown(afterMd);
         setSourceCaretPosition(afterPos.line, afterPos.offset);
@@ -1592,7 +1667,6 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         document.execCommand('insertText', false, open + close);
         const afterPos = getSourceCaretPosition();
         const afterMd = sourceToMarkdown();
-        lastSrcSnapshotMd = afterMd;
         renderSourceFromMarkdown(afterMd);
         setSourceCaretPosition(afterPos.line, Math.max(0, afterPos.offset - close.length));
       }
@@ -1600,29 +1674,23 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     }
 
     function toggleLinePrefix(prefix, cycleHeadings = false) {
-      const beforeMd = sourceToMarkdown();
-      pushSourceUndoSnapshot(beforeMd, pos);
-      const lines = beforeMd.split('\n');
-      const idx = Math.max(0, Math.min(pos.line, lines.length - 1));
-      let cur = lines[idx] || '';
-      let delta = 0;
-      if (cycleHeadings) {
-        if (cur.startsWith('### ')) { cur = cur.slice(4); delta = -4; }
-        else if (cur.startsWith('## ')) { cur = '### ' + cur.slice(3); delta = 1; }
-        else if (cur.startsWith('# ')) { cur = '## ' + cur.slice(2); delta = 1; }
-        else { cur = '# ' + cur; delta = 2; }
-      } else if (cur.startsWith(prefix)) {
-        cur = cur.slice(prefix.length);
-        delta = -prefix.length;
-      } else {
-        cur = prefix + cur;
-        delta = prefix.length;
+      const lines = sourceToMarkdown().split('\n');
+      const points = selectionAt(source) || [pos,pos];
+      const [first,last] = selectedLines(points);
+      const marker = /^(?:[-*] \[[ xX]\] |[-*] |\d+\. |#{1,3} |> )/;
+      const old = lines.slice(first,last+1).map(line => line.match(marker)?.[0] || '');
+      const same = old.every(mark => prefix === '1. ' ? /^\d+\. /.test(mark) :
+        prefix === '- [ ] ' ? /^[-*] \[/.test(mark) : prefix === '- ' ? /^[-*] $/.test(mark) : mark === prefix);
+      for (let i=first; i<=last; i++) {
+        const prev = old[i-first];
+        const next = cycleHeadings ? ({'# ':'## ', '## ':'### ', '### ':''}[old[0]] ?? '# ')
+          : same ? '' : prefix === '1. ' ? (i-first+1) + '. ' : prefix;
+        lines[i] = next + lines[i].slice(prev.length);
+        for (const point of points)
+          if (point.line === i) point.offset = next.length + Math.max(0,point.offset-prev.length);
       }
-      lines[idx] = cur;
-      const nextMd = lines.join('\n');
-      lastSrcSnapshotMd = nextMd;
-      renderSourceFromMarkdown(nextMd);
-      setSourceCaretPosition(idx, Math.max(0, pos.offset + delta));
+      renderSourceFromMarkdown(lines.join('\n'));
+      restoreSelection(points);
       notifyChange();
     }
 
@@ -1639,10 +1707,8 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
           const idx = Math.max(0, Math.min(pos.line, lines.length - 1));
           const cleaned = lines[idx].replace(/==(?:\[(?:yellow|green|blue|pink|purple)\])?([^=]+)==/gi, '$1');
           if (cleaned !== lines[idx]) {
-            pushSourceUndoSnapshot(sourceToMarkdown(), pos);
             lines[idx] = cleaned;
             const nextMd = lines.join('\n');
-            lastSrcSnapshotMd = nextMd;
             renderSourceFromMarkdown(nextMd);
             setSourceCaretPosition(idx, Math.min(pos.offset, cleaned.length));
             notifyChange();
@@ -1661,14 +1727,12 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       case 'quote': toggleLinePrefix('> '); break;
       case 'codeblock': {
         const beforeMd = sourceToMarkdown();
-        pushSourceUndoSnapshot(beforeMd, pos);
         const lines = beforeMd.split('\n');
         const idx = Math.max(0, Math.min(pos.line, lines.length - 1));
         const insertAt = (lines[idx] || '').trim() === '' ? idx : idx + 1;
         if ((lines[idx] || '').trim() === '') lines.splice(idx, 1, '```', '', '```');
         else lines.splice(insertAt, 0, '```', '', '```');
         const nextMd = lines.join('\n');
-        lastSrcSnapshotMd = nextMd;
         renderSourceFromMarkdown(nextMd);
         // 精确将光标放到代码块内部空行
         setSourceCaretPosition(insertAt + 1, 0);
@@ -1686,6 +1750,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
 
   function executeCommand(cmd, arg) {
     if (cmd === 'toggleMode') { setMode(!isSourceMode); return; }
+    rememberSelection();
     if (isSourceMode) { execCommandInSource(cmd, arg); return; }
 
     wysiwyg.focus();
@@ -1702,11 +1767,11 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         }
         break;
       }
-      case 'heading': cycleHeadingInWysiwyg(); break;
-      case 'bullet': toggleListInWysiwyg(false); break;
-      case 'ordered': toggleListInWysiwyg(true); break;
-      case 'todo': toggleTodoInWysiwyg(); break;
-      case 'quote': toggleQuoteInWysiwyg(); break;
+      case 'heading': formatRows('heading'); break;
+      case 'bullet': formatRows('ul'); break;
+      case 'ordered': formatRows('ol'); break;
+      case 'todo': formatRows('todo'); break;
+      case 'quote': formatRows('blockquote'); break;
       case 'codeblock': insertCodeBlockInWysiwyg(); break;
       case 'tag': requestTagPopup(false, ''); return;
     }
@@ -1793,6 +1858,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
 
   // ==================== 事件绑定 ====================
   function onKeyDown(e) {
+    if (e.isComposing || isComposing) return;
     if (tagPopupOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Escape') {
         e.preventDefault();
@@ -1802,6 +1868,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     }
 
     // 拦截浏览器刷新/打印/开发者工具等快捷键，同时保持方向键与编辑键畅通
+    rememberSelection();
     if (e.key === 'F5' || e.key === 'F12') { e.preventDefault(); return; }
     if (e.ctrlKey && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -1815,9 +1882,10 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (k === 'e') { e.preventDefault(); executeCommand('inlineCode'); return; }
       if (e.shiftKey && k === 'h') { e.preventDefault(); executeCommand('highlight', 'yellow'); return; }
       if (e.shiftKey && k === 'x') { e.preventDefault(); executeCommand('strike'); return; }
-      if (isSourceMode) {
-        if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoSource(); return; }
-        if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redoSource(); return; }
+      if ((k === 'z' || k === 'y') && !isComposing) {
+        e.preventDefault();
+        stepHistory(k === 'y' || e.shiftKey);
+        return;
       }
     }
 
@@ -1828,6 +1896,36 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     }
 
     if (!isSourceMode && !isComposing) {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        const points = selectionAt();
+        const sel = getSelection();
+        if (points && !sel.isCollapsed) {
+          const rows = rowsOf(wysiwyg);
+          const [a,b] = points;
+          // 全选后删除会让 Chromium 留下没有复选框和正文容器的待办外壳。
+          if (a.line === 0 && a.offset === 0 && b.line === rows.length - 1 &&
+              b.offset === rows[b.line].textContent.length) {
+            e.preventDefault();
+            wysiwyg.replaceChildren(makeRow('p',''));
+            caret(0,0);
+            notifyChange();
+            return;
+          }
+          if (a.line !== b.line && rows.slice(a.line,b.line+1).every(row => !row.matches('pre,table,hr'))) {
+            e.preventDefault();
+            replaceVisualSelection(['']);
+            notifyChange();
+            return;
+          }
+        }
+        if (e.key === 'Backspace' && points && sel.isCollapsed && points[0].offset === 0 &&
+            rowsOf(wysiwyg)[points[0].line].matches('li')) {
+          e.preventDefault();
+          formatRows('p');
+          notifyChange();
+          return;
+        }
+      }
       // 透明吞掉前方的不可见 \u200B，避免按退格键第一下没反应
       if (e.key === 'Backspace') {
         const sel = window.getSelection();
@@ -1868,39 +1966,33 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
             }
           }
           if (block.tagName === 'PRE') {
-            const codeEl = block.querySelector('code') || block;
-            const raw = codeEl.textContent || '';
-            if (raw.endsWith('\n') || raw.trim() === '') {
-              e.preventDefault();
-              if (raw.endsWith('\n')) codeEl.textContent = raw.slice(0, -1);
-              const p = document.createElement('p');
-              p.innerHTML = '<br>';
-              block.after(p);
-              placeCaretAtEnd(p);
-              notifyChange();
-              return;
-            }
             e.preventDefault();
-            document.execCommand('insertText', false, '\n');
+            const code = block.querySelector('code') || block;
+            const raw = extractLineText(code);
+            const points = selectionAt();
+            if (!points || points[0].line !== points[1].line) return;
+            const [a,b] = points;
+            if (a.offset === raw.length && (raw.endsWith('\n') || !raw)) {
+              code.textContent = raw.slice(0,-1);
+              let p = block.nextElementSibling;
+              if (!p?.matches('p') || p.textContent) {
+                p = makeRow('p','');
+                block.after(p);
+              }
+              caret(a.line+1,0);
+            } else {
+              // 统一使用换行字符，避免 Chromium 插入 BR 后 textContent 检测不到空行。
+              code.textContent = raw.slice(0,a.offset) + '\n' + raw.slice(b.offset);
+              // 行尾的占位 BR 使 Chromium 能将下一次输入放在换行符之后。
+              if (code.textContent.endsWith('\n')) code.append(document.createElement('br'));
+              caret(a.line,a.offset+1);
+            }
             notifyChange();
             return;
           }
-          if (block.classList.contains('todo-item')) {
+          if (block.matches('.todo-item,ul,ol')) {
             e.preventDefault();
-            const txtEl = block.querySelector('.todo-text');
-            if (!txtEl || (txtEl.textContent || '').replace(/\u200B/g, '').trim() === '') {
-              const p = document.createElement('p');
-              p.innerHTML = '<br>';
-              wysiwyg.replaceChild(p, block);
-              placeCaretAtEnd(p);
-            } else {
-              const next = document.createElement('div');
-              next.className = 'todo-item';
-              next.setAttribute('data-checked', 'false');
-              next.innerHTML = '<input type="checkbox" contenteditable="false"><span class="todo-text"><br></span>';
-              block.after(next);
-              placeCaretAtEnd(next.querySelector('.todo-text'));
-            }
+            replaceVisualSelection(['',''],true);
             notifyChange();
             return;
           }
@@ -1924,7 +2016,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
           }
           if (block.tagName === 'BLOCKQUOTE' && text === '') {
             e.preventDefault();
-            convertBlockTag(block, 'p');
+            formatRows('p');
             notifyChange();
             return;
           }
@@ -1979,24 +2071,25 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       }
     }
 
-    if (isSourceMode && !isComposing && e.key === 'Enter' && !e.shiftKey) {
+    if (isSourceMode && !isComposing && e.key === 'Enter') {
       e.preventDefault();
-      const pos = getSourceCaretPosition();
+      const pos = selectionAt(source)?.[0] || getSourceCaretPosition();
       const beforeMd = sourceToMarkdown();
-      pushSourceUndoSnapshot(beforeMd, pos);
       const lines = beforeMd.split('\n');
       const idx = Math.max(0, Math.min(pos.line, lines.length - 1));
       const cur = lines[idx] || '';
       const head = cur.slice(0, pos.offset);
-      const tail = cur.slice(pos.offset);
+      // 回车替换整个选区，末行只保留选区之后的文字。
+      const end = selectionAt(source)?.[1] || pos;
+      const tail = (lines[end.line] || '').slice(end.offset);
+      lines.splice(idx+1, end.line-idx);
 
       const todoEmpty = head.match(/^\s*[-*]\s+\[[ xX]\]\s*$/) && tail.trim() === '';
       const listEmpty = head.match(/^\s*(?:[-*]|\d+\.)\s*$/) && tail.trim() === '';
       const quoteEmpty = head.match(/^\s*>\s*$/) && tail.trim() === '';
-      if (todoEmpty || listEmpty || quoteEmpty) {
+      if (!e.shiftKey && (todoEmpty || listEmpty || quoteEmpty)) {
         lines[idx] = '';
         const nextMd = lines.join('\n');
-        lastSrcSnapshotMd = nextMd;
         renderSourceFromMarkdown(nextMd);
         setSourceCaretPosition(idx, 0);
         notifyChange();
@@ -2013,10 +2106,10 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       else if (om) nextPrefix = om[1] + (parseInt(om[2], 10) + 1) + '. ';
       else if (qm) nextPrefix = qm[1];
 
+      if (e.shiftKey) nextPrefix = '';
       lines[idx] = head;
       lines.splice(idx + 1, 0, nextPrefix + tail);
       const nextMd = lines.join('\n');
-      lastSrcSnapshotMd = nextMd;
       renderSourceFromMarkdown(nextMd);
       setSourceCaretPosition(idx + 1, nextPrefix.length);
       notifyChange();
@@ -2039,32 +2132,12 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     e.preventDefault();
     const text = dt.getData('text/plain') || '';
     if (!text) return;
+    rememberSelection();
     const pasteLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 
     if (isSourceMode) {
-      const sel = window.getSelection();
-      let startPos = getSourceCaretPosition();
-      let endPos = startPos;
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-        const r = sel.getRangeAt(0);
-        const locate = (container, offset) => {
-          let lineEl = container;
-          while (lineEl && lineEl.parentNode !== source) lineEl = lineEl.parentNode;
-          const children = Array.from(source.children);
-          const lineIdx = lineEl ? Math.max(0, children.indexOf(lineEl)) : 0;
-          if (!lineEl) return { line: lineIdx, offset: 0 };
-          const pre = document.createRange();
-          pre.selectNodeContents(lineEl);
-          pre.setEnd(container, offset);
-          return { line: lineIdx, offset: pre.toString().length };
-        };
-        startPos = locate(r.startContainer, r.startOffset);
-        endPos = locate(r.endContainer, r.endOffset);
-      }
-
-      const beforeMd = sourceToMarkdown();
-      pushSourceUndoSnapshot(beforeMd, startPos);
-      const lines = beforeMd.split('\n');
+      const [startPos,endPos] = selectionAt(source) || [getSourceCaretPosition(),getSourceCaretPosition()];
+      const lines = sourceToMarkdown().split('\n');
       const sIdx = Math.max(0, Math.min(startPos.line, lines.length - 1));
       const eIdx = Math.max(sIdx, Math.min(endPos.line, lines.length - 1));
       const head = (lines[sIdx] || '').slice(0, startPos.offset);
@@ -2074,7 +2147,6 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (pasteLines.length === 1) {
         lines.splice(sIdx, replaceCount, head + pasteLines[0] + tail);
         const nextMd = lines.join('\n');
-        lastSrcSnapshotMd = nextMd;
         renderSourceFromMarkdown(nextMd);
         setSourceCaretPosition(sIdx, head.length + pasteLines[0].length);
       } else {
@@ -2083,7 +2155,6 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         const mid = pasteLines.slice(1, -1);
         lines.splice(sIdx, replaceCount, first, ...mid, last);
         const nextMd = lines.join('\n');
-        lastSrcSnapshotMd = nextMd;
         renderSourceFromMarkdown(nextMd);
         setSourceCaretPosition(sIdx + pasteLines.length - 1, pasteLines[pasteLines.length - 1].length);
       }
@@ -2097,16 +2168,18 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       notifyChange();
       return;
     }
-    const block = findCurrentBlock();
-    document.execCommand('insertText', false, pasteLines[0]);
-    let anchor = block || findCurrentBlock();
-    for (let i = 1; i < pasteLines.length; i++) {
-      const p = document.createElement('p');
-      p.innerHTML = pasteLines[i] ? escHtml(pasteLines[i]) : '<br>';
-      if (anchor) { anchor.after(p); anchor = p; }
-      else { wysiwyg.appendChild(p); anchor = p; }
+    if (findCurrentBlock()?.matches('pre') && selectionAt()?.[0].line === selectionAt()?.[1].line) {
+      const code = bodyOf(findCurrentBlock()), raw = extractLineText(code);
+      const [a,b] = selectionAt();
+      const inserted = pasteLines.join('\n');
+      code.textContent = raw.slice(0,a.offset) + inserted + raw.slice(b.offset);
+      if (code.textContent.endsWith('\n')) code.append(document.createElement('br'));
+      caret(a.line,a.offset+inserted.length);
+    } else if (findCurrentBlock()?.matches('table')) {
+      document.execCommand('insertText', false, text);
+    } else {
+      replaceVisualSelection(pasteLines);
     }
-    if (anchor) placeCaretAtEnd(anchor);
     notifyChange();
   }
 
@@ -2126,9 +2199,24 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       checkTagTriggerAfterInput();
       notifyChange();
     });
+    ed.addEventListener('beforeinput', e => {
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault();
+        stepHistory(e.inputType === 'historyRedo');
+      } else rememberSelection();
+    });
     ed.addEventListener('keydown', onKeyDown);
     ed.addEventListener('paste', handlePaste);
     ed.addEventListener('input', e => {
+      if (e.target.type === 'checkbox') return;
+      if (!isSourceMode && !isComposing) {
+        for (const row of wysiwyg.querySelectorAll(':scope > .todo-item')) {
+          if (!row.querySelector(':scope > input')) {
+            row.classList.remove('todo-item');
+            row.removeAttribute('data-checked');
+          }
+        }
+      }
       // 即使处于中文输入法组词中，也立即隐藏占位提示词并实时更新预估字数，杜绝文字与提示重叠
       updateEmptyFlagImmediate();
       reportHeight();
@@ -2163,13 +2251,17 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   wysiwyg.addEventListener('change', e => {
     if (e.target && e.target.type === 'checkbox') {
       const row = e.target.closest('.todo-item');
-      if (row) row.setAttribute('data-checked', e.target.checked ? 'true' : 'false');
+      if (row) {
+        row.setAttribute('data-checked', e.target.checked ? 'true' : 'false');
+        // 快照使用 innerHTML，须同步实际勾选状态和序列化属性。
+        e.target.toggleAttribute('checked', e.target.checked);
+      }
       notifyChange();
     }
   });
 
   document.addEventListener('selectionchange', () => {
-    if (!isComposing) reportActiveFormat();
+    if (!isComposing) { rememberSelection(); reportActiveFormat(); }
   });
 
   new ResizeObserver(reportHeight).observe(wysiwyg);
@@ -2205,14 +2297,15 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
           try {
             const md = msg.markdown || '';
             lastReportedMd = md;
-            lastSrcSnapshotMd = md;
-            srcUndoStack = [];
-            srcRedoStack = [];
+            undoStack = [];
+            redoStack = [];
+            pendingHighlightColor = null;
             if (isSourceMode) {
               renderSourceFromMarkdown(md);
             } else {
               wysiwyg.innerHTML = markdownToWysiwygHtml(md);
             }
+            current = snapshot(getMarkdown());
             updateEmptyFlagImmediate();
             reportHeight();
           } finally {

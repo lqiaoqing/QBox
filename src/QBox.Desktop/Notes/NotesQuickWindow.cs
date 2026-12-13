@@ -135,7 +135,7 @@ internal sealed class NotesQuickWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom);
         dock.Children.Add(footer);
 
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
+        var scroll = new NoteScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
         _cardList = new StackPanel();
         scroll.Content = _cardList;
         dock.Children.Add(scroll);
