@@ -45,6 +45,9 @@ internal sealed class NoteComposerControl : UserControl
     private readonly Button _strikeBtn;
     private readonly Button _highlightBtn;
     private readonly Button _modeToggleBtn;
+    private readonly Button? _expandBtn;
+    private readonly RowDefinition _editorRow;
+    private bool _isExpanded;
     private readonly Popup _tagPopup;
     private readonly StackPanel _tagPopupList;
     private readonly Popup _highlightPopup;
@@ -78,12 +81,17 @@ internal sealed class NoteComposerControl : UserControl
         {
             CornerRadius = new CornerRadius(compact ? 10 : 12),
             BorderThickness = new Thickness(inlineEdit ? 1.5 : 1.2),
-            Padding = new Thickness(compact ? 11 : 14, compact ? 9 : 11, compact ? 11 : 14, compact ? 9 : 10)
+            Padding = new Thickness(11, compact ? 9 : 10, 11, compact ? 9 : 9)
         };
         outer.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
         outer.SetResourceReference(Border.BorderBrushProperty, (compact || inlineEdit) ? "WarmAccent" : "WarmBorder");
 
-        var root = new StackPanel();
+        var root = new Grid();
+        _editorRow = new RowDefinition { Height = GridLength.Auto };
+        root.RowDefinitions.Add(_editorRow);
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         _editor = new NoteWebEditorHost(service.StorageDirectory, compact);
         _editor.MarkdownChanged += OnEditorMarkdownChanged;
@@ -97,21 +105,42 @@ internal sealed class NoteComposerControl : UserControl
         _editor.SubmitRequested += () => Submit();
         _editor.EscapeRequested += OnEditorEscapeRequested;
         _editor.PasteImageRequested += PasteImageFromClipboard;
+        _editor.PreviewImageRequested += path => _service.PreviewAttachmentAsPin(path);
+        _editor.ExpandToggleRequested += ToggleExpandedMode;
         _editor.SearchRequested += () => SearchRequested?.Invoke();
+        Grid.SetRow(_editor, 0);
         root.Children.Add(_editor);
 
         _attachmentStrip = new WrapPanel { Margin = new Thickness(0, 7, 0, 2), Visibility = Visibility.Collapsed };
+        Grid.SetRow(_attachmentStrip, 1);
         root.Children.Add(_attachmentStrip);
 
         var divider = new Border { Height = 1, Margin = new Thickness(0, 8, 0, 7), Opacity = 0.7 };
         divider.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
+        Grid.SetRow(divider, 2);
         root.Children.Add(divider);
 
         var footer = new DockPanel { LastChildFill = true };
 
         var rightZone = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var toolBtnSize = compact ? 24.0 : 27.0;
-        var toolGlyphSize = compact ? 12.5 : 13.5;
+        // 方案 A：统一紧凑 23px 图标按钮，确保默认 960px 窗口宽度下全部工具与操作区稳稳单行展示。
+        var toolBtnSize = 23.0;
+        var toolGlyphSize = compact ? 12.0 : 12.5;
+
+        if (!compact && !inlineEdit)
+        {
+            _expandBtn = NotesThemeHelpers.CreateIconButton(
+                NotesThemeHelpers.ExpandGlyph,
+                null,
+                "展开长文专注编辑 (Ctrl+Shift+E)",
+                ToggleExpandedMode,
+                size: toolBtnSize,
+                focusable: false,
+                glyphSize: 12.0,
+                glyphThickness: 1.45);
+            _expandBtn.Margin = new Thickness(0, 0, 2, 0);
+            rightZone.Children.Add(_expandBtn);
+        }
 
         _modeToggleBtn = NotesThemeHelpers.CreateIconButton(
             NotesThemeHelpers.SourceModeGlyph,
@@ -120,17 +149,17 @@ internal sealed class NoteComposerControl : UserControl
             () => _editor.ToggleMode(),
             size: toolBtnSize,
             focusable: false,
-            glyphSize: compact ? 13.5 : 14.5,
+            glyphSize: 13.0,
             glyphThickness: 1.4);
-        _modeToggleBtn.Margin = new Thickness(0, 0, 6, 0);
+        _modeToggleBtn.Margin = new Thickness(0, 0, 4, 0);
         rightZone.Children.Add(_modeToggleBtn);
 
         _wordCountText = new TextBlock
         {
             Text = "0",
-            FontSize = 12,
+            FontSize = 11.5,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0)
+            Margin = new Thickness(0, 0, 5, 0)
         };
         _wordCountText.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         rightZone.Children.Add(_wordCountText);
@@ -138,17 +167,19 @@ internal sealed class NoteComposerControl : UserControl
         if (inlineEdit)
         {
             var cancelBtn = NotesThemeHelpers.CreatePillButton("取消", () => _onCancelInline?.Invoke(), cornerRadius: 7, focusable: false);
-            cancelBtn.Padding = new Thickness(10, 5, 10, 5);
-            cancelBtn.Margin = new Thickness(0, 0, 6, 0);
+            cancelBtn.Padding = new Thickness(8, 4, 8, 4);
+            cancelBtn.Margin = new Thickness(0, 0, 4, 0);
             rightZone.Children.Add(cancelBtn);
         }
 
+        var fullSubmitText = inlineEdit ? "保存 · Ctrl+Enter" : (compact ? "存入 · Ctrl+Enter" : "存入卡片 · Ctrl+Enter");
+        var compactSubmitText = inlineEdit ? "保存" : "存入 · Ctrl+Enter";
         _submitButton = new Button
         {
-            Content = inlineEdit ? "保存 · Ctrl+Enter" : (compact ? "存入 · Ctrl+Enter" : "存入卡片 · Ctrl+Enter"),
-            FontSize = 12,
+            Content = fullSubmitText,
+            FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
-            Padding = new Thickness(compact ? 10 : 12, 5.5, compact ? 10 : 12, 5.5),
+            Padding = new Thickness(8, 4.5, 8, 4.5),
             Cursor = Cursors.Hand,
             Focusable = false,
             BorderThickness = new Thickness(0),
@@ -162,7 +193,7 @@ internal sealed class NoteComposerControl : UserControl
         footer.Children.Add(rightZone);
 
         var tools = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var btnMargin = compact ? new Thickness(0, 0, 1, 0) : new Thickness(0, 0, 2, 0);
+        var btnMargin = new Thickness(0, 0, 1, 0);
 
         Button AddTool(string glyph, string tooltip, Action onClick, double? glyphSizeOverride = null, double thickness = 1.45)
         {
@@ -174,13 +205,13 @@ internal sealed class NoteComposerControl : UserControl
 
         void AddSep()
         {
-            var sep = new Border { Width = 1, Height = 14, Margin = new Thickness(compact ? 3 : 4, 0, compact ? 4 : 6, 0), Opacity = 0.7 };
+            var sep = new Border { Width = 1, Height = 12, Margin = new Thickness(2, 0, 3, 0), Opacity = 0.7 };
             sep.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
             tools.Children.Add(sep);
         }
 
         AddTool(NotesThemeHelpers.TagGlyph, "插入 #标签（弹出已有标签列表）", () => _editor.ExecuteCommand("tag"), toolGlyphSize);
-        AddTool(NotesThemeHelpers.ImageGlyph, "贴入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
+        AddTool(NotesThemeHelpers.ImageGlyph, "在光标处插入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
         AddSep();
 
         _headingBtn = AddTool(NotesThemeHelpers.HeadingGlyph, "标题样式（选择 H1 / H2 / H3 / 正文）", ToggleHeadingPopup, toolGlyphSize, 1.55);
@@ -197,18 +228,44 @@ internal sealed class NoteComposerControl : UserControl
         AddTool(NotesThemeHelpers.QuoteGlyph, "引用块（行首 > + 空格）", () => _editor.ExecuteCommand("quote"));
         AddTool(NotesThemeHelpers.CodeGlyph, "代码块（``` + 回车）", () => _editor.ExecuteCommand("codeblock"));
 
-        // 工具放不下时将操作区整体移到下一行，保证行内编辑也能点到最后一个按钮。
+        // 两档响应式底栏：宽裕时显示完整文案，默认 960px 宽自动精简为「存入 · Ctrl+Enter」保持单行，极窄才折行。
         tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var toolsWidth = tools.DesiredSize.Width;
+        _submitButton.Content = fullSubmitText;
+        rightZone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var fullRightWidth = rightZone.DesiredSize.Width;
+        _submitButton.Content = compactSubmitText;
+        rightZone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var compactRightWidth = rightZone.DesiredSize.Width;
+        _submitButton.Content = fullSubmitText;
+
         rightZone.HorizontalAlignment = HorizontalAlignment.Right;
         void ArrangeFooter()
         {
-            var stacked = footer.ActualWidth < toolsWidth + rightZone.DesiredSize.Width + 4;
-            DockPanel.SetDock(rightZone, stacked ? Dock.Bottom : Dock.Right);
+            var avail = footer.ActualWidth;
+            if (avail <= 0) return;
+            if (avail >= toolsWidth + fullRightWidth + 6)
+            {
+                _submitButton.Content = fullSubmitText;
+                DockPanel.SetDock(rightZone, Dock.Right);
+                rightZone.Margin = new Thickness(0);
+            }
+            else if (avail >= toolsWidth + compactRightWidth + 4)
+            {
+                _submitButton.Content = compactSubmitText;
+                DockPanel.SetDock(rightZone, Dock.Right);
+                rightZone.Margin = new Thickness(0);
+            }
+            else
+            {
+                _submitButton.Content = fullSubmitText;
+                DockPanel.SetDock(rightZone, Dock.Bottom);
+                rightZone.Margin = new Thickness(0, 6, 0, 0);
+            }
         }
         footer.SizeChanged += (_, _) => ArrangeFooter();
-        rightZone.SizeChanged += (_, _) => ArrangeFooter();
         footer.Children.Add(tools);
+        Grid.SetRow(footer, 3);
         root.Children.Add(footer);
         outer.Child = root;
         Content = outer;
@@ -237,8 +294,26 @@ internal sealed class NoteComposerControl : UserControl
 
     public event Action<string>? SubmittedNotice;
     public event Action? SearchRequested;
+    public event Action<bool>? ExpandToggled;
 
     public bool IsEditing => _editingCardId != null;
+    public bool IsExpanded => _isExpanded;
+
+    public void SetExpanded(bool expanded)
+    {
+        if (_compact || _inlineEdit || _isExpanded == expanded) return;
+        _isExpanded = expanded;
+        _editorRow.Height = expanded ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        _editor.SetExpandedMode(expanded);
+        if (_expandBtn != null)
+        {
+            SetButtonActive(_expandBtn, expanded ? NotesThemeHelpers.CollapseGlyph : NotesThemeHelpers.ExpandGlyph, expanded, 12.5, 1.45);
+            _expandBtn.ToolTip = expanded ? "收起长文编辑 (Esc / Ctrl+Shift+E)" : "展开长文专注编辑 (Ctrl+Shift+E)";
+        }
+        ExpandToggled?.Invoke(expanded);
+    }
+
+    private void ToggleExpandedMode() => SetExpanded(!_isExpanded);
 
     public void Detach()
     {
@@ -750,6 +825,7 @@ internal sealed class NoteComposerControl : UserControl
         if (_highlightPopup.IsOpen) { _highlightPopup.IsOpen = false; return; }
         if (_headingPopup.IsOpen) { _headingPopup.IsOpen = false; return; }
         if (_tagPopup.IsOpen) { CloseTagPopup(); return; }
+        if (_isExpanded) { SetExpanded(false); return; }
         if (_inlineEdit)
         {
             _onCancelInline?.Invoke();
@@ -769,7 +845,7 @@ internal sealed class NoteComposerControl : UserControl
     {
         _currentHeadingLevel = state.HeadingLevel;
         if (_headingPopup.IsOpen) UpdateHeadingPopupVisuals();
-        var glyphSize = _compact ? 12.5 : 13.5;
+        var glyphSize = _compact ? 12.5 : 13.0;
         SetButtonActive(_headingBtn, NotesThemeHelpers.HeadingGlyph, state.HeadingLevel > 0, glyphSize, 1.55);
         SetButtonActive(_boldBtn, NotesThemeHelpers.BoldGlyph, state.Bold, glyphSize, 1.8);
         SetButtonActive(_italicBtn, NotesThemeHelpers.ItalicGlyph, state.Italic, glyphSize, 1.5);
@@ -789,7 +865,7 @@ internal sealed class NoteComposerControl : UserControl
     private void UpdateModeToggleVisual()
     {
         var active = _editor.IsSourceMode;
-        SetButtonActive(_modeToggleBtn, NotesThemeHelpers.SourceModeGlyph, active, _compact ? 13.5 : 14.5, 1.4);
+        SetButtonActive(_modeToggleBtn, NotesThemeHelpers.SourceModeGlyph, active, _compact ? 13.0 : 13.5, 1.4);
         _modeToggleBtn.ToolTip = active
             ? "当前：源码视图（点击或按 Ctrl+/ 切回排版视图）"
             : "当前：排版视图（点击或按 Ctrl+/ 切到源码视图）";
@@ -812,11 +888,9 @@ internal sealed class NoteComposerControl : UserControl
             SubmittedNotice?.Invoke("剪贴板中没有图片");
             return;
         }
-        if (!_pendingAttachments.Contains(relPath, StringComparer.OrdinalIgnoreCase))
-            _pendingAttachments.Add(relPath);
-        RebuildAttachmentStrip();
-        SyncDraftIfNeeded();
-        SubmittedNotice?.Invoke("已贴入图片附件");
+        // 直接在正文光标处插入标准 Markdown 行内图片，支持图文任意混排。
+        _editor.InsertInlineImage(relPath);
+        SubmittedNotice?.Invoke("已在光标处插入图片");
     }
 
     private void RebuildAttachmentStrip()

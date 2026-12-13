@@ -822,10 +822,11 @@ public sealed class NotesStore
     private void CleanupOrphanAssetsLocked()
     {
         if (_loadBlocked || !Directory.Exists(_assetsDirectory)) return;
-        // 草稿中待发送的图片附件也必须视为已引用，防止清理孤立附件时误删草稿贴图。
+        // 兼容旧版 card.Attachments 以及新版正文行内 ![](assets/...) 引用，同时保护草稿中的图片，避免孤儿清理误删。
         var referenced = _cards
-            .SelectMany(card => card.Attachments)
+            .SelectMany(card => card.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(card.Content)))
             .Concat(_draft.Attachments)
+            .Concat(NoteMarkdownParser.ExtractInlineImagePaths(_draft.Text))
             .Select(ResolveAttachmentPath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

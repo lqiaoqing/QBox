@@ -16,6 +16,9 @@ namespace QBox.Desktop.Notes;
 /// </summary>
 internal sealed class NoteCardControl : Border
 {
+    private const double CollapsedBodyMaxHeight = 200.0;
+    private const double CollapseTriggerHeight = 240.0;
+
     public NoteCardControl(
         NoteCard card,
         NotesService service,
@@ -26,7 +29,9 @@ internal sealed class NoteCardControl : Border
         Action<NoteCard>? onEdit,
         Action<NoteCard>? onPasteBack,
         Action<string>? onSelectTag,
-        Action<string>? onNotify)
+        Action<string>? onNotify,
+        bool isExpanded = false,
+        Action<string, bool>? onToggleExpand = null)
     {
         CornerRadius = new CornerRadius(11);
         BorderThickness = new Thickness(1);
@@ -167,8 +172,8 @@ internal sealed class NoteCardControl : Border
             root.Children.Add(tagWrap);
         }
 
-        // 可划选的 Markdown 渲染正文
-        root.Children.Add(CardMarkdownRenderer.Render(
+        // 可划选的 Markdown 渲染正文（超长内容自动折叠，支持一键展开全文/收起）
+        var renderedBody = CardMarkdownRenderer.Render(
             card,
             service,
             card.IsDeleted ? null : lineIndex => service.ToggleTodo(card.Id, lineIndex),
@@ -177,7 +182,99 @@ internal sealed class NoteCardControl : Border
             {
                 if (service.CopyTextToClipboard(code)) onNotify?.Invoke("已复制代码块");
             },
-            selectable: true));
+            selectable: true);
+
+        if (onToggleExpand != null && renderedBody is FrameworkElement bodyEl)
+        {
+            var expanded = isExpanded;
+            var bodyHost = new Grid { ClipToBounds = true };
+            bodyHost.Children.Add(renderedBody);
+
+            // 折叠态底部渐隐遮罩（动态跟随当前主题 WarmSurface 颜色）
+            var fadeOverlay = new Border
+            {
+                Height = 40,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
+            void UpdateFadeBrush()
+            {
+                var surf = QBoxTheme.Current["Surface"];
+                fadeOverlay.Background = new LinearGradientBrush(
+                    Color.FromArgb(0, surf.R, surf.G, surf.B),
+                    surf,
+                    new Point(0, 0),
+                    new Point(0, 1));
+            }
+            UpdateFadeBrush();
+            bodyHost.Children.Add(fadeOverlay);
+            root.Children.Add(bodyHost);
+
+            var toggleLabel = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
+            toggleLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarmAccent");
+            var toggleIcon = NotesThemeHelpers.CreateGlyph(NotesThemeHelpers.ChevronDownGlyph, 10.5, "WarmAccent", 1.5);
+            toggleIcon.Margin = new Thickness(4, 1, 0, 0);
+            var toggleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            toggleStack.Children.Add(toggleLabel);
+            toggleStack.Children.Add(toggleIcon);
+
+            var expandToggleBtn = new Button
+            {
+                Content = toggleStack,
+                Padding = new Thickness(6, 3, 6, 2),
+                Margin = new Thickness(-6, 4, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Cursor = Cursors.Hand,
+                Focusable = false,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Visibility = Visibility.Collapsed,
+                Template = NotesThemeHelpers.CreateFlatButtonTemplate(6, HorizontalAlignment.Left)
+            };
+
+            void ApplyCollapseVisual(double naturalHeight)
+            {
+                var isLong = naturalHeight > CollapseTriggerHeight;
+                if (!isLong)
+                {
+                    bodyHost.MaxHeight = double.PositiveInfinity;
+                    fadeOverlay.Visibility = Visibility.Collapsed;
+                    expandToggleBtn.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                expandToggleBtn.Visibility = Visibility.Visible;
+                if (expanded)
+                {
+                    bodyHost.MaxHeight = double.PositiveInfinity;
+                    fadeOverlay.Visibility = Visibility.Collapsed;
+                    toggleLabel.Text = "收起";
+                    toggleIcon.Data = Geometry.Parse(NotesThemeHelpers.ChevronUpGlyph);
+                }
+                else
+                {
+                    bodyHost.MaxHeight = CollapsedBodyMaxHeight;
+                    UpdateFadeBrush();
+                    fadeOverlay.Visibility = Visibility.Visible;
+                    toggleLabel.Text = "展开全文";
+                    toggleIcon.Data = Geometry.Parse(NotesThemeHelpers.ChevronDownGlyph);
+                }
+            }
+
+            if (!expanded) bodyHost.MaxHeight = CollapsedBodyMaxHeight;
+            bodyEl.SizeChanged += (_, e) => ApplyCollapseVisual(e.NewSize.Height);
+            expandToggleBtn.Click += (_, _) =>
+            {
+                expanded = !expanded;
+                onToggleExpand(card.Id, expanded);
+                ApplyCollapseVisual(bodyEl.ActualHeight);
+            };
+            root.Children.Add(expandToggleBtn);
+        }
+        else
+        {
+            root.Children.Add(renderedBody);
+        }
 
         Child = root;
 

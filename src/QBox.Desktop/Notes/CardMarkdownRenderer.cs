@@ -35,11 +35,11 @@ internal static class CardMarkdownRenderer
         if (selectable)
         {
             if (blocks.Count > 0)
-                panel.Children.Add(BuildUnifiedSelectableDocument(blocks, onToggleTodo, onSelectTag, onCopyCode, customInk, customMuted, customAccent, customFont));
+                panel.Children.Add(BuildUnifiedSelectableDocument(blocks, service, onToggleTodo, onSelectTag, onCopyCode, customInk, customMuted, customAccent, customFont));
         }
         else
         {
-            BuildStaticBlocks(panel, blocks, onToggleTodo, onSelectTag, onCopyCode, customInk, customMuted, customAccent, customFont);
+            BuildStaticBlocks(panel, blocks, service, onToggleTodo, onSelectTag, onCopyCode, customInk, customMuted, customAccent, customFont);
         }
 
         if (card.Attachments.Length > 0)
@@ -53,6 +53,7 @@ internal static class CardMarkdownRenderer
     /// </summary>
     private static UIElement BuildUnifiedSelectableDocument(
         IReadOnlyList<NoteBlock> blocks,
+        NotesService service,
         Action<int>? onToggleTodo,
         Action<string>? onSelectTag,
         Action<string>? onCopyCode,
@@ -114,6 +115,11 @@ internal static class CardMarkdownRenderer
                     if (customMuted != null) sepLine.Background = customMuted;
                     else sepLine.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
                     doc.Blocks.Add(new BlockUIContainer(sepLine) { Margin = new Thickness(0) });
+                    break;
+
+                case NoteBlockKind.Image:
+                    if (!string.IsNullOrWhiteSpace(block.ImagePath))
+                        doc.Blocks.Add(new BlockUIContainer(BuildInlineImageBox(block.ImagePath, service)) { Margin = new Thickness(0, 4, 0, 6) });
                     break;
 
                 case NoteBlockKind.CodeBlock:
@@ -317,6 +323,7 @@ internal static class CardMarkdownRenderer
     private static void BuildStaticBlocks(
         StackPanel panel,
         IReadOnlyList<NoteBlock> blocks,
+        NotesService service,
         Action<int>? onToggleTodo,
         Action<string>? onSelectTag,
         Action<string>? onCopyCode,
@@ -334,6 +341,11 @@ internal static class CardMarkdownRenderer
                     if (customMuted != null) divider.Background = customMuted;
                     else divider.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
                     panel.Children.Add(divider);
+                    break;
+
+                case NoteBlockKind.Image:
+                    if (!string.IsNullOrWhiteSpace(block.ImagePath))
+                        panel.Children.Add(BuildInlineImageBox(block.ImagePath, service));
                     break;
 
                 case NoteBlockKind.CodeBlock:
@@ -456,6 +468,44 @@ internal static class CardMarkdownRenderer
         }
         outer.Child = grid;
         return outer;
+    }
+
+    private static UIElement BuildInlineImageBox(string relativePath, NotesService service)
+    {
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 3, 0, 5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = Cursors.Hand,
+            ClipToBounds = true,
+            ToolTip = "点击以贴图浮窗查看原图"
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "WarmCanvas");
+        border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+
+        var thumb = service.LoadThumbnail(relativePath, 520);
+        if (thumb != null)
+        {
+            border.Child = new Image
+            {
+                Source = thumb,
+                MaxHeight = 220,
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.DownOnly
+            };
+        }
+        else
+        {
+            var missing = new TextBlock { Text = "图片文件已丢失", FontSize = 11.5, Padding = new Thickness(10, 6, 10, 6) };
+            missing.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            border.Child = missing;
+        }
+
+        var path = relativePath;
+        border.MouseLeftButtonUp += (_, _) => service.PreviewAttachmentAsPin(path);
+        return border;
     }
 
     private static UIElement BuildStaticCodeBlock(NoteBlock block, Action<string>? onCopyCode)

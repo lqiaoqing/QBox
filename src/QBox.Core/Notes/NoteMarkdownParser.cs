@@ -21,6 +21,44 @@ public static partial class NoteMarkdownParser
     [GeneratedRegex(@"(https?://[^\s<>()""'）)】]+|(?<![A-Za-z0-9_/#])#[\p{L}\p{N}_/\-]+)")]
     private static partial Regex LeafTokenRegex();
 
+    // 匹配独立行内本地图片语法：![alt](assets/xxxx.png)
+    [GeneratedRegex(@"^!\[([^\]]*)\]\((assets/[A-Za-z0-9_\-./]+)\)$")]
+    private static partial Regex InlineImageLineRegex();
+
+    [GeneratedRegex(@"!\[[^\]]*\]\((assets/[A-Za-z0-9_\-./]+)\)")]
+    private static partial Regex InlineImageAnyRegex();
+
+    /// <summary>
+    /// 提取正文中引用的所有本地行内图片相对路径（assets/...，自动跳过围栏代码块）。
+    /// </summary>
+    public static string[] ExtractInlineImagePaths(string? markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown) || !markdown.Contains("assets/", StringComparison.Ordinal)) return [];
+        var lines = NormalizeLineEndings(markdown).Split('\n');
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var inCode = false;
+
+        foreach (var line in lines)
+        {
+            if (IsFenceLine(line))
+            {
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) continue;
+            foreach (Match match in InlineImageAnyRegex().Matches(line))
+            {
+                var rel = match.Groups[1].Value.Trim().Replace('\\', '/');
+                if (rel.Length > 0 && !rel.Contains("..", StringComparison.Ordinal) && seen.Add(rel))
+                    paths.Add(rel);
+            }
+        }
+        return [.. paths];
+    }
+
+    public static bool HasInlineImage(string? markdown) => ExtractInlineImagePaths(markdown).Length > 0;
+
     /// <summary>
     /// 从正文中提取去重后的 #标签列表（自动跳过围栏代码块与 URL 锚点）。
     /// </summary>
@@ -135,6 +173,10 @@ public static partial class NoteMarkdownParser
                 case NoteBlockKind.Divider:
                     lines.Add("---");
                     break;
+                case NoteBlockKind.Image:
+                    if (!string.IsNullOrWhiteSpace(block.Text))
+                        lines.Add($"[图片: {block.Text}]");
+                    break;
                 case NoteBlockKind.CodeBlock:
                     lines.Add(block.Text);
                     break;
@@ -185,7 +227,7 @@ public static partial class NoteMarkdownParser
         var count = 0;
         foreach (var block in ParseBlocks(markdown))
         {
-            if (block.Kind == NoteBlockKind.Divider) continue;
+            if (block.Kind is NoteBlockKind.Divider or NoteBlockKind.Image) continue;
             if (block.Kind == NoteBlockKind.CodeBlock)
             {
                 foreach (var ch in block.Text)
@@ -289,6 +331,18 @@ public static partial class NoteMarkdownParser
                 blocks.Add(new NoteBlock(NoteBlockKind.Divider, "", i));
                 i++;
                 continue;
+            }
+
+            var imgMatch = InlineImageLineRegex().Match(trimmed);
+            if (imgMatch.Success)
+            {
+                var rel = imgMatch.Groups[2].Value.Trim().Replace('\\', '/');
+                if (!rel.Contains("..", StringComparison.Ordinal))
+                {
+                    blocks.Add(new NoteBlock(NoteBlockKind.Image, imgMatch.Groups[1].Value.Trim(), i, ImagePath: rel));
+                    i++;
+                    continue;
+                }
             }
 
             var todo = TodoLineRegex().Match(line);

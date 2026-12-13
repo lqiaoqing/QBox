@@ -291,6 +291,45 @@ internal static class NotesChecks
             True(hlInlines.Any(x => x.Text == "浅蓝" && x.HighlightColor == "blue"));
             Equal("默认黄 与 柔绿高亮 和 浅蓝", NoteMarkdownParser.ToPlainText(hlMd));
         });
+
+        checks.Run("速记正文任意位置行内插图：解析、字数排除、含图片筛选与孤儿资源保护", () =>
+        {
+            var dir = CreateTempDir();
+            try
+            {
+                var store = new NotesStore(dir);
+                store.Load();
+                var imgRel = store.SaveAttachment([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], ".png");
+                var imgFull = store.ResolveAttachmentPath(imgRel);
+                True(File.Exists(imgFull));
+
+                var md = $"第一段\n\n![]({imgRel})\n\n第二段";
+                var blocks = NoteMarkdownParser.ParseBlocks(md);
+                Equal(3, blocks.Count);
+                Equal(NoteBlockKind.Paragraph, blocks[0].Kind);
+                Equal(NoteBlockKind.Image, blocks[1].Kind);
+                Equal(imgRel.Replace('\\', '/'), blocks[1].ImagePath!);
+                Equal(NoteBlockKind.Paragraph, blocks[2].Kind);
+                Equal(6, NoteMarkdownParser.CountWords(md));
+
+                var card = store.Create(md, "测试", []);
+                True(card.HasImage);
+                Equal(1, store.GetStats().Image);
+                Equal(1, store.Query(new NoteQuery(Filter: NoteFilterKind.Image)).Length);
+
+                // 重载并触发孤儿资源清理：正文中引用的行内图片必须保留，不可误删。
+                var reloaded = new NotesStore(dir);
+                reloaded.Load();
+                True(File.Exists(imgFull));
+                Equal(1, reloaded.GetStats().Image);
+
+                // 彻底删除卡片后，未被引用的行内图片应被自动清理。
+                reloaded.MoveToTrash(card.Id);
+                reloaded.DeletePermanently(card.Id);
+                True(!File.Exists(imgFull));
+            }
+            finally { DeleteDir(dir); }
+        });
     }
 
     private static string CreateTempDir()

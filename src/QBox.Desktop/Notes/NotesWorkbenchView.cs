@@ -80,6 +80,8 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly ComboBox _sortCombo;
     private readonly Border _composerWrap;
     private readonly NoteComposerControl _composer;
+    private readonly RowDefinition _composerRow;
+    private readonly RowDefinition _cardsRow;
     private readonly ItemsControl _cardItems;
     private NoteScrollViewer? _cardScroll;
     private readonly Button _batchButton;
@@ -89,6 +91,7 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly Border _trashBar;
     private readonly TextBlock _statusText;
     private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _expandedCardIds = new(StringComparer.Ordinal);
     private readonly HashSet<NoteComposerControl> _activeInlineEditors = [];
     private NoteFilterKind _filter = NoteFilterKind.All;
     private NoteSortKind _sort = NoteSortKind.UpdatedDesc;
@@ -352,7 +355,13 @@ internal sealed class NotesWorkbenchView : UserControl
         DockPanel.SetDock(_statusText, Dock.Bottom);
         rightDock.Children.Add(_statusText);
 
-        // 固定停靠在滚动区上方的独立新建发卡框：彻底避免 WebView2 随滚动上漂覆盖搜索栏与标题栏
+        // 主内容区使用两行 Grid：常规态顶部发卡框自适应、下方卡片流滚动；长文专注展开时发卡框铺满整个右侧区域。
+        var bodyGrid = new Grid();
+        _composerRow = new RowDefinition { Height = GridLength.Auto };
+        _cardsRow = new RowDefinition { Height = new GridLength(1, GridUnitType.Star) };
+        bodyGrid.RowDefinitions.Add(_composerRow);
+        bodyGrid.RowDefinitions.Add(_cardsRow);
+
         _composerWrap = new Border
         {
             BorderThickness = new Thickness(0, 0, 0, 1),
@@ -362,13 +371,17 @@ internal sealed class NotesWorkbenchView : UserControl
         _composer = new NoteComposerControl(_service, compact: false);
         _composer.SearchRequested += () => { _searchBox.Focus(); _searchBox.SelectAll(); };
         _composer.SubmittedNotice += ShowStatus;
+        _composer.ExpandToggled += OnComposerExpandToggled;
         _composerWrap.Child = _composer;
-        DockPanel.SetDock(_composerWrap, Dock.Top);
-        rightDock.Children.Add(_composerWrap);
+        Grid.SetRow(_composerWrap, 0);
+        bodyGrid.Children.Add(_composerWrap);
 
         // 虚拟化卡片流：仅实例化可视区域及前后 1 页缓冲卡片，大幅降低拉伸重排与常驻内存开销
         _cardItems = BuildVirtualizedCardItemsControl();
-        rightDock.Children.Add(_cardItems);
+        Grid.SetRow(_cardItems, 1);
+        bodyGrid.Children.Add(_cardItems);
+
+        rightDock.Children.Add(bodyGrid);
 
         Grid.SetColumn(rightDock, 1);
         root.Children.Add(rightDock);
@@ -441,6 +454,24 @@ internal sealed class NotesWorkbenchView : UserControl
             _cardScroll ??= FindDescendant<NoteScrollViewer>(itemsControl);
         };
         return itemsControl;
+    }
+
+    private void OnComposerExpandToggled(bool expanded)
+    {
+        if (expanded)
+        {
+            _composerRow.Height = new GridLength(1, GridUnitType.Star);
+            _cardsRow.Height = new GridLength(0);
+            _cardItems.Visibility = Visibility.Collapsed;
+            _composerWrap.BorderThickness = new Thickness(0);
+        }
+        else
+        {
+            _composerRow.Height = GridLength.Auto;
+            _cardsRow.Height = new GridLength(1, GridUnitType.Star);
+            _cardItems.Visibility = Visibility.Visible;
+            _composerWrap.BorderThickness = new Thickness(0, 0, 0, 1);
+        }
     }
 
     private void DetachInlineEditor(NoteComposerControl editor)
@@ -532,7 +563,13 @@ internal sealed class NotesWorkbenchView : UserControl
                 RefreshAll();
                 EnsureCardScroll()?.ScrollToTop();
             },
-            onNotify: ShowStatus);
+            onNotify: ShowStatus,
+            isExpanded: _expandedCardIds.Contains(card.Id),
+            onToggleExpand: (id, exp) =>
+            {
+                if (exp) _expandedCardIds.Add(id);
+                else _expandedCardIds.Remove(id);
+            });
     }
 
     private NoteScrollViewer? EnsureCardScroll() => _cardScroll ??= FindDescendant<NoteScrollViewer>(_cardItems);
@@ -848,6 +885,7 @@ internal sealed class NotesWorkbenchView : UserControl
         var scroll = EnsureCardScroll();
         var savedOffset = preserveScroll && scroll != null ? scroll.VerticalOffset : 0;
         var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
+        if (isTrash && _composer.IsExpanded) _composer.SetExpanded(false);
         _composerWrap.Visibility = isTrash ? Visibility.Collapsed : Visibility.Visible;
         _trashBar.Visibility = isTrash ? Visibility.Visible : Visibility.Collapsed;
         _batchBar.Visibility = _batchMode && !isTrash ? Visibility.Visible : Visibility.Collapsed;

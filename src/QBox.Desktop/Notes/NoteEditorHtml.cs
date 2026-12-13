@@ -172,6 +172,49 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   background: var(--result);
   font-weight: 600;
 }
+#wysiwyg .inline-img-block {
+  position: relative;
+  display: inline-block;
+  margin: 4px 0 6px 0;
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  overflow: hidden;
+  vertical-align: top;
+  user-select: none;
+}
+#wysiwyg .inline-img-block img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  cursor: pointer;
+}
+#wysiwyg .inline-img-del {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(20, 18, 16, 0.72);
+  color: #fff;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  padding: 0;
+}
+#wysiwyg .inline-img-block:hover .inline-img-del {
+  opacity: 1;
+}
+body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
+  min-height: 100%;
+}
 
 /* ==================== Obsidian 源码风格视图样式 ==================== */
 #source .src-line {
@@ -456,6 +499,13 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         continue;
       }
 
+      const imgM = trimmed.match(/^!\[([^\]]*)\]\((assets\/[A-Za-z0-9_\-./]+)\)$/);
+      if (imgM && !imgM[2].includes('..')) {
+        html.push(buildInlineImageHtml(imgM[2], imgM[1]));
+        i++;
+        continue;
+      }
+
       const headerCells = splitTableRow(line);
       if (headerCells && i + 1 < lines.length && isTableSep(lines[i + 1])) {
         const rows = [headerCells];
@@ -603,6 +653,12 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (tag === 'H3') { lines.push('### ' + serializeChildrenInlines(node)); continue; }
       if (tag === 'BLOCKQUOTE') { lines.push('> ' + serializeChildrenInlines(node)); continue; }
       if (tag === 'HR') { lines.push('---'); continue; }
+      if (node.classList && node.classList.contains('inline-img-block')) {
+        const src = node.getAttribute('data-src') || '';
+        const alt = node.getAttribute('data-alt') || '';
+        if (src) lines.push('![' + alt + '](' + src + ')');
+        continue;
+      }
       if (tag === 'PRE') {
         const lang = node.getAttribute('data-lang') || '';
         const code = extractLineText(bodyOf(node));
@@ -982,6 +1038,11 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       div.innerHTML = '<span class="md-sym">' + escHtml(line) + '</span>';
       return;
     }
+    const srcImgM = trimmed.match(/^(!\[[^\]]*\]\()(assets\/[A-Za-z0-9_\-./]+)(\))$/);
+    if (srcImgM) {
+      div.innerHTML = '<span class="md-sym">' + escHtml(srcImgM[1]) + '</span><span class="md-link">' + escHtml(srcImgM[2]) + '</span><span class="md-sym">' + escHtml(srcImgM[3]) + '</span>';
+      return;
+    }
     if (line.startsWith('### ')) {
       div.classList.add('src-h3');
       div.innerHTML = '<span class="md-sym">### </span>' + highlightSourceInline(line.slice(4));
@@ -1266,7 +1327,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   function updateEmptyFlagImmediate() {
     const ed = activeEditor();
     const hasText = (ed.textContent || '').replace(/\u200B/g, '').trim().length > 0;
-    const hasVisualBlock = !isSourceMode && !!wysiwyg.querySelector('hr, table, .todo-item, pre, ul, ol');
+    const hasVisualBlock = !isSourceMode && !!wysiwyg.querySelector('hr, table, .todo-item, pre, ul, ol, .inline-img-block');
     const empty = !hasText && !hasVisualBlock;
     wysiwyg.setAttribute('data-empty', empty ? 'true' : 'false');
     source.setAttribute('data-empty', empty ? 'true' : 'false');
@@ -1506,6 +1567,57 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     });
     replaceRows(a.line,b.line,replacements,null);
     caret(a.line+parts.length-1, parts.at(-1).length + (parts.length === 1 ? a.offset : 0));
+  }
+
+  function buildInlineImageHtml(relPath, alt = '') {
+    const safeRel = (relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const fileName = safeRel.startsWith('assets/') ? safeRel.slice(7) : safeRel;
+    const url = 'https://qbox-assets.local/' + encodeURI(fileName);
+    return '<div class="inline-img-block" contenteditable="false" data-src="' + escHtml(safeRel) + '" data-alt="' + escHtml(alt) + '"><img src="' + url + '" alt="' + escHtml(alt) + '"><button type="button" class="inline-img-del" title="移除图片">&times;</button></div>';
+  }
+
+  function insertInlineImageAtCaret(relPath) {
+    const safeRel = (relPath || '').replace(/\\/g, '/').trim();
+    if (!safeRel || safeRel.includes('..')) return;
+    rememberSelection();
+    if (isSourceMode) {
+      source.focus({ preventScroll: true });
+      const pos = getSourceCaretPosition();
+      const lines = sourceToMarkdown().split('\n');
+      const idx = Math.max(0, Math.min(pos.line, lines.length - 1));
+      const token = '![](' + safeRel + ')';
+      if ((lines[idx] || '').trim() === '') {
+        lines.splice(idx, 1, token, '');
+        renderSourceFromMarkdown(lines.join('\n'));
+        setSourceCaretPosition(idx + 1, 0);
+      } else {
+        lines.splice(idx + 1, 0, token, '');
+        renderSourceFromMarkdown(lines.join('\n'));
+        setSourceCaretPosition(idx + 2, 0);
+      }
+      notifyChange();
+      return;
+    }
+
+    wysiwyg.focus({ preventScroll: true });
+    if (!selectionAt()) placeCaretAtEnd(wysiwyg);
+    const wrap = document.createElement('div');
+    wrap.innerHTML = buildInlineImageHtml(safeRel, '');
+    const imgBlock = wrap.firstElementChild;
+    const after = makeRow('p', '');
+    const block = findCurrentBlock();
+    if (block) {
+      if ((block.tagName === 'P' || block.tagName === 'DIV') && !block.classList.contains('todo-item') && !block.classList.contains('inline-img-block') && (block.textContent || '').replace(/\u200B/g, '').trim() === '') {
+        wysiwyg.replaceChild(imgBlock, block);
+      } else {
+        block.after(imgBlock);
+      }
+    } else {
+      wysiwyg.appendChild(imgBlock);
+    }
+    imgBlock.after(after);
+    placeCaretAtEnd(after);
+    notifyChange();
   }
 
   function insertCodeBlockInWysiwyg(lang = '') {
@@ -1925,6 +2037,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (k === 'b') { e.preventDefault(); executeCommand('bold'); return; }
       if (k === 'i') { e.preventDefault(); executeCommand('italic'); return; }
       if (k === 'u') { e.preventDefault(); executeCommand('underline'); return; }
+      if (e.shiftKey && k === 'e') { e.preventDefault(); post({ type: 'toggleExpand' }); return; }
       if (k === 'e') { e.preventDefault(); executeCommand('inlineCode'); return; }
       if (e.shiftKey && k === 'h') { e.preventDefault(); executeCommand('highlight', 'yellow'); return; }
       if (e.shiftKey && k === 'x') { e.preventDefault(); executeCommand('strike'); return; }
@@ -1978,6 +2091,13 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
             const p = makeRow('p', '');
             wysiwyg.replaceChild(p, curRow);
             caret(points[0].line, 0);
+            notifyChange();
+            return;
+          }
+          // 紧跟在行内图片块后的段落行首按退格时，直接移除该行内图片块。
+          if (curRow?.previousElementSibling?.classList?.contains('inline-img-block')) {
+            e.preventDefault();
+            curRow.previousElementSibling.remove();
             notifyChange();
             return;
           }
@@ -2334,6 +2454,31 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     }
   });
 
+  wysiwyg.addEventListener('click', e => {
+    const delBtn = e.target?.closest?.('.inline-img-del');
+    if (delBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const box = delBtn.closest('.inline-img-block');
+      if (box) {
+        rememberSelection();
+        const nextFocus = box.nextElementSibling || box.previousElementSibling;
+        box.remove();
+        if (!wysiwyg.firstElementChild) wysiwyg.appendChild(makeRow('p', ''));
+        if (nextFocus && !nextFocus.classList.contains('inline-img-block')) placeCaretAtEnd(nextFocus);
+        else placeCaretAtEnd(wysiwyg);
+        notifyChange();
+      }
+      return;
+    }
+    const imgEl = e.target?.closest?.('.inline-img-block img');
+    if (imgEl) {
+      const box = imgEl.closest('.inline-img-block');
+      const src = box?.getAttribute('data-src');
+      if (src) post({ type: 'previewImage', src });
+    }
+  });
+
   wysiwyg.addEventListener('change', e => {
     if (e.target && e.target.type === 'checkbox') {
       const row = e.target.closest('.todo-item');
@@ -2415,6 +2560,13 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
           break;
         case 'insertTag':
           insertSelectedTag(msg.tag || '', !!msg.fromTypedHash);
+          break;
+        case 'insertImage':
+          insertInlineImageAtCaret(msg.src || '');
+          break;
+        case 'setExpanded':
+          document.body.classList.toggle('expanded-mode', !!msg.expanded);
+          if (!msg.expanded) { lastHeight = 0; reportHeight(); }
           break;
         case 'exec':
           executeCommand(msg.cmd, msg.arg);

@@ -88,7 +88,7 @@ public sealed record NoteCard(
     bool IsDeleted = false,
     DateTimeOffset? DeletedAt = null)
 {
-    public bool HasImage => Attachments.Length > 0;
+    public bool HasImage => Attachments.Length > 0 || NoteMarkdownParser.HasInlineImage(Content);
     public int WordCount => NoteMarkdownParser.CountWords(Content);
 }
 
@@ -118,7 +118,8 @@ public enum NoteBlockKind
     Todo,
     CodeBlock,
     Divider,
-    Table
+    Table,
+    Image
 }
 
 /// <summary>
@@ -132,7 +133,8 @@ public sealed record NoteBlock(
     bool IsChecked = false,
     string? Language = null,
     int OrderNumber = 0,
-    string[][]? TableRows = null);
+    string[][]? TableRows = null,
+    string? ImagePath = null);
 
 /// <summary>
 /// Markdown 行内样式组合标记（支持加粗、斜体、下划线、高亮、删除线等任意嵌套组合）。

@@ -65,7 +65,9 @@ internal static class NotesThemeHelpers
     public const string TrashGlyph = "M3.5,5 H14.5 M6.5,5 V3.5 Q6.5,2.8 7.2,2.8 H10.8 Q11.5,2.8 11.5,3.5 V5 M5,5 L5.8,14.5 Q5.9,15.5 6.8,15.5 H11.2 Q12.1,15.5 12.2,14.5 L13,5 M7.8,8 V12.5 M10.2,8 V12.5";
     public const string TagGlyph = "M6.5,3 L4.8,15 M12.2,3 L10.5,15 M3.5,6.8 H14.5 M2.8,11.2 H13.8";
     public const string ChevronDownGlyph = "M4.5,6.5 L9,11.2 L13.5,6.5";
+    public const string ChevronUpGlyph = "M4.5,11.5 L9,6.8 L13.5,11.5";
     public const string ChevronRightGlyph = "M6.5,4.5 L11.2,9 L6.5,13.5";
+    public const string CollapseGlyph = "M15,3 L10.5,7.5 M10.5,3.5 V7.5 H14.5 M3,15 L7.5,10.5 M7.5,14.5 V10.5 H3.5";
     public const string SortGlyph = "M3.5,5 H14.5 M3.5,9 H11.2 M3.5,13 H8";
     public const string CheckGlyph = "M3.8,9.2 L7.2,12.6 L14.2,5.4";
 

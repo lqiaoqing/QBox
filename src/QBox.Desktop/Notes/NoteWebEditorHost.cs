@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -73,6 +74,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private bool _pendingFocus;
     private bool _pendingFocusToEnd;
     private bool _isSourceMode;
+    private bool _expanded;
     private string _currentMarkdown = "";
 
     public NoteWebEditorHost(string storageDirectory, bool compact)
@@ -105,6 +107,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     public event Action? SubmitRequested;
     public event Action? EscapeRequested;
     public event Action? PasteImageRequested;
+    public event Action<string>? PreviewImageRequested;
+    public event Action? ExpandToggleRequested;
     public event Action? SearchRequested;
 
     public bool IsSourceMode => _isSourceMode;
@@ -160,6 +164,54 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     {
         if (_webReady)
             PostJson(new { type = "tagPopupState", open });
+    }
+
+    public void SetExpandedMode(bool expanded)
+    {
+        if (_expanded == expanded) return;
+        _expanded = expanded;
+        if (_fallbackBox != null)
+        {
+            _fallbackBox.MaxHeight = expanded ? double.PositiveInfinity : _maxEditorHeight;
+            MaxHeight = expanded ? double.PositiveInfinity : _maxEditorHeight;
+            Height = double.NaN;
+            return;
+        }
+        if (expanded)
+        {
+            MaxHeight = double.PositiveInfinity;
+            Height = double.NaN;
+            VerticalAlignment = VerticalAlignment.Stretch;
+        }
+        else
+        {
+            MaxHeight = _maxEditorHeight;
+            VerticalAlignment = VerticalAlignment.Top;
+            Height = _minEditorHeight;
+        }
+        if (_webReady)
+            PostJson(new { type = "setExpanded", expanded });
+    }
+
+    public void InsertInlineImage(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return;
+        var normalized = relativePath.Trim().Replace('\\', '/');
+        if (_fallbackBox != null)
+        {
+            var insert = $"\n![]({normalized})\n";
+            var start = _fallbackBox.SelectionStart;
+            _fallbackBox.SelectedText = insert;
+            _fallbackBox.CaretIndex = start + insert.Length;
+            _fallbackBox.Focus();
+            return;
+        }
+        if (_webReady)
+        {
+            ResumeIfSuspended();
+            PostJson(new { type = "insertImage", src = normalized });
+            RestoreWebViewFocus();
+        }
     }
 
     public void InsertTag(string tagName, bool fromTypedHash)
@@ -392,6 +444,14 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         settings.AreBrowserAcceleratorKeysEnabled = true;
         settings.IsBuiltInErrorPageEnabled = false;
 
+        // 映射本地 assets 目录至离线虚拟域名，使正文任意位置插入的图片可直接零拷贝渲染。
+        var assetsDir = Path.Combine(_storageDirectory, "assets");
+        Directory.CreateDirectory(assetsDir);
+        wv.CoreWebView2.SetVirtualHostNameToFolderMapping(
+            "qbox-assets.local",
+            assetsDir,
+            CoreWebView2HostResourceAccessKind.Allow);
+
         wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
         wv.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
         wv.NavigateToString(NoteEditorHtml.Document);
@@ -459,7 +519,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                     break;
 
                 case "height":
-                    if (root.TryGetProperty("height", out var heightProp) && heightProp.TryGetDouble(out var h))
+                    if (!_expanded && root.TryGetProperty("height", out var heightProp) && heightProp.TryGetDouble(out var h))
                     {
                         var clamped = Math.Clamp(h, _minEditorHeight, _maxEditorHeight);
                         if (Math.Abs(Height - clamped) > 1.5)
@@ -495,6 +555,16 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
                 case "pasteImage":
                     PasteImageRequested?.Invoke();
+                    break;
+
+                case "previewImage":
+                    var imgSrc = GetString(root, "src");
+                    if (!string.IsNullOrWhiteSpace(imgSrc))
+                        PreviewImageRequested?.Invoke(imgSrc);
+                    break;
+
+                case "toggleExpand":
+                    ExpandToggleRequested?.Invoke();
                     break;
 
                 case "search":
