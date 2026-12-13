@@ -64,6 +64,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private WebView2? _webView;
     private TextBox? _fallbackBox;
     private bool _webReady;
+    private bool _suspended;
     private bool _disposed;
     private bool _initializing;
     private bool _pendingFocus;
@@ -116,7 +117,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             return;
         }
         if (_webReady)
+        {
+            ResumeIfSuspended();
             PostJson(new { type = "setMarkdown", markdown = _currentMarkdown });
+        }
     }
 
     public void SetMode(bool sourceMode)
@@ -125,8 +129,9 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         LastPreferredSourceMode = sourceMode;
         if (_webReady)
         {
-            _webView?.Focus();
+            ResumeIfSuspended();
             PostJson(new { type = "setMode", isSourceMode = _isSourceMode });
+            RestoreWebViewFocus();
         }
         ModeChanged?.Invoke(_isSourceMode);
     }
@@ -142,9 +147,9 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         }
         if (_webReady)
         {
-            // 点完 WPF 工具栏按钮或 Popup 色板后，必须由 C# 显式把 Win32 键盘焦点还给 WebView2，否则方向键与后续打字会丢失。
-            _webView?.Focus();
+            ResumeIfSuspended();
             PostJson(new { type = "exec", cmd = command, arg });
+            RestoreWebViewFocus();
         }
     }
 
@@ -167,8 +172,9 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         }
         if (_webReady)
         {
-            _webView?.Focus();
+            ResumeIfSuspended();
             PostJson(new { type = "insertTag", tag = tagName, fromTypedHash });
+            RestoreWebViewFocus();
         }
     }
 
@@ -182,14 +188,58 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         }
         if (_webReady && _webView != null)
         {
-            _webView.Focus();
+            ResumeIfSuspended();
             PostJson(new { type = "focus", toEnd });
+            RestoreWebViewFocus();
         }
         else
         {
             _pendingFocus = true;
             _pendingFocusToEnd = toEnd;
         }
+    }
+
+    /// <summary>
+    /// 强制将 Win32 焦点归还至 WebView2 子窗口：
+    /// 工具栏与浮层按钮均设为 Focusable=false，点击后 Win32 焦点离开 Chrome_RenderWidgetHostHWND，
+    /// 但 WPF 逻辑焦点仍认为 _webView 已聚焦导致 _webView.Focus() 被短路跳过，进而让中文输入法取到 (0,0) 坐标跳到桌面左上角。
+    /// 在 Popup 关闭后的 Input 优先级帧中先 ClearFocus 再 Focus，可稳定触发 CoreWebView2Controller.MoveFocus。
+    /// </summary>
+    private void RestoreWebViewFocus()
+    {
+        if (_disposed || _webView == null) return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+        {
+            if (_disposed || _webView == null || !_webView.IsLoaded || !_webView.IsVisible) return;
+            if (ReferenceEquals(Keyboard.FocusedElement, _webView))
+                Keyboard.ClearFocus();
+            _webView.Focus();
+            Keyboard.Focus(_webView);
+        });
+    }
+
+    public async void SuspendIfIdle()
+    {
+        if (_disposed || !_webReady || _suspended || _webView?.CoreWebView2 == null) return;
+        try
+        {
+            _suspended = await _webView.CoreWebView2.TrySuspendAsync();
+        }
+        catch
+        {
+            _suspended = false;
+        }
+    }
+
+    private void ResumeIfSuspended()
+    {
+        if (!_suspended || _disposed || _webView?.CoreWebView2 == null) return;
+        try
+        {
+            _webView.CoreWebView2.Resume();
+            _suspended = false;
+        }
+        catch { }
     }
 
     private async void OnHostLoaded(object sender, RoutedEventArgs e)
@@ -232,6 +282,9 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
         await wv.EnsureCoreWebView2Async(env);
         if (_disposed || wv.CoreWebView2 == null) return;
+
+        // 启用低内存目标级别，显著降低速记编辑器的 Chromium 渲染进程常驻占用。
+        wv.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
 
         var settings = wv.CoreWebView2.Settings;
         settings.AreDefaultContextMenusEnabled = false;

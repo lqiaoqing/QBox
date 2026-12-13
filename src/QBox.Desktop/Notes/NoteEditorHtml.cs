@@ -1720,7 +1720,30 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         break;
       }
       case 'inlineCode': wrapSelection('`', '`'); break;
-      case 'heading': toggleLinePrefix('', true); break;
+      case 'heading': {
+        if (arg === '1') toggleLinePrefix('# ');
+        else if (arg === '2') toggleLinePrefix('## ');
+        else if (arg === '3') toggleLinePrefix('### ');
+        else if (arg === '0') {
+          // 显式切回正文：仅剥离标题前缀
+          const lines = sourceToMarkdown().split('\n');
+          const points = selectionAt(source) || [pos, pos];
+          const [first, last] = selectedLines(points);
+          for (let i = first; i <= last; i++) {
+            const m = lines[i].match(/^#{1,3} /);
+            if (!m) continue;
+            lines[i] = lines[i].slice(m[0].length);
+            for (const point of points)
+              if (point.line === i) point.offset = Math.max(0, point.offset - m[0].length);
+          }
+          renderSourceFromMarkdown(lines.join('\n'));
+          restoreSelection(points);
+          notifyChange();
+        } else {
+          toggleLinePrefix('', true);
+        }
+        break;
+      }
       case 'bullet': toggleLinePrefix('- '); break;
       case 'ordered': toggleLinePrefix('1. '); break;
       case 'todo': toggleLinePrefix('- [ ] '); break;
@@ -1767,7 +1790,11 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
         }
         break;
       }
-      case 'heading': formatRows('heading'); break;
+      case 'heading': {
+        const target = arg === '1' ? 'h1' : arg === '2' ? 'h2' : arg === '3' ? 'h3' : arg === '0' ? 'p' : 'heading';
+        formatRows(target);
+        break;
+      }
       case 'bullet': formatRows('ul'); break;
       case 'ordered': formatRows('ol'); break;
       case 'todo': formatRows('todo'); break;

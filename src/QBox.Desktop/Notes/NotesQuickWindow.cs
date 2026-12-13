@@ -31,6 +31,7 @@ internal sealed class NotesQuickWindow : Window
     private readonly StackPanel _cardList;
     private readonly TextBlock _footerStatus;
     private readonly MouseHookCallback _mouseCallback;
+    private readonly System.Windows.Threading.DispatcherTimer _idleSuspendTimer;
     private ClipboardTargetPaster.TargetAnchor _target;
     private nint _mouseHook;
     private bool _stayOpen, _closing, _dragging;
@@ -147,6 +148,17 @@ internal sealed class NotesQuickWindow : Window
         Deactivated += (_, _) => HideIfAllowed();
         IsVisibleChanged += OnVisibilityChanged;
         _service.Changed += RefreshList;
+
+        // 浮窗隐藏 5 秒后挂起 WebView2 渲染进程（效能模式），再次按 Ctrl+3 时自动无缝唤醒。
+        _idleSuspendTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(5)
+        };
+        _idleSuspendTimer.Tick += (_, _) =>
+        {
+            _idleSuspendTimer.Stop();
+            if (!IsVisible && !_closing) _composer.SuspendIdleEditor();
+        };
     }
 
     public void ShowAtTarget()
@@ -169,6 +181,7 @@ internal sealed class NotesQuickWindow : Window
     public void ShutdownClose()
     {
         _closing = true;
+        _idleSuspendTimer.Stop();
         UninstallMouseHook();
         _composer.Detach();
         _service.FlushDraft();
@@ -399,11 +412,16 @@ internal sealed class NotesQuickWindow : Window
 
     private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (IsVisible) InstallMouseHook();
+        if (IsVisible)
+        {
+            _idleSuspendTimer.Stop();
+            InstallMouseHook();
+        }
         else
         {
             _service.FlushDraft();
             UninstallMouseHook();
+            if (!_closing) _idleSuspendTimer.Start();
         }
     }
 

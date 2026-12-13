@@ -25,15 +25,15 @@ internal static class RichNoteSerializer
     public const string TagRunTag = "note-tag";
 
     public static readonly Color HighlightLightColor = Color.FromRgb(0xFF, 0xEC, 0x99);
-    public static readonly Color HighlightDarkColor = Color.FromRgb(0x63, 0x4F, 0x1D);
+    public static readonly Color HighlightDarkColor = Color.FromRgb(0x9A, 0x74, 0x18);
 
     private static readonly Dictionary<string, (Color Light, Color Dark)> HighlightPalette = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["yellow"] = (Color.FromRgb(0xFF, 0xEC, 0x99), Color.FromRgb(0x63, 0x4F, 0x1D)),
-        ["green"] = (Color.FromRgb(0xD3, 0xF9, 0xD8), Color.FromRgb(0x23, 0x4B, 0x31)),
-        ["blue"] = (Color.FromRgb(0xD0, 0xEB, 0xFF), Color.FromRgb(0x1E, 0x3F, 0x5A)),
-        ["pink"] = (Color.FromRgb(0xFF, 0xD6, 0xE7), Color.FromRgb(0x5A, 0x28, 0x3E)),
-        ["purple"] = (Color.FromRgb(0xE5, 0xDB, 0xFF), Color.FromRgb(0x3F, 0x2E, 0x5C))
+        ["yellow"] = (Color.FromRgb(0xFF, 0xEC, 0x99), Color.FromRgb(0x9A, 0x74, 0x18)),
+        ["green"] = (Color.FromRgb(0xD3, 0xF9, 0xD8), Color.FromRgb(0x24, 0x73, 0x48)),
+        ["blue"] = (Color.FromRgb(0xD0, 0xEB, 0xFF), Color.FromRgb(0x1E, 0x65, 0x9B)),
+        ["pink"] = (Color.FromRgb(0xFF, 0xD6, 0xE7), Color.FromRgb(0x96, 0x33, 0x5E)),
+        ["purple"] = (Color.FromRgb(0xE5, 0xDB, 0xFF), Color.FromRgb(0x63, 0x40, 0xA1))
     };
 
     private static readonly Dictionary<string, SolidColorBrush> SharedHighlightBrushes = InitHighlightBrushes();

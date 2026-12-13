@@ -58,14 +58,26 @@ public partial class MainWindow
         if (page == "Search")
         {
             ToolHost.Content = null;
-            if (IsVisible && _loaded && previousPage != "Search" && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full) _ = SearchAsync();
+            if (IsVisible && _loaded && previousPage != "Search" && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full)
+            {
+                StartSearchWarmup();
+                _ = SearchAsync();
+            }
         }
         else
         {
+            _searchWarmup.Cancel();
             _inputVersion = _queries.Cancel();
             _icons.CancelPending();
             _searching = _silentRefresh = false;
             ToolHost.Content = page == "Settings" ? BuildSettings() : BuildToolPage(page);
+            // 从搜索页切到速记等工具页时，释放搜索专用空闲缓存并温和裁剪工作集（保留底层 mmap 索引，切回搜索依然秒出）。
+            if (previousPage == "Search")
+            {
+                foreach (var live in _liveIndexes) live.View.ReleaseIdleCaches();
+                _icons.ReleaseIdleCache();
+                IdleWorkingSetReclaim.TrimCurrentProcess();
+            }
         }
         ApplyChrome();
         if (page == "Search" && IsVisible) FocusQueryBox();

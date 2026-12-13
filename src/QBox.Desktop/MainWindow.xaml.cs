@@ -406,8 +406,12 @@ public partial class MainWindow : Window
             _chrome.ShowFromHidden();
             ApplyChrome();
             UpdateOutsideMouseHook();
-            StartSearchWarmup();
-            if (_loaded) _ = SearchAsync();
+            // 仅在搜索页可见时预热全盘 NTFS 索引；直接打开速记等工具页时不白白拉高 300MB+ 搜索工作集。
+            if (_page == "Search")
+            {
+                StartSearchWarmup();
+                if (_loaded) _ = SearchAsync();
+            }
             return;
         }
         // 结束前台请求而不停止索引监测；下次显示从最新视图重查，旧结果不可打开。

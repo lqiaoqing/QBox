@@ -48,6 +48,9 @@ internal sealed class NoteComposerControl : UserControl
     private readonly Popup _tagPopup;
     private readonly StackPanel _tagPopupList;
     private readonly Popup _highlightPopup;
+    private readonly Popup _headingPopup;
+    private readonly List<(int Level, Button Button)> _headingButtons = [];
+    private int _currentHeadingLevel;
     private readonly List<string> _pendingAttachments = [];
     private NoteTagCount[] _filteredTags = [];
     private int _tagSelectedIndex;
@@ -120,7 +123,7 @@ internal sealed class NoteComposerControl : UserControl
         _modeToggleBtn = NotesThemeHelpers.CreateIconButton(
             NotesThemeHelpers.SourceModeGlyph,
             null,
-            "切换排版视图 / Obsidian 源码视图 (Ctrl+/)",
+            "切换排版视图 / 源码视图 (Ctrl+/)",
             () => _editor.ToggleMode(),
             size: toolBtnSize,
             focusable: false,
@@ -187,7 +190,7 @@ internal sealed class NoteComposerControl : UserControl
         AddTool(NotesThemeHelpers.ImageGlyph, "贴入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
         AddSep();
 
-        _headingBtn = AddTool(NotesThemeHelpers.HeadingGlyph, "标题层级（循环切换 H1 / H2 / H3 / 正文）", () => _editor.ExecuteCommand("heading"), toolGlyphSize, 1.55);
+        _headingBtn = AddTool(NotesThemeHelpers.HeadingGlyph, "标题样式（选择 H1 / H2 / H3 / 正文）", ToggleHeadingPopup, toolGlyphSize, 1.55);
         _boldBtn = AddTool(NotesThemeHelpers.BoldGlyph, "加粗 (Ctrl+B)", () => _editor.ExecuteCommand("bold"), toolGlyphSize, 1.8);
         _italicBtn = AddTool(NotesThemeHelpers.ItalicGlyph, "斜体 (Ctrl+I)", () => _editor.ExecuteCommand("italic"), toolGlyphSize, 1.5);
         _underlineBtn = AddTool(NotesThemeHelpers.UnderlineGlyph, "下划线 (Ctrl+U)", () => _editor.ExecuteCommand("underline"), toolGlyphSize, 1.55);
@@ -220,6 +223,7 @@ internal sealed class NoteComposerControl : UserControl
         _tagPopupList = new StackPanel();
         _tagPopup = BuildTagPopup(_tagPopupList);
         _highlightPopup = BuildHighlightPopup();
+        _headingPopup = BuildHeadingPopup();
 
         UpdateModeToggleVisual();
 
@@ -232,6 +236,7 @@ internal sealed class NoteComposerControl : UserControl
         {
             _tagPopup.IsOpen = false;
             _highlightPopup.IsOpen = false;
+            _headingPopup.IsOpen = false;
             // 原位编辑卡片在关闭或刷新列表移出视觉树时及时释放 WebView2，避免进程泄漏。
             if (_inlineEdit) Detach();
         };
@@ -248,12 +253,15 @@ internal sealed class NoteComposerControl : UserControl
         _detached = true;
         _tagPopup.IsOpen = false;
         _highlightPopup.IsOpen = false;
+        _headingPopup.IsOpen = false;
         if (!_inlineEdit)
             _service.DraftChanged -= OnExternalDraftChanged;
         _editor.Dispose();
     }
 
     public void FocusInput() => _editor.FocusEditor(toEnd: true);
+
+    public void SuspendIdleEditor() => _editor.SuspendIfIdle();
 
     public void LoadDraft()
     {
@@ -292,6 +300,7 @@ internal sealed class NoteComposerControl : UserControl
     {
         CloseTagPopup();
         _highlightPopup.IsOpen = false;
+        _headingPopup.IsOpen = false;
 
         var markdown = _editor.CurrentMarkdown.TrimEnd();
         if (string.IsNullOrWhiteSpace(markdown) && _pendingAttachments.Count == 0)
@@ -373,6 +382,7 @@ internal sealed class NoteComposerControl : UserControl
         }
 
         _highlightPopup.IsOpen = false;
+        _headingPopup.IsOpen = false;
         _tagFromTypedHash = req.FromTypedHash;
         var all = _service.GetTagCounts();
         var q = req.Query.Trim();
@@ -533,6 +543,9 @@ internal sealed class NoteComposerControl : UserControl
                 Content = dot,
                 Width = 26,
                 Height = 26,
+                Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 2, 0),
                 ToolTip = label,
                 Cursor = Cursors.Hand,
@@ -599,7 +612,103 @@ internal sealed class NoteComposerControl : UserControl
     private void ToggleHighlightPopup()
     {
         CloseTagPopup();
+        _headingPopup.IsOpen = false;
         _highlightPopup.IsOpen = !_highlightPopup.IsOpen;
+    }
+
+    // ==================== H 标题层级选择器（H1 / H2 / H3 / 正文） ====================
+
+    private Popup BuildHeadingPopup()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var options = new (int Level, string Label, double FontSize, FontWeight Weight, string Tip)[]
+        {
+            (1, "H1", 13.5, FontWeights.Bold, "一级标题 (# )"),
+            (2, "H2", 12.5, FontWeights.Bold, "二级标题 (## )"),
+            (3, "H3", 12.0, FontWeights.SemiBold, "三级标题 (### )"),
+            (0, "正文", 12.0, FontWeights.Normal, "恢复普通正文")
+        };
+
+        foreach (var (level, label, fontSize, weight, tip) in options)
+        {
+            var lv = level;
+            if (level == 0)
+            {
+                var sep = new Border { Width = 1, Height = 14, Margin = new Thickness(3, 0, 4, 0), Opacity = 0.7 };
+                sep.SetResourceReference(Border.BackgroundProperty, "WarmBorder");
+                row.Children.Add(sep);
+            }
+
+            var btn = new Button
+            {
+                Content = new TextBlock { Text = label, FontSize = fontSize, FontWeight = weight, VerticalAlignment = VerticalAlignment.Center },
+                Padding = new Thickness(8, 4, 8, 4),
+                Margin = new Thickness(0, 0, level == 0 ? 0 : 2, 0),
+                ToolTip = tip,
+                Cursor = Cursors.Hand,
+                Focusable = false,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Template = NotesThemeHelpers.CreateFlatButtonTemplate(6)
+            };
+            btn.SetResourceReference(Control.ForegroundProperty, "WarmInk");
+            btn.Click += (_, _) =>
+            {
+                _headingPopup.IsOpen = false;
+                _editor.ExecuteCommand("heading", lv.ToString());
+            };
+            _headingButtons.Add((lv, btn));
+            row.Children.Add(btn);
+        }
+
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 4, 6, 4),
+            Child = row,
+            Effect = new DropShadowEffect { BlurRadius = 12, ShadowDepth = 2, Opacity = 0.14, Color = Colors.Black }
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
+        border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+
+        var popup = new Popup
+        {
+            PlacementTarget = _headingBtn,
+            Placement = PlacementMode.Bottom,
+            VerticalOffset = 4,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            Child = border
+        };
+        NotesThemeHelpers.TrackPopup(popup);
+        return popup;
+    }
+
+    private void ToggleHeadingPopup()
+    {
+        CloseTagPopup();
+        _highlightPopup.IsOpen = false;
+        UpdateHeadingPopupVisuals();
+        _headingPopup.IsOpen = !_headingPopup.IsOpen;
+    }
+
+    private void UpdateHeadingPopupVisuals()
+    {
+        foreach (var (level, btn) in _headingButtons)
+        {
+            var active = level == _currentHeadingLevel;
+            if (active)
+            {
+                btn.SetResourceReference(Control.BackgroundProperty, "WarmSelected");
+                btn.SetResourceReference(Control.ForegroundProperty, "WarmSelectedText");
+            }
+            else
+            {
+                btn.Background = Brushes.Transparent;
+                btn.SetResourceReference(Control.ForegroundProperty, level == 0 ? "WarmMuted" : "WarmInk");
+            }
+        }
     }
 
     // ==================== 内部同步与附件 ====================
@@ -638,6 +747,7 @@ internal sealed class NoteComposerControl : UserControl
     private void OnEditorEscapeRequested()
     {
         if (_highlightPopup.IsOpen) { _highlightPopup.IsOpen = false; return; }
+        if (_headingPopup.IsOpen) { _headingPopup.IsOpen = false; return; }
         if (_tagPopup.IsOpen) { CloseTagPopup(); return; }
         if (_inlineEdit)
         {
@@ -656,6 +766,8 @@ internal sealed class NoteComposerControl : UserControl
 
     private void UpdateFormatButtonStates(NoteEditorFormatState state)
     {
+        _currentHeadingLevel = state.HeadingLevel;
+        if (_headingPopup.IsOpen) UpdateHeadingPopupVisuals();
         var glyphSize = _compact ? 12.5 : 13.5;
         SetButtonActive(_headingBtn, NotesThemeHelpers.HeadingGlyph, state.HeadingLevel > 0, glyphSize, 1.55);
         SetButtonActive(_boldBtn, NotesThemeHelpers.BoldGlyph, state.Bold, glyphSize, 1.8);
@@ -678,8 +790,8 @@ internal sealed class NoteComposerControl : UserControl
         var active = _editor.IsSourceMode;
         SetButtonActive(_modeToggleBtn, NotesThemeHelpers.SourceModeGlyph, active, _compact ? 13.5 : 14.5, 1.4);
         _modeToggleBtn.ToolTip = active
-            ? "当前：Obsidian 源码视图（点击或按 Ctrl+/ 切回排版视图）"
-            : "当前：排版视图（点击或按 Ctrl+/ 切到 Obsidian 源码视图）";
+            ? "当前：源码视图（点击或按 Ctrl+/ 切回排版视图）"
+            : "当前：排版视图（点击或按 Ctrl+/ 切到源码视图）";
     }
 
     private static void SetButtonActive(Button btn, string glyph, bool active, double glyphSize, double thickness)
