@@ -110,6 +110,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
 #wysiwyg pre.code-block {
   margin: 4px 0 6px 0;
   padding: 7px 10px;
+  min-height: 34px;
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -120,6 +121,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   overflow-x: auto;
 }
 #wysiwyg pre.code-block code {
+  display: block;
   background: transparent;
   padding: 0;
   font-size: inherit;
@@ -442,7 +444,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
           i++;
         }
         if (i < lines.length) i++;
-        html.push('<pre class="code-block" data-lang="' + escHtml(lang) + '"><code>' + escHtml(buf.join('\n')) + '</code></pre>');
+        const rawCode = buf.join('\n');
+        // 空代码块保留零宽字符占位（序列化时自动剥离），确保 Chromium 返回真实光标坐标，杜绝输入法跳左上角 (0,0)。
+        html.push('<pre class="code-block" data-lang="' + escHtml(lang) + '"><code>' + (rawCode ? escHtml(rawCode) : '\u200B') + '</code></pre>');
         continue;
       }
 
@@ -602,6 +606,8 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       if (tag === 'PRE') {
         const lang = node.getAttribute('data-lang') || '';
         const code = extractLineText(bodyOf(node));
+        // 丢弃完全空白且无语言标记的空代码块壳子，防止历史残留扁平空框反复保存。
+        if (!code.trim() && !lang) continue;
         lines.push('```' + lang);
         lines.push(code);
         lines.push('```');
@@ -1503,17 +1509,30 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   }
 
   function insertCodeBlockInWysiwyg(lang = '') {
+    const selected = selectionAt();
+    if (selected && ['ul','ol','todo'].includes(rowKind(rowsOf(wysiwyg)[selected[0].line]))) formatRows('p');
+    const block = findCurrentBlock();
+    // 已在代码块内点击代码块按钮时，不再紧贴堆叠第二个空代码块：空块直接还原普通段落，非空块跳出到下方段落。
+    if (block && block.tagName === 'PRE') {
+      const raw = extractLineText(bodyOf(block));
+      const p = makeRow('p', '');
+      if (!raw.trim()) {
+        wysiwyg.replaceChild(p, block);
+      } else {
+        block.after(p);
+      }
+      placeCaretAtEnd(p);
+      return;
+    }
     const pre = document.createElement('pre');
     pre.className = 'code-block';
     pre.setAttribute('data-lang', lang);
     const code = document.createElement('code');
-    code.innerHTML = '<br>';
+    const codeAnchor = document.createTextNode('\u200B');
+    code.appendChild(codeAnchor);
     pre.appendChild(code);
     const after = document.createElement('p');
     after.innerHTML = '<br>';
-    const selected = selectionAt();
-    if (selected && ['ul','ol','todo'].includes(rowKind(rowsOf(wysiwyg)[selected[0].line]))) formatRows('p');
-    const block = findCurrentBlock();
     if (block) {
       if ((block.textContent || '').replace(/\u200B/g, '').trim() === '') {
         wysiwyg.replaceChild(pre, block);
@@ -1526,7 +1545,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     pre.after(after);
     const sel = window.getSelection();
     const r = document.createRange();
-    r.setStart(code, 0);
+    r.setStart(codeAnchor, 1);
     r.collapse(true);
     sel.removeAllRanges();
     sel.addRange(r);
@@ -1945,12 +1964,34 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
             return;
           }
         }
-        if (e.key === 'Backspace' && points && sel.isCollapsed && points[0].offset === 0 &&
-            rowsOf(wysiwyg)[points[0].line].matches('li')) {
-          e.preventDefault();
-          formatRows('p');
-          notifyChange();
-          return;
+        if (e.key === 'Backspace' && points && sel.isCollapsed && points[0].offset === 0) {
+          const curRow = rowsOf(wysiwyg)[points[0].line];
+          if (curRow?.matches('li')) {
+            e.preventDefault();
+            formatRows('p');
+            notifyChange();
+            return;
+          }
+          // 空代码块按退格直接还原为普通段落，避免留下删不掉的扁平空壳。
+          if (curRow?.matches('pre') && !extractLineText(bodyOf(curRow))) {
+            e.preventDefault();
+            const p = makeRow('p', '');
+            wysiwyg.replaceChild(p, curRow);
+            caret(points[0].line, 0);
+            notifyChange();
+            return;
+          }
+        }
+        if (e.key === 'Backspace' && points && sel.isCollapsed) {
+          const curRow = rowsOf(wysiwyg)[points[0].line];
+          if (curRow?.matches('pre') && !extractLineText(bodyOf(curRow))) {
+            e.preventDefault();
+            const p = makeRow('p', '');
+            wysiwyg.replaceChild(p, curRow);
+            caret(points[0].line, 0);
+            notifyChange();
+            return;
+          }
         }
       }
       // 透明吞掉前方的不可见 \u200B，避免按退格键第一下没反应
@@ -2000,13 +2041,21 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
             if (!points || points[0].line !== points[1].line) return;
             const [a,b] = points;
             if (a.offset === raw.length && (raw.endsWith('\n') || !raw)) {
-              code.textContent = raw.slice(0,-1);
-              let p = block.nextElementSibling;
-              if (!p?.matches('p') || p.textContent) {
-                p = makeRow('p','');
-                block.after(p);
+              const trimmedCode = raw.endsWith('\n') ? raw.slice(0, -1) : '';
+              if (!trimmedCode) {
+                // 空代码块按回车退出时直接转为普通段落，不留下塌陷空框。
+                const p = makeRow('p', '');
+                wysiwyg.replaceChild(p, block);
+                caret(a.line, 0);
+              } else {
+                code.textContent = trimmedCode;
+                let p = block.nextElementSibling;
+                if (!p?.matches('p') || p.textContent) {
+                  p = makeRow('p','');
+                  block.after(p);
+                }
+                caret(a.line+1,0);
               }
-              caret(a.line+1,0);
             } else {
               // 统一使用换行字符，避免 Chromium 插入 BR 后 textContent 检测不到空行。
               code.textContent = raw.slice(0,a.offset) + '\n' + raw.slice(b.offset);
@@ -2147,7 +2196,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   function handlePaste(e) {
     const dt = e.clipboardData;
     if (!dt) return;
-    if (dt.items) {
+    const text = dt.getData('text/plain') || '';
+    // 仅当剪贴板没有纯文本且包含图片对象时才走贴图通道，避免微信/Word 等图文混合剪贴板吞掉纯文本粘贴。
+    if (!text && dt.items) {
       for (const item of dt.items) {
         if (item.type && item.type.startsWith('image/')) {
           e.preventDefault();
@@ -2157,7 +2208,6 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       }
     }
     e.preventDefault();
-    const text = dt.getData('text/plain') || '';
     if (!text) return;
     rememberSelection();
     const pasteLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -2189,20 +2239,29 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
       return;
     }
 
-    // WYSIWYG 粘贴多行文本：按行拆分为独立 <p> 段落，彻底杜绝多行粘连为一行
-    if (pasteLines.length === 1) {
-      document.execCommand('insertText', false, pasteLines[0]);
+    // WYSIWYG 粘贴兜底：若选区尚未落在有效行内，先恢复到文末，确保 Ctrl+V 永不静默失效。
+    if (!selectionAt()) placeCaretAtEnd(wysiwyg);
+    const curBlock = findCurrentBlock();
+    const curPoints = selectionAt();
+    if (curBlock?.matches('pre') && curPoints && curPoints[0].line === curPoints[1].line) {
+      const code = bodyOf(curBlock), raw = extractLineText(code);
+      const [a,b] = curPoints;
+      const inserted = pasteLines.join('\n');
+      code.textContent = raw.slice(0,a.offset) + inserted + raw.slice(b.offset);
+      if (!code.textContent) code.innerHTML = '<br>';
+      else if (code.textContent.endsWith('\n')) code.append(document.createElement('br'));
+      caret(a.line,a.offset+inserted.length);
       notifyChange();
       return;
     }
-    if (findCurrentBlock()?.matches('pre') && selectionAt()?.[0].line === selectionAt()?.[1].line) {
-      const code = bodyOf(findCurrentBlock()), raw = extractLineText(code);
-      const [a,b] = selectionAt();
-      const inserted = pasteLines.join('\n');
-      code.textContent = raw.slice(0,a.offset) + inserted + raw.slice(b.offset);
-      if (code.textContent.endsWith('\n')) code.append(document.createElement('br'));
-      caret(a.line,a.offset+inserted.length);
-    } else if (findCurrentBlock()?.matches('table')) {
+    if (pasteLines.length === 1) {
+      if (!document.execCommand('insertText', false, pasteLines[0])) {
+        replaceVisualSelection(pasteLines);
+      }
+      notifyChange();
+      return;
+    }
+    if (curBlock?.matches('table')) {
       document.execCommand('insertText', false, text);
     } else {
       replaceVisualSelection(pasteLines);

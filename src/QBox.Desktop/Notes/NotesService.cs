@@ -313,16 +313,23 @@ internal sealed class NotesService
     public bool CopyTextToClipboard(string text)
     {
         if (string.IsNullOrEmpty(text)) return false;
-        try
+        // Windows 剪贴板可能被自身监听或其他进程短暂占用（CLIPBRD_E_CANT_OPEN），短间隔重试避免静默复制失败。
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 5; attempt++)
         {
-            System.Windows.Clipboard.SetText(text);
-            return true;
+            try
+            {
+                System.Windows.Clipboard.SetDataObject(text, true);
+                return true;
+            }
+            catch (Exception error)
+            {
+                lastError = error;
+                if (attempt < 4) System.Threading.Thread.Sleep(20);
+            }
         }
-        catch (Exception error)
-        {
-            _log(error);
-            return false;
-        }
+        if (lastError != null) _log(lastError);
+        return false;
     }
 
     /// <summary>
