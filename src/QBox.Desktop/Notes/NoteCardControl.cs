@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using QBox.Core.Notes;
 
 namespace QBox.Desktop.Notes;
@@ -33,13 +32,6 @@ internal sealed class NoteCardControl : Border
         BorderThickness = new Thickness(1);
         Padding = new Thickness(15, 11, 15, 13);
         Margin = new Thickness(0, 0, 0, 12);
-        Effect = new DropShadowEffect
-        {
-            BlurRadius = 10,
-            ShadowDepth = 1.5,
-            Opacity = 0.065,
-            Color = Colors.Black
-        };
         SetResourceReference(BackgroundProperty, "WarmSurface");
         SetResourceReference(BorderBrushProperty, isSelected ? "WarmAccent" : "WarmBorder");
 

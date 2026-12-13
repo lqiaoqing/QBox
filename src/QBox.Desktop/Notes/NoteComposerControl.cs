@@ -78,14 +78,7 @@ internal sealed class NoteComposerControl : UserControl
         {
             CornerRadius = new CornerRadius(compact ? 10 : 12),
             BorderThickness = new Thickness(inlineEdit ? 1.5 : 1.2),
-            Padding = new Thickness(compact ? 11 : 14, compact ? 9 : 11, compact ? 11 : 14, compact ? 9 : 10),
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 10,
-                ShadowDepth = 2,
-                Opacity = 0.065,
-                Color = Colors.Black
-            }
+            Padding = new Thickness(compact ? 11 : 14, compact ? 9 : 11, compact ? 11 : 14, compact ? 9 : 10)
         };
         outer.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
         outer.SetResourceReference(Border.BorderBrushProperty, (compact || inlineEdit) ? "WarmAccent" : "WarmBorder");
@@ -263,6 +256,8 @@ internal sealed class NoteComposerControl : UserControl
 
     public void SuspendIdleEditor() => _editor.SuspendIfIdle();
 
+    public void AttachScrollClip(ScrollViewer scrollViewer) => _editor.AttachScrollClip(scrollViewer);
+
     public void LoadDraft()
     {
         if (_inlineEdit || _editingCardId != null) return;
@@ -368,7 +363,11 @@ internal sealed class NoteComposerControl : UserControl
             AllowsTransparency = true,
             Child = border
         };
-        popup.Closed += (_, _) => _editor.NotifyTagPopupState(false);
+        popup.Closed += (_, _) =>
+        {
+            _editor.NotifyTagPopupState(false);
+            if (!_detached) _editor.EnsureWebViewFocus();
+        };
         NotesThemeHelpers.TrackPopup(popup);
         return popup;
     }
@@ -605,6 +604,7 @@ internal sealed class NoteComposerControl : UserControl
             AllowsTransparency = true,
             Child = border
         };
+        popup.Closed += (_, _) => { if (!_detached) _editor.EnsureWebViewFocus(); };
         NotesThemeHelpers.TrackPopup(popup);
         return popup;
     }
@@ -681,6 +681,7 @@ internal sealed class NoteComposerControl : UserControl
             AllowsTransparency = true,
             Child = border
         };
+        popup.Closed += (_, _) => { if (!_detached) _editor.EnsureWebViewFocus(); };
         NotesThemeHelpers.TrackPopup(popup);
         return popup;
     }

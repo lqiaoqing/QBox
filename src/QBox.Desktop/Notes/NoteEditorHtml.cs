@@ -1776,7 +1776,7 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     rememberSelection();
     if (isSourceMode) { execCommandInSource(cmd, arg); return; }
 
-    wysiwyg.focus();
+    wysiwyg.focus({ preventScroll: true });
     switch (cmd) {
       case 'bold': document.execCommand('bold'); break;
       case 'italic': document.execCommand('italic'); break;
@@ -2291,8 +2291,16 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
     if (!isComposing) { rememberSelection(); reportActiveFormat(); }
   });
 
-  new ResizeObserver(reportHeight).observe(wysiwyg);
-  new ResizeObserver(reportHeight).observe(source);
+  let resizeHeightTimer = 0;
+  function scheduleResizeHeightReport() {
+    if (resizeHeightTimer) clearTimeout(resizeHeightTimer);
+    resizeHeightTimer = setTimeout(() => {
+      resizeHeightTimer = 0;
+      reportHeight();
+    }, 60);
+  }
+  new ResizeObserver(scheduleResizeHeightReport).observe(wysiwyg);
+  new ResizeObserver(scheduleResizeHeightReport).observe(source);
 
   // ==================== 接收 C# 宿主指令 ====================
   if (window.chrome && window.chrome.webview) {

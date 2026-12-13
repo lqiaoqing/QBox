@@ -28,6 +28,7 @@ internal sealed class NotesQuickWindow : Window
     private readonly TextBox _searchBox;
     private readonly Button _stayButton;
     private readonly NoteComposerControl _composer;
+    private readonly NoteScrollViewer _scroll;
     private readonly StackPanel _cardList;
     private readonly TextBlock _footerStatus;
     private readonly MouseHookCallback _mouseCallback;
@@ -136,10 +137,10 @@ internal sealed class NotesQuickWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom);
         dock.Children.Add(footer);
 
-        var scroll = new NoteScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
+        _scroll = new NoteScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
         _cardList = new StackPanel();
-        scroll.Content = _cardList;
-        dock.Children.Add(scroll);
+        _scroll.Content = _cardList;
+        dock.Children.Add(_scroll);
 
         shell.Child = dock;
         Content = shell;
@@ -241,6 +242,7 @@ internal sealed class NotesQuickWindow : Window
                     Margin = new Thickness(0, 0, 0, 10)
                 };
                 inlineEditor.SubmittedNotice += SetFooterStatus;
+                inlineEditor.AttachScrollClip(_scroll);
                 _cardList.Children.Add(inlineEditor);
                 Dispatcher.BeginInvoke(inlineEditor.FocusInput);
                 continue;

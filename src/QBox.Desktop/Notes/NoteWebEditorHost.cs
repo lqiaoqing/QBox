@@ -1,10 +1,12 @@
 using System;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -63,6 +65,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private readonly double _maxEditorHeight;
     private WebView2? _webView;
     private TextBox? _fallbackBox;
+    private ScrollViewer? _clipScrollViewer;
     private bool _webReady;
     private bool _suspended;
     private bool _disposed;
@@ -200,10 +203,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     }
 
     /// <summary>
-    /// 强制将 Win32 焦点归还至 WebView2 子窗口：
-    /// 工具栏与浮层按钮均设为 Focusable=false，点击后 Win32 焦点离开 Chrome_RenderWidgetHostHWND，
-    /// 但 WPF 逻辑焦点仍认为 _webView 已聚焦导致 _webView.Focus() 被短路跳过，进而让中文输入法取到 (0,0) 坐标跳到桌面左上角。
-    /// 在 Popup 关闭后的 Input 优先级帧中先 ClearFocus 再 Focus，可稳定触发 CoreWebView2Controller.MoveFocus。
+    /// 安全归还 Win32 焦点至 WebView2 子窗口，彻底消除输入法跳到桌面左上角 (0,0)：
+    /// - 若当前 Win32 GetFocus() 已在 WebView2 子窗口树内（Chrome_WidgetWin_1 等），绝不调用 ClearFocus() 打断，
+    ///   避免在异步 MoveFocus 完成前制造 20~100ms 焦点真空期；
+    /// - 仅当焦点确实脱落（例如关闭独立 HWND 的 Popup 后落回 WPF 主窗口）时，直接通过 TabInto 触发 MoveFocus。
     /// </summary>
     private void RestoreWebViewFocus()
     {
@@ -211,11 +214,104 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
         {
             if (_disposed || _webView == null || !_webView.IsLoaded || !_webView.IsVisible) return;
-            if (ReferenceEquals(Keyboard.FocusedElement, _webView))
-                Keyboard.ClearFocus();
-            _webView.Focus();
-            Keyboard.Focus(_webView);
+            var hostHwnd = _webView.Handle;
+            var focused = GetFocus();
+            if (hostHwnd != 0 && focused != 0 && (focused == hostHwnd || IsChild(hostHwnd, focused)))
+                return;
+            if (_webView is IKeyboardInputSink sink)
+                sink.TabInto(new TraversalRequest(FocusNavigationDirection.First));
+            if (!ReferenceEquals(Keyboard.FocusedElement, _webView))
+                Keyboard.Focus(_webView);
         });
+    }
+
+    /// <summary>
+    /// 供浮层（高亮色板、标题层级、#标签联想）取消关闭后调用，确保编辑态焦点不丢失。
+    /// </summary>
+    public void EnsureWebViewFocus()
+    {
+        if (_disposed || _fallbackBox != null) return;
+        if (_webReady && _webView != null && _webView.IsVisible)
+            RestoreWebViewFocus();
+    }
+
+    /// <summary>
+    /// 将内嵌在 ScrollViewer 中的原生 WebView2 HWND 按视口边界进行 DPI 感知裁切，
+    /// 彻底解决原位编辑卡片滚动时穿透遮挡顶部搜索栏或标题栏的 Airspace 问题。
+    /// </summary>
+    public void AttachScrollClip(ScrollViewer scrollViewer)
+    {
+        if (_disposed) return;
+        DetachScrollClip();
+        _clipScrollViewer = scrollViewer;
+        _clipScrollViewer.ScrollChanged += OnClipHostChanged;
+        _clipScrollViewer.SizeChanged += OnClipHostChanged;
+        LayoutUpdated += OnClipLayoutUpdated;
+        UpdateScrollClipRegion();
+    }
+
+    private void DetachScrollClip()
+    {
+        if (_clipScrollViewer != null)
+        {
+            _clipScrollViewer.ScrollChanged -= OnClipHostChanged;
+            _clipScrollViewer.SizeChanged -= OnClipHostChanged;
+            _clipScrollViewer = null;
+        }
+        LayoutUpdated -= OnClipLayoutUpdated;
+    }
+
+    private void OnClipHostChanged(object? sender, EventArgs e) => UpdateScrollClipRegion();
+    private void OnClipLayoutUpdated(object? sender, EventArgs e) => UpdateScrollClipRegion();
+
+    private void UpdateScrollClipRegion()
+    {
+        if (_disposed || _clipScrollViewer == null || _webView == null || !_webView.IsLoaded || !_clipScrollViewer.IsLoaded)
+            return;
+        var hwnd = _webView.Handle;
+        if (hwnd == 0) return;
+
+        try
+        {
+            var source = PresentationSource.FromVisual(_webView);
+            if (source?.CompositionTarget == null) return;
+            var dpiX = source.CompositionTarget.TransformToDevice.M11;
+            var dpiY = source.CompositionTarget.TransformToDevice.M22;
+
+            var webW = _webView.ActualWidth;
+            var webH = _webView.ActualHeight;
+            if (webW <= 0 || webH <= 0) return;
+
+            // 计算 WebView2 左上角相对 ScrollViewer 内容视口的坐标，取两者交集转为物理像素区域。
+            var topLeft = _webView.TranslatePoint(new Point(0, 0), _clipScrollViewer);
+            var viewW = _clipScrollViewer.ViewportWidth > 0 ? _clipScrollViewer.ViewportWidth : _clipScrollViewer.ActualWidth;
+            var viewH = _clipScrollViewer.ViewportHeight > 0 ? _clipScrollViewer.ViewportHeight : _clipScrollViewer.ActualHeight;
+
+            var visLeft = Math.Max(0, -topLeft.X);
+            var visTop = Math.Max(0, -topLeft.Y);
+            var visRight = Math.Min(webW, viewW - topLeft.X);
+            var visBottom = Math.Min(webH, viewH - topLeft.Y);
+
+            nint rgn;
+            if (visRight <= visLeft || visBottom <= visTop)
+            {
+                rgn = CreateRectRgn(0, 0, 0, 0);
+            }
+            else
+            {
+                rgn = CreateRectRgn(
+                    (int)Math.Floor(visLeft * dpiX),
+                    (int)Math.Floor(visTop * dpiY),
+                    (int)Math.Ceiling(visRight * dpiX),
+                    (int)Math.Ceiling(visBottom * dpiY));
+            }
+            if (rgn != 0 && SetWindowRgn(hwnd, rgn, true) == 0)
+                DeleteObject(rgn);
+        }
+        catch
+        {
+            // 视觉树切换瞬间忽略坐标变换异常。
+        }
     }
 
     public async void SuspendIfIdle()
@@ -299,6 +395,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
         wv.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
         wv.NavigateToString(NoteEditorHtml.Document);
+        if (_clipScrollViewer != null)
+            _ = Dispatcher.BeginInvoke(UpdateScrollClipRegion);
     }
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -545,6 +643,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         if (_disposed) return;
         _disposed = true;
         _webReady = false;
+        DetachScrollClip();
         QBoxTheme.Current.PropertyChanged -= OnThemeChanged;
         Loaded -= OnHostLoaded;
         if (_webView != null)
@@ -573,4 +672,21 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
     private static System.Drawing.Color ToDrawingColor(Color c) =>
         System.Drawing.Color.FromArgb(c.A, c.R, c.G, c.B);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetFocus();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsChild(nint hWndParent, nint hWnd);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRectRgn(int x1, int y1, int x2, int y2);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(nint hObject);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(nint hWnd, nint hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
 }

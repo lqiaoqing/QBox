@@ -59,8 +59,8 @@ internal static class NoteWebEditorEnvironment
             return await CoreWebView2Environment.CreateAsync(
                 browserExecutableFolder: null,
                 userDataFolder: folder,
-                // 纯文本/富文本速记无需独立 GPU 合成进程，关闭 GPU 进程可立省约 50MB 内存。
-                options: new CoreWebView2EnvironmentOptions("--disable-features=msWebOOUI,msPdfOOUI --disable-gpu"));
+                // 保留 Chromium GPU 合成确保窗口拉伸丝滑，仅关闭内置 PDF/Web 浮层 UI。
+                options: new CoreWebView2EnvironmentOptions("--disable-features=msWebOOUI,msPdfOOUI"));
         }
         catch
         {

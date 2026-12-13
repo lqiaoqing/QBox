@@ -716,7 +716,7 @@ public partial class MainWindow : Window
             if (_loads.IsCurrent(request))
             {
                 _loading = false;
-                if (IsVisible) StartSearchWarmup();
+                if (IsVisible && (_chrome.Kind != SearchChromeKind.Full || _page == "Search")) StartSearchWarmup();
                 if (_indexes.Length == 0 && _applications.Count == 0) SetEmpty("还没有可用索引", _notice ?? _indexWarning ?? "点击建立索引，收录磁盘上的文件、文件夹和应用。", true);
                 else await SearchAsync();
                 RefreshStatus();
