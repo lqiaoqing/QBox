@@ -240,6 +240,40 @@ internal static class NotesChecks
             }
             finally { DeleteDir(root); }
         });
+        checks.Run("速记扩展 Markdown 解析：斜体、命名链接与 GFM 表格（含纯文本导出与字数统计）", () =>
+        {
+            var md = """
+                     # 主标题
+                     这是 *斜体*、**粗体** 与 [QBox 主页](https://example.com/qbox) 以及 2 * 3 = 6。
+                     | 编号 | 模块 | 状态 |
+                     | :--- | :---: | ---: |
+                     | 1 | **速记** | 已完成 |
+                     | 2 | 跳转 | 进行中 |
+                     """;
+            var blocks = NoteMarkdownParser.ParseBlocks(md);
+            Equal(3, blocks.Count);
+            Equal(NoteBlockKind.Heading, blocks[0].Kind);
+            Equal(1, blocks[0].Level);
+            Equal(NoteBlockKind.Paragraph, blocks[1].Kind);
+            Equal(NoteBlockKind.Table, blocks[2].Kind);
+            var rows = blocks[2].TableRows;
+            True(rows != null);
+            Equal(3, rows!.Length);
+            Equal("模块", rows[0][1]);
+            Equal("**速记**", rows[1][1]);
+
+            var inlines = NoteMarkdownParser.ParseInlines(blocks[1].Text);
+            True(inlines.Any(x => x.Text == "斜体" && (x.Style & NoteInlineStyle.Italic) != 0));
+            True(inlines.Any(x => x.Text == "粗体" && (x.Style & NoteInlineStyle.Bold) != 0));
+            True(inlines.Any(x => x.Kind == NoteInlineKind.Link && x.Text == "QBox 主页" && x.Url == "https://example.com/qbox"));
+            // 乘号前后有空格，不应被误判为斜体
+            True(!inlines.Any(x => (x.Style & NoteInlineStyle.Italic) != 0 && x.Text.Contains('3')));
+
+            var plain = NoteMarkdownParser.ToPlainText(md);
+            True(plain.Contains("QBox 主页"));
+            True(plain.Contains("1 | 速记 | 已完成"));
+            True(NoteMarkdownParser.CountWords(md) > 20);
+        });
     }
 
     private static string CreateTempDir()

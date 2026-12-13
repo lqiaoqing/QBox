@@ -32,6 +32,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"
 [Files]
 Source: "{#ReleaseDirectory}\QBox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\QBox.DesktopGuard.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDirectory}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs

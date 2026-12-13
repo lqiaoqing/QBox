@@ -50,9 +50,9 @@ internal sealed class NotesQuickWindow : Window
         _mouseCallback = OnGlobalMouse;
 
         Title = "QBox 速记";
-        Width = 476;
+        Width = 528;
         Height = 576;
-        MinWidth = 390;
+        MinWidth = 440;
         MinHeight = 420;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -183,6 +183,8 @@ internal sealed class NotesQuickWindow : Window
             return;
         }
         var cards = _service.Query(new NoteQuery(_searchBox.Text, NoteFilterKind.All, _selectedTag));
+        foreach (var child in _cardList.Children)
+            if (child is NoteComposerControl oldEditor) oldEditor.Detach();
         _cardList.Children.Clear();
 
         if (cards.Length == 0)

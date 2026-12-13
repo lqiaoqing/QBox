@@ -451,6 +451,8 @@ internal sealed class NotesWorkbenchView : UserControl
         _batchBar.Visibility = _batchMode && !isTrash ? Visibility.Visible : Visibility.Collapsed;
 
         var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag, _sort));
+        foreach (var child in _cardList.Children)
+            if (child is NoteComposerControl oldEditor) oldEditor.Detach();
         _cardList.Children.Clear();
 
         if (cards.Length == 0)

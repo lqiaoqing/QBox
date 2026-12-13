@@ -150,6 +150,13 @@ public static partial class NoteMarkdownParser
                 case NoteBlockKind.Quote:
                     lines.Add(FlattenInlines(block.Text));
                     break;
+                case NoteBlockKind.Table:
+                    if (block.TableRows != null)
+                    {
+                        foreach (var row in block.TableRows)
+                            lines.Add(string.Join(" | ", row.Select(FlattenInlines)));
+                    }
+                    break;
                 default:
                     lines.Add(FlattenInlines(block.Text));
                     break;
@@ -183,6 +190,22 @@ public static partial class NoteMarkdownParser
             {
                 foreach (var ch in block.Text)
                     if (!char.IsWhiteSpace(ch)) count++;
+                continue;
+            }
+            if (block.Kind == NoteBlockKind.Table)
+            {
+                if (block.TableRows != null)
+                {
+                    foreach (var row in block.TableRows)
+                    {
+                        foreach (var cell in row)
+                        {
+                            foreach (var inline in ParseInlines(cell))
+                                foreach (var ch in inline.Text)
+                                    if (!char.IsWhiteSpace(ch)) count++;
+                        }
+                    }
+                }
                 continue;
             }
             foreach (var inline in ParseInlines(block.Text))
@@ -310,6 +333,32 @@ public static partial class NoteMarkdownParser
                 i++;
                 continue;
             }
+            // GFM 管道表格：首行表头 + 次行 --- 分隔行 + 后续数据行
+            if (i + 1 < lines.Length && TrySplitTableRow(line, out var headerCells) && IsTableSeparatorRow(lines[i + 1]))
+            {
+                var startLine = i;
+                var rows = new List<string[]> { headerCells };
+                i += 2;
+                while (i < lines.Length && !string.IsNullOrWhiteSpace(lines[i]) && TrySplitTableRow(lines[i], out var dataCells))
+                {
+                    rows.Add(dataCells);
+                    i++;
+                }
+                var colCount = rows.Max(r => r.Length);
+                for (var r = 0; r < rows.Count; r++)
+                {
+                    if (rows[r].Length < colCount)
+                    {
+                        var padded = new string[colCount];
+                        Array.Copy(rows[r], padded, rows[r].Length);
+                        for (var c = rows[r].Length; c < colCount; c++) padded[c] = "";
+                        rows[r] = padded;
+                    }
+                }
+                blocks.Add(new NoteBlock(NoteBlockKind.Table, "", startLine, TableRows: [.. rows]));
+                continue;
+            }
+
             if ((line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal)) && line.Length > 2)
             {
                 blocks.Add(new NoteBlock(NoteBlockKind.Bullet, line[2..], i));
@@ -362,10 +411,27 @@ public static partial class NoteMarkdownParser
                 }
             }
 
+            if (TryMatchNamedLink(text, i, out var linkLabel, out var linkUrl, out var linkNext))
+            {
+                FlushPlain(i);
+                output.Add(new NoteInline(NoteInlineKind.Link, linkLabel, inherited, linkUrl));
+                i = linkNext;
+                plainStart = i;
+                continue;
+            }
+
             if (TryMatchDelimited(text, i, "**", "**", out var innerEnd, out var nextIndex))
             {
                 FlushPlain(i);
                 ParseInlineRecursive(text[(i + 2)..innerEnd], inherited | NoteInlineStyle.Bold, output);
+                i = nextIndex;
+                plainStart = i;
+                continue;
+            }
+            if (TryMatchSingleAsteriskItalic(text, i, out innerEnd, out nextIndex))
+            {
+                FlushPlain(i);
+                ParseInlineRecursive(text[(i + 1)..innerEnd], inherited | NoteInlineStyle.Italic, output);
                 i = nextIndex;
                 plainStart = i;
                 continue;
@@ -455,6 +521,80 @@ public static partial class NoteMarkdownParser
 
     public static string NormalizeLineEndings(string text) =>
         text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
+    private static bool TryMatchSingleAsteriskItalic(string text, int start, out int innerEnd, out int nextIndex)
+    {
+        innerEnd = -1;
+        nextIndex = -1;
+        if (text[start] != '*') return false;
+        if (start + 2 >= text.Length) return false;
+        // 跳过 ** 与开星号后紧跟空白的情况，避免误匹配加粗或乘号。
+        if (text[start + 1] == '*' || char.IsWhiteSpace(text[start + 1])) return false;
+
+        for (var j = start + 1; j < text.Length; j++)
+        {
+            if (text[j] != '*') continue;
+            if (j + 1 < text.Length && text[j + 1] == '*') { j++; continue; }
+            if (char.IsWhiteSpace(text[j - 1])) continue;
+            innerEnd = j;
+            nextIndex = j + 1;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryMatchNamedLink(string text, int start, out string label, out string url, out int nextIndex)
+    {
+        label = "";
+        url = "";
+        nextIndex = -1;
+        if (text[start] != '[') return false;
+        var closeBracket = text.IndexOf("](", start + 1, StringComparison.Ordinal);
+        if (closeBracket <= start + 1) return false;
+        var urlStart = closeBracket + 2;
+        var closeParen = text.IndexOf(')', urlStart);
+        if (closeParen <= urlStart) return false;
+
+        var candidateUrl = text[urlStart..closeParen].Trim();
+        if (!candidateUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !candidateUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (candidateUrl.IndexOfAny([' ', '\t', '\r', '\n']) >= 0) return false;
+
+        label = text[(start + 1)..closeBracket];
+        url = candidateUrl;
+        nextIndex = closeParen + 1;
+        return true;
+    }
+
+    private static bool TrySplitTableRow(string line, out string[] cells)
+    {
+        cells = [];
+        var trimmed = line.Trim();
+        if (!trimmed.Contains('|')) return false;
+        if (trimmed.StartsWith('|')) trimmed = trimmed[1..];
+        if (trimmed.EndsWith('|')) trimmed = trimmed[..^1];
+        var parts = trimmed.Split('|');
+        if (parts.Length < 2) return false;
+        for (var i = 0; i < parts.Length; i++)
+            parts[i] = parts[i].Trim();
+        cells = parts;
+        return true;
+    }
+
+    private static bool IsTableSeparatorRow(string line)
+    {
+        if (!TrySplitTableRow(line, out var cells)) return false;
+        foreach (var cell in cells)
+        {
+            if (cell.Length < 3) return false;
+            var s = cell.Trim(':');
+            if (s.Length < 1) return false;
+            foreach (var ch in s)
+                if (ch != '-') return false;
+        }
+        return true;
+    }
 
     private static bool IsFenceLine(string line) =>
         line.TrimStart().StartsWith("```", StringComparison.Ordinal);

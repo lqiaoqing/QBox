@@ -45,8 +45,13 @@ internal static class NotesThemeHelpers
     public const string CodeGlyph = "M6.2,5 L2.5,9 L6.2,13 M11.8,5 L15.5,9 L11.8,13 M10,3.8 L8,14.2";
     // 精准矢量 B / U / 斜头荧光笔（彻底避免系统字体下划线错位与铅笔混淆）
     public const string BoldGlyph = "M5,3.5 H10.2 C12,3.5 13,4.5 13,6 C13,7.3 12.1,8.3 10.6,8.6 C12.4,8.9 13.5,10 13.5,11.6 C13.5,13.4 12.2,14.5 10.2,14.5 H5 Z M5,8.7 H10";
+    public const string HeadingGlyph = "M4.5,3.5 V14.5 M13.5,3.5 V14.5 M4.5,9 H13.5";
+    public const string ItalicGlyph = "M7,3.5 H13.5 M4.5,14.5 H11 M10.5,3.5 L7.5,14.5";
     public const string UnderlineGlyph = "M5,3.5 V9 C5,11.3 6.8,12.8 9,12.8 C11.2,12.8 13,11.3 13,9 V3.5 M4,15.5 H14";
+    public const string StrikeGlyph = "M12.5,5.2 C11.8,3.6 7,3.3 6.2,5.3 C5.6,6.8 7.5,7.8 9.4,8.4 M5.5,12.8 C6.4,14.6 11.4,14.7 12.2,12.5 C12.6,11.4 11.7,10.5 10.2,10 M2.8,9 H15.2";
     public const string HighlighterGlyph = "M5.5,3 H12.5 L11.8,9.5 L10.2,11.5 V14.5 L7.8,13.2 V11.5 L6.2,9.5 Z M6.3,9.2 H11.7";
+    public const string QuoteGlyph = "M3.5,4 V14 M7.5,5.5 H15 M7.5,9 H14 M7.5,12.5 H12";
+    public const string SourceModeGlyph = "M2.5,4 H15.5 Q16.5,4 16.5,5 V13 Q16.5,14 15.5,14 H2.5 Q1.5,14 1.5,13 V5 Q1.5,4 2.5,4 Z M4.5,11.5 V6.5 L7,9.5 L9.5,6.5 V11.5 M12.8,6.5 V11.2 M11.2,9.8 L12.8,11.5 L14.4,9.8";
 
     public const string MoreDotsGlyph = "M4,9 A1.1,1.1 0 1 0 4,9.01 M9,9 A1.1,1.1 0 1 0 9,9.01 M14,9 A1.1,1.1 0 1 0 14,9.01";
     public const string PinGlyph = "M6,3 H12 L11,8 L13.5,10.5 V11.5 H9.5 V16 L9,16.5 L8.5,16 V11.5 H4.5 V10.5 L7,8 Z";

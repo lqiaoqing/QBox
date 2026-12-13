@@ -170,16 +170,21 @@ internal static class CardMarkdownRenderer
                     break;
 
                 case NoteBlockKind.Heading:
-                    var size = block.Level switch { 1 => 16.0, 2 => 14.5, _ => 13.5 };
+                    var size = block.Level switch { 1 => 17.5, 2 => 15.5, _ => 14.0 };
                     var headPara = new Paragraph
                     {
                         FontSize = size,
-                        FontWeight = FontWeights.SemiBold,
-                        Margin = new Thickness(0, 3, 0, 4),
-                        LineHeight = size * 1.5
+                        FontWeight = block.Level == 1 ? FontWeights.Bold : FontWeights.SemiBold,
+                        Margin = new Thickness(0, 4, 0, 5),
+                        LineHeight = size * 1.48
                     };
                     PopulateInlines(headPara.Inlines, block.Text, size, onSelectTag, customAccent);
                     doc.Blocks.Add(headPara);
+                    break;
+
+                case NoteBlockKind.Table:
+                    if (block.TableRows is { Length: > 0 } rows)
+                        doc.Blocks.Add(BuildFlowTable(rows, onSelectTag, customAccent));
                     break;
 
                 default:
@@ -261,6 +266,52 @@ internal static class CardMarkdownRenderer
         return section;
     }
 
+    private static Table BuildFlowTable(string[][] rows, Action<string>? onSelectTag, Brush? customAccent)
+    {
+        var table = new Table
+        {
+            CellSpacing = 0,
+            Margin = new Thickness(0, 5, 0, 6),
+            BorderThickness = new Thickness(1, 1, 0, 0)
+        };
+        table.SetResourceReference(Table.BorderBrushProperty, "WarmBorder");
+
+        var colCount = rows[0].Length;
+        for (var c = 0; c < colCount; c++)
+            table.Columns.Add(new TableColumn());
+
+        var group = new TableRowGroup();
+        for (var r = 0; r < rows.Length; r++)
+        {
+            var tr = new TableRow();
+            var isHeader = r == 0;
+            if (isHeader)
+                tr.SetResourceReference(TableRow.BackgroundProperty, "WarmResult");
+            for (var c = 0; c < colCount; c++)
+            {
+                var p = new Paragraph
+                {
+                    Margin = new Thickness(0),
+                    FontSize = 12.5,
+                    FontWeight = isHeader ? FontWeights.SemiBold : FontWeights.Normal,
+                    LineHeight = 19
+                };
+                var cellText = c < rows[r].Length ? rows[r][c] : "";
+                PopulateInlines(p.Inlines, cellText, 12.5, onSelectTag, customAccent);
+                var cell = new TableCell(p)
+                {
+                    Padding = new Thickness(8, 4, 8, 4),
+                    BorderThickness = new Thickness(0, 0, 1, 1)
+                };
+                cell.SetResourceReference(TableCell.BorderBrushProperty, "WarmBorder");
+                tr.Cells.Add(cell);
+            }
+            group.Rows.Add(tr);
+        }
+        table.RowGroups.Add(group);
+        return table;
+    }
+
     // ==================== 静态渲染路径（专供悬浮卡片 2× 高清图片导出） ====================
 
     private static void BuildStaticBlocks(
@@ -307,10 +358,15 @@ internal static class CardMarkdownRenderer
                     break;
 
                 case NoteBlockKind.Heading:
-                    var size = block.Level switch { 1 => 16.0, 2 => 14.5, _ => 13.5 };
-                    var heading = CreateStaticTextBlock(block.Text, size, "WarmInk", onSelectTag, customInk, customAccent, customFont, FontWeights.SemiBold);
-                    heading.Margin = new Thickness(0, 3, 0, 4);
+                    var size = block.Level switch { 1 => 17.5, 2 => 15.5, _ => 14.0 };
+                    var heading = CreateStaticTextBlock(block.Text, size, "WarmInk", onSelectTag, customInk, customAccent, customFont, block.Level == 1 ? FontWeights.Bold : FontWeights.SemiBold);
+                    heading.Margin = new Thickness(0, 4, 0, 5);
                     panel.Children.Add(heading);
+                    break;
+
+                case NoteBlockKind.Table:
+                    if (block.TableRows is { Length: > 0 } staticRows)
+                        panel.Children.Add(BuildStaticTable(staticRows, onSelectTag, customInk, customAccent, customFont));
                     break;
 
                 case NoteBlockKind.Bullet:
@@ -359,6 +415,47 @@ internal static class CardMarkdownRenderer
         grid.Children.Add(check);
         grid.Children.Add(text);
         return grid;
+    }
+
+    private static UIElement BuildStaticTable(string[][] rows, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent, FontFamily? customFont)
+    {
+        var outer = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1, 1, 0, 0),
+            Margin = new Thickness(0, 5, 0, 6)
+        };
+        outer.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+
+        var grid = new Grid();
+        var colCount = rows[0].Length;
+        for (var c = 0; c < colCount; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var r = 0; r < rows.Length; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (var r = 0; r < rows.Length; r++)
+        {
+            var isHeader = r == 0;
+            for (var c = 0; c < colCount; c++)
+            {
+                var cellBorder = new Border
+                {
+                    BorderThickness = new Thickness(0, 0, 1, 1),
+                    Padding = new Thickness(8, 4, 8, 4)
+                };
+                cellBorder.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+                if (isHeader) cellBorder.SetResourceReference(Border.BackgroundProperty, "WarmResult");
+
+                var cellText = c < rows[r].Length ? rows[r][c] : "";
+                cellBorder.Child = CreateStaticTextBlock(cellText, 12.5, "WarmInk", onSelectTag, customInk, customAccent, customFont, isHeader ? FontWeights.SemiBold : FontWeights.Normal);
+                Grid.SetRow(cellBorder, r);
+                Grid.SetColumn(cellBorder, c);
+                grid.Children.Add(cellBorder);
+            }
+        }
+        outer.Child = grid;
+        return outer;
     }
 
     private static UIElement BuildStaticCodeBlock(NoteBlock block, Action<string>? onCopyCode)
@@ -473,8 +570,8 @@ internal static class CardMarkdownRenderer
 
             if (inline.Kind == NoteInlineKind.Link)
             {
-                var url = inline.Text;
-                var link = new Hyperlink(new Run(url));
+                var url = string.IsNullOrWhiteSpace(inline.Url) ? inline.Text : inline.Url;
+                var link = new Hyperlink(new Run(inline.Text));
                 if (customAccent != null) link.Foreground = customAccent;
                 else link.SetResourceReference(TextElement.ForegroundProperty, "WarmAccent");
                 link.Click += (_, _) =>
@@ -489,6 +586,8 @@ internal static class CardMarkdownRenderer
             var run = new Run(inline.Text);
             if ((inline.Style & NoteInlineStyle.Bold) != 0)
                 run.FontWeight = FontWeights.Bold;
+            if ((inline.Style & NoteInlineStyle.Italic) != 0)
+                run.FontStyle = FontStyles.Italic;
 
             var decorations = new TextDecorationCollection();
             if ((inline.Style & NoteInlineStyle.Underline) != 0)

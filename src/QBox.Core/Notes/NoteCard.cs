@@ -117,7 +117,8 @@ public enum NoteBlockKind
     OrderedList,
     Todo,
     CodeBlock,
-    Divider
+    Divider,
+    Table
 }
 
 /// <summary>
@@ -130,10 +131,11 @@ public sealed record NoteBlock(
     int Level = 0,
     bool IsChecked = false,
     string? Language = null,
-    int OrderNumber = 0);
+    int OrderNumber = 0,
+    string[][]? TableRows = null);
 
 /// <summary>
-/// Markdown 行内样式组合标记（支持加粗、下划线、高亮、删除线等任意嵌套组合）。
+/// Markdown 行内样式组合标记（支持加粗、斜体、下划线、高亮、删除线等任意嵌套组合）。
 /// </summary>
 [Flags]
 public enum NoteInlineStyle
@@ -143,7 +145,8 @@ public enum NoteInlineStyle
     Underline = 1 << 1,
     Highlight = 1 << 2,
     Strike = 1 << 3,
-    Code = 1 << 4
+    Code = 1 << 4,
+    Italic = 1 << 5
 }
 
 /// <summary>
@@ -157,6 +160,6 @@ public enum NoteInlineKind
 }
 
 /// <summary>
-/// 解析后的 Markdown 行内片段，可同时携带多种组合样式。
+/// 解析后的 Markdown 行内片段，可同时携带多种组合样式；命名链接时 Url 为目标地址。
 /// </summary>
-public sealed record NoteInline(NoteInlineKind Kind, string Text, NoteInlineStyle Style = NoteInlineStyle.None);
+public sealed record NoteInline(NoteInlineKind Kind, string Text, NoteInlineStyle Style = NoteInlineStyle.None, string? Url = null);
