@@ -127,7 +127,7 @@ internal sealed class NoteComposerControl : UserControl
         var toolBtnSize = 23.0;
         var toolGlyphSize = compact ? 12.0 : 12.5;
 
-        if (!compact && !inlineEdit)
+        if (!compact)
         {
             _expandBtn = NotesThemeHelpers.CreateIconButton(
                 NotesThemeHelpers.ExpandGlyph,
@@ -136,7 +136,7 @@ internal sealed class NoteComposerControl : UserControl
                 ToggleExpandedMode,
                 size: toolBtnSize,
                 focusable: false,
-                glyphSize: 12.0,
+                glyphSize: 12.5,
                 glyphThickness: 1.45);
             _expandBtn.Margin = new Thickness(0, 0, 2, 0);
             rightZone.Children.Add(_expandBtn);
@@ -301,7 +301,7 @@ internal sealed class NoteComposerControl : UserControl
 
     public void SetExpanded(bool expanded)
     {
-        if (_compact || _inlineEdit || _isExpanded == expanded) return;
+        if (_compact || _isExpanded == expanded) return;
         _isExpanded = expanded;
         _editorRow.Height = expanded ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         _editor.SetExpandedMode(expanded);

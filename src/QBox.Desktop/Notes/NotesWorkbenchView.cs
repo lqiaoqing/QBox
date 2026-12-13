@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -78,12 +79,15 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly Button _tagSearchToggleBtn;
     private readonly TextBox _searchBox;
     private readonly ComboBox _sortCombo;
+    private readonly Grid _bodyGrid;
     private readonly Border _composerWrap;
     private readonly NoteComposerControl _composer;
     private readonly RowDefinition _composerRow;
     private readonly RowDefinition _cardsRow;
     private readonly ItemsControl _cardItems;
+    private readonly ObservableCollection<CardListEntry> _cardEntries = [];
     private NoteScrollViewer? _cardScroll;
+    private NoteComposerControl? _expandedInlineEditor;
     private readonly Button _batchButton;
     private readonly Border _batchBar;
     private readonly ComboBox _selectByTagCombo;
@@ -356,11 +360,12 @@ internal sealed class NotesWorkbenchView : UserControl
         rightDock.Children.Add(_statusText);
 
         // 主内容区使用两行 Grid：常规态顶部发卡框自适应、下方卡片流滚动；长文专注展开时发卡框铺满整个右侧区域。
-        var bodyGrid = new Grid();
+        _bodyGrid = new Grid();
         _composerRow = new RowDefinition { Height = GridLength.Auto };
         _cardsRow = new RowDefinition { Height = new GridLength(1, GridUnitType.Star) };
-        bodyGrid.RowDefinitions.Add(_composerRow);
-        bodyGrid.RowDefinitions.Add(_cardsRow);
+        _bodyGrid.RowDefinitions.Add(_composerRow);
+        _bodyGrid.RowDefinitions.Add(_cardsRow);
+        _bodyGrid.SizeChanged += (_, _) => UpdateExpandedInlineHeight();
 
         _composerWrap = new Border
         {
@@ -374,14 +379,15 @@ internal sealed class NotesWorkbenchView : UserControl
         _composer.ExpandToggled += OnComposerExpandToggled;
         _composerWrap.Child = _composer;
         Grid.SetRow(_composerWrap, 0);
-        bodyGrid.Children.Add(_composerWrap);
+        _bodyGrid.Children.Add(_composerWrap);
 
-        // 虚拟化卡片流：仅实例化可视区域及前后 1 页缓冲卡片，大幅降低拉伸重排与常驻内存开销
+        // 虚拟化卡片流：绑定持久 ObservableCollection，原位编辑仅替换单条槽位，彻底消除重设 ItemsSource 导致的滚动乱跳。
         _cardItems = BuildVirtualizedCardItemsControl();
+        _cardItems.ItemsSource = _cardEntries;
         Grid.SetRow(_cardItems, 1);
-        bodyGrid.Children.Add(_cardItems);
+        _bodyGrid.Children.Add(_cardItems);
 
-        rightDock.Children.Add(bodyGrid);
+        rightDock.Children.Add(_bodyGrid);
 
         Grid.SetColumn(rightDock, 1);
         root.Children.Add(rightDock);
@@ -460,6 +466,7 @@ internal sealed class NotesWorkbenchView : UserControl
     {
         if (expanded)
         {
+            RestoreInlineExpandedLayout();
             _composerRow.Height = new GridLength(1, GridUnitType.Star);
             _cardsRow.Height = new GridLength(0);
             _cardItems.Visibility = Visibility.Collapsed;
@@ -474,8 +481,73 @@ internal sealed class NotesWorkbenchView : UserControl
         }
     }
 
+    private void OnInlineEditorExpandToggled(NoteComposerControl editor, bool expanded)
+    {
+        if (expanded)
+        {
+            _expandedInlineEditor = editor;
+            _composerRow.Height = new GridLength(0);
+            _composerWrap.Visibility = Visibility.Collapsed;
+            UpdateExpandedInlineHeight();
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                if (_expandedInlineEditor == editor)
+                {
+                    editor.BringIntoView();
+                    editor.FocusInput();
+                }
+            });
+        }
+        else if (_expandedInlineEditor == editor)
+        {
+            RestoreInlineExpandedLayout();
+        }
+    }
+
+    private void UpdateExpandedInlineHeight()
+    {
+        if (_expandedInlineEditor == null) return;
+        var avail = _bodyGrid.ActualHeight - 28;
+        if (avail > 220) _expandedInlineEditor.Height = avail;
+    }
+
+    private void RestoreInlineExpandedLayout()
+    {
+        if (_expandedInlineEditor != null)
+        {
+            _expandedInlineEditor.Height = double.NaN;
+            _expandedInlineEditor = null;
+        }
+        var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
+        if (!_composer.IsExpanded)
+        {
+            _composerRow.Height = GridLength.Auto;
+            _composerWrap.Visibility = isTrash ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    private void SetEditingCardInPlace(string? nextEditingId)
+    {
+        RestoreInlineExpandedLayout();
+        var prevId = _editingCardId;
+        _editingCardId = nextEditingId;
+        // 仅原地替换旧编辑槽位与新编辑槽位，不重置 ItemsSource，彻底保持当前滚动位置不乱跳。
+        for (var i = 0; i < _cardEntries.Count; i++)
+        {
+            var item = _cardEntries[i];
+            if (item.Card == null) continue;
+            var wasEditing = item.IsEditing || (prevId != null && string.Equals(item.Card.Id, prevId, StringComparison.Ordinal));
+            var nowEditing = nextEditingId != null && string.Equals(item.Card.Id, nextEditingId, StringComparison.Ordinal);
+            if (wasEditing || nowEditing)
+            {
+                _cardEntries[i] = item with { IsEditing = nowEditing && !item.IsTrash };
+            }
+        }
+    }
+
     private void DetachInlineEditor(NoteComposerControl editor)
     {
+        if (_expandedInlineEditor == editor) RestoreInlineExpandedLayout();
         _activeInlineEditors.Remove(editor);
         editor.Detach();
     }
@@ -515,13 +587,10 @@ internal sealed class NotesWorkbenchView : UserControl
                 compact: false,
                 inlineEdit: true,
                 editCard: card,
-                onCancelInline: () =>
-                {
-                    _editingCardId = null;
-                    RefreshCardsOnly();
-                },
+                onCancelInline: () => SetEditingCardInPlace(null),
                 onSavedInline: () =>
                 {
+                    RestoreInlineExpandedLayout();
                     _editingCardId = null;
                     RefreshAll();
                 })
@@ -529,10 +598,11 @@ internal sealed class NotesWorkbenchView : UserControl
                 Margin = new Thickness(0, 0, 0, 12)
             };
             inlineEditor.SubmittedNotice += ShowStatus;
+            inlineEditor.ExpandToggled += exp => OnInlineEditorExpandToggled(inlineEditor, exp);
             _activeInlineEditors.Add(inlineEditor);
             var scroll = EnsureCardScroll();
             if (scroll != null) inlineEditor.AttachScrollClip(scroll);
-            Dispatcher.BeginInvoke(inlineEditor.FocusInput);
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, inlineEditor.FocusInput);
             return inlineEditor;
         }
 
@@ -546,13 +616,16 @@ internal sealed class NotesWorkbenchView : UserControl
             {
                 if (isChecked) _selectedIds.Add(c.Id); else _selectedIds.Remove(c.Id);
                 UpdateBatchButtons();
-                RefreshCardsOnly();
+                for (var i = 0; i < _cardEntries.Count; i++)
+                {
+                    if (_cardEntries[i].Card?.Id == c.Id)
+                    {
+                        _cardEntries[i] = _cardEntries[i] with { IsSelected = isChecked };
+                        break;
+                    }
+                }
             },
-            onEdit: c =>
-            {
-                _editingCardId = c.Id;
-                RefreshCardsOnly();
-            },
+            onEdit: c => SetEditingCardInPlace(c.Id),
             onPasteBack: null,
             onSelectTag: tag =>
             {
@@ -882,6 +955,7 @@ internal sealed class NotesWorkbenchView : UserControl
 
     private void RefreshCardsOnly(bool preserveScroll = true)
     {
+        RestoreInlineExpandedLayout();
         var scroll = EnsureCardScroll();
         var savedOffset = preserveScroll && scroll != null ? scroll.VerticalOffset : 0;
         var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
@@ -893,13 +967,13 @@ internal sealed class NotesWorkbenchView : UserControl
         var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag, _sort));
         DetachActiveInlineEditors();
 
-        var entries = new List<CardListEntry>();
+        _cardEntries.Clear();
         if (cards.Length == 0)
         {
             var emptyText = isTrash
                 ? "回收站是空的。"
                 : (string.IsNullOrWhiteSpace(_searchBox.Text) ? "这里还没有速记卡片，在上方输入内容即可存入。" : "没有匹配到相关卡片。");
-            entries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, EmptyMessage: emptyText));
+            _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, EmptyMessage: emptyText));
         }
         else
         {
@@ -908,7 +982,7 @@ internal sealed class NotesWorkbenchView : UserControl
             {
                 var card = cards[i];
                 var editing = !isTrash && string.Equals(_editingCardId, card.Id, StringComparison.Ordinal);
-                entries.Add(new CardListEntry(
+                _cardEntries.Add(new CardListEntry(
                     card,
                     IsEditing: editing,
                     IsSelected: _selectedIds.Contains(card.Id),
@@ -919,13 +993,12 @@ internal sealed class NotesWorkbenchView : UserControl
             }
 
             if (cards.Length > countToShow)
-                entries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, LoadMoreRemaining: cards.Length - countToShow));
+                _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, LoadMoreRemaining: cards.Length - countToShow));
         }
 
-        _cardItems.ItemsSource = entries;
         UpdateBatchButtons();
         if (preserveScroll && savedOffset > 0)
-            Dispatcher.BeginInvoke(() => EnsureCardScroll()?.ScrollToVerticalOffset(savedOffset));
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => EnsureCardScroll()?.ScrollToVerticalOffset(savedOffset));
     }
 
     private void ToggleBatchMode()

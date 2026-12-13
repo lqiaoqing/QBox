@@ -56,7 +56,8 @@ internal static class NotesThemeHelpers
 
     public const string MoreDotsGlyph = "M4,9 A1.1,1.1 0 1 0 4,9.01 M9,9 A1.1,1.1 0 1 0 9,9.01 M14,9 A1.1,1.1 0 1 0 14,9.01";
     public const string PinGlyph = "M6,3 H12 L11,8 L13.5,10.5 V11.5 H9.5 V16 L9,16.5 L8.5,16 V11.5 H4.5 V10.5 L7,8 Z";
-    public const string ExpandGlyph = "M10.5,2.5 H15.5 V7.5 M15.5,2.5 L10,8 M7.5,15.5 H2.5 V10.5 M2.5,15.5 L8,10";
+    // 简洁四向圆角全屏/收起方框图标（纯横竖线条，低字号下无斜线锯齿）
+    public const string ExpandGlyph = "M3,7 V4.5 Q3,3 4.5,3 H7 M15,7 V4.5 Q15,3 13.5,3 H11 M3,11 V13.5 Q3,15 4.5,15 H7 M15,11 V13.5 Q15,15 13.5,15 H11";
     public const string EditGlyph = "M12.5,3 L15,5.5 L6.8,13.7 L3.5,14.5 L4.3,11.2 Z M10.6,4.9 L13.1,7.4";
     public const string CopyGlyph = "M6,6 H14 Q15,6 15,7 V15 Q15,16 14,16 H6 Q5,16 5,15 V7 Q5,6 6,6 Z M12,6 V4 Q12,3 11,3 H4 Q3,3 3,4 V12 Q3,13 4,13 H5";
     public const string FloatCardGlyph = "M3,4 H15 Q16,4 16,5 V13 Q16,14 15,14 H3 Q2,14 2,13 V5 Q2,4 3,4 Z M5.5,7.5 H12.5 M5.5,10.5 H9.5";
@@ -67,7 +68,7 @@ internal static class NotesThemeHelpers
     public const string ChevronDownGlyph = "M4.5,6.5 L9,11.2 L13.5,6.5";
     public const string ChevronUpGlyph = "M4.5,11.5 L9,6.8 L13.5,11.5";
     public const string ChevronRightGlyph = "M6.5,4.5 L11.2,9 L6.5,13.5";
-    public const string CollapseGlyph = "M15,3 L10.5,7.5 M10.5,3.5 V7.5 H14.5 M3,15 L7.5,10.5 M7.5,14.5 V10.5 H3.5";
+    public const string CollapseGlyph = "M7,3 V5.5 Q7,7 5.5,7 H3 M11,3 V5.5 Q11,7 12.5,7 H15 M7,15 V12.5 Q7,11 5.5,11 H3 M11,15 V12.5 Q11,11 12.5,11 H15";
     public const string SortGlyph = "M3.5,5 H14.5 M3.5,9 H11.2 M3.5,13 H8";
     public const string CheckGlyph = "M3.8,9.2 L7.2,12.6 L14.2,5.4";
 
