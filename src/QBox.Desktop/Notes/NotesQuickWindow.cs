@@ -38,6 +38,9 @@ internal sealed class NotesQuickWindow : Window
     private bool _stayOpen, _closing, _dragging;
     private string? _selectedTag;
     private string? _editingCardId;
+    private NoteComposerControl? _inlineEditor;
+    private readonly HashSet<string> _expandedCardIds = [];
+    private bool _focusEdit;
 
     public NotesQuickWindow(
         NotesService service,
@@ -140,15 +143,25 @@ internal sealed class NotesQuickWindow : Window
         _scroll = new NoteScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(11, 11, 11, 8) };
         _cardList = new StackPanel();
         _scroll.Content = _cardList;
-        dock.Children.Add(_scroll);
+        var listHost = new Grid();
+        listHost.Children.Add(_scroll);
+        dock.Children.Add(listHost);
 
+        Loaded += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () =>
+        {
+            if (_inlineEditor != null || !IsVisible || !_cardList.Children.OfType<NoteCardControl>().Any()) return;
+            var editor = GetInlineEditor();
+            // 在列表视口内预热，避免占用卡片流高度。
+            editor.Visibility = Visibility.Hidden;
+            listHost.Children.Add(editor);
+        });
         shell.Child = dock;
         Content = shell;
 
         PreviewKeyDown += OnWindowKeyDown;
         Deactivated += (_, _) => HideIfAllowed();
         IsVisibleChanged += OnVisibilityChanged;
-        _service.Changed += RefreshList;
+        _service.Changed += OnCardsChanged;
 
         // 浮窗隐藏 5 秒后挂起 WebView2 渲染进程（效能模式），再次按 Ctrl+3 时自动无缝唤醒。
         _idleSuspendTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, Dispatcher)
@@ -158,7 +171,11 @@ internal sealed class NotesQuickWindow : Window
         _idleSuspendTimer.Tick += (_, _) =>
         {
             _idleSuspendTimer.Stop();
-            if (!IsVisible && !_closing) _composer.SuspendIdleEditor();
+            if (!IsVisible && !_closing)
+            {
+                _composer.SuspendIdleEditor();
+                _inlineEditor?.SuspendIdleEditor();
+            }
         };
     }
 
@@ -186,8 +203,28 @@ internal sealed class NotesQuickWindow : Window
         UninstallMouseHook();
         _composer.Detach();
         _service.FlushDraft();
-        _service.Changed -= RefreshList;
+        _service.Changed -= OnCardsChanged;
+        _inlineEditor?.Detach();
         Close();
+    }
+
+    private NoteComposerControl GetInlineEditor()
+    {
+        if (_inlineEditor != null) return _inlineEditor;
+        _inlineEditor = new NoteComposerControl(_service, compact: true, inlineEdit: true,
+            onCancelInline: () => { _editingCardId = null; RefreshList(); },
+            onSavedInline: () => _editingCardId = null)
+        { Margin = new Thickness(0, 0, 0, 10) };
+        _inlineEditor.SubmittedNotice += SetFooterStatus;
+        _inlineEditor.SearchRequested += () => { _searchBox.Focus(); _searchBox.SelectAll(); };
+        _inlineEditor.AttachScrollClip(_scroll);
+        return _inlineEditor;
+    }
+
+    private void OnCardsChanged()
+    {
+        // 隐藏期间不构造卡片，ShowAtTarget 会重新查询。
+        if (IsVisible) RefreshList();
     }
 
     private void RefreshList()
@@ -198,8 +235,6 @@ internal sealed class NotesQuickWindow : Window
             return;
         }
         var cards = _service.Query(new NoteQuery(_searchBox.Text, NoteFilterKind.All, _selectedTag));
-        foreach (var child in _cardList.Children)
-            if (child is NoteComposerControl oldEditor) oldEditor.Detach();
         _cardList.Children.Clear();
 
         if (cards.Length == 0)
@@ -223,28 +258,16 @@ internal sealed class NotesQuickWindow : Window
             var card = cards[i];
             if (string.Equals(_editingCardId, card.Id, StringComparison.Ordinal))
             {
-                var inlineEditor = new NoteComposerControl(
-                    _service,
-                    compact: true,
-                    inlineEdit: true,
-                    editCard: card,
-                    onCancelInline: () =>
-                    {
-                        _editingCardId = null;
-                        RefreshList();
-                    },
-                    onSavedInline: () =>
-                    {
-                        _editingCardId = null;
-                        RefreshList();
-                    })
+                var editor = GetInlineEditor();
+                if (editor.Parent is Grid host) host.Children.Remove(editor);
+                editor.Visibility = Visibility.Visible;
+                editor.LoadCardForEdit(card);
+                _cardList.Children.Add(editor);
+                if (_focusEdit)
                 {
-                    Margin = new Thickness(0, 0, 0, 10)
-                };
-                inlineEditor.SubmittedNotice += SetFooterStatus;
-                inlineEditor.AttachScrollClip(_scroll);
-                _cardList.Children.Add(inlineEditor);
-                Dispatcher.BeginInvoke(inlineEditor.FocusInput);
+                    _focusEdit = false;
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, editor.FocusInput);
+                }
                 continue;
             }
 
@@ -257,6 +280,7 @@ internal sealed class NotesQuickWindow : Window
                 onSelectChanged: null,
                 onEdit: c =>
                 {
+                    _focusEdit = true;
                     _editingCardId = c.Id;
                     RefreshList();
                 },
@@ -268,7 +292,13 @@ internal sealed class NotesQuickWindow : Window
                     SetFooterStatus(_selectedTag != null ? $"已按 #{_selectedTag} 筛选" : "已显示全部卡片");
                     RefreshList();
                 },
-                onNotify: SetFooterStatus));
+                onNotify: SetFooterStatus,
+                isExpanded: _expandedCardIds.Contains(card.Id),
+                onToggleExpand: (id, expanded) =>
+                {
+                    if (expanded) _expandedCardIds.Add(id);
+                    else _expandedCardIds.Remove(id);
+                }));
         }
     }
 
@@ -336,11 +366,10 @@ internal sealed class NotesQuickWindow : Window
         }
         if (e.Key == Key.Escape)
         {
-            if (_editingCardId != null)
+            if (_editingCardId != null && _inlineEditor?.IsVisible == true)
             {
                 e.Handled = true;
-                _editingCardId = null;
-                RefreshList();
+                _inlineEditor?.CancelEdit();
                 return;
             }
             e.Handled = true;

@@ -48,6 +48,10 @@ html, body {
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 
+body:not(.scrollable) #root {
+  max-height: 100vh;
+  overflow: clip;
+}
 #root {
   position: relative;
   width: 100%;
@@ -278,7 +282,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   let suppressNotify = false;
   let tagPopupOpen = false;
   let lastReportedMd = '';
-  let lastHeight = 0;
+  let lastHeight = 0, documentId = 0, inline = false, maxHeight = 240;
+  let lastFormat = '', heightFrame = 0, lastTyping = 0, typingEnd = null;
   // 空光标选色后的待生效高亮色：null = 跟随当前节点，'' = 强制纯文本，'yellow'|... = 下次输入自动包入对应 <mark>
   let pendingHighlightColor = null;
 
@@ -288,7 +293,12 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function post(msg) {
     if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(msg);
+      if (msg.type === 'format') {
+        const key = JSON.stringify(msg);
+        if (key === lastFormat) return;
+        lastFormat = key;
+      }
+      window.chrome.webview.postMessage({...msg, documentId});
     }
   }
 
@@ -307,6 +317,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   function countWords(md) {
     if (!md) return 0;
     const stripped = md
+      .replace(/^!\[[^\]\n]*\]\(assets\/[A-Za-z0-9_\-./]+\)\s*$/gm, '')
       .replace(/```[^\n]*\n?/g, '')
       .replace(/^#{1,3}\s+/gm, '')
       .replace(/^>\s?/gm, '')
@@ -648,6 +659,11 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       const tag = node.tagName;
 
+      // 普通长文以纯文本段落为主，跳过逐个子节点分配数组及行内样式解析。
+      if (tag === 'P' && !node.firstElementChild) {
+        lines.push(node.textContent.replace(/\u200B/g, ''));
+        continue;
+      }
       if (tag === 'H1') { lines.push('# ' + serializeChildrenInlines(node)); continue; }
       if (tag === 'H2') { lines.push('## ' + serializeChildrenInlines(node)); continue; }
       if (tag === 'H3') { lines.push('### ' + serializeChildrenInlines(node)); continue; }
@@ -1193,10 +1209,26 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function selectionAt(ed = activeEditor()) {
     const sel = getSelection();
+    if (!sel.rangeCount || !ed.contains(sel.anchorNode) || !ed.contains(sel.focusNode)) return null;
+    // 单点输入只需累计光标前的行数，避免每次按键构造全文行数组和两个 Range。
+    const anchor = sel.anchorNode;
+    if (sel.isCollapsed && anchor.nodeType === Node.TEXT_NODE && anchor.parentNode.parentNode === ed &&
+        anchor.parentNode.firstChild === anchor && !anchor.parentNode.matches('ul,ol')) {
+      let line = 0;
+      for (let row = anchor.parentNode.previousElementSibling; row; row = row.previousElementSibling)
+        line += row.tagName === 'UL' || row.tagName === 'OL' ? row.childElementCount : 1;
+      return [{line, offset:sel.anchorOffset}, {line, offset:sel.anchorOffset}];
+    }
     const rows = rowsOf(ed);
-    if (!sel.rangeCount || !rows.length || !ed.contains(sel.anchorNode) || !ed.contains(sel.focusNode)) return null;
+    if (!rows.length) return null;
     function point(node, offset) {
       if (node === ed || node.nodeName === 'UL' || node.nodeName === 'OL') {
+        // 折叠光标位于两段之间时归属后一段；跨段选区的结束点仍按前一段末尾计算。
+        if (sel.isCollapsed && offset < node.childNodes.length) {
+          const next = node.childNodes[offset];
+          const row = next.matches?.('ul,ol') ? next.firstElementChild : next;
+          if (rows.includes(row)) return {line:rows.indexOf(row), offset:0};
+        }
         const child = node.childNodes[Math.max(0, offset - 1)];
         const row = child?.matches?.('ul,ol') ? (offset ? child.lastElementChild : child.firstElementChild) : child;
         return { line: Math.max(0, rows.indexOf(row)), offset: offset ? (row?.textContent.length || 0) : 0 };
@@ -1209,7 +1241,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       return { line, offset: r.toString().length };
     }
     const range = sel.getRangeAt(0);
-    return [point(range.startContainer, range.startOffset), point(range.endContainer, range.endOffset)];
+    const start = point(range.startContainer, range.startOffset);
+    return [start, range.collapsed ? {...start} : point(range.endContainer, range.endOffset)];
   }
 
   function textPoint(row, offset) {
@@ -1276,10 +1309,16 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (current && !isComposing && !restoring) current.points = selectionAt() || current.points;
   }
 
-  function recordEdit(md) {
+  function recordEdit(md, typing) {
     if (restoring || isComposing) return;
     if (current && current.md !== md) {
-      undoStack.push(current);
+      // 连续同段输入合并为一次撤销，移动光标、切换格式或换行均重新分组。
+      const now = performance.now(), [start,end] = current.points || [];
+      const merge = typing && now - lastTyping < 600 && typingEnd && start && end &&
+        start.line === end.line && start.offset === end.offset &&
+        start.line === typingEnd.line && start.offset === typingEnd.offset;
+      if (!merge) undoStack.push(current);
+      lastTyping = typing ? now : 0;
       // 长笔记同时限制数量与累计字符数，至少允许撤销最近一次编辑。
       let size = 0;
       for (let i = undoStack.length - 1; i >= 0; i--) {
@@ -1292,9 +1331,11 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       redoStack = [];
     }
     current = snapshot(md);
+    typingEnd = typing ? current.points?.[1] : null;
   }
 
   function stepHistory(redo) {
+    typingEnd = null;
     const from = redo ? redoStack : undoStack;
     if (!from.length || !current) return;
     const target = from.pop();
@@ -1326,29 +1367,57 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function updateEmptyFlagImmediate() {
     const ed = activeEditor();
-    const hasText = (ed.textContent || '').replace(/\u200B/g, '').trim().length > 0;
-    const hasVisualBlock = !isSourceMode && !!wysiwyg.querySelector('hr, table, .todo-item, pre, ul, ol, .inline-img-block');
+    const hasText = /[^\s\u200B]/.test(ed.textContent || '');
+    const hasVisualBlock = !hasText && !isSourceMode && !!wysiwyg.querySelector('hr, table, .todo-item, pre, ul, ol, .inline-img-block');
     const empty = !hasText && !hasVisualBlock;
+    if (wysiwyg.dataset.empty === String(empty) && source.dataset.empty === String(empty)) return empty;
     wysiwyg.setAttribute('data-empty', empty ? 'true' : 'false');
     source.setAttribute('data-empty', empty ? 'true' : 'false');
     return empty;
   }
 
   function reportHeight() {
-    const ed = activeEditor();
-    const h = Math.ceil(ed.scrollHeight) + 2;
-    if (h !== lastHeight) {
-      lastHeight = h;
-      post({ type: 'height', height: h });
-    }
+    if (heightFrame) return;
+    heightFrame = requestAnimationFrame(() => {
+      heightFrame = 0;
+      const h = Math.ceil(activeEditor().scrollHeight) + 2;
+      // 自增高期间禁止 Chromium 为光标先滚动一帧，再被宿主扩容拉回。
+      const scroll = !inline && (document.body.classList.contains('expanded-mode') || (h - 2 > maxHeight && innerHeight >= maxHeight - 2));
+      const wasScrollable = document.body.classList.contains('scrollable');
+      if (scroll !== wasScrollable) {
+        document.body.classList.toggle('scrollable', scroll);
+        if (scroll && document.activeElement === activeEditor())
+          window.scrollTo(0, Math.max(0, getCaretViewportRect().y - innerHeight + 28));
+      }
+      if (h !== lastHeight) {
+        lastHeight = h;
+        post({type:'height', height:h});
+      }
+    });
   }
 
-  function notifyChange() {
+  function revealCaret(tail = false) {
+    if (!inline) return;
+    const version = documentId;
+    requestAnimationFrame(() => {
+      if (version === documentId && document.activeElement === activeEditor() && getSelection().isCollapsed)
+        post({type:'caret', y:getCaretViewportRect().y, tail});
+    });
+  }
+
+  document.addEventListener('wheel', e => {
+    if (!inline || e.ctrlKey) return;
+    e.preventDefault();
+    post({type:'wheel', delta:e.deltaY * (e.deltaMode === 1 ? 22 : 1)});
+  }, {passive:false});
+
+  function notifyChange(typing = false) {
     if (suppressNotify) return;
     updateEmptyFlagImmediate();
     const md = getMarkdown();
-    recordEdit(md);
+    recordEdit(md, typing);
     reportHeight();
+    revealCaret();
     if (md !== lastReportedMd) {
       lastReportedMd = md;
       post({ type: 'changed', markdown: md, wordCount: countWords(md) });
@@ -1412,6 +1481,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     const md = getMarkdown();
     const points = selectionAt();
     pendingHighlightColor = null;
+    typingEnd = null;
     suppressNotify = true;
     try {
       isSourceMode = next;
@@ -1441,6 +1511,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function placeCaretAtEnd(el) {
     if (el === wysiwyg && el.lastElementChild) {
+      // 图片删除按钮的 × 并非可编辑文本，文末非文本块需要独立落点。
+      if (el.lastElementChild.matches('.inline-img-block,hr,table')) el.append(makeRow('p',''));
       const rows = rowsOf(el);
       caret(rows.length - 1, rows.at(-1).textContent.length);
       return;
@@ -1529,7 +1601,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (!points) return;
     const [first,last] = selectedLines(points);
     const selected = rows.slice(first, last + 1);
-    if (selected.some(row => row.matches('table,hr,pre'))) return;
+    if (selected.some(row => row.matches('table,hr,pre,.inline-img-block'))) return;
     const kind = target === 'heading' ? ({h1:'h2',h2:'h3',h3:'p'}[rowKind(selected[0])] || 'h1')
       : selected.every(row => rowKind(row) === target) ? 'p' : target;
     replaceRows(first, last, selected.map(row => [kind, makeRow(kind, bodyOf(row).innerHTML, row.dataset.checked === 'true')]), points);
@@ -2128,6 +2200,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
       if (e.key === ' ' && tryTyporaBlockTriggerOnSpace(e)) return;
 
+      // 软换行若留在同一个 P 内，随后的列表命令会误改上一行。
+      if (e.key === 'Enter' && e.shiftKey && findCurrentBlock()?.matches('p')) {
+        e.preventDefault();
+        replaceVisualSelection(['','']);
+        notifyChange();
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         const block = findCurrentBlock();
         if (block) {
@@ -2424,9 +2503,9 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         }
       }
       // 即使处于中文输入法组词中，也立即隐藏占位提示词并实时更新预估字数，杜绝文字与提示重叠
-      updateEmptyFlagImmediate();
-      reportHeight();
       if (isComposing) {
+        updateEmptyFlagImmediate();
+        reportHeight();
         const liveText = (activeEditor().textContent || '').replace(/\u200B/g, '').replace(/\s+/g, '');
         post({ type: 'wordCount', wordCount: liveText.length });
         return;
@@ -2440,7 +2519,10 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         tryTyporaInlineAndTagTrigger();
       }
       checkTagTriggerAfterInput();
-      notifyChange();
+      notifyChange(e.inputType === 'insertText');
+    });
+    ed.addEventListener('keyup', e => {
+      if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') revealCaret();
     });
     ed.addEventListener('focus', () => post({ type: 'focus', focused: true }));
     ed.addEventListener('blur', () => post({ type: 'focus', focused: false }));
@@ -2503,6 +2585,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       reportHeight();
     }, 60);
   }
+  window.addEventListener('resize', reportHeight);
   new ResizeObserver(scheduleResizeHeightReport).observe(wysiwyg);
   new ResizeObserver(scheduleResizeHeightReport).observe(source);
 
@@ -2512,6 +2595,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       const msg = ev.data || {};
       switch (msg.type) {
         case 'setTheme': {
+          inline = !!msg.inline;
+          maxHeight = msg.maxHeight;
           const r = document.documentElement.style;
           if (msg.bg) r.setProperty('--bg', msg.bg);
           if (msg.ink) r.setProperty('--ink', msg.ink);
@@ -2532,6 +2617,12 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           break;
         }
         case 'setMarkdown': {
+          closeTagPopup();
+          documentId = msg.documentId;
+          lastHeight = 0;
+          lastFormat = '';
+          isComposing = false;
+          typingEnd = null;
           suppressNotify = true;
           try {
             const md = msg.markdown || '';
@@ -2566,7 +2657,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           break;
         case 'setExpanded':
           document.body.classList.toggle('expanded-mode', !!msg.expanded);
-          if (!msg.expanded) { lastHeight = 0; reportHeight(); }
+          lastHeight = 0; reportHeight();
           break;
         case 'exec':
           executeCommand(msg.cmd, msg.arg);
@@ -2577,6 +2668,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           if (msg.toEnd) {
             if (isSourceMode) setSourceCaretPosition(Math.max(0, source.children.length - 1), 99999);
             else placeCaretAtEnd(ed);
+            reportHeight();
+            revealCaret(true);
           }
           break;
         }

@@ -26,6 +26,14 @@ internal sealed class NotesService
     private readonly Func<nint, Task<string?>> _grabSelectionAsync;
     private readonly DispatcherTimer _draftTimer;
     private NotesStore _store;
+    // 两个窗口可同时修改同一张卡片，按目录和入口隔离未提交的内容。
+    internal sealed record EditDraft(NoteCard Original, NoteDraft Draft);
+    private readonly Dictionary<(string Directory, bool Compact, string Id), EditDraft> _edits = new();
+    public EditDraft? GetEdit(bool compact, string id) => _edits.GetValueOrDefault((StorageDirectory, compact, id));
+    public void RememberEdit(bool compact, NoteCard original, NoteDraft draft) =>
+        _edits[(StorageDirectory, compact, original.Id)] = new(original, draft);
+    public void ForgetEdit(bool compact, string id) => _edits.Remove((StorageDirectory, compact, id));
+
     private NoteDraft _draft = NoteDraft.Empty;
     private bool _draftDirty;
     private string? _loadWarning;
@@ -119,9 +127,10 @@ internal sealed class NotesService
         return card;
     }
 
-    public NoteCard? Update(string id, string content, IReadOnlyList<string>? attachments = null)
+    public NoteCard? Update(string id, string content, IReadOnlyList<string>? attachments = null, Action? beforeNotify = null)
     {
         var card = _store.Update(id, content, attachments);
+        if (card != null) beforeNotify?.Invoke();
         if (card != null) NotifyChanged();
         return card;
     }
@@ -397,6 +406,8 @@ internal sealed class NotesService
     {
         try
         {
+            _store.PendingDrafts = () => _edits.Where(e => e.Key.Directory == StorageDirectory)
+                .Select(e => e.Value.Draft).Append(_draft);
             _store.Load();
             _draft = _store.LoadDraft();
             if (string.IsNullOrEmpty(_draft.Text) && _draft.Attachments.Length == 0 && !string.IsNullOrEmpty(legacySettingsDraft))

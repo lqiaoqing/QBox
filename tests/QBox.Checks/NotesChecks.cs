@@ -292,6 +292,26 @@ internal static class NotesChecks
             Equal("默认黄 与 柔绿高亮 和 浅蓝", NoteMarkdownParser.ToPlainText(hlMd));
         });
 
+        checks.Run("速记清理资源时保留其他卡片编辑中的图片，取消后可回收", () =>
+        {
+            var dir = CreateTempDir();
+            try
+            {
+                var store = new NotesStore(dir);
+                store.Load();
+                var card = store.Create("另一张卡片");
+                var image = store.SaveAttachment([1, 2, 3]);
+                var file = store.ResolveAttachmentPath(image);
+                store.PendingDrafts = () => [new NoteDraft($"![]({image})", [])];
+                store.Update(card.Id, "触发清理", []);
+                True(File.Exists(file));
+                store.PendingDrafts = null;
+                store.Update(card.Id, "取消编辑后再次清理", []);
+                True(!File.Exists(file));
+            }
+            finally { DeleteDir(dir); }
+        });
+
         checks.Run("速记正文任意位置行内插图：解析、字数排除、含图片筛选与孤儿资源保护", () =>
         {
             var dir = CreateTempDir();

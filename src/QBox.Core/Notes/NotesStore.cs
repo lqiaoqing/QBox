@@ -819,12 +819,16 @@ public sealed class NotesStore
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
+    // 编辑中的行内图尚未写入卡片，清理其他卡片时也需要保留。
+    public Func<IEnumerable<NoteDraft>>? PendingDrafts { get; set; }
+
     private void CleanupOrphanAssetsLocked()
     {
         if (_loadBlocked || !Directory.Exists(_assetsDirectory)) return;
         // 兼容旧版 card.Attachments 以及新版正文行内 ![](assets/...) 引用，同时保护草稿中的图片，避免孤儿清理误删。
         var referenced = _cards
             .SelectMany(card => card.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(card.Content)))
+            .Concat((PendingDrafts?.Invoke() ?? []).SelectMany(d => d.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(d.Text))))
             .Concat(_draft.Attachments)
             .Concat(NoteMarkdownParser.ExtractInlineImagePaths(_draft.Text))
             .Select(ResolveAttachmentPath)

@@ -59,6 +59,8 @@ internal sealed class NoteComposerControl : UserControl
     private int _tagSelectedIndex;
     private bool _tagFromTypedHash;
     private string? _editingCardId;
+    private NoteCard? _original;
+    private string _directory;
     private string? _pendingSourceTitle;
     private bool _suppressDraftSync;
     private bool _detached;
@@ -67,11 +69,11 @@ internal sealed class NoteComposerControl : UserControl
         NotesService service,
         bool compact,
         bool inlineEdit = false,
-        NoteCard? editCard = null,
         Action? onCancelInline = null,
         Action? onSavedInline = null)
     {
         _service = service;
+        _directory = service.StorageDirectory;
         _compact = compact;
         _inlineEdit = inlineEdit;
         _onCancelInline = onCancelInline;
@@ -93,7 +95,7 @@ internal sealed class NoteComposerControl : UserControl
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        _editor = new NoteWebEditorHost(service.StorageDirectory, compact);
+        _editor = new NoteWebEditorHost(service.StorageDirectory, compact, inlineEdit);
         _editor.MarkdownChanged += OnEditorMarkdownChanged;
         _editor.LiveWordCountChanged += wc => { if (_wordCountText != null) _wordCountText.Text = wc.ToString(); };
         _editor.ActiveFormatChanged += UpdateFormatButtonStates;
@@ -127,7 +129,7 @@ internal sealed class NoteComposerControl : UserControl
         var toolBtnSize = 23.0;
         var toolGlyphSize = compact ? 12.0 : 12.5;
 
-        if (!compact)
+        if (!compact && !inlineEdit)
         {
             _expandBtn = NotesThemeHelpers.CreateIconButton(
                 NotesThemeHelpers.ExpandGlyph,
@@ -166,7 +168,7 @@ internal sealed class NoteComposerControl : UserControl
 
         if (inlineEdit)
         {
-            var cancelBtn = NotesThemeHelpers.CreatePillButton("取消", () => _onCancelInline?.Invoke(), cornerRadius: 7, focusable: false);
+            var cancelBtn = NotesThemeHelpers.CreatePillButton("取消", CancelEdit, cornerRadius: 7, focusable: false);
             cancelBtn.Padding = new Thickness(8, 4, 8, 4);
             cancelBtn.Margin = new Thickness(0, 0, 4, 0);
             rightZone.Children.Add(cancelBtn);
@@ -264,6 +266,9 @@ internal sealed class NoteComposerControl : UserControl
             }
         }
         footer.SizeChanged += (_, _) => ArrangeFooter();
+        // 避免页面尚未就绪时吞掉工具栏命令或提前提交空内容。
+        footer.IsEnabled = false;
+        _editor.ReadyChanged += ready => footer.IsEnabled = ready;
         footer.Children.Add(tools);
         Grid.SetRow(footer, 3);
         root.Children.Add(footer);
@@ -277,18 +282,15 @@ internal sealed class NoteComposerControl : UserControl
 
         UpdateModeToggleVisual();
 
-        if (editCard != null)
-            LoadCardForEdit(editCard);
-        else if (!inlineEdit)
+        if (!inlineEdit)
             _service.DraftChanged += OnExternalDraftChanged;
 
+        // 列表回收槽位时只收起弹层，浏览器由所属窗口统一释放。
         Unloaded += (_, _) =>
         {
             _tagPopup.IsOpen = false;
             _highlightPopup.IsOpen = false;
             _headingPopup.IsOpen = false;
-            // 原位编辑卡片在关闭或刷新列表移出视觉树时及时释放 WebView2，避免进程泄漏。
-            if (_inlineEdit) Detach();
         };
     }
 
@@ -301,7 +303,7 @@ internal sealed class NoteComposerControl : UserControl
 
     public void SetExpanded(bool expanded)
     {
-        if (_compact || _isExpanded == expanded) return;
+        if (_inlineEdit || _compact || _isExpanded == expanded) return;
         _isExpanded = expanded;
         _editorRow.Height = expanded ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         _editor.SetExpandedMode(expanded);
@@ -327,7 +329,11 @@ internal sealed class NoteComposerControl : UserControl
         _editor.Dispose();
     }
 
-    public void FocusInput() => _editor.FocusEditor(toEnd: true);
+    public void FocusInput()
+    {
+        if (_inlineEdit && (!IsVisible || _editingCardId == null)) return;
+        _editor.FocusEditor(toEnd: true);
+    }
 
     public void SuspendIdleEditor() => _editor.SuspendIfIdle();
 
@@ -336,6 +342,8 @@ internal sealed class NoteComposerControl : UserControl
     public void LoadDraft()
     {
         if (_inlineEdit || _editingCardId != null) return;
+        _directory = _service.StorageDirectory;
+        _editor.SetDirectory(_directory);
         var draft = _service.CurrentDraft;
         _suppressDraftSync = true;
         try
@@ -379,11 +387,26 @@ internal sealed class NoteComposerControl : UserControl
             return false;
         }
 
-        if (_editingCardId != null)
+        if (_inlineEdit)
         {
-            _service.Update(_editingCardId, markdown, _pendingAttachments);
+            if (_editingCardId == null || _original == null || _directory != _service.StorageDirectory) return false;
+            var id = _editingCardId;
+            var latest = _service.GetById(id);
+            if (latest == null || latest.IsDeleted || latest.Content != _original.Content ||
+                !latest.Attachments.SequenceEqual(_original.Attachments))
+            {
+                SubmittedNotice?.Invoke("卡片已变更，请先复制当前修改，再取消编辑并重新打开");
+                return false;
+            }
+            // 先完成落盘，再结束编辑，避免 Changed 按旧编辑状态重建一遍列表。
+            if (_service.Update(id, markdown, _pendingAttachments, () =>
+            {
+                _service.ForgetEdit(_compact, id);
+                _editingCardId = null;
+                _original = null;
+                _onSavedInline?.Invoke();
+            }) == null) return false;
             SubmittedNotice?.Invoke("已保存修改");
-            _onSavedInline?.Invoke();
             return true;
         }
 
@@ -789,21 +812,34 @@ internal sealed class NoteComposerControl : UserControl
 
     // ==================== 内部同步与附件 ====================
 
-    private void LoadCardForEdit(NoteCard card)
+    public void CancelEdit()
     {
+        if (_editingCardId != null && _directory == _service.StorageDirectory)
+            _service.ForgetEdit(_compact, _editingCardId);
+        _editingCardId = null;
+        _original = null;
+        _onCancelInline?.Invoke();
+    }
+
+    public void LoadCardForEdit(NoteCard card)
+    {
+        if (_editingCardId == card.Id && _directory == _service.StorageDirectory &&
+            (_service.GetEdit(_compact, card.Id) != null || _original == card)) return;
+        _directory = _service.StorageDirectory;
+        _editor.SetDirectory(_directory);
+        var saved = _service.GetEdit(_compact, card.Id);
+        _original = saved?.Original ?? card;
         _editingCardId = card.Id;
         _pendingAttachments.Clear();
-        _pendingAttachments.AddRange(card.Attachments);
+        _pendingAttachments.AddRange(saved?.Draft.Attachments ?? card.Attachments);
         _suppressDraftSync = true;
         try
         {
-            _editor.SetMarkdown(card.Content);
-            _wordCountText.Text = NoteMarkdownParser.CountWords(card.Content).ToString();
+            var text = saved?.Draft.Text ?? card.Content;
+            _editor.SetMarkdown(text);
+            _wordCountText.Text = NoteMarkdownParser.CountWords(text).ToString();
         }
-        finally
-        {
-            _suppressDraftSync = false;
-        }
+        finally { _suppressDraftSync = false; }
         RebuildAttachmentStrip();
     }
 
@@ -828,7 +864,7 @@ internal sealed class NoteComposerControl : UserControl
         if (_isExpanded) { SetExpanded(false); return; }
         if (_inlineEdit)
         {
-            _onCancelInline?.Invoke();
+            CancelEdit();
             return;
         }
         if (_compact && Window.GetWindow(this) is NotesQuickWindow quick)
@@ -837,7 +873,13 @@ internal sealed class NoteComposerControl : UserControl
 
     private void SyncDraftIfNeeded()
     {
-        if (_suppressDraftSync || _inlineEdit || _editingCardId != null) return;
+        if (_suppressDraftSync || _directory != _service.StorageDirectory) return;
+        if (_inlineEdit)
+        {
+            if (_original != null)
+                _service.RememberEdit(_compact, _original, new NoteDraft(_editor.CurrentMarkdown, _pendingAttachments.ToArray()));
+            return;
+        }
         _service.UpdateDraft(_editor.CurrentMarkdown, _pendingAttachments, this);
     }
 

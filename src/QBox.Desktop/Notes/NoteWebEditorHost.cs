@@ -60,7 +60,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     /// <summary>同一运行周期内记住用户上次选中的视图模式（false = 排版视图，true = Obsidian 源码视图）。</summary>
     public static bool LastPreferredSourceMode { get; set; }
 
-    private readonly string _storageDirectory;
+    private string _storageDirectory;
+    private readonly bool _inline;
+    private int _document;
+    private (nint Handle, int Left, int Top, int Right, int Bottom)? _lastClip;
     private readonly double _fontSize;
     private readonly double _minEditorHeight;
     private readonly double _maxEditorHeight;
@@ -77,12 +80,13 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private bool _expanded;
     private string _currentMarkdown = "";
 
-    public NoteWebEditorHost(string storageDirectory, bool compact)
+    public NoteWebEditorHost(string storageDirectory, bool compact, bool inline)
     {
         _storageDirectory = storageDirectory;
         _fontSize = compact ? 13.0 : 13.5;
         _minEditorHeight = compact ? 56.0 : 72.0;
-        _maxEditorHeight = compact ? 156.0 : 240.0;
+        _inline = inline;
+        _maxEditorHeight = inline ? double.PositiveInfinity : compact ? 156.0 : 240.0;
         _isSourceMode = LastPreferredSourceMode;
 
         MinHeight = _minEditorHeight;
@@ -97,6 +101,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         Loaded += OnHostLoaded;
     }
 
+    public event Action<bool>? ReadyChanged;
     public event Action<string, int>? MarkdownChanged;
     public event Action<int>? LiveWordCountChanged;
     public event Action<NoteEditorFormatState>? ActiveFormatChanged;
@@ -114,8 +119,29 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     public bool IsSourceMode => _isSourceMode;
     public string CurrentMarkdown => _fallbackBox != null ? _fallbackBox.Text : _currentMarkdown;
 
+    public void SetDirectory(string directory)
+    {
+        if (_storageDirectory == directory) return;
+        _storageDirectory = directory;
+        if (_webView?.CoreWebView2 is not { } core) return;
+        // WebView2 在导航时应用虚拟目录映射；仅修改映射会让当前页面继续读取旧目录。
+        ResumeIfSuspended();
+        _webReady = false;
+        ReadyChanged?.Invoke(false);
+        MapAssets(core);
+        _webView.NavigateToString(NoteEditorHtml.Document);
+    }
+
+    private void MapAssets(CoreWebView2 core)
+    {
+        var assets = Path.Combine(_storageDirectory, "assets");
+        Directory.CreateDirectory(assets);
+        core.SetVirtualHostNameToFolderMapping("qbox-assets.local", assets, CoreWebView2HostResourceAccessKind.Allow);
+    }
+
     public void SetMarkdown(string markdown)
     {
+        _document++;
         _currentMarkdown = markdown ?? "";
         if (_fallbackBox != null)
         {
@@ -126,7 +152,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         if (_webReady)
         {
             ResumeIfSuspended();
-            PostJson(new { type = "setMarkdown", markdown = _currentMarkdown });
+            PostJson(new { type = "setMarkdown", markdown = _currentMarkdown, documentId = _document });
         }
     }
 
@@ -309,6 +335,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             _clipScrollViewer.ScrollChanged -= OnClipHostChanged;
             _clipScrollViewer.SizeChanged -= OnClipHostChanged;
             _clipScrollViewer = null;
+            _lastClip = null;
         }
         LayoutUpdated -= OnClipLayoutUpdated;
     }
@@ -318,7 +345,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
     private void UpdateScrollClipRegion()
     {
-        if (_disposed || _clipScrollViewer == null || _webView == null || !_webView.IsLoaded || !_clipScrollViewer.IsLoaded)
+        if (_disposed || _clipScrollViewer == null || _webView == null || !_webView.IsVisible || !_webView.IsLoaded || !_clipScrollViewer.IsLoaded)
             return;
         var hwnd = _webView.Handle;
         if (hwnd == 0) return;
@@ -336,29 +363,23 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
             // 计算 WebView2 左上角相对 ScrollViewer 内容视口的坐标，取两者交集转为物理像素区域。
             var topLeft = _webView.TranslatePoint(new Point(0, 0), _clipScrollViewer);
-            var viewW = _clipScrollViewer.ViewportWidth > 0 ? _clipScrollViewer.ViewportWidth : _clipScrollViewer.ActualWidth;
-            var viewH = _clipScrollViewer.ViewportHeight > 0 ? _clipScrollViewer.ViewportHeight : _clipScrollViewer.ActualHeight;
+            var viewW = _clipScrollViewer.ActualWidth - _clipScrollViewer.Padding.Right;
+            var viewH = _clipScrollViewer.ActualHeight - _clipScrollViewer.Padding.Bottom;
 
-            var visLeft = Math.Max(0, -topLeft.X);
-            var visTop = Math.Max(0, -topLeft.Y);
+            var visLeft = Math.Max(0, _clipScrollViewer.Padding.Left - topLeft.X);
+            var visTop = Math.Max(0, _clipScrollViewer.Padding.Top - topLeft.Y);
             var visRight = Math.Min(webW, viewW - topLeft.X);
             var visBottom = Math.Min(webH, viewH - topLeft.Y);
 
-            nint rgn;
-            if (visRight <= visLeft || visBottom <= visTop)
-            {
-                rgn = CreateRectRgn(0, 0, 0, 0);
-            }
-            else
-            {
-                rgn = CreateRectRgn(
-                    (int)Math.Floor(visLeft * dpiX),
-                    (int)Math.Floor(visTop * dpiY),
-                    (int)Math.Ceiling(visRight * dpiX),
-                    (int)Math.Ceiling(visBottom * dpiY));
-            }
-            if (rgn != 0 && SetWindowRgn(hwnd, rgn, true) == 0)
-                DeleteObject(rgn);
+            // LayoutUpdated 也会被无关控件触发，只有物理裁剪矩形改变时才要求 HWND 重绘。
+            var clip = (hwnd, (int)Math.Floor(visLeft * dpiX), (int)Math.Floor(visTop * dpiY),
+                (int)Math.Ceiling(visRight * dpiX), (int)Math.Ceiling(visBottom * dpiY));
+            if (visRight <= visLeft || visBottom <= visTop) clip = (hwnd, 0, 0, 0, 0);
+            if (_lastClip == clip) return;
+            var rgn = CreateRectRgn(clip.Item2, clip.Item3, clip.Item4, clip.Item5);
+            if (rgn == 0) return;
+            if (SetWindowRgn(hwnd, rgn, true) == 0) DeleteObject(rgn);
+            else _lastClip = clip;
         }
         catch
         {
@@ -445,12 +466,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         settings.IsBuiltInErrorPageEnabled = false;
 
         // 映射本地 assets 目录至离线虚拟域名，使正文任意位置插入的图片可直接零拷贝渲染。
-        var assetsDir = Path.Combine(_storageDirectory, "assets");
-        Directory.CreateDirectory(assetsDir);
-        wv.CoreWebView2.SetVirtualHostNameToFolderMapping(
-            "qbox-assets.local",
-            assetsDir,
-            CoreWebView2HostResourceAccessKind.Allow);
+        MapAssets(wv.CoreWebView2);
 
         wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
         wv.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
@@ -468,15 +484,19 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             var root = doc.RootElement;
             if (!root.TryGetProperty("type", out var typeProp)) return;
             var type = typeProp.GetString();
+            // 复用浏览器后，上一张卡片的延迟消息不能覆盖新卡片。
+            if (type != "ready" && root.TryGetProperty("documentId", out var id) && id.GetInt32() != _document) return;
 
             switch (type)
             {
                 case "ready":
                     _webReady = true;
                     PushThemeToWeb();
+                    PostJson(new { type = "setExpanded", expanded = _expanded });
                     if (_isSourceMode)
                         PostJson(new { type = "setMode", isSourceMode = true });
-                    PostJson(new { type = "setMarkdown", markdown = _currentMarkdown });
+                    PostJson(new { type = "setMarkdown", markdown = _currentMarkdown, documentId = _document });
+                    ReadyChanged?.Invoke(true);
                     if (_pendingFocus)
                     {
                         _pendingFocus = false;
@@ -515,6 +535,30 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                         _isSourceMode = nextMode;
                         LastPreferredSourceMode = nextMode;
                         ModeChanged?.Invoke(_isSourceMode);
+                    }
+                    break;
+
+                case "wheel":
+                    if (_clipScrollViewer is { } scroll)
+                        scroll.ScrollToVerticalOffset(scroll.VerticalOffset + GetDouble(root, "delta"));
+                    break;
+
+                case "caret":
+                    if (_inline && IsVisible)
+                    {
+                        var y = GetDouble(root, "y");
+                        var tail = GetBool(root, "tail");
+                        var version = _document;
+                        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+                        {
+                            if (_disposed || !IsVisible || version != _document || _clipScrollViewer is not { } viewer) return;
+                            var top = TranslatePoint(new Point(), viewer).Y;
+                            var bottom = top + (tail ? ActualHeight + 60 : y + 34);
+                            if (bottom > viewer.ActualHeight - 12)
+                                viewer.ScrollToVerticalOffset(viewer.VerticalOffset + bottom - viewer.ActualHeight + 12);
+                            else if (!tail && top + y < 14)
+                                viewer.ScrollToVerticalOffset(viewer.VerticalOffset + top + y - 14);
+                        });
                     }
                     break;
 
@@ -613,6 +657,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             hlPink = ToCssHex(RichNoteSerializer.GetHighlightColor("pink", isDark)),
             hlPurple = ToCssHex(RichNoteSerializer.GetHighlightColor("purple", isDark)),
             fontSize = _fontSize,
+            inline = _inline,
+            maxHeight = _inline ? 0 : _maxEditorHeight,
             minHeight = _minEditorHeight - 6
         });
     }
@@ -676,9 +722,15 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         tb.LostKeyboardFocus += (_, _) => EditorFocusChanged?.Invoke(false);
 
         _fallbackBox = tb;
+        ReadyChanged?.Invoke(true);
         Children.Clear();
         Children.Add(tb);
         Height = double.NaN;
+        if (_pendingFocus)
+        {
+            _pendingFocus = false;
+            FocusEditor(_pendingFocusToEnd);
+        }
     }
 
     private void ExecuteFallbackCommand(string command, string? arg)

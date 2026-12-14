@@ -29,42 +29,17 @@ internal sealed class NotesWorkbenchView : UserControl
         bool IsTrash,
         bool BatchMode,
         Func<CardListEntry, UIElement> Materializer,
-        Action<NoteComposerControl> OnDetachInline,
         string? EmptyMessage = null,
         int LoadMoreRemaining = 0);
 
     private sealed class NoteCardSlot : ContentControl
     {
-        private Action<NoteComposerControl>? _onDetachInline;
-
         public NoteCardSlot()
         {
             HorizontalContentAlignment = HorizontalAlignment.Stretch;
             Focusable = false;
             DataContextChanged += (_, e) =>
-            {
-                ReleaseInlineIfNeeded();
-                if (e.NewValue is CardListEntry entry)
-                {
-                    _onDetachInline = entry.OnDetachInline;
-                    Content = entry.Materializer(entry);
-                }
-                else
-                {
-                    _onDetachInline = null;
-                    Content = null;
-                }
-            };
-            Unloaded += (_, _) => ReleaseInlineIfNeeded();
-        }
-
-        private void ReleaseInlineIfNeeded()
-        {
-            if (Content is NoteComposerControl editor)
-            {
-                _onDetachInline?.Invoke(editor);
-                Content = null;
-            }
+                Content = e.NewValue is CardListEntry entry ? entry.Materializer(entry) : null;
         }
     }
 
@@ -87,7 +62,8 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly ItemsControl _cardItems;
     private readonly ObservableCollection<CardListEntry> _cardEntries = [];
     private NoteScrollViewer? _cardScroll;
-    private NoteComposerControl? _expandedInlineEditor;
+    private NoteComposerControl? _inlineEditor;
+    private bool _focusEdit;
     private readonly Button _batchButton;
     private readonly Border _batchBar;
     private readonly ComboBox _selectByTagCombo;
@@ -96,7 +72,6 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly TextBlock _statusText;
     private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _expandedCardIds = new(StringComparer.Ordinal);
-    private readonly HashSet<NoteComposerControl> _activeInlineEditors = [];
     private NoteFilterKind _filter = NoteFilterKind.All;
     private NoteSortKind _sort = NoteSortKind.UpdatedDesc;
     private TagSortMode _tagSort = TagSortMode.CountDesc;
@@ -365,7 +340,6 @@ internal sealed class NotesWorkbenchView : UserControl
         _cardsRow = new RowDefinition { Height = new GridLength(1, GridUnitType.Star) };
         _bodyGrid.RowDefinitions.Add(_composerRow);
         _bodyGrid.RowDefinitions.Add(_cardsRow);
-        _bodyGrid.SizeChanged += (_, _) => UpdateExpandedInlineHeight();
 
         _composerWrap = new Border
         {
@@ -384,6 +358,16 @@ internal sealed class NotesWorkbenchView : UserControl
         // 虚拟化卡片流：绑定持久 ObservableCollection，原位编辑仅替换单条槽位，彻底消除重设 ItemsSource 导致的滚动乱跳。
         _cardItems = BuildVirtualizedCardItemsControl();
         _cardItems.ItemsSource = _cardEntries;
+        _cardItems.Loaded += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () =>
+        {
+            if (_inlineEditor != null || !IsVisible || !_cardEntries.Any(e => e.Card != null)) return;
+            // 仅在打开有卡片的速记页后预热一个浏览器，首次编辑不用等待页面导航。
+            var editor = GetInlineEditor();
+            // Hidden 仍参与布局，Collapsed 会让 WebView2 等到首次点击才创建 HWND。
+            editor.Visibility = Visibility.Hidden;
+            Grid.SetRow(editor, 1);
+            _bodyGrid.Children.Add(editor);
+        });
         Grid.SetRow(_cardItems, 1);
         _bodyGrid.Children.Add(_cardItems);
 
@@ -413,16 +397,9 @@ internal sealed class NotesWorkbenchView : UserControl
     public void Detach()
     {
         _service.Changed -= RefreshAll;
-        DetachActiveInlineEditors();
+        _inlineEditor?.Detach();
         _composer.Detach();
         _service.FlushDraft();
-    }
-
-    private void DetachActiveInlineEditors()
-    {
-        foreach (var editor in _activeInlineEditors.ToArray())
-            editor.Detach();
-        _activeInlineEditors.Clear();
     }
 
     private ItemsControl BuildVirtualizedCardItemsControl()
@@ -466,7 +443,6 @@ internal sealed class NotesWorkbenchView : UserControl
     {
         if (expanded)
         {
-            RestoreInlineExpandedLayout();
             _composerRow.Height = new GridLength(1, GridUnitType.Star);
             _cardsRow.Height = new GridLength(0);
             _cardItems.Visibility = Visibility.Collapsed;
@@ -481,54 +457,9 @@ internal sealed class NotesWorkbenchView : UserControl
         }
     }
 
-    private void OnInlineEditorExpandToggled(NoteComposerControl editor, bool expanded)
-    {
-        if (expanded)
-        {
-            _expandedInlineEditor = editor;
-            _composerRow.Height = new GridLength(0);
-            _composerWrap.Visibility = Visibility.Collapsed;
-            UpdateExpandedInlineHeight();
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
-            {
-                if (_expandedInlineEditor == editor)
-                {
-                    editor.BringIntoView();
-                    editor.FocusInput();
-                }
-            });
-        }
-        else if (_expandedInlineEditor == editor)
-        {
-            RestoreInlineExpandedLayout();
-        }
-    }
-
-    private void UpdateExpandedInlineHeight()
-    {
-        if (_expandedInlineEditor == null) return;
-        var avail = _bodyGrid.ActualHeight - 28;
-        if (avail > 220) _expandedInlineEditor.Height = avail;
-    }
-
-    private void RestoreInlineExpandedLayout()
-    {
-        if (_expandedInlineEditor != null)
-        {
-            _expandedInlineEditor.Height = double.NaN;
-            _expandedInlineEditor = null;
-        }
-        var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
-        if (!_composer.IsExpanded)
-        {
-            _composerRow.Height = GridLength.Auto;
-            _composerWrap.Visibility = isTrash ? Visibility.Collapsed : Visibility.Visible;
-        }
-    }
-
     private void SetEditingCardInPlace(string? nextEditingId)
     {
-        RestoreInlineExpandedLayout();
+        _focusEdit = nextEditingId != null;
         var prevId = _editingCardId;
         _editingCardId = nextEditingId;
         // 仅原地替换旧编辑槽位与新编辑槽位，不重置 ItemsSource，彻底保持当前滚动位置不乱跳。
@@ -545,11 +476,15 @@ internal sealed class NotesWorkbenchView : UserControl
         }
     }
 
-    private void DetachInlineEditor(NoteComposerControl editor)
+    private NoteComposerControl GetInlineEditor()
     {
-        if (_expandedInlineEditor == editor) RestoreInlineExpandedLayout();
-        _activeInlineEditors.Remove(editor);
-        editor.Detach();
+        if (_inlineEditor != null) return _inlineEditor;
+        _inlineEditor = new NoteComposerControl(_service, compact: false, inlineEdit: true,
+            onCancelInline: () => SetEditingCardInPlace(null), onSavedInline: () => _editingCardId = null)
+        { Margin = new Thickness(0, 0, 0, 12) };
+        _inlineEditor.SubmittedNotice += ShowStatus;
+        _inlineEditor.SearchRequested += () => { _searchBox.Focus(); _searchBox.SelectAll(); };
+        return _inlineEditor;
     }
 
     private UIElement MaterializeCardEntry(CardListEntry entry)
@@ -582,27 +517,18 @@ internal sealed class NotesWorkbenchView : UserControl
         var card = entry.Card!;
         if (entry.IsEditing && !entry.IsTrash)
         {
-            var inlineEditor = new NoteComposerControl(
-                _service,
-                compact: false,
-                inlineEdit: true,
-                editCard: card,
-                onCancelInline: () => SetEditingCardInPlace(null),
-                onSavedInline: () =>
-                {
-                    RestoreInlineExpandedLayout();
-                    _editingCardId = null;
-                    RefreshAll();
-                })
+            var inlineEditor = GetInlineEditor();
+            if (inlineEditor.Parent == _bodyGrid) _bodyGrid.Children.Remove(inlineEditor);
+            inlineEditor.Visibility = Visibility.Visible;
+            // 新槽位可能先于旧槽位卸载，主动解除旧逻辑父级，保留浏览器与选区。
+            if (inlineEditor.Parent is NoteCardSlot old) old.Content = null;
+            inlineEditor.LoadCardForEdit(card);
+            if (EnsureCardScroll() is { } scroll) inlineEditor.AttachScrollClip(scroll);
+            if (_focusEdit)
             {
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-            inlineEditor.SubmittedNotice += ShowStatus;
-            inlineEditor.ExpandToggled += exp => OnInlineEditorExpandToggled(inlineEditor, exp);
-            _activeInlineEditors.Add(inlineEditor);
-            var scroll = EnsureCardScroll();
-            if (scroll != null) inlineEditor.AttachScrollClip(scroll);
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, inlineEditor.FocusInput);
+                _focusEdit = false;
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, inlineEditor.FocusInput);
+            }
             return inlineEditor;
         }
 
@@ -955,7 +881,6 @@ internal sealed class NotesWorkbenchView : UserControl
 
     private void RefreshCardsOnly(bool preserveScroll = true)
     {
-        RestoreInlineExpandedLayout();
         var scroll = EnsureCardScroll();
         var savedOffset = preserveScroll && scroll != null ? scroll.VerticalOffset : 0;
         var isTrash = _filter == NoteFilterKind.Trash && _selectedTag == null;
@@ -965,7 +890,6 @@ internal sealed class NotesWorkbenchView : UserControl
         _batchBar.Visibility = _batchMode && !isTrash ? Visibility.Visible : Visibility.Collapsed;
 
         var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag, _sort));
-        DetachActiveInlineEditors();
 
         _cardEntries.Clear();
         if (cards.Length == 0)
@@ -973,7 +897,7 @@ internal sealed class NotesWorkbenchView : UserControl
             var emptyText = isTrash
                 ? "回收站是空的。"
                 : (string.IsNullOrWhiteSpace(_searchBox.Text) ? "这里还没有速记卡片，在上方输入内容即可存入。" : "没有匹配到相关卡片。");
-            _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, EmptyMessage: emptyText));
+            _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, EmptyMessage: emptyText));
         }
         else
         {
@@ -988,12 +912,11 @@ internal sealed class NotesWorkbenchView : UserControl
                     IsSelected: _selectedIds.Contains(card.Id),
                     IsTrash: isTrash,
                     BatchMode: _batchMode && !isTrash,
-                    Materializer: MaterializeCardEntry,
-                    OnDetachInline: DetachInlineEditor));
+                    Materializer: MaterializeCardEntry));
             }
 
             if (cards.Length > countToShow)
-                _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, LoadMoreRemaining: cards.Length - countToShow));
+                _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, LoadMoreRemaining: cards.Length - countToShow));
         }
 
         UpdateBatchButtons();
