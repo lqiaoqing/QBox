@@ -2547,6 +2547,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
             current = snapshot(getMarkdown());
             updateEmptyFlagImmediate();
             reportHeight();
+            requestAnimationFrame(() => post({ type: 'rendered' }));
           } finally {
             suppressNotify = false;
           }

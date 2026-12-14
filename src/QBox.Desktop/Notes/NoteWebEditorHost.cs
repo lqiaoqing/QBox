@@ -66,8 +66,10 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private readonly double _maxEditorHeight;
     private WebView2? _webView;
     private TextBox? _fallbackBox;
+    private UIElement? _loadingPlaceholder;
     private ScrollViewer? _clipScrollViewer;
     private bool _webReady;
+    private bool _firstFrameRevealed;
     private bool _suspended;
     private bool _disposed;
     private bool _initializing;
@@ -77,17 +79,24 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private bool _expanded;
     private string _currentMarkdown = "";
 
-    public NoteWebEditorHost(string storageDirectory, bool compact)
+    public NoteWebEditorHost(string storageDirectory, bool compact, double? initialHeight = null, UIElement? loadingPlaceholder = null)
     {
         _storageDirectory = storageDirectory;
         _fontSize = compact ? 13.0 : 13.5;
         _minEditorHeight = compact ? 56.0 : 72.0;
         _maxEditorHeight = compact ? 156.0 : 240.0;
         _isSourceMode = LastPreferredSourceMode;
+        _loadingPlaceholder = loadingPlaceholder;
+        _firstFrameRevealed = loadingPlaceholder == null;
 
         MinHeight = _minEditorHeight;
         MaxHeight = _maxEditorHeight;
-        Height = _minEditorHeight;
+        Height = initialHeight.HasValue
+            ? Math.Clamp(initialHeight.Value, _minEditorHeight, _maxEditorHeight)
+            : _minEditorHeight;
+
+        if (_loadingPlaceholder != null)
+            Children.Add(_loadingPlaceholder);
 
         // 禁止 WPF 外层 ScrollViewer / KeyboardNavigation 拦截方向键与 Tab，确保 WebView2 内光标移动畅通。
         KeyboardNavigation.SetDirectionalNavigation(this, KeyboardNavigationMode.None);
@@ -420,13 +429,25 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
 
         var wv = new WebView2
         {
-            DefaultBackgroundColor = ToDrawingColor(QBoxTheme.Current["Surface"])
+            DefaultBackgroundColor = ToDrawingColor(QBoxTheme.Current["Surface"]),
+            // 有无缝预览占位时先以 Hidden 态完成首帧渲染，避免原生 HWND 抢占画面出现 200ms 空白闪烁。
+            Visibility = _firstFrameRevealed ? Visibility.Visible : Visibility.Hidden
         };
         KeyboardNavigation.SetDirectionalNavigation(wv, KeyboardNavigationMode.None);
         KeyboardNavigation.SetTabNavigation(wv, KeyboardNavigationMode.None);
         _webView = wv;
-        Children.Clear();
+        if (_loadingPlaceholder == null) Children.Clear();
         Children.Add(wv);
+
+        if (!_firstFrameRevealed)
+        {
+            // 极端慢机兜底：最晚 1.2 秒强制显露 WebView2，绝不长期遮挡编辑区。
+            _ = Task.Delay(1200).ContinueWith(_ =>
+            {
+                if (!_disposed && !_firstFrameRevealed)
+                    Dispatcher.BeginInvoke((Action)RevealWebViewOnce);
+            }, TaskScheduler.Default);
+        }
 
         await wv.EnsureCoreWebView2Async(env);
         if (_disposed || wv.CoreWebView2 == null) return;
@@ -477,11 +498,15 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
                     if (_isSourceMode)
                         PostJson(new { type = "setMode", isSourceMode = true });
                     PostJson(new { type = "setMarkdown", markdown = _currentMarkdown });
-                    if (_pendingFocus)
+                    if (_firstFrameRevealed && _pendingFocus)
                     {
                         _pendingFocus = false;
                         FocusEditor(_pendingFocusToEnd);
                     }
+                    break;
+
+                case "rendered":
+                    RevealWebViewOnce();
                     break;
 
                 case "changed":
@@ -630,9 +655,31 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         }
     }
 
+    private void RevealWebViewOnce()
+    {
+        if (_disposed || _firstFrameRevealed) return;
+        _firstFrameRevealed = true;
+        if (_webView != null)
+            _webView.Visibility = Visibility.Visible;
+        if (_loadingPlaceholder != null)
+        {
+            Children.Remove(_loadingPlaceholder);
+            _loadingPlaceholder = null;
+        }
+        if (_clipScrollViewer != null)
+            UpdateScrollClipRegion();
+        if (_pendingFocus)
+        {
+            _pendingFocus = false;
+            FocusEditor(_pendingFocusToEnd);
+        }
+    }
+
     private void ActivateFallbackTextBox()
     {
         if (_fallbackBox != null) return;
+        _firstFrameRevealed = true;
+        _loadingPlaceholder = null;
         var tb = new TextBox
         {
             Text = _currentMarkdown,

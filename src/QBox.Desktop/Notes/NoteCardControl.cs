@@ -31,7 +31,8 @@ internal sealed class NoteCardControl : Border
         Action<string>? onSelectTag,
         Action<string>? onNotify,
         bool isExpanded = false,
-        Action<string, bool>? onToggleExpand = null)
+        Action<string, bool>? onToggleExpand = null,
+        Action<NoteCard, double>? onEditWithHeight = null)
     {
         CornerRadius = new CornerRadius(11);
         BorderThickness = new Thickness(1);
@@ -70,9 +71,13 @@ internal sealed class NoteCardControl : Border
             rightZone.Children.Add(copyBtn);
             quickHoverControls.Add(copyBtn);
 
-            if (onEdit != null)
+            if (onEdit != null || onEditWithHeight != null)
             {
-                var editBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.EditGlyph, null, "原位编辑卡片", () => onEdit(card), size: 26, glyphSize: 13.5);
+                var editBtn = NotesThemeHelpers.CreateIconButton(NotesThemeHelpers.EditGlyph, null, "原位编辑卡片", () =>
+                {
+                    if (onEditWithHeight != null) onEditWithHeight(card, Math.Max(72, ActualHeight - 76));
+                    else onEdit?.Invoke(card);
+                }, size: 26, glyphSize: 13.5);
                 editBtn.Opacity = 0.55;
                 rightZone.Children.Add(editBtn);
                 quickHoverControls.Add(editBtn);
@@ -147,10 +152,11 @@ internal sealed class NoteCardControl : Border
         header.Children.Add(meta);
         header.MouseLeftButtonDown += (_, e) =>
         {
-            if (e.ClickCount == 2 && !card.IsDeleted && onEdit != null)
+            if (e.ClickCount == 2 && !card.IsDeleted && (onEdit != null || onEditWithHeight != null))
             {
                 e.Handled = true;
-                onEdit(card);
+                if (onEditWithHeight != null) onEditWithHeight(card, Math.Max(72, ActualHeight - 76));
+                else onEdit?.Invoke(card);
             }
         };
         root.Children.Add(header);

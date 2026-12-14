@@ -69,7 +69,8 @@ internal sealed class NoteComposerControl : UserControl
         bool inlineEdit = false,
         NoteCard? editCard = null,
         Action? onCancelInline = null,
-        Action? onSavedInline = null)
+        Action? onSavedInline = null,
+        double? initialEditorHeight = null)
     {
         _service = service;
         _compact = compact;
@@ -93,7 +94,21 @@ internal sealed class NoteComposerControl : UserControl
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        _editor = new NoteWebEditorHost(service.StorageDirectory, compact);
+        UIElement? loadingPlaceholder = null;
+        if (inlineEdit && editCard != null)
+        {
+            // 原位编辑冷启动 WebView2 的 ~150ms 内先展示原卡片静态排版内容，彻底消除瞬间变空再弹出的闪烁感。
+            loadingPlaceholder = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                IsHitTestVisible = false,
+                Padding = new Thickness(2, 2, 2, 0),
+                Content = CardMarkdownRenderer.Render(editCard, service, null, null, null, selectable: false)
+            };
+        }
+
+        _editor = new NoteWebEditorHost(service.StorageDirectory, compact, initialEditorHeight, loadingPlaceholder);
         _editor.MarkdownChanged += OnEditorMarkdownChanged;
         _editor.LiveWordCountChanged += wc => { if (_wordCountText != null) _wordCountText.Text = wc.ToString(); };
         _editor.ActiveFormatChanged += UpdateFormatButtonStates;

@@ -105,6 +105,7 @@ internal sealed class NotesWorkbenchView : UserControl
     private string _tagFilterText = "";
     private string? _selectedTag;
     private string? _editingCardId;
+    private double? _editingInitialHeight;
     private int _visibleLimit = 50;
     private bool _batchMode;
     private bool _updatingTagCombo;
@@ -526,11 +527,12 @@ internal sealed class NotesWorkbenchView : UserControl
         }
     }
 
-    private void SetEditingCardInPlace(string? nextEditingId)
+    private void SetEditingCardInPlace(string? nextEditingId, double? initialHeight = null)
     {
         RestoreInlineExpandedLayout();
         var prevId = _editingCardId;
         _editingCardId = nextEditingId;
+        _editingInitialHeight = nextEditingId != null ? initialHeight : null;
         // 仅原地替换旧编辑槽位与新编辑槽位，不重置 ItemsSource，彻底保持当前滚动位置不乱跳。
         for (var i = 0; i < _cardEntries.Count; i++)
         {
@@ -592,8 +594,10 @@ internal sealed class NotesWorkbenchView : UserControl
                 {
                     RestoreInlineExpandedLayout();
                     _editingCardId = null;
+                    _editingInitialHeight = null;
                     RefreshAll();
-                })
+                },
+                initialEditorHeight: _editingInitialHeight)
             {
                 Margin = new Thickness(0, 0, 0, 12)
             };
@@ -625,13 +629,14 @@ internal sealed class NotesWorkbenchView : UserControl
                     }
                 }
             },
-            onEdit: c => SetEditingCardInPlace(c.Id),
+            onEdit: null,
             onPasteBack: null,
             onSelectTag: tag =>
             {
                 _selectedTag = string.Equals(_selectedTag, tag, StringComparison.OrdinalIgnoreCase) ? null : tag;
                 _filter = NoteFilterKind.All;
                 _editingCardId = null;
+                _editingInitialHeight = null;
                 _visibleLimit = 50;
                 RefreshAll();
                 EnsureCardScroll()?.ScrollToTop();
@@ -642,7 +647,8 @@ internal sealed class NotesWorkbenchView : UserControl
             {
                 if (exp) _expandedCardIds.Add(id);
                 else _expandedCardIds.Remove(id);
-            });
+            },
+            onEditWithHeight: (c, h) => SetEditingCardInPlace(c.Id, h));
     }
 
     private NoteScrollViewer? EnsureCardScroll() => _cardScroll ??= FindDescendant<NoteScrollViewer>(_cardItems);
@@ -965,15 +971,13 @@ internal sealed class NotesWorkbenchView : UserControl
         _batchBar.Visibility = _batchMode && !isTrash ? Visibility.Visible : Visibility.Collapsed;
 
         var cards = _service.Query(new NoteQuery(_searchBox.Text, _filter, _selectedTag, _sort));
-        DetachActiveInlineEditors();
-
-        _cardEntries.Clear();
+        var nextEntries = new List<CardListEntry>();
         if (cards.Length == 0)
         {
             var emptyText = isTrash
                 ? "回收站是空的。"
                 : (string.IsNullOrWhiteSpace(_searchBox.Text) ? "这里还没有速记卡片，在上方输入内容即可存入。" : "没有匹配到相关卡片。");
-            _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, EmptyMessage: emptyText));
+            nextEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, EmptyMessage: emptyText));
         }
         else
         {
@@ -982,7 +986,7 @@ internal sealed class NotesWorkbenchView : UserControl
             {
                 var card = cards[i];
                 var editing = !isTrash && string.Equals(_editingCardId, card.Id, StringComparison.Ordinal);
-                _cardEntries.Add(new CardListEntry(
+                nextEntries.Add(new CardListEntry(
                     card,
                     IsEditing: editing,
                     IsSelected: _selectedIds.Contains(card.Id),
@@ -993,12 +997,108 @@ internal sealed class NotesWorkbenchView : UserControl
             }
 
             if (cards.Length > countToShow)
-                _cardEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, LoadMoreRemaining: cards.Length - countToShow));
+                nextEntries.Add(new CardListEntry(null, false, false, isTrash, false, MaterializeCardEntry, DetachInlineEditor, LoadMoreRemaining: cards.Length - countToShow));
         }
 
+        // 增量差分更新：仅替换内容或状态真正变化的单张卡片，避免保存编辑或勾选待办时清空整页导致全部卡片重刷闪烁。
+        var rebuiltAll = ReconcileCardEntries(nextEntries);
         UpdateBatchButtons();
-        if (preserveScroll && savedOffset > 0)
+        if (rebuiltAll && preserveScroll && savedOffset > 0)
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => EnsureCardScroll()?.ScrollToVerticalOffset(savedOffset));
+    }
+
+    private bool ReconcileCardEntries(List<CardListEntry> nextEntries)
+    {
+        if (_cardEntries.Count == nextEntries.Count && _cardEntries.Count > 0)
+        {
+            var sameOrder = true;
+            for (var i = 0; i < nextEntries.Count; i++)
+            {
+                if (!SameSlotIdentity(_cardEntries[i], nextEntries[i]))
+                {
+                    sameOrder = false;
+                    break;
+                }
+            }
+            if (sameOrder)
+            {
+                for (var i = 0; i < nextEntries.Count; i++)
+                {
+                    if (!SameSlotVisual(_cardEntries[i], nextEntries[i]))
+                        _cardEntries[i] = nextEntries[i];
+                }
+                return false;
+            }
+
+            // 单张卡片因编辑时间更新而移动位置时，执行 Move + 单槽更新，不重刷其余卡片。
+            if (TryReconcileSingleMove(nextEntries))
+                return false;
+        }
+
+        DetachActiveInlineEditors();
+        _cardEntries.Clear();
+        foreach (var entry in nextEntries)
+            _cardEntries.Add(entry);
+        return true;
+    }
+
+    private bool TryReconcileSingleMove(List<CardListEntry> nextEntries)
+    {
+        var oldIds = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < _cardEntries.Count; i++)
+        {
+            var id = _cardEntries[i].Card?.Id;
+            if (id == null) return false;
+            oldIds[id] = i;
+        }
+        for (var i = 0; i < nextEntries.Count; i++)
+        {
+            var id = nextEntries[i].Card?.Id;
+            if (id == null || !oldIds.ContainsKey(id)) return false;
+        }
+
+        // 找出新旧顺序差异，将单张移动的卡片 Move 到目标位后再做原地对比更新。
+        for (var targetIdx = 0; targetIdx < nextEntries.Count; targetIdx++)
+        {
+            var targetId = nextEntries[targetIdx].Card!.Id;
+            if (_cardEntries[targetIdx].Card!.Id == targetId) continue;
+            var curIdx = -1;
+            for (var j = targetIdx + 1; j < _cardEntries.Count; j++)
+            {
+                if (_cardEntries[j].Card!.Id == targetId) { curIdx = j; break; }
+            }
+            if (curIdx < 0) return false;
+            _cardEntries.Move(curIdx, targetIdx);
+        }
+
+        for (var i = 0; i < nextEntries.Count; i++)
+        {
+            if (!SameSlotVisual(_cardEntries[i], nextEntries[i]))
+                _cardEntries[i] = nextEntries[i];
+        }
+        return true;
+    }
+
+    private static bool SameSlotIdentity(CardListEntry a, CardListEntry b)
+    {
+        if (a.Card != null || b.Card != null)
+            return a.Card != null && b.Card != null && string.Equals(a.Card.Id, b.Card.Id, StringComparison.Ordinal);
+        return a.EmptyMessage == b.EmptyMessage && a.LoadMoreRemaining == b.LoadMoreRemaining;
+    }
+
+    private static bool SameSlotVisual(CardListEntry a, CardListEntry b)
+    {
+        if (a.IsEditing != b.IsEditing || a.IsSelected != b.IsSelected || a.IsTrash != b.IsTrash ||
+            a.BatchMode != b.BatchMode || a.EmptyMessage != b.EmptyMessage || a.LoadMoreRemaining != b.LoadMoreRemaining)
+            return false;
+        if (ReferenceEquals(a.Card, b.Card)) return true;
+        if (a.Card == null || b.Card == null) return false;
+        return a.Card.UpdatedAt == b.Card.UpdatedAt &&
+               a.Card.IsPinned == b.Card.IsPinned &&
+               a.Card.IsArchived == b.Card.IsArchived &&
+               a.Card.IsDeleted == b.Card.IsDeleted &&
+               string.Equals(a.Card.Content, b.Card.Content, StringComparison.Ordinal) &&
+               a.Card.Attachments.SequenceEqual(b.Card.Attachments, StringComparer.Ordinal);
     }
 
     private void ToggleBatchMode()
