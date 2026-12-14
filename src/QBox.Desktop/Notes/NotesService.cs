@@ -115,6 +115,7 @@ internal sealed class NotesService
     }
 
     public NoteCard[] Query(NoteQuery? query = null) => _store.Query(query);
+    public string[] SearchTerms(NoteCard card, string query) => _store.SearchTerms(card, query);
     public NoteStats GetStats() => _store.GetStats();
     public NoteTagCount[] GetTagCounts() => _store.GetTagCounts();
     public NoteCard? GetById(string id) => _store.GetById(id);

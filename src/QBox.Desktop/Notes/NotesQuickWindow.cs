@@ -293,6 +293,7 @@ internal sealed class NotesQuickWindow : Window
                     RefreshList();
                 },
                 onNotify: SetFooterStatus,
+                searchText: _searchBox.Text,
                 isExpanded: _expandedCardIds.Contains(card.Id),
                 onToggleExpand: (id, expanded) =>
                 {

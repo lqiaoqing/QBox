@@ -108,9 +108,28 @@ internal static class NotesEditorProbe
             window.Width = 460;
             await Task.Delay(150);
             if (caption.IsVisible) throw new InvalidDataException("窄窗口未折叠插入按钮");
+            var submit = (Button)Field(composer,"_submitButton");
+            if (Math.Abs(submit.TranslatePoint(new Point(), insertButton).Y)>3)
+                throw new InvalidDataException("窄窗口工具栏仍然换行");
             window.Width = 860;
             await Task.Delay(150);
             if (!caption.IsVisible) throw new InvalidDataException("拉宽后未恢复插入文字");
+
+            // 走真实卡片的只读文档，检查高亮应用后正文、待办和表格仍能独立命中。
+            const string content = "发布前检查 **检查** #开发\n- [ ] 检查\n| 项目 | 备注 |\n| --- | --- |\n| 检查 | 数据 |";
+            var card = new NoteCard("sample",content,["开发"],[],"工作台",false,false,DateTimeOffset.Now,DateTimeOffset.Now,true,true,false);
+            foreach (var (query,expected) in new[]{("检查",4),("fbqjc",1),("#开发",1),("",0)})
+            {
+                var view = (Border)Activator.CreateInstance(assembly.GetType("QBox.Desktop.Notes.NoteCardControl")!,
+                    [card,service,false,false,false,null,null,null,null,null,false,null,query])!;
+                var body = ((StackPanel)view.Child).Children.OfType<StackPanel>().Single();
+                var doc = body.Children.OfType<RichTextBox>().Single().Document;
+                var hits = 0;
+                for (var pos = doc.ContentStart; pos!=null; pos = pos.GetNextContextPosition(System.Windows.Documents.LogicalDirection.Forward))
+                    if (pos.GetPointerContext(System.Windows.Documents.LogicalDirection.Forward)==System.Windows.Documents.TextPointerContext.Text &&
+                        pos.Parent is System.Windows.Documents.Run run && run.Background?.ToString()=="#FFFFD57B") hits++;
+                if (hits!=expected) throw new InvalidDataException($"搜索 {query} 高亮次数 {hits}，预期 {expected}");
+            }
 
             await Set("1. 一级\n   - 二级\n     - [ ] 待办\n     - [x] done");
             var offsets = await Js("""
@@ -274,7 +293,14 @@ internal static class NotesEditorProbe
             var popup = (Popup)Field(composer, "_insertPopup");
             popup.IsOpen = true;
             await Task.Delay(100);
-            var grid = (UniformGrid)((StackPanel)((Border)popup.Child).Child).Children[2];
+            var insertPanel = (StackPanel)((Border)popup.Child).Child;
+            var menu = (StackPanel)insertPanel.Children[0];
+            var picker = (StackPanel)insertPanel.Children[1];
+            if (picker.IsVisible || !menu.IsVisible) throw new InvalidDataException("插入菜单未从主列表开始");
+            ((Button)menu.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(80);
+            if (!picker.IsVisible || menu.IsVisible) throw new InvalidDataException("表格尺寸子菜单未显示");
+            var grid = (UniformGrid)picker.Children[1];
             grid.Children[18].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Task.Delay(150);
             await Type("A");

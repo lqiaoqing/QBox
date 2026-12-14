@@ -79,6 +79,11 @@ internal static class NotesChecks
                 var byPinyin = store.Query(new NoteQuery("fbqjc"));
                 Equal(1, byPinyin.Length);
                 Equal(c1.Id, byPinyin[0].Id);
+                Equal("发布前检查", store.SearchTerms(c1, "fbqjc").Single());
+                Equal("发布", store.SearchTerms(c1, " #发布 ").Single());
+                Equal("检查", store.SearchTerms(c1, "检查").Single());
+                Equal("手动", store.SearchTerms(c1, "手动").Single());
+                Equal(0, store.SearchTerms(c1, " ").Length);
 
                 var byUntagged = store.Query(new NoteQuery(Filter: NoteFilterKind.Untagged));
                 Equal(1, byUntagged.Length);

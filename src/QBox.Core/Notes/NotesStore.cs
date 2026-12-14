@@ -662,12 +662,31 @@ public sealed class NotesStore
         if (card.Tags.Any(t => t.Contains(rawQuery, StringComparison.OrdinalIgnoreCase))) return 700;
         if (card.SourceTitle.Contains(rawQuery, StringComparison.OrdinalIgnoreCase)) return 500;
 
-        var preparedName = _preparedSearchText.GetValue(card, static item =>
+        return SearchText(card).Match(preparedQuery, cancellationToken, extended: true).Score;
+    }
+
+    private PreparedApplicationName SearchText(NoteCard card) =>
+        _preparedSearchText.GetValue(card, static item =>
         {
             var combined = $"{string.Join(' ', item.Tags)} {item.SourceTitle} {item.Content}";
             return new PreparedApplicationName(combined.Length > 400 ? combined[..400] : combined);
         });
-        return preparedName.Match(preparedQuery, cancellationToken, extended: true).Score;
+
+    // 只对需要显示的结果还原命中文字，沿用查询时的拼音与模糊匹配位置。
+    public string[] SearchTerms(NoteCard card, string query)
+    {
+        var text = query.Trim();
+        if (text.Length == 0) return [];
+        if (text.StartsWith('#') && text.Length > 1) return [text[1..]];
+        if (card.Content.Contains(text, StringComparison.OrdinalIgnoreCase) ||
+            card.SourceTitle.Contains(text, StringComparison.OrdinalIgnoreCase) ||
+            card.Tags.Any(tag => tag.Contains(text, StringComparison.OrdinalIgnoreCase))) return [text];
+
+        var name = SearchText(card);
+        var prepared = new FuzzyMatcher().Prepare(text);
+        var match = name.Match(prepared, extended: true).PhoneticMatch ?? prepared.Match(name.Text);
+        return match.Highlights.Select(h => name.Text.Substring(h.Start, h.Length))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private static bool MatchesFilter(NoteCard card, NoteFilterKind filter, string? tag)

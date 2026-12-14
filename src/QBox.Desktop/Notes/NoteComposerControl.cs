@@ -214,7 +214,7 @@ internal sealed class NoteComposerControl : UserControl
             tools.Children.Add(sep);
         }
 
-        var insert = AddTool("M9,1 A8,8 0 1 1 9,17 A8,8 0 1 1 9,1 M9,5 V13 M5,9 H13", "插入分割线或表格", ToggleInsertPopup, 15);
+        var insert = AddTool("M9,1 A8,8 0 1 1 9,17 A8,8 0 1 1 9,1 M9,5 V13 M5,9 H13", "插入表格、图片、代码块、分割线或引用", ToggleInsertPopup, 15);
         var insertGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var plus = (UIElement)insert.Content;
         insert.Content = insertGroup;
@@ -226,9 +226,8 @@ internal sealed class NoteComposerControl : UserControl
         insertGroup.Children.Add(chevron);
         insert.Width = 68;
         AddSep();
-        _insertPopup = BuildInsertPopup(insert);
         AddTool(NotesThemeHelpers.TagGlyph, "插入 #标签（弹出已有标签列表）", () => _editor.ExecuteCommand("tag"), toolGlyphSize);
-        AddTool(NotesThemeHelpers.ImageGlyph, "在光标处插入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
+        var image = AddTool(NotesThemeHelpers.ImageGlyph, "在光标处插入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
         AddSep();
 
         _headingBtn = AddTool(NotesThemeHelpers.HeadingGlyph, "标题样式（选择 H1 / H2 / H3 / 正文）", ToggleHeadingPopup, toolGlyphSize, 1.55);
@@ -242,8 +241,8 @@ internal sealed class NoteComposerControl : UserControl
         AddTool(NotesThemeHelpers.BulletListGlyph, "无序列表（行首 - + 空格）", () => _editor.ExecuteCommand("bullet"));
         AddTool(NotesThemeHelpers.OrderedListGlyph, "有序列表（行首 1. + 空格）", () => _editor.ExecuteCommand("ordered"));
         AddTool(NotesThemeHelpers.TodoGlyph, "待办清单（行首 [] + 空格）", () => _editor.ExecuteCommand("todo"));
-        AddTool(NotesThemeHelpers.QuoteGlyph, "引用块（行首 > + 空格）", () => _editor.ExecuteCommand("quote"));
-        AddTool(NotesThemeHelpers.CodeGlyph, "代码块（``` + 回车）", () => _editor.ExecuteCommand("codeblock"));
+        _insertPopup = BuildInsertPopup(insert);
+        Button[] overflow = [image, _strikeBtn, _underlineBtn, _italicBtn];
 
         // 将字数增长所占的空间计入折行阈值，避免长文中工具按钮单独掉行。
         tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -252,10 +251,15 @@ internal sealed class NoteComposerControl : UserControl
         rightZone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var fullRightWidth = rightZone.DesiredSize.Width;
         var countWidth = _wordCountText.DesiredSize.Width;
-        _submitButton.Content = compactSubmitText;
-        rightZone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var compactRightWidth = rightZone.DesiredSize.Width;
-        _submitButton.Content = fullSubmitText;
+        // 同一布局周期内替换 Button.Content 可能仍量到旧文案，单独测量短标签。
+        var shortLabel = new TextBlock
+        {
+            Text = compactSubmitText, FontSize = _submitButton.FontSize,
+            FontFamily = _submitButton.FontFamily, FontWeight = _submitButton.FontWeight
+        };
+        shortLabel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var compactRightWidth = fullRightWidth - _submitButton.DesiredSize.Width +
+            shortLabel.DesiredSize.Width + _submitButton.Padding.Left + _submitButton.Padding.Right;
 
         rightZone.HorizontalAlignment = HorizontalAlignment.Right;
         void ArrangeFooter()
@@ -267,6 +271,13 @@ internal sealed class NoteComposerControl : UserControl
             caption.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
             insert.Width = wide ? 68 : 36;
             var required = toolsWidth - (68 - insert.Width);
+            // 从完整工具栏的实测宽度推算，避免收起后重新测量导致一行、两行反复切换。
+            foreach (var button in overflow)
+            {
+                var hide = avail < required + compactRightWidth + 4;
+                button.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
+                if (hide) required -= toolBtnSize + btnMargin.Right;
+            }
             if (avail >= required + fullRightWidth + 6)
             {
                 _submitButton.Content = fullSubmitText;
@@ -742,26 +753,76 @@ internal sealed class NoteComposerControl : UserControl
     private Popup BuildInsertPopup(Button anchor)
     {
         const int columns = 8, rows = 6;
-        var panel = new StackPanel();
-        var frame = new Border { Child = panel, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(9) };
+        var panel = new StackPanel { Width = 168 };
+        var menu = new StackPanel();
+        var picker = new StackPanel { Visibility = Visibility.Collapsed };
+        panel.Children.Add(menu);
+        panel.Children.Add(picker);
+        var frame = new Border
+        {
+            Child = panel, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(13),
+            Padding = new Thickness(6), Margin = new Thickness(9, 6, 9, 13),
+            Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Opacity = 0.15 }
+        };
         frame.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
         frame.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
-        var popup = new Popup { PlacementTarget = anchor, Placement = PlacementMode.Bottom, StaysOpen = false, AllowsTransparency = true, Child = frame };
+        var popup = new Popup { PlacementTarget = anchor, Placement = PlacementMode.Bottom, HorizontalOffset = -9, StaysOpen = false, AllowsTransparency = true, Child = frame };
         void Insert(string command, string? value = null)
         {
             popup.IsOpen = false;
             _editor.ExecuteCommand(command, value);
         }
-        var divider = NotesThemeHelpers.CreatePillButton("──   分割线", () => Insert("divider"), focusable: false);
-        panel.Children.Add(divider);
-        var label = new TextBlock { Text = "▦  插入表格", FontSize = 12, Margin = new Thickness(3, 8, 0, 5) };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
-        panel.Children.Add(label);
+        void ShowPicker(bool show)
+        {
+            menu.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            picker.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
+        Button Row(StackPanel parent, string glyph, string text, Action action, bool arrow = false)
+        {
+            var line = new DockPanel { Width = 144 };
+            var icon = NotesThemeHelpers.CreateGlyph(glyph, 15, "WarmInk");
+            icon.Margin = new Thickness(0, 0, 11, 0);
+            line.Children.Add(icon);
+            if (arrow)
+            {
+                var next = NotesThemeHelpers.CreateGlyph("M3,1 L8,6 L3,11", 11);
+                DockPanel.SetDock(next, Dock.Right);
+                line.Children.Add(next);
+            }
+            var title = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, FontSize = 13 };
+            title.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+            line.Children.Add(title);
+            var button = new Button
+            {
+                Content = line, Height = 34, Cursor = Cursors.Hand, Focusable = false,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                Template = NotesThemeHelpers.CreateFlatButtonTemplate(7)
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, text);
+            button.MouseEnter += (_, _) => button.SetResourceReference(BackgroundProperty, "WarmResult");
+            button.MouseLeave += (_, _) => button.Background = Brushes.Transparent;
+            button.Click += (_, _) => action();
+            parent.Children.Add(button);
+            return button;
+        }
+        Row(menu, "M1,2 H17 V16 H1 Z M1,7 H17 M7,2 V16", "表格", () => ShowPicker(true), true);
+        Row(menu, NotesThemeHelpers.ImageGlyph, "剪贴板图片", () => { popup.IsOpen = false; PasteImageFromClipboard(); });
+        var separator = new Border { Height = 1, Margin = new Thickness(9, 4, 9, 4) };
+        separator.SetResourceReference(BackgroundProperty, "WarmBorder");
+        menu.Children.Add(separator);
+        Row(menu, NotesThemeHelpers.CodeGlyph, "代码块", () => Insert("codeblock"));
+        Row(menu, "M1,9 H17", "分割线", () => Insert("divider"));
+        Row(menu, NotesThemeHelpers.QuoteGlyph, "引用", () => Insert("quote"));
+        var strike = Row(menu, NotesThemeHelpers.StrikeGlyph, "删除线", () => Insert("strike"));
+        var underline = Row(menu, NotesThemeHelpers.UnderlineGlyph, "下划线", () => Insert("underline"));
+        var italic = Row(menu, NotesThemeHelpers.ItalicGlyph, "斜体", () => Insert("italic"));
+        var back = Row(picker, "M8,1 L3,6 L8,11", "插入表格", () => ShowPicker(false));
+        var label = (TextBlock)((DockPanel)back.Content).Children[1];
         var grid = new UniformGrid { Columns = columns, Rows = rows };
         // 网格的首行始终对应 Markdown 表头，列数和行数独立预览。
         void Preview(int r, int c)
         {
-            label.Text = r == 0 ? "▦  插入表格" : $"▦  表格   {c} 列 × {r} 行";
+            label.Text = r == 0 ? "插入表格" : $"表格   {c} 列 × {r} 行";
             for (var i = 0; i < grid.Children.Count; i++)
                 grid.Children[i].SetValue(OpacityProperty, i / columns < r && i % columns < c ? 1.0 : 0.22);
         }
@@ -780,9 +841,16 @@ internal sealed class NoteComposerControl : UserControl
             tile.Click += (_, _) => Insert("table", $"{r}x{c}");
             grid.Children.Add(tile);
         }
-        popup.Opened += (_, _) => Preview(0, 0);
+        popup.Opened += (_, _) =>
+        {
+            ShowPicker(false);
+            strike.Visibility = _strikeBtn.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+            underline.Visibility = _underlineBtn.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+            italic.Visibility = _italicBtn.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+            Preview(0, 0);
+        };
         popup.Closed += (_, _) => { if (!_detached) _editor.EnsureWebViewFocus(); };
-        panel.Children.Add(grid);
+        picker.Children.Add(grid);
         NotesThemeHelpers.TrackPopup(popup);
         return popup;
     }

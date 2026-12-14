@@ -31,7 +31,8 @@ internal sealed class NoteCardControl : Border
         Action<string>? onSelectTag,
         Action<string>? onNotify,
         bool isExpanded = false,
-        Action<string, bool>? onToggleExpand = null)
+        Action<string, bool>? onToggleExpand = null,
+        string searchText = "")
     {
         CornerRadius = new CornerRadius(11);
         BorderThickness = new Thickness(1);
@@ -41,6 +42,7 @@ internal sealed class NoteCardControl : Border
         SetResourceReference(BorderBrushProperty, isSelected ? "WarmAccent" : "WarmBorder");
 
         var root = new StackPanel();
+        var search = new NoteSearchHighlight(service.SearchTerms(card, searchText), searchText);
 
         // 顶部元信息与快捷操作行
         var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 8), Background = Brushes.Transparent };
@@ -136,10 +138,11 @@ internal sealed class NoteCardControl : Border
             sourceBadge.SetResourceReference(BackgroundProperty, "WarmResult");
             var sourceText = new TextBlock
             {
-                Text = card.SourceTitle.Length > 18 ? card.SourceTitle[..18] + "…" : card.SourceTitle,
+                Text = search.Excerpt(card.SourceTitle, 18),
                 FontSize = 10.5
             };
             sourceText.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            search.Apply(sourceText);
             sourceBadge.Child = sourceText;
             meta.Children.Add(sourceBadge);
         }
@@ -165,6 +168,12 @@ internal sealed class NoteCardControl : Border
                 var chip = NotesThemeHelpers.CreatePillButton("#" + currentTag, () => onSelectTag?.Invoke(currentTag), accentSoft: true, cornerRadius: 5);
                 chip.FontSize = 11.5;
                 chip.FontWeight = FontWeights.Medium;
+                if (search.Active)
+                {
+                    var tagText = new TextBlock { Text = "#" + currentTag };
+                    search.Apply(tagText, tag: true);
+                    chip.Content = tagText;
+                }
                 chip.Padding = new Thickness(7, 2, 7, 2);
                 chip.Margin = new Thickness(0, 0, 5, 3);
                 tagWrap.Children.Add(chip);
@@ -183,6 +192,7 @@ internal sealed class NoteCardControl : Border
                 if (service.CopyTextToClipboard(code)) onNotify?.Invoke("已复制代码块");
             },
             selectable: true);
+        search.Apply(renderedBody);
 
         if (onToggleExpand != null && renderedBody is FrameworkElement bodyEl)
         {
@@ -210,6 +220,8 @@ internal sealed class NoteCardControl : Border
             UpdateFadeBrush();
             bodyHost.Children.Add(fadeOverlay);
             root.Children.Add(bodyHost);
+            var preview = search.Preview(card.Content);
+            if (preview != null) root.Children.Add(preview);
 
             var toggleLabel = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Medium, VerticalAlignment = VerticalAlignment.Center };
             toggleLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarmAccent");
@@ -236,6 +248,7 @@ internal sealed class NoteCardControl : Border
             void ApplyCollapseVisual(double naturalHeight)
             {
                 var isLong = naturalHeight > CollapseTriggerHeight;
+                if (preview != null) preview.Visibility = isLong && !expanded ? Visibility.Visible : Visibility.Collapsed;
                 if (!isLong)
                 {
                     bodyHost.MaxHeight = double.PositiveInfinity;

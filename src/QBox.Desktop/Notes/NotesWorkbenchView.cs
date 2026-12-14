@@ -563,6 +563,7 @@ internal sealed class NotesWorkbenchView : UserControl
                 EnsureCardScroll()?.ScrollToTop();
             },
             onNotify: ShowStatus,
+            searchText: _searchBox.Text,
             isExpanded: _expandedCardIds.Contains(card.Id),
             onToggleExpand: (id, exp) =>
             {
