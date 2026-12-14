@@ -18,6 +18,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--notes-editor-only"]) return NotesEditorProbe.Run();
         if (args is ["--capture-pipeline-only"]) { CapturePipelineProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-only"]) { DesktopVisualProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-125"]) { DesktopVisualProbe.Run(require125: true); return 0; }

@@ -181,13 +181,13 @@ public static partial class NoteMarkdownParser
                     lines.Add(block.Text);
                     break;
                 case NoteBlockKind.Todo:
-                    lines.Add((block.IsChecked ? "[x] " : "[ ] ") + FlattenInlines(block.Text));
+                    lines.Add(new string(' ', block.ListDepth * 2) + (block.IsChecked ? "[x] " : "[ ] ") + FlattenInlines(block.Text));
                     break;
                 case NoteBlockKind.Bullet:
-                    lines.Add("• " + FlattenInlines(block.Text));
+                    lines.Add(new string(' ', block.ListDepth * 2) + "• " + FlattenInlines(block.Text));
                     break;
                 case NoteBlockKind.OrderedList:
-                    lines.Add($"{block.OrderNumber}. " + FlattenInlines(block.Text));
+                    lines.Add(new string(' ', block.ListDepth * 2) + $"{block.OrderNumber}. " + FlattenInlines(block.Text));
                     break;
                 case NoteBlockKind.Quote:
                     lines.Add(FlattenInlines(block.Text));
@@ -297,6 +297,18 @@ public static partial class NoteMarkdownParser
         if (string.IsNullOrEmpty(markdown)) return [];
         var lines = NormalizeLineEndings(markdown).Split('\n');
         var blocks = new List<NoteBlock>();
+        // 用实际缩进列识别层级，兼容两空格、三空格及多位序号。
+        var indents = new Stack<int>();
+        int Depth(string raw, int index)
+        {
+            if (blocks.Count == 0 || blocks[^1].LineIndex != index - 1 ||
+                blocks[^1].Kind is not (NoteBlockKind.Todo or NoteBlockKind.OrderedList or NoteBlockKind.Bullet))
+                indents.Clear();
+            var width = raw[..(raw.Length - raw.TrimStart().Length)].Replace("\t", "    ").Length;
+            while (indents.Count > 0 && indents.Peek() > width) indents.Pop();
+            if (indents.Count == 0 || indents.Peek() < width) indents.Push(width);
+            return indents.Count - 1;
+        }
 
         var i = 0;
         while (i < lines.Length)
@@ -349,7 +361,7 @@ public static partial class NoteMarkdownParser
             if (todo.Success)
             {
                 var isChecked = !string.Equals(todo.Groups[2].Value, " ", StringComparison.Ordinal);
-                blocks.Add(new NoteBlock(NoteBlockKind.Todo, todo.Groups[3].Value.TrimStart(), i, IsChecked: isChecked));
+                blocks.Add(new NoteBlock(NoteBlockKind.Todo, todo.Groups[3].Value.TrimStart(), i, IsChecked: isChecked, ListDepth: Depth(line, i)));
                 i++;
                 continue;
             }
@@ -357,7 +369,7 @@ public static partial class NoteMarkdownParser
             var ordered = OrderedLineRegex().Match(line);
             if (ordered.Success && int.TryParse(ordered.Groups[2].Value, out var orderNum))
             {
-                blocks.Add(new NoteBlock(NoteBlockKind.OrderedList, ordered.Groups[3].Value, i, OrderNumber: orderNum));
+                blocks.Add(new NoteBlock(NoteBlockKind.OrderedList, ordered.Groups[3].Value, i, OrderNumber: orderNum, ListDepth: Depth(line, i)));
                 i++;
                 continue;
             }
@@ -388,7 +400,7 @@ public static partial class NoteMarkdownParser
                 continue;
             }
             // GFM 管道表格：首行表头 + 次行 --- 分隔行 + 后续数据行
-            if (i + 1 < lines.Length && TrySplitTableRow(line, out var headerCells) && IsTableSeparatorRow(lines[i + 1]))
+            if (i + 1 < lines.Length && TrySplitTableRow(line, out var headerCells) && TryTableAlignments(lines[i + 1], headerCells.Length, out var alignments))
             {
                 var startLine = i;
                 var rows = new List<string[]> { headerCells };
@@ -409,13 +421,14 @@ public static partial class NoteMarkdownParser
                         rows[r] = padded;
                     }
                 }
-                blocks.Add(new NoteBlock(NoteBlockKind.Table, "", startLine, TableRows: [.. rows]));
+                blocks.Add(new NoteBlock(NoteBlockKind.Table, "", startLine, TableRows: [.. rows], ColumnAlignments: alignments));
                 continue;
             }
 
-            if ((line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal)) && line.Length > 2)
+            var bullet = line.TrimStart();
+            if (bullet.StartsWith("- ", StringComparison.Ordinal) || bullet.StartsWith("* ", StringComparison.Ordinal))
             {
-                blocks.Add(new NoteBlock(NoteBlockKind.Bullet, line[2..], i));
+                blocks.Add(new NoteBlock(NoteBlockKind.Bullet, bullet[2..], i, ListDepth: Depth(line, i)));
                 i++;
                 continue;
             }
@@ -656,27 +669,37 @@ public static partial class NoteMarkdownParser
         cells = [];
         var trimmed = line.Trim();
         if (!trimmed.Contains('|')) return false;
-        if (trimmed.StartsWith('|')) trimmed = trimmed[1..];
-        if (trimmed.EndsWith('|')) trimmed = trimmed[..^1];
-        var parts = trimmed.Split('|');
-        if (parts.Length < 2) return false;
-        for (var i = 0; i < parts.Length; i++)
-            parts[i] = parts[i].Trim();
-        cells = parts;
-        return true;
+        // 仅未转义的竖线分列，保留普通反斜杠及首尾空单元格。
+        var parts = new List<string>();
+        var cell = new StringBuilder();
+        var outer = trimmed.StartsWith('|');
+        var closed = false;
+        for (int i = outer ? 1 : 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (ch == '\\' && i + 1 < trimmed.Length && trimmed[i + 1] is '|' or '\\')
+                cell.Append(trimmed[++i]);
+            else if (ch == '|')
+            {
+                parts.Add(cell.ToString().Trim());
+                cell.Clear();
+                closed = i == trimmed.Length - 1;
+            }
+            else cell.Append(ch);
+        }
+        if (!closed) parts.Add(cell.ToString().Trim());
+        cells = parts.ToArray();
+        return cells.Length >= 2 || (outer && closed && cells.Length == 1);
     }
 
-    private static bool IsTableSeparatorRow(string line)
+    private static bool TryTableAlignments(string line, int columns, out string[] alignments)
     {
-        if (!TrySplitTableRow(line, out var cells)) return false;
+        alignments = [];
+        if (!TrySplitTableRow(line, out var cells) || cells.Length != columns) return false;
         foreach (var cell in cells)
-        {
-            if (cell.Length < 3) return false;
-            var s = cell.Trim(':');
-            if (s.Length < 1) return false;
-            foreach (var ch in s)
-                if (ch != '-') return false;
-        }
+            if (!Regex.IsMatch(cell, @"^:?-{2,}:?$")) return false;
+        alignments = cells.Select(c => c.EndsWith(':') ? (c.StartsWith(':') ? "center" : "right")
+            : c.StartsWith(':') ? "left" : "").ToArray();
         return true;
     }
 

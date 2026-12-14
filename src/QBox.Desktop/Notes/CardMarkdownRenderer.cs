@@ -70,43 +70,17 @@ internal static class CardMarkdownRenderer
         };
         if (customFont != null) doc.FontFamily = customFont;
 
-        List? activeList = null;
-        TextMarkerStyle? activeMarker = null;
-
-        void FlushList()
-        {
-            if (activeList != null)
-            {
-                doc.Blocks.Add(activeList);
-                activeList = null;
-                activeMarker = null;
-            }
-        }
-
         foreach (var block in blocks)
         {
             if (block.Kind is NoteBlockKind.Bullet or NoteBlockKind.OrderedList)
             {
-                var marker = block.Kind == NoteBlockKind.OrderedList ? TextMarkerStyle.Decimal : TextMarkerStyle.Disc;
-                if (activeList == null || activeMarker != marker)
-                {
-                    FlushList();
-                    activeList = new List
-                    {
-                        MarkerStyle = marker,
-                        Margin = new Thickness(0, 2, 0, 4),
-                        Padding = new Thickness(18, 0, 0, 0),
-                        MarkerOffset = 6
-                    };
-                    activeMarker = marker;
-                }
-                var lp = new Paragraph { Margin = new Thickness(0, 1, 0, 2), LineHeight = 21.5 };
-                PopulateInlines(lp.Inlines, block.Text, 13.5, onSelectTag, customAccent);
-                activeList.ListItems.Add(new ListItem(lp));
+                // 子项前后的父级编号沿用原文，避免 FlowDocument 从 1 重新计数。
+                var item = new Paragraph { Margin = new Thickness(18 * block.ListDepth + 4, 1, 0, 2), LineHeight = 21.5 };
+                item.Inlines.Add(new Run(block.Kind == NoteBlockKind.Bullet ? "•  " : $"{block.OrderNumber}. "));
+                PopulateInlines(item.Inlines, block.Text, 13.5, onSelectTag, customAccent);
+                doc.Blocks.Add(item);
                 continue;
             }
-
-            FlushList();
 
             switch (block.Kind)
             {
@@ -127,7 +101,7 @@ internal static class CardMarkdownRenderer
                     break;
 
                 case NoteBlockKind.Todo:
-                    var todoPara = new Paragraph { Margin = new Thickness(0, 2, 0, 3), LineHeight = 21.5 };
+                    var todoPara = new Paragraph { Margin = new Thickness(18 * block.ListDepth, 2, 0, 3), LineHeight = 21.5 };
                     var check = new CheckBox
                     {
                         IsChecked = block.IsChecked,
@@ -190,7 +164,13 @@ internal static class CardMarkdownRenderer
 
                 case NoteBlockKind.Table:
                     if (block.TableRows is { Length: > 0 } rows)
-                        doc.Blocks.Add(BuildFlowTable(rows, onSelectTag, customAccent));
+                    {
+                        // 宽表单独横向滚动，避免撑开整张卡片；普通表格仍参与正文跨段选择。
+                        if (rows[0].Length > 5)
+                            doc.Blocks.Add(new BlockUIContainer(BuildStaticTable(rows, block.ColumnAlignments, onSelectTag, customInk, customAccent, customFont)));
+                        else
+                            doc.Blocks.Add(BuildFlowTable(rows, block.ColumnAlignments, onSelectTag, customAccent));
+                    }
                     break;
 
                 default:
@@ -200,8 +180,6 @@ internal static class CardMarkdownRenderer
                     break;
             }
         }
-
-        FlushList();
 
         var rtb = new RichTextBox(doc)
         {
@@ -272,7 +250,15 @@ internal static class CardMarkdownRenderer
         return section;
     }
 
-    private static Table BuildFlowTable(string[][] rows, Action<string>? onSelectTag, Brush? customAccent)
+    private static TextAlignment Alignment(string[]? alignments, int column) =>
+        alignments != null && column < alignments.Length ? alignments[column] switch
+        {
+            "center" => TextAlignment.Center,
+            "right" => TextAlignment.Right,
+            _ => TextAlignment.Left
+        } : TextAlignment.Left;
+
+    private static Table BuildFlowTable(string[][] rows, string[]? alignments, Action<string>? onSelectTag, Brush? customAccent)
     {
         var table = new Table
         {
@@ -299,6 +285,7 @@ internal static class CardMarkdownRenderer
                 {
                     Margin = new Thickness(0),
                     FontSize = 12.5,
+                    TextAlignment = Alignment(alignments, c),
                     FontWeight = isHeader ? FontWeights.SemiBold : FontWeights.Normal,
                     LineHeight = 19
                 };
@@ -378,15 +365,15 @@ internal static class CardMarkdownRenderer
 
                 case NoteBlockKind.Table:
                     if (block.TableRows is { Length: > 0 } staticRows)
-                        panel.Children.Add(BuildStaticTable(staticRows, onSelectTag, customInk, customAccent, customFont));
+                        panel.Children.Add(BuildStaticTable(staticRows, block.ColumnAlignments, onSelectTag, customInk, customAccent, customFont));
                     break;
 
                 case NoteBlockKind.Bullet:
-                    panel.Children.Add(BuildStaticListRow("•", block.Text, onSelectTag, customInk, customAccent, customFont));
+                    panel.Children.Add(BuildStaticListRow(block.ListDepth, "•", block.Text, onSelectTag, customInk, customAccent, customFont));
                     break;
 
                 case NoteBlockKind.OrderedList:
-                    panel.Children.Add(BuildStaticListRow($"{block.OrderNumber}.", block.Text, onSelectTag, customInk, customAccent, customFont));
+                    panel.Children.Add(BuildStaticListRow(block.ListDepth, $"{block.OrderNumber}.", block.Text, onSelectTag, customInk, customAccent, customFont));
                     break;
 
                 default:
@@ -398,12 +385,12 @@ internal static class CardMarkdownRenderer
         }
     }
 
-    private static UIElement BuildStaticListRow(string marker, string text, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent, FontFamily? customFont)
+    private static UIElement BuildStaticListRow(int depth, string marker, string text, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent, FontFamily? customFont)
     {
-        var grid = new Grid { Margin = new Thickness(0, 1.5, 0, 2.5) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+        var grid = new Grid { Margin = new Thickness(depth * 18, 1.5, 0, 2.5) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var markerText = new TextBlock { Text = marker, FontSize = 13, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 1, 0, 0) };
+        var markerText = new TextBlock { Text = marker, FontSize = 13, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 1, 7, 0) };
         if (customAccent != null) markerText.Foreground = customAccent;
         else markerText.SetResourceReference(TextBlock.ForegroundProperty, "WarmAccent");
         var body = CreateStaticTextBlock(text, 13.5, "WarmInk", onSelectTag, customInk, customAccent, customFont);
@@ -415,7 +402,7 @@ internal static class CardMarkdownRenderer
 
     private static UIElement BuildStaticTodoRow(NoteBlock block, Action<int>? onToggleTodo, Action<string>? onSelectTag, Brush? customInk, Brush? customMuted, Brush? customAccent, FontFamily? customFont)
     {
-        var grid = new Grid { Margin = new Thickness(0, 2, 0, 2.5) };
+        var grid = new Grid { Margin = new Thickness(block.ListDepth * 18, 2, 0, 2.5) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var check = new CheckBox { IsChecked = block.IsChecked, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 7, 0), Cursor = Cursors.Hand, Focusable = false };
@@ -429,7 +416,7 @@ internal static class CardMarkdownRenderer
         return grid;
     }
 
-    private static UIElement BuildStaticTable(string[][] rows, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent, FontFamily? customFont)
+    private static UIElement BuildStaticTable(string[][] rows, string[]? alignments, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent, FontFamily? customFont)
     {
         var outer = new Border
         {
@@ -461,13 +448,20 @@ internal static class CardMarkdownRenderer
 
                 var cellText = c < rows[r].Length ? rows[r][c] : "";
                 cellBorder.Child = CreateStaticTextBlock(cellText, 12.5, "WarmInk", onSelectTag, customInk, customAccent, customFont, isHeader ? FontWeights.SemiBold : FontWeights.Normal);
+                ((TextBlock)cellBorder.Child).TextAlignment = Alignment(alignments, c);
                 Grid.SetRow(cellBorder, r);
                 Grid.SetColumn(cellBorder, c);
                 grid.Children.Add(cellBorder);
             }
         }
         outer.Child = grid;
-        return outer;
+        if (colCount <= 5) return outer;
+        outer.Width = colCount * 96;
+        return new ScrollViewer
+        {
+            Content = outer, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false
+        };
     }
 
     private static UIElement BuildInlineImageBox(string relativePath, NotesService service)

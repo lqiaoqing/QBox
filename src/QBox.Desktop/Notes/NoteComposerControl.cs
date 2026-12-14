@@ -52,6 +52,7 @@ internal sealed class NoteComposerControl : UserControl
     private readonly StackPanel _tagPopupList;
     private readonly Popup _highlightPopup;
     private readonly Popup _headingPopup;
+    private readonly Popup _insertPopup;
     private readonly List<(int Level, Button Button)> _headingButtons = [];
     private int _currentHeadingLevel;
     private readonly List<string> _pendingAttachments = [];
@@ -125,7 +126,7 @@ internal sealed class NoteComposerControl : UserControl
         var footer = new DockPanel { LastChildFill = true };
 
         var rightZone = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        // 方案 A：统一紧凑 23px 图标按钮，确保默认 960px 窗口宽度下全部工具与操作区稳稳单行展示。
+        // 窄窗优先压缩保存文案，保留各入口一致的按键热区。
         var toolBtnSize = 23.0;
         var toolGlyphSize = compact ? 12.0 : 12.5;
 
@@ -175,7 +176,7 @@ internal sealed class NoteComposerControl : UserControl
         }
 
         var fullSubmitText = inlineEdit ? "保存 · Ctrl+Enter" : (compact ? "存入 · Ctrl+Enter" : "存入卡片 · Ctrl+Enter");
-        var compactSubmitText = inlineEdit ? "保存" : "存入 · Ctrl+Enter";
+        var compactSubmitText = inlineEdit ? "保存" : "存入";
         _submitButton = new Button
         {
             Content = fullSubmitText,
@@ -189,6 +190,7 @@ internal sealed class NoteComposerControl : UserControl
         };
         _submitButton.SetResourceReference(Control.BackgroundProperty, "WarmAccent");
         _submitButton.SetResourceReference(Control.ForegroundProperty, "WarmOnAccent");
+        _submitButton.ToolTip = fullSubmitText;
         _submitButton.Click += (_, _) => Submit();
         rightZone.Children.Add(_submitButton);
         DockPanel.SetDock(rightZone, Dock.Right);
@@ -212,6 +214,8 @@ internal sealed class NoteComposerControl : UserControl
             tools.Children.Add(sep);
         }
 
+        var insert = AddTool("M9,3 V15 M3,9 H15", "插入分割线或表格", () => ToggleInsertPopup(), 14, 1.8);
+        _insertPopup = BuildInsertPopup(insert);
         AddTool(NotesThemeHelpers.TagGlyph, "插入 #标签（弹出已有标签列表）", () => _editor.ExecuteCommand("tag"), toolGlyphSize);
         AddTool(NotesThemeHelpers.ImageGlyph, "在光标处插入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
         AddSep();
@@ -230,12 +234,13 @@ internal sealed class NoteComposerControl : UserControl
         AddTool(NotesThemeHelpers.QuoteGlyph, "引用块（行首 > + 空格）", () => _editor.ExecuteCommand("quote"));
         AddTool(NotesThemeHelpers.CodeGlyph, "代码块（``` + 回车）", () => _editor.ExecuteCommand("codeblock"));
 
-        // 两档响应式底栏：宽裕时显示完整文案，默认 960px 宽自动精简为「存入 · Ctrl+Enter」保持单行，极窄才折行。
+        // 将字数增长所占的空间计入折行阈值，避免长文中工具按钮单独掉行。
         tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var toolsWidth = tools.DesiredSize.Width;
         _submitButton.Content = fullSubmitText;
         rightZone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var fullRightWidth = rightZone.DesiredSize.Width;
+        var countWidth = _wordCountText.DesiredSize.Width;
         _submitButton.Content = compactSubmitText;
         rightZone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var compactRightWidth = rightZone.DesiredSize.Width;
@@ -244,7 +249,7 @@ internal sealed class NoteComposerControl : UserControl
         rightZone.HorizontalAlignment = HorizontalAlignment.Right;
         void ArrangeFooter()
         {
-            var avail = footer.ActualWidth;
+            var avail = footer.ActualWidth - Math.Max(0, _wordCountText.DesiredSize.Width - countWidth);
             if (avail <= 0) return;
             if (avail >= toolsWidth + fullRightWidth + 6)
             {
@@ -266,6 +271,7 @@ internal sealed class NoteComposerControl : UserControl
             }
         }
         footer.SizeChanged += (_, _) => ArrangeFooter();
+        _wordCountText.SizeChanged += (_, _) => ArrangeFooter();
         // 避免页面尚未就绪时吞掉工具栏命令或提前提交空内容。
         footer.IsEnabled = false;
         _editor.ReadyChanged += ready => footer.IsEnabled = ready;
@@ -288,6 +294,7 @@ internal sealed class NoteComposerControl : UserControl
         // 列表回收槽位时只收起弹层，浏览器由所属窗口统一释放。
         Unloaded += (_, _) =>
         {
+            _insertPopup.IsOpen = false;
             _tagPopup.IsOpen = false;
             _highlightPopup.IsOpen = false;
             _headingPopup.IsOpen = false;
@@ -321,6 +328,7 @@ internal sealed class NoteComposerControl : UserControl
     {
         if (_detached) return;
         _detached = true;
+        _insertPopup.IsOpen = false;
         _tagPopup.IsOpen = false;
         _highlightPopup.IsOpen = false;
         _headingPopup.IsOpen = false;
@@ -707,6 +715,62 @@ internal sealed class NoteComposerControl : UserControl
         return popup;
     }
 
+    private void ToggleInsertPopup()
+    {
+        CloseTagPopup();
+        _headingPopup.IsOpen = false;
+        _highlightPopup.IsOpen = false;
+        _insertPopup.IsOpen = !_insertPopup.IsOpen;
+    }
+
+    private Popup BuildInsertPopup(Button anchor)
+    {
+        const int columns = 8, rows = 6;
+        var panel = new StackPanel();
+        var frame = new Border { Child = panel, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(9) };
+        frame.SetResourceReference(Border.BackgroundProperty, "WarmSurface");
+        frame.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        var popup = new Popup { PlacementTarget = anchor, Placement = PlacementMode.Bottom, StaysOpen = false, AllowsTransparency = true, Child = frame };
+        void Insert(string command, string? value = null)
+        {
+            popup.IsOpen = false;
+            _editor.ExecuteCommand(command, value);
+        }
+        var divider = NotesThemeHelpers.CreatePillButton("──   分割线", () => Insert("divider"), focusable: false);
+        panel.Children.Add(divider);
+        var label = new TextBlock { Text = "插入表格", FontSize = 12, Margin = new Thickness(3, 8, 0, 5) };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+        panel.Children.Add(label);
+        var grid = new UniformGrid { Columns = columns, Rows = rows };
+        // 网格的首行始终对应 Markdown 表头，列数和行数独立预览。
+        void Preview(int r, int c)
+        {
+            label.Text = r == 0 ? "插入表格" : $"表格   {c} 列 × {r} 行";
+            for (var i = 0; i < grid.Children.Count; i++)
+                grid.Children[i].SetValue(OpacityProperty, i / columns < r && i % columns < c ? 1.0 : 0.22);
+        }
+        for (int i = 0; i < columns * rows; i++)
+        {
+            int r = i / columns + 1, c = i % columns + 1;
+            var tile = new Button
+            {
+                Width = 19, Height = 19, Margin = new Thickness(1), Focusable = false,
+                Cursor = Cursors.Hand, BorderThickness = new Thickness(0),
+                Template = NotesThemeHelpers.CreateFlatButtonTemplate(3)
+            };
+            tile.SetResourceReference(BackgroundProperty, "WarmAccent");
+            System.Windows.Automation.AutomationProperties.SetName(tile, $"插入 {c} 列 {r} 行表格");
+            tile.MouseEnter += (_, _) => Preview(r, c);
+            tile.Click += (_, _) => Insert("table", $"{r}x{c}");
+            grid.Children.Add(tile);
+        }
+        popup.Opened += (_, _) => Preview(0, 0);
+        popup.Closed += (_, _) => { if (!_detached) _editor.EnsureWebViewFocus(); };
+        panel.Children.Add(grid);
+        NotesThemeHelpers.TrackPopup(popup);
+        return popup;
+    }
+
     private void ToggleHighlightPopup()
     {
         CloseTagPopup();
@@ -858,6 +922,7 @@ internal sealed class NoteComposerControl : UserControl
 
     private void OnEditorEscapeRequested()
     {
+        if (_insertPopup.IsOpen) { _insertPopup.IsOpen = false; return; }
         if (_highlightPopup.IsOpen) { _highlightPopup.IsOpen = false; return; }
         if (_headingPopup.IsOpen) { _headingPopup.IsOpen = false; return; }
         if (_tagPopup.IsOpen) { CloseTagPopup(); return; }

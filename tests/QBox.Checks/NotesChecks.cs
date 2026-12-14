@@ -240,6 +240,33 @@ internal static class NotesChecks
             }
             finally { DeleteDir(root); }
         });
+        checks.Run("速记五级混排保留起始编号、层级与待办原始行号", () =>
+        {
+            var md = "4. 一级\n   - 二级\n     - [ ] 三级\n       1. 四级\n          - 五级\n5. 下一个\n\n---\n- [x] 独立";
+            var blocks = NoteMarkdownParser.ParseBlocks(md);
+            True(blocks.Select(b => b.ListDepth).SequenceEqual(new[] { 0, 1, 2, 3, 4, 0, 0, 0 }));
+            Equal(4, blocks[0].OrderNumber);
+            Equal(5, blocks[5].OrderNumber);
+            Equal(NoteBlockKind.Divider, blocks[6].Kind);
+            Equal(2, blocks[2].LineIndex);
+            Equal(md.Replace("[ ] 三级", "[x] 三级"), NoteMarkdownParser.ToggleTodoAtLine(md, blocks[2].LineIndex));
+            True(NoteMarkdownParser.ToPlainText(md).Contains("        • 五级"));
+        });
+
+        checks.Run("速记管道表格保留转义、空格、列对齐及单列表头", () =>
+        {
+            var table = NoteMarkdownParser.ParseBlocks("| 项目 | 状态 | 备注 |\n| :--- | :---: | ---: |\n| A\\|B | | C:\\data |\n| X | Y |").Single();
+            True(table.ColumnAlignments!.SequenceEqual(new[] { "left", "center", "right" }));
+            var rows = table.TableRows!;
+            Equal(3, rows.Length);
+            Equal("A|B", rows[1][0]);
+            Equal("", rows[1][1]);
+            Equal(@"C:\data", rows[1][2]);
+            Equal("", rows[2][2]);
+            Equal(1, NoteMarkdownParser.ParseBlocks("| 列 |\n| --- |\n| 值 |").Single().TableRows![1].Length);
+            True(NoteMarkdownParser.ParseBlocks("A | B\n---\n文字").All(b => b.Kind != NoteBlockKind.Table));
+        });
+
         checks.Run("速记扩展 Markdown 解析：斜体、命名链接与 GFM 表格（含纯文本导出与字数统计）", () =>
         {
             var md = """

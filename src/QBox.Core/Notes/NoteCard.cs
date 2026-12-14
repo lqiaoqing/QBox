@@ -134,7 +134,9 @@ public sealed record NoteBlock(
     string? Language = null,
     int OrderNumber = 0,
     string[][]? TableRows = null,
-    string? ImagePath = null);
+    string? ImagePath = null,
+    int ListDepth = 0,
+    string[]? ColumnAlignments = null);
 
 /// <summary>
 /// Markdown 行内样式组合标记（支持加粗、斜体、下划线、高亮、删除线等任意嵌套组合）。

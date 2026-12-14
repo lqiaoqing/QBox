@@ -379,7 +379,12 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             var rgn = CreateRectRgn(clip.Item2, clip.Item3, clip.Item4, clip.Item5);
             if (rgn == 0) return;
             if (SetWindowRgn(hwnd, rgn, true) == 0) DeleteObject(rgn);
-            else _lastClip = clip;
+            else
+            {
+                _lastClip = clip;
+                // 内嵌编辑器高于滚动视口，网页必须按实际可见区定位表格菜单。
+                if (_webReady) PostJson(new { type = "clip", top = visTop, bottom = visBottom });
+            }
         }
         catch
         {
@@ -491,6 +496,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             {
                 case "ready":
                     _webReady = true;
+                    _lastClip = null;
+                    UpdateScrollClipRegion();
                     PushThemeToWeb();
                     PostJson(new { type = "setExpanded", expanded = _expanded });
                     if (_isSourceMode)
@@ -737,8 +744,19 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     {
         if (_fallbackBox == null) return;
         var sel = _fallbackBox.SelectedText;
+        static string PlainTable(string? size)
+        {
+            var dims = size?.Split('x');
+            if (dims?.Length != 2 || !int.TryParse(dims[0], out var rows) || !int.TryParse(dims[1], out var cols) ||
+                rows is < 1 or > 6 || cols is < 1 or > 8) return "";
+            var row = "|" + string.Concat(System.Linq.Enumerable.Repeat("   |", cols)) + "\n";
+            return "\n" + row + "|" + string.Concat(System.Linq.Enumerable.Repeat(" --- |", cols)) + "\n"
+                + string.Concat(System.Linq.Enumerable.Repeat(row, rows - 1));
+        }
         var replacement = command switch
         {
+            "divider" => sel + "\n---\n",
+            "table" => sel + PlainTable(arg),
             "bold" => $"**{sel}**",
             "italic" => $"*{sel}*",
             "underline" => $"<u>{sel}</u>",

@@ -139,31 +139,22 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   color: var(--accent);
   font-weight: 500;
 }
-#wysiwyg .todo-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 2px 0 4px 0;
-}
-#wysiwyg .todo-item input[type="checkbox"] {
-  margin: 4px 0 0 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-#wysiwyg .todo-item .todo-text {
-  flex: 1;
-  min-width: 8px;
-  outline: none;
-}
-#wysiwyg .todo-item[data-checked="true"] .todo-text {
-  text-decoration: line-through;
-  color: var(--muted);
-}
+#wysiwyg ul.tasks { list-style:none; padding-left:20px }
+#wysiwyg .todo-item > input { margin: 0 5px 0 -19px; accent-color:var(--accent); cursor:pointer }
+#wysiwyg .todo-item[data-checked="true"] > .todo-text { text-decoration:line-through; color:var(--muted) }
+#wysiwyg li > .list-text { min-width: 3px }
+#wysiwyg .grid-block { overflow-x:auto; margin:4px 0; padding:20px; }
+#wysiwyg td.active-cell,#wysiwyg th.active-cell { box-shadow:inset 0 0 0 1.5px var(--accent); }
+#table-tools button { font:12px "Microsoft YaHei UI"; color:var(--ink); border:0; border-radius:5px; background:transparent; cursor:pointer }
+#table-tools .grid-handle { position:fixed; z-index:9; padding:0; width:18px; height:18px; background:var(--result); color:var(--accent); touch-action:none; }
+#table-tools.grid-menu { position:fixed; z-index:10; display:grid; grid-template-columns:repeat(2,1fr); background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:5px; overflow-y:auto; box-shadow:0 3px 12px #0002 }
+#table-tools.grid-menu button { text-align:left; padding:5px 10px; white-space:nowrap }
+#table-tools.grid-menu button:disabled { opacity:.38; cursor:default }
+#table-tools button:enabled:hover { color:var(--accent); background:var(--selected) }
 #wysiwyg table {
   border-collapse: collapse;
   width: 100%;
-  margin: 5px 0 7px 0;
+  margin: 0;
   font-size: 12.5px;
 }
 #wysiwyg th, #wysiwyg td {
@@ -464,20 +455,369 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     return out;
   }
 
-  function splitTableRow(line) {
-    let t = line.trim();
-    if (!t.includes('|')) return null;
-    if (t.startsWith('|')) t = t.slice(1);
-    if (t.endsWith('|')) t = t.slice(0, -1);
-    const parts = t.split('|').map(c => c.trim());
-    return parts.length >= 2 ? parts : null;
+  // 与 C# 回读规则一致：仅未转义的管道符分列，空列和原始反斜杠保留。
+  function splitTableRow(line, positions = false) {
+    const raw = line.trim();
+    if (!raw.includes('|')) return null;
+    const outer = raw.startsWith('|'), parts = [];
+    let cell = '', closed = false, start = outer ? 1 : 0;
+    function push() {
+      parts.push(positions ? line.indexOf(raw)+start+cell.length-cell.trimStart().length : cell.trim());
+      cell = '';
+    }
+    for (let i=start; i<raw.length; i++) {
+      if (raw[i] === '\\' && ['\\','|'].includes(raw[i+1])) cell += raw[++i];
+      else if (raw[i] === '|') {
+        push();
+        closed = i === raw.length-1;
+        start = i+1;
+      } else cell += raw[i];
+    }
+    if (!closed) push();
+    return parts.length >= 2 || (outer && closed && parts.length===1) ? parts : null;
   }
 
-  function isTableSep(line) {
+  function isTableSep(line, cols) {
     const cells = splitTableRow(line);
-    if (!cells) return false;
-    return cells.every(c => /^:?-{3,}:?$/.test(c));
+    return cells && cells.length===cols && cells.every(c => /^:?-{2,}:?$/.test(c));
   }
+
+  function tableElement(rows, separators = [], markdown = false) {
+    const wrap = document.createElement('section');
+    wrap.className = 'grid-block';
+    const table = document.createElement('table');
+    wrap.append(table);
+    const head = table.createTHead(), body = table.createTBody();
+    const cols = rows.reduce((n,row)=>Math.max(n,row.length),0);
+    rows.forEach((row,r) => {
+      const tr = (r ? body : head).insertRow();
+      for (let c=0; c<cols; c++) {
+        const cell = document.createElement(r ? 'td' : 'th');
+        const sep = separators[c] || '';
+        cell.style.textAlign = sep.endsWith(':') ? (sep.startsWith(':')?'center':'right') : sep.startsWith(':')?'left':'';
+        const text = row[c] || '';
+        cell.innerHTML = (markdown ? renderInlinesHtml(text) : escHtml(text)) || '<br>';
+        tr.append(cell);
+      }
+    });
+    return wrap;
+  }
+
+  function serializeTable(table) {
+    const lines = [];
+    for (const tr of table.rows) {
+      const values = Array.from(tr.cells, cell => serializeChildrenInlines(cell)
+        .replace(/\n/g,' ').replace(/[\\|]/g, '\\$&'));
+      lines.push('| ' + values.join(' | ') + ' |');
+      if (!tr.rowIndex) lines.push('| ' + Array.from(tr.cells, cell =>
+        ({left:':---',center:':---:',right:'---:'}[cell.style.textAlign] || '---')).join(' | ') + ' |');
+    }
+    return lines;
+  }
+
+  function currentCell() {
+    const node = getSelection().focusNode;
+    const cell = (node?.nodeType===1 ? node : node?.parentElement)?.closest('th,td');
+    return cell && wysiwyg.contains(cell) ? cell : null;
+  }
+
+  function focusCell(cell, end=false) {
+    if (!cell) return;
+    wysiwyg.focus({preventScroll:true});
+    const p = textPoint(cell,end ? cell.textContent.length : 0);
+    getSelection().setBaseAndExtent(...p,...p);
+    cell.scrollIntoView({block:'nearest', inline:'nearest'});
+    revealCaret();
+  }
+
+  function afterBlock(block) {
+    let next = block.nextElementSibling;
+    if (!next?.matches('p')) { next=makeRow('p',''); block.after(next); }
+    caret(rowsOf(wysiwyg).indexOf(next),0);
+    revealCaret();
+  }
+
+  function insertBlock(block) {
+    let row = findCurrentBlock();
+    if (row?.matches('pre,.grid-block')) return;
+    if (!row) wysiwyg.append(block);
+    else if (row.matches('p') && !row.textContent) row.replaceWith(block);
+    else if (row.matches('p') && getSelection().isCollapsed) {
+      const range = getSelection().getRangeAt(0).cloneRange();
+      if (row.contains(range.startContainer)) {
+        range.setEnd(row,row.childNodes.length);
+        const tail = range.extractContents();
+        row.after(block);
+        if (tail.textContent) {
+          const next = document.createElement('p');
+          next.append(tail);
+          block.after(next);
+        }
+        if (!row.textContent) row.remove();
+      } else row.after(block);
+    } else row.after(block);
+    if (block.matches('.grid-block')) {
+      // 相邻管道表格必须用空行隔开，否则回读会把第二张表的表头吞成数据行。
+      if (block.previousElementSibling?.matches('.grid-block')) block.before(makeRow('p',''));
+      if (block.nextElementSibling?.matches('.grid-block')) block.after(makeRow('p',''));
+      focusCell(block.querySelector('th'));
+    } else afterBlock(block);
+  }
+
+  function insertStructure(cmd,arg) {
+    const [r,c] = (arg || '3x3').split('x').map(Number);
+    const block = cmd==='divider' ? document.createElement('hr') :
+      tableElement(Array.from({length:r},()=>Array(c).fill('')));
+    if (!isSourceMode) insertBlock(block);
+    else {
+      const lines = sourceToMarkdown().split('\n');
+      const pos = getSourceCaretPosition();
+      let idx = pos.line + (lines[pos.line]?.trim()?1:0);
+      if (cmd==='table' && idx>0 && splitTableRow(lines[idx-1])) {
+        lines.splice(idx,0,'');
+        idx++;
+      }
+      const md = cmd==='divider' ? ['---',''] : serializeTable(block.firstChild);
+      if (cmd==='table' && splitTableRow(lines[idx+(lines[idx]===''?1:0)] || '')) md.push('');
+      lines.splice(idx, lines[idx]===''?1:0, ...md);
+      renderSourceFromMarkdown(lines.join('\n'));
+      setSourceCaretPosition(cmd==='divider'?idx+1:idx,cmd==='divider'?0:2);
+    }
+  }
+
+  function addRow(table, index) {
+    const row = table.tBodies[0].insertRow(index-1);
+    for (const header of table.rows[0].cells) {
+      const cell = row.insertCell();
+      cell.style.textAlign = header.style.textAlign;
+      cell.innerHTML = '<br>';
+    }
+    return row;
+  }
+
+  function addColumn(table, index) {
+    for (const row of table.rows) {
+      const cell = document.createElement(row.rowIndex?'td':'th');
+      cell.innerHTML = '<br>';
+      row.insertBefore(cell,row.cells[index] || null);
+    }
+  }
+
+  function tableAction(cell, op, target) {
+    if (!cell?.isConnected) return;
+    rememberSelection();
+    const table=cell.closest('table'), wrap=table.parentElement;
+    let r=cell.parentElement.rowIndex, c=cell.cellIndex;
+    const rows=table.rows, cols=rows[0].cells.length;
+    hideTableTools();
+    switch (op) {
+      case 'above': r=Math.max(1,r); addRow(table,r); break;
+      case 'below': addRow(table,++r); break;
+      case 'appendRow': r=rows.length; c=0; addRow(table,r); break;
+      case 'before': addColumn(table,c); break;
+      case 'after': addColumn(table,++c); break;
+      case 'appendColumn': c=cols; addColumn(table,c); break;
+      case 'left': case 'center': case 'right':
+        for (const row of rows) row.cells[c].style.textAlign=op;
+        break;
+      case 'moveRow':
+        if (!r || target<1 || target>=rows.length || target===r) return;
+        rows[r].parentElement.insertBefore(rows[r],rows[target+(target>r?1:0)] || null);
+        r=target;
+        break;
+      case 'moveColumn':
+        if (target<0 || target>=cols || target===c) return;
+        for (const row of rows) row.insertBefore(row.cells[c],row.cells[target+(target>c?1:0)] || null);
+        c=target;
+        break;
+      case 'deleteRow':
+        if (!r) return;
+        table.deleteRow(r);
+        r=Math.min(r,rows.length-1);
+        break;
+      case 'deleteColumn':
+        if (cols===1) return;
+        for (const row of rows) row.deleteCell(c);
+        c=Math.min(c,cols-2);
+        break;
+      case 'deleteTable': {
+        const p=makeRow('p','');
+        wrap.replaceWith(p);
+        caret(rowsOf(wysiwyg).indexOf(p),0);
+        notifyChange();
+        return;
+      }
+      default: return;
+    }
+    focusCell(rows[r].cells[c]);
+    notifyChange();
+  }
+
+  function tableKeys(e, cell) {
+    const table=cell.closest('table'), rows=table.rows, count=rows[0].cells.length;
+    let r=cell.parentElement.rowIndex,c=cell.cellIndex;
+    if (e.key==='Escape') {
+      hideTableTools();
+      afterBlock(table.parentElement);
+      return true;
+    }
+    if (!['Tab','Enter'].includes(e.key)) return false;
+    if (e.key==='Enter') r++;
+    else {
+      c+=e.shiftKey?-1:1;
+      if (c<0) { if (!r) return true; c=count-1; r--; }
+      if (c===count) { c=0; r++; }
+    }
+    const grow = r===rows.length;
+    if (grow) addRow(table,r);
+    focusCell(rows[r].cells[c]);
+    if (grow) notifyChange();
+    return true;
+  }
+
+  // 手柄和菜单独立于 contenteditable，避免保存、全选或撤销把操作按钮写进正文。
+  const tools = document.createElement('div');
+  tools.id='table-tools';
+  document.body.append(tools);
+  let hoverCell=null, drag=null, hideTimer=0;
+  function hideTableTools() {
+    clearTimeout(hideTimer);
+    tools.replaceChildren();
+    tools.className='';
+    hoverCell=null;
+    drag=null;
+  }
+
+  function toolButton(label,hint,action) {
+    const b=document.createElement('button');
+    b.type='button';
+    b.textContent=label;
+    b.title=hint;
+    b.setAttribute('aria-label',hint);
+    b.tabIndex=-1;
+    b.onmousedown=e=>e.preventDefault();
+    b.onclick=action;
+    tools.append(b);
+    return b;
+  }
+
+  function menuFor(cell,x,y,axis='') {
+    hideTableTools();
+    tools.className='grid-menu';
+    const r=cell.parentElement.rowIndex, c=cell.cellIndex, table=cell.closest('table');
+    function action(label,op,index,disabled=false) {
+      const b=toolButton(label,label,()=>tableAction(cell,op,index));
+      b.disabled=disabled;
+    }
+    if (axis!=='column') {
+      action('上方插入行','above',null,!r);
+      action('下方插入行','below');
+      action('上移行','moveRow',r-1,r<=1);
+      action('下移行','moveRow',r+1,!r || r===table.rows.length-1);
+      action('删除行','deleteRow',null,!r);
+    }
+    if (axis!=='row') {
+      const n=cell.parentElement.cells.length;
+      action('左侧插入列','before');
+      action('右侧插入列','after');
+      action('左移列','moveColumn',c-1,!c);
+      action('右移列','moveColumn',c+1,c===n-1);
+      action('左对齐','left');
+      action('居中','center');
+      action('右对齐','right');
+      action('删除列','deleteColumn',null,n===1);
+    }
+    action('删除表格','deleteTable');
+    const top=Number(document.body.dataset.clipTop||0);
+    const bottom=Math.min(innerHeight,Number(document.body.dataset.clipBottom||innerHeight));
+    tools.style.maxHeight=Math.max(42,bottom-top-6)+'px';
+    tools.style.left=Math.max(2,Math.min(x,innerWidth-tools.offsetWidth-4))+'px';
+    tools.style.top=Math.max(top+2,Math.min(y,bottom-tools.offsetHeight-3))+'px';
+  }
+
+  function showHandles(cell) {
+    if (drag || tools.className==='grid-menu') return;
+    clearTimeout(hideTimer);
+    if (cell===hoverCell) return;
+    hideTableTools();
+    hoverCell=cell;
+    const table=cell.closest('table');
+    const box=table.parentElement.getBoundingClientRect(), rect=cell.getBoundingClientRect();
+    const x=Math.min(box.right-30,Math.max(box.left+12,(rect.left+rect.right)/2-9));
+    const y=(rect.top+rect.bottom)/2-9;
+    const top=Math.max(0,Number(document.body.dataset.clipTop||0));
+    const bottom=Math.min(innerHeight,Number(document.body.dataset.clipBottom||innerHeight));
+    function place(b,left,top) {
+      b.className='grid-handle';
+      b.style.left=left+'px'; b.style.top=top+'px';
+    }
+    function grip(axis,label,left,top) {
+      const b=toolButton(label,(axis==='row'?'行':'列')+'操作 · 拖动排序',()=>{});
+      place(b,left,top);
+      b.onpointerdown=e=>{
+        if(e.button!==0)return;
+        e.preventDefault();
+        drag={cell,axis,x:e.clientX,y:e.clientY};
+        b.setPointerCapture(e.pointerId);
+      };
+      b.onpointermove=e=>{
+        if (!drag) return;
+        const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('td,th');
+        const near=target?.closest('table')===table;
+        b.style.cursor=near?'grabbing':'grab';
+        if(near) {
+          const rect=target.getBoundingClientRect();
+          place(b,axis==='row'?left:rect.left+rect.width/2-9,axis==='row'?rect.top+rect.height/2-9:top);
+        }
+      };
+      b.onpointercancel=hideTableTools;
+      b.onpointerup=e=>{
+        if(!drag)return;
+        const click=Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5;
+        drag=null;
+        if(click){menuFor(cell,left,top,axis);return;}
+        const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('td,th');
+        if(target?.closest('table')!==table){hideTableTools();return;}
+        tableAction(cell,axis==='row'?'moveRow':'moveColumn',axis==='row'?target.parentElement.rowIndex:target.cellIndex);
+      };
+    }
+    grip('row','⋮⋮',box.left,y);
+    grip('column','⋯',x,Math.max(top,box.top));
+    place(toolButton('+','追加一列',()=>tableAction(cell,'appendColumn')),box.right-19,y);
+    place(toolButton('+','追加一行',()=>tableAction(cell,'appendRow')),x,Math.min(bottom,box.bottom)-19);
+  }
+
+  document.addEventListener('pointermove',e=>{
+    if (drag || tools.className==='grid-menu' || tools.contains(e.target)) return;
+    const cell=e.target.closest('#wysiwyg td,#wysiwyg th');
+    if (cell) showHandles(cell);
+    else if (hoverCell && !e.target.closest('.grid-block')) {
+      clearTimeout(hideTimer);
+      hideTimer=setTimeout(hideTableTools,180);
+    }
+  });
+  document.addEventListener('pointerdown',e=>{
+    if (!tools.contains(e.target)) hideTableTools();
+  },true);
+  document.addEventListener('contextmenu',e=>{
+    const cell=e.target.closest('#wysiwyg td,#wysiwyg th');
+    if (!cell) return;
+    e.preventDefault();
+    menuFor(cell,e.clientX,e.clientY);
+  });
+  document.addEventListener('scroll',e=>{
+    if (!tools.contains(e.target) && !drag) hideTableTools();
+  },true);
+  window.addEventListener('resize',hideTableTools);
+  document.addEventListener('mouseleave',()=>{ if (!drag && !tools.className) hideTableTools(); });
+  document.addEventListener('selectionchange',()=>{
+    const cell = currentCell();
+    if (activeCell===cell) return;
+    activeCell?.classList.remove('active-cell');
+    activeCell=cell;
+    cell?.classList.add('active-cell');
+  });
+  let activeCell=null;
 
   function markdownToWysiwygHtml(md) {
     if (!md) return '<p><br></p>';
@@ -518,7 +858,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       }
 
       const headerCells = splitTableRow(line);
-      if (headerCells && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      if (headerCells && i + 1 < lines.length && isTableSep(lines[i + 1],headerCells.length)) {
+        const separators=splitTableRow(lines[i+1]);
         const rows = [headerCells];
         i += 2;
         while (i < lines.length && lines[i].trim() !== '') {
@@ -527,45 +868,16 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           rows.push(r);
           i++;
         }
-        const cols = Math.max(...rows.map(r => r.length));
-        let tbl = '<table><thead><tr>';
-        for (let c = 0; c < cols; c++) tbl += '<th>' + renderInlinesHtml(rows[0][c] || '') + '</th>';
-        tbl += '</tr></thead><tbody>';
-        for (let r = 1; r < rows.length; r++) {
-          tbl += '<tr>';
-          for (let c = 0; c < cols; c++) tbl += '<td>' + renderInlinesHtml(rows[r][c] || '') + '</td>';
-          tbl += '</tr>';
-        }
-        tbl += '</tbody></table>';
-        html.push(tbl);
+        html.push(tableElement(rows,separators,true).outerHTML);
         continue;
       }
 
-      const todoM = line.match(/^\s*[-*]\s+\[([ xX])\]\s?(.*)$/);
-      if (todoM) {
-        const checked = todoM[1] !== ' ';
-        html.push('<div class="todo-item" data-checked="' + checked + '"><input type="checkbox" contenteditable="false"' + (checked ? ' checked' : '') + '><span class="todo-text">' + (renderInlinesHtml(todoM[2]) || '<br>') + '</span></div>');
-        i++;
-        continue;
-      }
-
-      if (/^[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^[-*]\s+/.test(lines[i]) && !/^\s*[-*]\s+\[[ xX]\]/.test(lines[i])) {
-          items.push('<li>' + (renderInlinesHtml(lines[i].replace(/^[-*]\s+/, '')) || '<br>') + '</li>');
-          i++;
-        }
-        html.push('<ul>' + items.join('') + '</ul>');
-        continue;
-      }
-
-      if (/^\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
-          items.push('<li>' + (renderInlinesHtml(lines[i].replace(/^\d+\.\s+/, '')) || '<br>') + '</li>');
-          i++;
-        }
-        html.push('<ol>' + items.join('') + '</ol>');
+      if (listPattern.test(line)) {
+        const items = parseList(lines, i);
+        const box = document.createElement('div');
+        box.append(buildRows(items));
+        html.push(box.innerHTML);
+        i += items.length;
         continue;
       }
 
@@ -685,35 +997,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         lines.push('```');
         continue;
       }
-      if (tag === 'UL') {
-        for (const li of node.children) {
-          if (li.tagName === 'LI') lines.push('- ' + serializeChildrenInlines(li));
-        }
+      if (tag === 'UL' || tag === 'OL') {
+        serializeList(node, lines);
         continue;
       }
-      if (tag === 'OL') {
-        let idx = 1;
-        for (const li of node.children) {
-          if (li.tagName === 'LI') lines.push((idx++) + '. ' + serializeChildrenInlines(li));
-        }
-        continue;
-      }
-      if (tag === 'TABLE') {
-        const trs = Array.from(node.querySelectorAll('tr'));
-        if (trs.length > 0) {
-          const toRow = tr => '| ' + Array.from(tr.children).map(td => serializeChildrenInlines(td).replace(/\|/g, '\\|')).join(' | ') + ' |';
-          const colCount = trs[0].children.length || 1;
-          lines.push(toRow(trs[0]));
-          lines.push('| ' + Array(colCount).fill('---').join(' | ') + ' |');
-          for (let r = 1; r < trs.length; r++) lines.push(toRow(trs[r]));
-        }
-        continue;
-      }
-      if (node.classList && node.classList.contains('todo-item')) {
-        const cb = node.querySelector('input[type="checkbox"]');
-        const mark = (cb && cb.checked) ? 'x' : ' ';
-        // 原生全选覆盖或退格可能把文字留在复选框旁。始终序列化整行，INPUT 本身不输出。
-        lines.push((cb ? '- [' + mark + '] ' : '') + serializeChildrenInlines(node));
+      if (node.matches('.grid-block')) {
+        const table=node.querySelector('table');
+        if (table) lines.push(...serializeTable(table));
         continue;
       }
       lines.push(serializeChildrenInlines(node));
@@ -817,8 +1107,10 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       && (startMark.dataset.hl || 'yellow') === validColor);
     const changes = [];
     for (let i=a.line; i<=b.line; i++) {
-      if (rows[i].matches('table,pre,hr')) continue;
-      const row = bodyOf(rows[i]);
+      if (rows[i].matches('pre,hr,.inline-img-block')) continue;
+      const cell=rows[i].matches('.grid-block') && currentCell();
+      if (rows[i].matches('.grid-block') && (!cell || a.line!==b.line || a.cellRow!==b.cellRow || a.cellCol!==b.cellCol)) continue;
+      const row = cell || bodyOf(rows[i]);
       const start = i === a.line ? a.offset : 0;
       const end = i === b.line ? b.offset : row.textContent.length;
       if (start >= end) continue;
@@ -1198,11 +1490,11 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   // 统一使用逻辑行和文字偏移。列表容器末尾是最后一项末尾，不能把整张列表当作一行。
   function rowsOf(ed) {
-    return Array.from(ed.children).flatMap(el => el.matches('ul,ol') ? Array.from(el.children) : [el]);
+    return Array.from(ed.children).flatMap(el => el.matches('ul,ol') ? Array.from(el.querySelectorAll('li')) : [el]);
   }
 
   function bodyOf(row) {
-    if (row.matches('.todo-item')) return row.querySelector(':scope > .todo-text') || row;
+    if (row.matches('li')) return row.querySelector(':scope > .list-text') || row;
     if (row.matches('pre')) return row.querySelector(':scope > code') || row;
     return row;
   }
@@ -1216,7 +1508,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         anchor.parentNode.firstChild === anchor && !anchor.parentNode.matches('ul,ol')) {
       let line = 0;
       for (let row = anchor.parentNode.previousElementSibling; row; row = row.previousElementSibling)
-        line += row.tagName === 'UL' || row.tagName === 'OL' ? row.childElementCount : 1;
+        line += row.tagName === 'UL' || row.tagName === 'OL' ? row.querySelectorAll('li').length : 1;
       return [{line, offset:sel.anchorOffset}, {line, offset:sel.anchorOffset}];
     }
     const rows = rowsOf(ed);
@@ -1233,16 +1525,26 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         const row = child?.matches?.('ul,ol') ? (offset ? child.lastElementChild : child.firstElementChild) : child;
         return { line: Math.max(0, rows.indexOf(row)), offset: offset ? (row?.textContent.length || 0) : 0 };
       }
-      const line = rows.findIndex(row => row.contains(node));
+      const owner = (node.parentElement === ed ? node : (node.nodeType === 1 ? node : node.parentElement)?.closest('li'));
+      const line = owner ? rows.indexOf(owner) : rows.findIndex(row => row.contains(node));
       if (line < 0) return { line: 0, offset: 0 };
       const r = document.createRange();
+      const cell=(node.nodeType===1?node:node.parentElement)?.closest('td,th');
+      if (cell) {
+        r.selectNodeContents(cell);
+        r.setEnd(node,offset);
+        return {line,cellRow:cell.parentElement.rowIndex,cellCol:cell.cellIndex,offset:r.toString().length};
+      }
       r.selectNodeContents(rows[line]);
       r.setEnd(node, offset);
       return { line, offset: r.toString().length };
     }
     const range = sel.getRangeAt(0);
     const start = point(range.startContainer, range.startOffset);
-    return [start, range.collapsed ? {...start} : point(range.endContainer, range.endOffset)];
+    const end = range.collapsed ? {...start} : point(range.endContainer, range.endOffset);
+    if (!range.collapsed && sel.anchorNode === range.endContainer && sel.anchorOffset === range.endOffset)
+      start.backward = true;
+    return [start,end];
   }
 
   function textPoint(row, offset) {
@@ -1258,8 +1560,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   function restoreSelection(points) {
     const rows = rowsOf(activeEditor());
     if (!rows.length || !points) return;
-    const locate = ({line, offset}) => textPoint(bodyOf(rows[Math.min(line, rows.length - 1)]), offset);
-    getSelection().setBaseAndExtent(...locate(points[0]), ...locate(points[1]));
+    const locate = ({line, offset,cellRow,cellCol}) => {
+      const row = rows[Math.min(line, rows.length - 1)];
+      const cell = cellRow!=null && row.querySelector('table')?.rows[cellRow]?.cells[cellCol];
+      return textPoint(cell || bodyOf(row),offset);
+    };
+    const [a,b] = points[0].backward ? [points[1],points[0]] : points;
+    getSelection().setBaseAndExtent(...locate(a), ...locate(b));
   }
 
   function caret(line, offset) {
@@ -1276,20 +1583,37 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     for (const row of rows) {
       const code = row.tagName === 'PRE';
       starts.push(next + (code ? 1 : 0));
-      next += row.tagName === 'TABLE' ? row.rows.length + 1 : row.textContent.split('\n').length + (code ? 2 : 0);
+      next += row.matches('.grid-block') ? row.querySelector('table').rows.length + 1 : bodyOf(row).textContent.split('\n').length + (code ? 2 : 0);
     }
-    return points.map(({line, offset}) => {
+    return points.map(({line, offset,cellRow,cellCol,backward}) => {
       const index = toSource ? line : Math.max(0, starts.findLastIndex(n => n <= line));
       const row = rows[index];
       if (!row) return {line, offset};
+      if(row.matches('.grid-block')) {
+        const table=row.querySelector('table'), base=starts[index];
+        const delta=toSource ? cellRow||0 : line-base;
+        const r=Math.min(table.rows.length-1,toSource?delta:Math.max(0,delta-1));
+        const target=base+r+(r?1:0);
+        const raw=lines[target]||'';
+        const cols=splitTableRow(raw,true)||[0];
+        const c=Math.min(table.rows[r].cells.length-1,toSource?cellCol||0:Math.max(0,cols.findLastIndex(n=>n<=offset)));
+        const text=table.rows[r].cells[c].textContent;
+        let pos=cols[c]||0,count=0;
+        while(count<text.length && (toSource ? count<offset : pos<offset)) {
+          const at=raw.indexOf(text[count],pos);
+          if(at<0 || (!toSource && at>=offset))break;
+          pos=at+1;count++;
+        }
+        return toSource ? {line:target,offset:pos,backward} : {line:index,cellRow:r,cellCol:c,offset:count,backward};
+      }
       // 高亮切色产生的零宽占位不会进入 Markdown，映射时扣除它们。
-      if (toSource) offset = row.textContent.slice(0, offset).replace(/\u200B/g, '').length;
-      const text = row.textContent.replace(/\u200B/g, '');
+      if (toSource) offset = bodyOf(row).textContent.slice(0, offset).replace(/\u200B/g, '').length;
+      const text = bodyOf(row).textContent.replace(/\u200B/g, '');
       const part = toSource ? text.slice(0, offset).split('\n').length - 1 : Math.max(0, line - starts[index]);
       const parts = text.split('\n'), visible = parts[part] || '';
       const prior = parts.slice(0, part).reduce((n, s) => n + s.length + 1, 0);
       const raw = lines[starts[index] + part] || '';
-      const prefix = row.matches('li,.todo-item,h1,h2,h3,blockquote') ? (raw.match(/^(?:[-*] \[[ xX]\] |[-*] |\d+\. |#{1,3} |> )/)?.[0].length || 0) : 0;
+      const prefix = row.matches('li,.todo-item,h1,h2,h3,blockquote') ? (raw.match(/^\s*(?:[-*] \[[ xX]\] |[-*] |\d+\. |#{1,3} |> )/)?.[0].length || 0) : 0;
       let pos = prefix, count = 0;
       while (count < visible.length && (!toSource || count < offset - prior)) {
         const hit = raw.indexOf(visible[count], pos);
@@ -1297,7 +1621,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         pos = hit + 1;
         count++;
       }
-      return toSource ? {line: starts[index] + part, offset: pos} : {line: index, offset: prior + count};
+      return toSource ? {line: starts[index] + part, offset: pos, backward:points[0].backward} : {line: index, offset: prior + count, backward:points[0].backward};
     });
   }
 
@@ -1311,11 +1635,17 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function recordEdit(md, typing) {
     if (restoring || isComposing) return;
-    if (current && current.md !== md) {
+    if (current && current.md === md) {
+      // 相同输入可能经 execCommand 和 input 各通知一次，复用已有快照。
+      rememberSelection();
+      return;
+    }
+    if (current) {
       // 连续同段输入合并为一次撤销，移动光标、切换格式或换行均重新分组。
       const now = performance.now(), [start,end] = current.points || [];
       const merge = typing && now - lastTyping < 600 && typingEnd && start && end &&
         start.line === end.line && start.offset === end.offset &&
+        start.cellRow === typingEnd.cellRow && start.cellCol === typingEnd.cellCol &&
         start.line === typingEnd.line && start.offset === typingEnd.offset;
       if (!merge) undoStack.push(current);
       lastTyping = typing ? now : 0;
@@ -1336,6 +1666,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function stepHistory(redo) {
     typingEnd = null;
+    hideTableTools();
     const from = redo ? redoStack : undoStack;
     if (!from.length || !current) return;
     const target = from.pop();
@@ -1345,7 +1676,10 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       closeTagPopup();
       pendingHighlightColor = null;
       if (isSourceMode) renderSourceFromMarkdown(target.md);
-      else wysiwyg.innerHTML = target.html ?? markdownToWysiwygHtml(target.md);
+      else {
+        wysiwyg.innerHTML = target.html ?? markdownToWysiwygHtml(target.md);
+        wysiwyg.querySelectorAll('.active-cell').forEach(c=>c.classList.remove('active-cell'));
+      }
       activeEditor().focus();
       restoreSelection(target.source === isSourceMode ? target.points : mapSelection(target.points, target.md, isSourceMode));
       current = snapshot(getMarkdown());
@@ -1406,7 +1740,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   }
 
   document.addEventListener('wheel', e => {
-    if (!inline || e.ctrlKey) return;
+    if (!inline || e.ctrlKey || tools.contains(e.target) || (e.target.closest('.grid-block') && (e.shiftKey || Math.abs(e.deltaX)>Math.abs(e.deltaY)))) return;
     e.preventDefault();
     post({type:'wheel', delta:e.deltaY * (e.deltaMode === 1 ? 22 : 1)});
   }, {passive:false});
@@ -1428,8 +1762,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   function reportActiveFormat() {
     if (isSourceMode) {
       const pos = getSourceCaretPosition();
-      const lines = sourceToMarkdown().split('\n');
-      const line = lines[Math.max(0, Math.min(pos.line, lines.length - 1))] || '';
+      const line = extractLineText(source.children[pos.line] || source);
       const heading = line.startsWith('### ') ? 3 : line.startsWith('## ') ? 2 : line.startsWith('# ') ? 1 : 0;
       const before = line.slice(0, pos.offset);
       const after = line.slice(pos.offset);
@@ -1476,6 +1809,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   // ==================== 视图切换 ====================
   function setMode(sourceMode, notify = true) {
+    hideTableTools();
     const next = !!sourceMode;
     if (next === isSourceMode) return;
     const md = getMarkdown();
@@ -1512,9 +1846,9 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   function placeCaretAtEnd(el) {
     if (el === wysiwyg && el.lastElementChild) {
       // 图片删除按钮的 × 并非可编辑文本，文末非文本块需要独立落点。
-      if (el.lastElementChild.matches('.inline-img-block,hr,table')) el.append(makeRow('p',''));
+      if (el.lastElementChild.matches('.inline-img-block,hr,.grid-block')) el.append(makeRow('p',''));
       const rows = rowsOf(el);
-      caret(rows.length - 1, rows.at(-1).textContent.length);
+      caret(rows.length - 1, bodyOf(rows.at(-1)).textContent.length);
       return;
     }
     const target = el;
@@ -1541,54 +1875,164 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   }
 
   function rowKind(row) {
-    if (row.matches('li')) return row.parentElement.localName;
     if (row.matches('.todo-item')) return 'todo';
+    if (row.matches('li')) return row.parentElement.localName;
     return row.localName;
   }
 
   function makeRow(kind, html, checked = false) {
-    const row = document.createElement(kind === 'todo' ? 'div' : kind === 'ul' || kind === 'ol' ? 'li' : kind);
-    if (kind === 'todo') {
-      row.className = 'todo-item';
-      row.dataset.checked = String(checked);
-      row.innerHTML = '<input type="checkbox" contenteditable="false"' + (checked ? ' checked' : '') + '><span class="todo-text"></span>';
+    const row = document.createElement(listKind(kind) ? 'li' : kind);
+    if (listKind(kind)) {
+      row.innerHTML = '<span class="list-text"></span>';
+      if (kind === 'todo') {
+        row.className = 'todo-item';
+        row.dataset.checked = String(checked);
+        row.firstChild.classList.add('todo-text');
+        row.insertAdjacentHTML('afterbegin','<input type="checkbox" contenteditable="false"' + (checked ? ' checked' : '') + '>');
+      }
     }
     bodyOf(row).innerHTML = html || '<br>';
     return row;
   }
 
-  // 以顶层块和直属列表项为单位重建受影响区域。先完成离线构造，再一次替换，
-  // 避免浏览器在段落里生成嵌套列表，也避免移动旧 li 后因插入失败丢失正文。
+  // 一项对应一行。列表容器只表达层级，正文与子列表分开，光标偏移不包含子项。
+  const listPattern = /^([ \t]*)(?:(\d+)\.\s+|[-*]\s+(?:\[([ xX])\](?:\s+|$))?)(.*)$/;
+  const listKind = kind => ['ul','ol','todo'].includes(kind);
+
+  function parseList(lines, start, render = true) {
+    const items = [], indents = [];
+    for (let i = start; i < lines.length; i++) {
+      const m = lines[i].match(listPattern);
+      if (!m) break;
+      const width = m[1].replace(/\t/g, '    ').length;
+      while (indents.length && indents.at(-1) > width) indents.pop();
+      if (!indents.length || indents.at(-1) < width) indents.push(width);
+      const kind = m[2] ? 'ol' : m[3] != null ? 'todo' : 'ul';
+      items.push({kind, depth: indents.length-1, start: Number(m[2] || 1),
+        node:render ? makeRow(kind, renderInlinesHtml(m[4]), m[3] != null && m[3] !== ' ') : null});
+    }
+    return items;
+  }
+
+  function buildRows(items) {
+    const fragment = document.createDocumentFragment(), stack = [];
+    for (const item of items) {
+      const {kind,node} = item;
+      if (!listKind(kind)) { stack.length=0; fragment.append(node); continue; }
+      const depth = Math.max(0,Math.min(item.depth,stack.length));
+      stack.length = Math.min(stack.length,depth+1);
+      if (stack[depth]?.kind !== kind) {
+        const list = document.createElement(kind === 'ol' ? 'ol' : 'ul');
+        if (kind === 'ol') list.start = item.start ?? 1;
+        if (kind === 'todo') list.className = 'tasks';
+        (depth ? stack[depth-1].list.lastElementChild : fragment).append(list);
+        stack[depth] = {kind,list};
+      }
+      stack[depth].list.append(node);
+    }
+    return fragment;
+  }
+
+  function serializeList(list, lines, indent = '') {
+    let index = list.start ?? 1;
+    for (const item of list.children) {
+      if (item.tagName !== 'LI') continue;
+      const marker = list.tagName === 'OL' ? index++ + '. ' : '- ';
+      const check = item.matches('.todo-item') ? (item.dataset.checked === 'true' ? '[x] ' : '[ ] ') : '';
+      lines.push(indent + marker + check + serializeChildrenInlines(bodyOf(item)));
+      for (const child of item.children)
+        if (child.matches('ul,ol')) serializeList(child, lines, indent + ' '.repeat(marker.length));
+    }
+  }
+
+  function describeRow(row) {
+    const kind = rowKind(row);
+    if (!listKind(kind)) return {kind, node:row.cloneNode(true), depth:0};
+    let depth = 0;
+    for (let list = row.parentElement; list.parentElement?.matches('li'); list = list.parentElement.parentElement) depth++;
+    return {kind,depth,start:row.parentElement.start, node:makeRow(kind,bodyOf(row).innerHTML,row.dataset.checked==='true')};
+  }
+
+  // 只替换与选区接壤的列表，不重建正文里的图片、表格和其它无关节点。
   function replaceRows(first, last, replacements, points) {
     const rows = rowsOf(wysiwyg);
-    const top = r => r.matches('li') ? r.parentElement : r;
-    const start = top(rows[first]), end = top(rows[last]);
-    const fragment = document.createDocumentFragment();
-    function append(kind, node) {
-      if (kind === 'ul' || kind === 'ol') {
-        if (fragment.lastElementChild?.localName !== kind) fragment.append(document.createElement(kind));
-        fragment.lastElementChild.append(node);
-      } else fragment.append(node);
-    }
-    for (let i = 0; i < first; i++)
-      if (top(rows[i]) === start) append(rowKind(rows[i]), rows[i].cloneNode(true));
-    for (const [kind, node] of replacements) append(kind, node);
-    for (let i = last + 1; i < rows.length && top(rows[i]) === end; i++)
-      append(rowKind(rows[i]), rows[i].cloneNode(true));
+    let lo=first, hi=last;
+    while (lo && rows[lo-1].matches('li')) lo--;
+    while (hi+1<rows.length && rows[hi+1].matches('li')) hi++;
+    const entries = rows.slice(lo,hi+1).map(describeRow);
+    const next = replacements.map(([kind,node,depth,start],i) => {
+      const old = entries[Math.min(first+i,last)-lo];
+      return {kind,node,depth:depth ?? old.depth,start:start ?? old.start};
+    });
+    entries.splice(first-lo,last-first+1,...next);
+    const top = row => { while (row.parentElement !== wysiwyg) row = row.parentElement; return row; };
     const range = document.createRange();
-    range.setStartBefore(start);
-    range.setEndAfter(end);
+    range.setStartBefore(top(rows[lo]));
+    range.setEndAfter(top(rows[hi]));
     range.deleteContents();
-    range.insertNode(fragment);
-    // 连续同类列表要共享编号和边界。
-    for (const list of wysiwyg.querySelectorAll(':scope > ul, :scope > ol')) {
-      const prev = list.previousElementSibling;
-      if (prev?.localName === list.localName) {
-        prev.append(...list.children);
-        list.remove();
-      }
+    range.insertNode(buildRows(entries));
+    if (points) restoreSelection(points);
+  }
+
+  function shiftList(out, exit = false) {
+    const points = selectionAt();
+    if (!points) return false;
+    let [first,last] = selectedLines(points);
+    const rows = rowsOf(wysiwyg);
+    if (!rows[first]?.matches('li')) return false;
+    const base = describeRow(rows[first]).depth;
+    // 移动整个子树，选区末尾未选中的后代也随父项一起移动。
+    while (rows[last+1]?.matches('li') && describeRow(rows[last+1]).depth > base) last++;
+    const items = rows.slice(first,last+1).map(describeRow);
+    if (items.some(x=>!listKind(x.kind) || x.depth<base)) return true;
+    if (!out && (!rows[first-1]?.matches('li') || describeRow(rows[first-1]).depth<base)) return true;
+    if (out && !base && !exit) return true;
+    const next = items.map(x => out && !x.depth
+      ? ['p',makeRow('p',bodyOf(x.node).innerHTML)]
+      : [x.kind,x.node,x.depth+(out?-1:1),x.depth===base?1:x.start]);
+    replaceRows(first,last,next,points);
+    return true;
+  }
+
+  // 源码的结构命令复用同一套列表算法，仅回写相邻列表，不格式化其它源码。
+  function sourceListAction(out, exit) {
+    const lines=sourceToMarkdown().split('\n'), pts=selectionAt(source);
+    if (!pts || source.children[pts[0].line]?.matches('.src-code') || !listPattern.test(lines[pts[0].line])) return false;
+    let lo=pts[0].line;
+    while (lo && listPattern.test(lines[lo-1])) lo--;
+    const items=parseList(lines,lo,false);
+    const [first,end]=selectedLines(pts);
+    let last=end-lo;
+    const base=items[first-lo].depth;
+    if (last>=items.length) return false;
+    while (items[last+1]?.depth>base) last++;
+    if ((!out && !(items[first-lo-1]?.depth>=base)) || (out && !base && !exit)) return true;
+    const raw=lines.slice(lo,lo+items.length);
+    if(items.slice(first-lo,last+1).some(x=>x.depth<base))return true;
+    // 只改前缀。源码正文可能含未完成的语法，不能经过富文本渲染再反推。
+    const stack=[];
+    const rebuilt=items.map((item,i)=>{
+      const changed=i>=first-lo && i<=last;
+      const depth=item.depth+(changed?(out?-1:1):0);
+      const m=raw[i].match(listPattern);
+      if(depth<0){ stack.length=0; return m[4]; }
+      const d=Math.min(stack.length,depth);
+      stack.length=Math.min(stack.length,d+1);
+      const prev=stack[d];
+      const ordinal=prev?.kind==='ol' ? prev.ordinal+1 : changed && item.depth===base ? 1 : item.start;
+      const indent=d ? stack[d-1].indent+stack[d-1].width : 0;
+      const marker=m[2] ? ordinal+'. ' : raw[i].slice(m[1].length,raw[i].length-m[4].length);
+      stack[d]={kind:item.kind,ordinal,indent,width:m[2]?marker.length:2};
+      return ' '.repeat(indent)+marker+m[4];
+    });
+    for (const pt of pts) {
+      const n=pt.line-lo;
+      if (rebuilt[n]!=null) pt.offset=Math.max(0,pt.offset+rebuilt[n].length-raw[n].length);
     }
-    restoreSelection(points);
+    lines.splice(lo,items.length,...rebuilt);
+    renderSourceFromMarkdown(lines.join('\n'));
+    restoreSelection(pts);
+    return true;
   }
 
   function selectedLines(points) {
@@ -1601,19 +2045,20 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (!points) return;
     const [first,last] = selectedLines(points);
     const selected = rows.slice(first, last + 1);
-    if (selected.some(row => row.matches('table,hr,pre,.inline-img-block'))) return;
+    if (selected.some(row => row.matches('.grid-block,hr,pre,.inline-img-block'))) return;
     const kind = target === 'heading' ? ({h1:'h2',h2:'h3',h3:'p'}[rowKind(selected[0])] || 'h1')
       : selected.every(row => rowKind(row) === target) ? 'p' : target;
     replaceRows(first, last, selected.map(row => [kind, makeRow(kind, bodyOf(row).innerHTML, row.dataset.checked === 'true')]), points);
   }
 
   // 光标两侧分别保留原有行内格式；跨行替换只丢弃选中的部分。
-  function replaceVisualSelection(parts, exitEmpty = false) {
+  function replaceVisualSelection(parts, exitEmpty = false, rich = null) {
     const points = selectionAt();
     if (!points) return;
     const [a,b] = points, rows = rowsOf(wysiwyg);
     const first = rows[a.line], last = rows[b.line];
     const kind = rowKind(first);
+    if (first.matches('.inline-img-block,hr,.grid-block') || last.matches('.inline-img-block,hr,.grid-block')) return;
     const range = getSelection().getRangeAt(0);
     function edge(row, head) {
       const body = bodyOf(row), r = document.createRange();
@@ -1627,18 +2072,27 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       return div.textContent || div.querySelector('br:not(:last-child)') ? div.innerHTML : '';
     }
     const left = edge(first, true), right = edge(last, false);
+    // 父项末尾回车要在整个子树后创建同级项，不能把子项转交给新空行。
+    if (exitEmpty && first===last && first.matches('li') && range.collapsed && left && !right && first.querySelector('ul,ol')) {
+      const next=makeRow(kind,'');
+      first.after(next);
+      caret(rowsOf(wysiwyg).indexOf(next),0);
+      return;
+    }
     if (exitEmpty && first === last && !left && !right) {
+      if (first.matches('li')) { shiftList(true,true); return; }
       replaceRows(a.line,b.line,[['p',makeRow('p','')]],null);
       caret(a.line,0);
       return;
     }
     const replacements = parts.map((part, i) => {
-      const next = ['ol','ul','todo','blockquote'].includes(kind) || (!i && first.matches('h1,h2,h3')) ? kind : 'p';
-      const html = (i ? '' : left) + escHtml(part) + (i === parts.length-1 ? right : '');
-      return [next, makeRow(next, html, !i && first.dataset.checked === 'true')];
+      const next = rich?.[i].kind || (['ol','ul','todo','blockquote'].includes(kind) || (!i && first.matches('h1,h2,h3')) ? kind : 'p');
+      const html = (i ? '' : left) + (rich ? part : escHtml(part)) + (i === parts.length-1 ? right : '');
+      return [next,makeRow(next,html,!i && first.dataset.checked==='true'),rich?.[i].depth,rich?.[i].start];
     });
     replaceRows(a.line,b.line,replacements,null);
-    caret(a.line+parts.length-1, parts.at(-1).length + (parts.length === 1 ? a.offset : 0));
+    const lastLength=rich ? makeRow('p',parts.at(-1)).textContent.length : parts.at(-1).length;
+    caret(a.line+parts.length-1,lastLength+(parts.length===1?a.offset:0));
   }
 
   function buildInlineImageHtml(relPath, alt = '') {
@@ -1881,16 +2335,21 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       const points = selectionAt(source) || [pos,pos];
       const [first,last] = selectedLines(points);
       const marker = /^(?:[-*] \[[ xX]\] |[-*] |\d+\. |#{1,3} |> )/;
-      const old = lines.slice(first,last+1).map(line => line.match(marker)?.[0] || '');
+      const old = lines.slice(first,last+1).map(line => line.trimStart().match(marker)?.[0] || '');
       const same = old.every(mark => prefix === '1. ' ? /^\d+\. /.test(mark) :
         prefix === '- [ ] ' ? /^[-*] \[/.test(mark) : prefix === '- ' ? /^[-*] $/.test(mark) : mark === prefix);
+      const numbers=new Map();
       for (let i=first; i<=last; i++) {
+        const indent=lines[i].match(/^\s*/)[0];
         const prev = old[i-first];
+        for(const depth of numbers.keys()) if(depth>indent.length) numbers.delete(depth);
+        const number=(numbers.get(indent.length)||0)+1;
+        numbers.set(indent.length,number);
         const next = cycleHeadings ? ({'# ':'## ', '## ':'### ', '### ':''}[old[0]] ?? '# ')
-          : same ? '' : prefix === '1. ' ? (i-first+1) + '. ' : prefix;
-        lines[i] = next + lines[i].slice(prev.length);
+          : same ? '' : prefix === '1. ' ? number + '. ' : prefix;
+        lines[i] = indent + next + lines[i].slice(indent.length+prev.length);
         for (const point of points)
-          if (point.line === i) point.offset = next.length + Math.max(0,point.offset-prev.length);
+          if (point.line === i) point.offset = Math.max(indent.length+next.length,point.offset+next.length-prev.length);
       }
       renderSourceFromMarkdown(lines.join('\n'));
       restoreSelection(points);
@@ -1974,13 +2433,44 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     }
   }
 
-  function executeCommand(cmd, arg) {
+  // 浏览器格式命令可同步触发 input，合并到同一快照，避免一次操作需要撤销两次。
+  function executeCommand(cmd,arg) {
+    if (isComposing) return;
+    const before=suppressNotify;
+    suppressNotify=true;
+    try { runCommand(cmd,arg); }
+    finally { suppressNotify=before; }
+    if (!before && !['tag','toggleMode'].includes(cmd)) notifyChange();
+  }
+
+  function runCommand(cmd, arg) {
     if (cmd === 'toggleMode') { setMode(!isSourceMode); return; }
     rememberSelection();
+    typingEnd=null;
+    if (!selectionAt() && current?.points) restoreSelection(current.points);
+    if (cmd==='divider' || cmd==='table') {
+      if (isSourceMode && source.children[getSourceCaretPosition().line]?.matches('.src-code')) return;
+      activeEditor().focus({preventScroll:true});
+      insertStructure(cmd,arg);
+      notifyChange();
+      return;
+    }
     if (isSourceMode) { execCommandInSource(cmd, arg); return; }
+    if (currentCell() && ['codeblock','heading','ordered','bullet','todo','quote'].includes(cmd)) return;
 
     wysiwyg.focus({ preventScroll: true });
     switch (cmd) {
+      case 'clear':
+        pendingHighlightColor='';
+        if (!getSelection().isCollapsed) {
+          applyHighlightInWysiwyg('');
+          document.execCommand('removeFormat');
+        } else {
+          applyHighlightInWysiwyg('');
+          for(const style of ['bold','italic','underline','strikeThrough'])
+            if(document.queryCommandState(style))document.execCommand(style);
+        }
+        break;
       case 'bold': document.execCommand('bold'); break;
       case 'italic': document.execCommand('italic'); break;
       case 'underline': document.execCommand('underline'); break;
@@ -2089,6 +2579,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   // ==================== 事件绑定 ====================
   function onKeyDown(e) {
     if (e.isComposing || isComposing) return;
+    plainPaste=e.ctrlKey && e.shiftKey && e.key.toLowerCase()==='v';
     if (tagPopupOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Escape') {
         e.preventDefault();
@@ -2106,6 +2597,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       if (e.key === 'Enter') { e.preventDefault(); post({ type: 'submit' }); return; }
       if (e.key === '/' || e.code === 'Slash') { e.preventDefault(); setMode(!isSourceMode); return; }
       if (k === 'f') { e.preventDefault(); post({ type: 'search' }); return; }
+      if (k === '\\' && !isSourceMode) { e.preventDefault(); executeCommand('clear'); return; }
       if (k === 'b') { e.preventDefault(); executeCommand('bold'); return; }
       if (k === 'i') { e.preventDefault(); executeCommand('italic'); return; }
       if (k === 'u') { e.preventDefault(); executeCommand('underline'); return; }
@@ -2120,6 +2612,41 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       }
     }
 
+    if (e.key==='Escape' && tools.className==='grid-menu') {
+      e.preventDefault(); hideTableTools(); return;
+    }
+    const cell = !isSourceMode && currentCell();
+    if (cell && tableKeys(e,cell)) { e.preventDefault(); return; }
+    if (cell && (e.key==='Backspace'||e.key==='Delete') && getSelection().isCollapsed) {
+      const pos=selectionAt()[0];
+      if (e.key==='Backspace'?pos.offset===0:pos.offset===cell.textContent.length) e.preventDefault();
+      return;
+    }
+    if (isSourceMode && e.key==='Backspace' && getSelection().isCollapsed) {
+      const pos=getSourceCaretPosition(), line=source.children[pos.line];
+      const m=line?.textContent.match(listPattern);
+      if (m && !line.matches('.src-code') && pos.offset===m[0].length-m[4].length && sourceListAction(true,true)) {
+        e.preventDefault(); notifyChange(); return;
+      }
+    }
+    if (!isSourceMode && ['Backspace','Delete','ArrowLeft','ArrowRight'].includes(e.key) && getSelection().isCollapsed) {
+      const row=findCurrentBlock(), p=selectionAt()?.[0];
+      const previous=['Backspace','ArrowLeft'].includes(e.key);
+      const hr=previous?row?.previousElementSibling:row?.nextElementSibling;
+      if (hr?.matches('hr') && p && (previous?p.offset===0:p.offset===row.textContent.length)) {
+        e.preventDefault();
+        if(e.key.startsWith('Arrow')) {
+          const dest=previous?hr.previousElementSibling:hr.nextElementSibling;
+          if (dest?.matches('p')) caret(rowsOf(wysiwyg).indexOf(dest),previous?dest.textContent.length:0);
+        } else { hr.remove(); notifyChange(); }
+        return;
+      }
+    }
+    if (e.key === 'Tab' && (isSourceMode ? sourceListAction(e.shiftKey,false) : shiftList(e.shiftKey))) {
+      e.preventDefault();
+      notifyChange();
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       post({ type: 'escape' });
@@ -2134,7 +2661,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           const rows = rowsOf(wysiwyg);
           const [a,b] = points;
           // 全选后删除会让 Chromium 留下没有复选框和正文容器的待办外壳。
-          if (a.line === 0 && a.offset === 0 && b.line === rows.length - 1 &&
+          if (a.cellRow==null && b.cellRow==null && a.line === 0 && a.offset === 0 && b.line === rows.length - 1 &&
               b.offset === rows[b.line].textContent.length) {
             e.preventDefault();
             wysiwyg.replaceChildren(makeRow('p',''));
@@ -2142,7 +2669,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
             notifyChange();
             return;
           }
-          if (a.line !== b.line && rows.slice(a.line,b.line+1).every(row => !row.matches('pre,table,hr'))) {
+          if (a.line !== b.line && rows.slice(a.line,b.line+1).every(row => !row.matches('pre,.grid-block,hr,.inline-img-block'))) {
             e.preventDefault();
             replaceVisualSelection(['']);
             notifyChange();
@@ -2153,7 +2680,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           const curRow = rowsOf(wysiwyg)[points[0].line];
           if (curRow?.matches('li')) {
             e.preventDefault();
-            formatRows('p');
+            shiftList(true,true);
             notifyChange();
             return;
           }
@@ -2204,6 +2731,12 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       if (e.key === 'Enter' && e.shiftKey && findCurrentBlock()?.matches('p')) {
         e.preventDefault();
         replaceVisualSelection(['','']);
+        notifyChange();
+        return;
+      }
+      if (e.key==='Enter' && e.shiftKey && findCurrentBlock()?.matches('ul,ol')) {
+        e.preventDefault();
+        replaceVisualSelection(['',''],true);
         notifyChange();
         return;
       }
@@ -2321,28 +2854,6 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
             }
           }
         }
-        if (block && block.classList.contains('todo-item')) {
-          const txtEl = block.querySelector('.todo-text');
-          const sel = window.getSelection();
-          if (txtEl && sel && sel.isCollapsed && sel.anchorOffset === 0) {
-            const pre = document.createRange();
-            pre.selectNodeContents(txtEl);
-            pre.setEnd(sel.anchorNode, sel.anchorOffset);
-            if (pre.toString().replace(/\u200B/g, '').length === 0) {
-              e.preventDefault();
-              const p = document.createElement('p');
-              p.innerHTML = txtEl.innerHTML || '<br>';
-              wysiwyg.replaceChild(p, block);
-              const r = document.createRange();
-              r.setStart(p, 0);
-              r.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(r);
-              notifyChange();
-              return;
-            }
-          }
-        }
       }
     }
 
@@ -2359,10 +2870,19 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       const tail = (lines[end.line] || '').slice(end.offset);
       lines.splice(idx+1, end.line-idx);
 
+      if (source.children[idx]?.matches('.src-code')) {
+        lines[idx]=head;
+        lines.splice(idx+1,0,tail);
+        renderSourceFromMarkdown(lines.join('\n'));
+        setSourceCaretPosition(idx+1,0);
+        notifyChange();
+        return;
+      }
       const todoEmpty = head.match(/^\s*[-*]\s+\[[ xX]\]\s*$/) && tail.trim() === '';
       const listEmpty = head.match(/^\s*(?:[-*]|\d+\.)\s*$/) && tail.trim() === '';
       const quoteEmpty = head.match(/^\s*>\s*$/) && tail.trim() === '';
       if (!e.shiftKey && (todoEmpty || listEmpty || quoteEmpty)) {
+        if (!quoteEmpty && sourceListAction(true,true)) { notifyChange(); return; }
         lines[idx] = '';
         const nextMd = lines.join('\n');
         renderSourceFromMarkdown(nextMd);
@@ -2384,6 +2904,16 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       if (e.shiftKey) nextPrefix = '';
       lines[idx] = head;
       lines.splice(idx + 1, 0, nextPrefix + tail);
+      if (om && nextPrefix) {
+        let number=Number(om[2])+2;
+        for (let i=idx+2;i<lines.length;i++) {
+          const item=lines[i].match(listPattern);
+          if (!item || item[1].length<om[1].length) break;
+          if (item[1].length>om[1].length) continue;
+          if (!item[2]) break;
+          lines[i]=item[1]+(number++) + '. '+item[4];
+        }
+      }
       const nextMd = lines.join('\n');
       renderSourceFromMarkdown(nextMd);
       setSourceCaretPosition(idx + 1, nextPrefix.length);
@@ -2392,12 +2922,108 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     }
   }
 
+  let plainPaste = false;
+
+  // 从惰性模板读取内容，按白名单重新生成节点。原始样式、事件、外部图片都不挂入当前文档。
+  function clipboardBlocks(html) {
+    const template=document.createElement('template');
+    template.innerHTML=html;
+    const blocks=[];
+    let run='';
+    function flush(force=false) {
+      if (force || run.trim()) blocks.push({kind:'p',html:run});
+      run='';
+    }
+    function inline(node) {
+      if (node.nodeType===3) return escHtml(node.nodeValue.replace(/[\r\n]+/g,' '));
+      if (node.nodeType!==1 || node.matches('style,script,noscript,iframe,svg,object,template,link,img,video,audio,embed,ul,ol')) return '';
+      if (node.matches('br')) return ' ';
+      let text=Array.from(node.childNodes,inline).join('');
+      if (!text) return '';
+      const href=node.getAttribute('href');
+      if (node.matches('a') && /^https?:\/\/[^\s<>"]+$/i.test(href)) return '<a href="'+escHtml(href)+'">'+text+'</a>';
+      if(node.matches('code')) return '<code>'+text+'</code>';
+      if(node.matches('b,strong') || node.style.fontWeight==='bold' || parseInt(node.style.fontWeight)>=600) text='<strong>'+text+'</strong>';
+      if(node.matches('i,em') || node.style.fontStyle==='italic') text='<em>'+text+'</em>';
+      if(node.matches('u') || node.style.textDecorationLine.includes('underline')) text='<u>'+text+'</u>';
+      if(node.matches('s,del,strike') || node.style.textDecorationLine.includes('line-through')) text='<s>'+text+'</s>';
+      if(node.matches('mark')) text='<mark data-hl="'+(VALID_HL.has(node.dataset.hl)?node.dataset.hl:'yellow')+'">'+text+'</mark>';
+      return text;
+    }
+    function visit(root,depth=0) {
+      for (const node of root.childNodes) {
+        if (node.nodeType!==1) {run+=inline(node); continue;}
+        if (node.matches('ul,ol')) {
+          flush();
+          for (const li of node.children) {
+            if (!li.matches('li')) continue;
+            blocks.push({kind:node.localName,html:inline(li),depth,start:node.start||1});
+            for (const child of li.children) if (child.matches('ul,ol')) {
+              const shell=document.createDocumentFragment();
+              shell.append(child.cloneNode(true));
+              visit(shell,depth+1);
+            }
+          }
+        } else if (node.matches('p,div,section,article,main,blockquote,h1,h2,h3,pre')) {
+          flush();
+          visit(node,depth);
+          flush();
+        } else if (node.matches('br')) flush(true);
+        else run+=inline(node);
+      }
+    }
+    visit(template.content);
+    flush();
+    return blocks;
+  }
+
+  function pasteCells(rows,cell) {
+    if (!cell) {
+      insertBlock(tableElement(rows));
+      return;
+    }
+    const table=cell.closest('table'), r=cell.parentElement.rowIndex,c=cell.cellIndex;
+    for (let i=0;i<rows.length;i++) {
+      if (r+i===table.rows.length) addRow(table,r+i);
+      const row=table.rows[r+i];
+      for(let j=0;j<rows[i].length;j++) {
+        if(c+j===row.cells.length) addColumn(table,c+j);
+        row.cells[c+j].innerHTML=escHtml(rows[i][j])||'<br>';
+      }
+    }
+    focusCell(table.rows[r+rows.length-1].cells[c+rows.at(-1).length-1],true);
+  }
+
+  function tabularData(text) {
+    // Excel 的带引号字段允许制表符与换行，管道表格中统一显示为空格。
+    const rows=[[]];
+    let value='', quoted=false;
+    for(let i=0;i<text.length;i++) {
+      const ch=text[i];
+      if (ch==='"' && quoted && text[i+1]==='"') {value+='"'; i++;}
+      else if (ch==='"' && (quoted || !value)) quoted=!quoted;
+      else if (ch==='\t' || ch==='\n') {
+        if (quoted) value+=' ';
+        else {
+          rows.at(-1).push(value);
+          value='';
+          if (ch==='\n') rows.push([]);
+        }
+      } else value+=ch;
+    }
+    rows.at(-1).push(value);
+    return rows;
+  }
+
   function handlePaste(e) {
     const dt = e.clipboardData;
     if (!dt) return;
+    const plain=plainPaste;
+    plainPaste=false;
+    const html=plain?'':dt.getData('text/html');
     const text = dt.getData('text/plain') || '';
-    // 仅当剪贴板没有纯文本且包含图片对象时才走贴图通道，避免微信/Word 等图文混合剪贴板吞掉纯文本粘贴。
-    if (!text && dt.items) {
+    // 纯文本粘贴不触发剪贴板贴图。图文同时存在时优先保留文字。
+    if (!plain && !text && dt.items) {
       for (const item of dt.items) {
         if (item.type && item.type.startsWith('image/')) {
           e.preventDefault();
@@ -2407,7 +3033,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       }
     }
     e.preventDefault();
-    if (!text) return;
+    if (!text && (!html || isSourceMode)) return;
     rememberSelection();
     const pasteLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 
@@ -2453,6 +3079,31 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       notifyChange();
       return;
     }
+    const cell=currentCell();
+    const points=curPoints;
+    if (points && !getSelection().isCollapsed && (points[0].cellRow!=null || points[1].cellRow!=null) &&
+        (points[0].line!==points[1].line || points[0].cellRow!==points[1].cellRow || points[0].cellCol!==points[1].cellCol)) return;
+    if (!plain && (text.includes('\t') || (cell && pasteLines.length>1))) {
+      pasteCells(tabularData(pasteLines.join('\n').replace(/\n$/,'')),cell);
+      notifyChange();
+      return;
+    }
+    if (html && !/<table\b/i.test(html)) {
+      const blocks=clipboardBlocks(html);
+      if(blocks.length) {
+        if (cell || (blocks.length===1 && blocks[0].kind==='p'))
+          document.execCommand('insertHTML',false,blocks.map(b=>b.html).join(' '));
+        else replaceVisualSelection(blocks.map(b=>b.html),false,blocks);
+        notifyChange();
+        return;
+      }
+    }
+    if (!text) return;
+    if (cell) {
+      document.execCommand('insertText',false,pasteLines.join(' '));
+      notifyChange();
+      return;
+    }
     if (pasteLines.length === 1) {
       if (!document.execCommand('insertText', false, pasteLines[0])) {
         replaceVisualSelection(pasteLines);
@@ -2460,11 +3111,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       notifyChange();
       return;
     }
-    if (curBlock?.matches('table')) {
-      document.execCommand('insertText', false, text);
-    } else {
-      replaceVisualSelection(pasteLines);
-    }
+    replaceVisualSelection(pasteLines);
     notifyChange();
   }
 
@@ -2494,14 +3141,6 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     ed.addEventListener('paste', handlePaste);
     ed.addEventListener('input', e => {
       if (e.target.type === 'checkbox') return;
-      if (!isSourceMode && !isComposing) {
-        for (const row of wysiwyg.querySelectorAll(':scope > .todo-item')) {
-          if (!row.querySelector(':scope > input')) {
-            row.classList.remove('todo-item');
-            row.removeAttribute('data-checked');
-          }
-        }
-      }
       // 即使处于中文输入法组词中，也立即隐藏占位提示词并实时更新预估字数，杜绝文字与提示重叠
       if (isComposing) {
         updateEmptyFlagImmediate();
@@ -2522,6 +3161,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       notifyChange(e.inputType === 'insertText');
     });
     ed.addEventListener('keyup', e => {
+      plainPaste=false;
       if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') revealCaret();
     });
     ed.addEventListener('focus', () => post({ type: 'focus', focused: true }));
@@ -2616,7 +3256,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           reportHeight();
           break;
         }
+        case 'clip':
+          document.body.dataset.clipTop=msg.top;
+          document.body.dataset.clipBottom=msg.bottom;
+          hideTableTools();
+          break;
         case 'setMarkdown': {
+          hideTableTools();
           closeTagPopup();
           documentId = msg.documentId;
           lastHeight = 0;
