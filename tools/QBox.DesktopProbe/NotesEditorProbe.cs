@@ -102,6 +102,126 @@ internal static class NotesEditorProbe
                 await Mouse("mouseMoved", target, 1);
                 await Mouse("mouseReleased", target);
             }
+            var insertButton = (Button)((Popup)Field(composer,"_insertPopup")).PlacementTarget;
+            var caption = (TextBlock)((StackPanel)insertButton.Content).Children[1];
+            if (!caption.IsVisible) throw new InvalidDataException("宽窗口未显示插入文字");
+            window.Width = 460;
+            await Task.Delay(150);
+            if (caption.IsVisible) throw new InvalidDataException("窄窗口未折叠插入按钮");
+            window.Width = 860;
+            await Task.Delay(150);
+            if (!caption.IsVisible) throw new InvalidDataException("拉宽后未恢复插入文字");
+
+            await Set("1. 一级\n   - 二级\n     - [ ] 待办\n     - [x] done");
+            var offsets = await Js("""
+                return [...ed.querySelectorAll('input')].map(x=>{
+                  const a=x.getBoundingClientRect(), b=x.nextElementSibling.getClientRects()[0];
+                  return Math.abs(a.y+a.height/2-b.y-b.height/2);
+                });
+                """);
+            if (offsets.GetArrayLength()!=2 || offsets.EnumerateArray().Any(n=>n.GetDouble()>1))
+                throw new InvalidDataException("待办首行偏移 "+offsets);
+            const string table = "| A | B | C |\n| --- | --- | --- |\n| D | E | F |\n| G | H | I |";
+            async Task RoundTrip()
+            {
+                Call(editor,"SetMode",true);
+                await Task.Delay(130);
+                Call(editor,"SetMode",false);
+                await Task.Delay(130);
+            }
+            async Task ClickAt(double[] xy)
+            {
+                await Mouse("mousePressed",xy,1);
+                await Mouse("mouseReleased",xy);
+            }
+            foreach(var xy in new[]{"[t.right+6,t.bottom-9]","[t.left+20,t.bottom+10]","[t.left+20,t.bottom+38]","[t.right+120,t.bottom-10]"})
+            {
+                await Set(table);
+                await Mouse("mouseMoved",await Position("td"));
+                await ClickAt((await Js("const t=ed.querySelector('table').getBoundingClientRect();return "+xy)).Deserialize<double[]>()!);
+                await Key("Enter");
+                await Type("表后正文");
+                await Expect(table+"\n\n表后正文");
+                await RoundTrip();
+                if (!(await Js("return ed.lastElementChild.matches('p') && ed.lastElementChild.textContent==='表后正文'")).GetBoolean())
+                    throw new InvalidDataException("表后正文丢失 "+xy);
+            }
+            await Set(table);
+            var width = (await Js("return ed.querySelector('table').offsetWidth")).GetInt32();
+            await Js("s.collapse(ed.querySelector('td').firstChild,1)");
+            await Type("测试内容自适应宽度");
+            if(width>300 || (await Js("return ed.querySelector('table').offsetWidth")).GetInt32()<=width)
+                throw new InvalidDataException("列宽未随内容增长");
+            await Set(table);
+            await Js("s.collapse(ed.querySelector('td').firstChild,1)");
+            Call(editor,"ExecuteCommand","table","2x2");
+            await Task.Delay(120);
+            await Type("新表");
+            const string second = "| 新表 |  |\n| --- | --- |\n|  |  |";
+            await Expect(table+"\n\n"+second);
+            await Key("Escape");
+            await Type("第二张表后的正文");
+            await Expect(table+"\n\n"+second+"\n第二张表后的正文");
+            await Js("s.collapse(ed.querySelector('p'),0)");
+            await Key("Backspace");
+            await RoundTrip();
+            if ((await Js("return ed.querySelectorAll('table').length")).GetInt32()!=2)
+                throw new InvalidDataException("相邻表格合并");
+            await Set(table);
+            Call(editor,"SetMode",true);
+            await Task.Delay(150);
+            await Js("s.collapse(document.querySelector('#source').children[2],0)");
+            Call(editor,"ExecuteCommand","table","2x2");
+            await Task.Delay(110);
+            await Type("新表");
+            await Expect(table+"\n\n"+second);
+            Call(editor,"SetMode",false);
+            await Task.Delay(130);
+            await Set(table);
+            async Task Rectangle()
+            {
+                var end=await Position("td:nth-child(2)");
+                await Mouse("mousePressed",await Position("th"),1);
+                await Mouse("mouseMoved",end,1);
+                await Mouse("mouseReleased",end);
+                if ((await Js("return ed.querySelectorAll('.range-cell').length")).GetInt32()!=4)
+                    throw new InvalidDataException("矩形选区错误");
+            }
+            async Task TestClipboard(string action)
+            {
+                var data=await Js("const d=new DataTransfer(); ed.dispatchEvent(new ClipboardEvent('"+action+"',{bubbles:true,cancelable:true,clipboardData:d}));return [d.getData('text/plain'),d.getData('text/html')]");
+                if(data[0].GetString()!="A\tB\nD\tE" || !data[1].GetString()!.Contains("<td>E</td>"))
+                    throw new InvalidDataException("剪贴板数据错误 "+data);
+            }
+            foreach(var (grip,count) in new[]{(1,3),(2,3),(5,9)})
+            {
+                await Mouse("mouseMoved",await Position("td"));
+                await ClickAt(await Position($"#table-tools button:nth-child({grip})"));
+                if ((await Js("return ed.querySelectorAll('.range-cell').length")).GetInt32()!=count)
+                    throw new InvalidDataException("行列或整表选择失败 "+grip);
+                await Key("Escape");
+            }
+            await Rectangle();
+            await TestClipboard("copy");
+            await Key("Backspace");
+            const string erased="|  |  | C |\n| --- | --- | --- |\n|  |  | F |\n| G | H | I |";
+            await Expect(erased);
+            await Key("z",2);
+            await Expect(table);
+            await Rectangle();
+            await TestClipboard("cut");
+            await Expect(erased);
+            await Key("z",2);
+            await Expect(table);
+            await Rectangle();
+            await Paste("11\t12\n21\t22");
+            await Expect("| 11 | 12 | C |\n| --- | --- | --- |\n| 21 | 22 | F |\n| G | H | I |");
+            await Key("z",2);
+            await Expect(table);
+            Console.WriteLine("宽窄按钮、待办对齐、表格边界、连续插表、框选、剪切、复制及回读通过");
+            await Set("");
+            await Paste("甲\n乙\n","<table data-qbox-range='true'><tr><th>甲</th></tr><tr><td>乙</td></tr><tr><td></td></tr></table>");
+            await Expect("| 甲 |\n| --- |\n| 乙 |\n|  |");
             await Set("1. a\n2. b");
             await Key("Tab");
             await Expect("1. a\n   1. b");
@@ -198,6 +318,15 @@ internal static class NotesEditorProbe
             var disk = File.ReadAllText(Directory.GetFiles(Path.Combine(root,"notes","cards"), "*.md").Single());
             var saved = NoteMarkdownParser.ParseBlocks(disk).Single(b => b.Kind == NoteBlockKind.Table);
             if (saved.TableRows![1][0] != "y" || saved.ColumnAlignments![0] != "right") throw new InvalidDataException("表格落盘回读失败");
+            await Set(table+"\n\n"+second);
+            await Mouse("mouseMoved",await Position("section:last-of-type td"));
+            await ClickAt((await Js("const t=ed.querySelectorAll('table')[1].getBoundingClientRect();return [t.left+20,t.bottom+10]")).Deserialize<double[]>()!);
+            await Type("落盘检查");
+            await Expect(table+"\n\n"+second+"\n落盘检查");
+            Call(composer,"Submit");
+            var reopened = Directory.GetFiles(Path.Combine(root,"notes","cards"), "*.md").Select(File.ReadAllText).Single(t=>t.Contains("落盘检查"));
+            if (NoteMarkdownParser.ParseBlocks(reopened).Count(b=>b.Kind==NoteBlockKind.Table)!=2)
+                throw new InvalidDataException("落盘后两张表格未保持独立");
 
             await Set("");
             await Paste("A\tB\r\nX|Y\tZ\r\n");

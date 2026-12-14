@@ -214,7 +214,18 @@ internal sealed class NoteComposerControl : UserControl
             tools.Children.Add(sep);
         }
 
-        var insert = AddTool("M9,3 V15 M3,9 H15", "插入分割线或表格", () => ToggleInsertPopup(), 14, 1.8);
+        var insert = AddTool("M9,1 A8,8 0 1 1 9,17 A8,8 0 1 1 9,1 M9,5 V13 M5,9 H13", "插入分割线或表格", ToggleInsertPopup, 15);
+        var insertGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var plus = (UIElement)insert.Content;
+        insert.Content = insertGroup;
+        insertGroup.Children.Add(plus);
+        var caption = new TextBlock { Text = "插入", FontSize = 12, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        insertGroup.Children.Add(caption);
+        var chevron = NotesThemeHelpers.CreateGlyph("M1,3 L5,7 L9,3", 8);
+        chevron.Margin = new Thickness(4, 0, 0, 0);
+        insertGroup.Children.Add(chevron);
+        insert.Width = 68;
+        AddSep();
         _insertPopup = BuildInsertPopup(insert);
         AddTool(NotesThemeHelpers.TagGlyph, "插入 #标签（弹出已有标签列表）", () => _editor.ExecuteCommand("tag"), toolGlyphSize);
         AddTool(NotesThemeHelpers.ImageGlyph, "在光标处插入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
@@ -251,13 +262,18 @@ internal sealed class NoteComposerControl : UserControl
         {
             var avail = footer.ActualWidth - Math.Max(0, _wordCountText.DesiredSize.Width - countWidth);
             if (avail <= 0) return;
-            if (avail >= toolsWidth + fullRightWidth + 6)
+            // 以初始完整宽度判定，避免文字隐藏后反复触发布局切换。
+            var wide = avail >= toolsWidth + fullRightWidth + 6;
+            caption.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+            insert.Width = wide ? 68 : 36;
+            var required = toolsWidth - (68 - insert.Width);
+            if (avail >= required + fullRightWidth + 6)
             {
                 _submitButton.Content = fullSubmitText;
                 DockPanel.SetDock(rightZone, Dock.Right);
                 rightZone.Margin = new Thickness(0);
             }
-            else if (avail >= toolsWidth + compactRightWidth + 4)
+            else if (avail >= required + compactRightWidth + 4)
             {
                 _submitButton.Content = compactSubmitText;
                 DockPanel.SetDock(rightZone, Dock.Right);
@@ -738,14 +754,14 @@ internal sealed class NoteComposerControl : UserControl
         }
         var divider = NotesThemeHelpers.CreatePillButton("──   分割线", () => Insert("divider"), focusable: false);
         panel.Children.Add(divider);
-        var label = new TextBlock { Text = "插入表格", FontSize = 12, Margin = new Thickness(3, 8, 0, 5) };
+        var label = new TextBlock { Text = "▦  插入表格", FontSize = 12, Margin = new Thickness(3, 8, 0, 5) };
         label.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         panel.Children.Add(label);
         var grid = new UniformGrid { Columns = columns, Rows = rows };
         // 网格的首行始终对应 Markdown 表头，列数和行数独立预览。
         void Preview(int r, int c)
         {
-            label.Text = r == 0 ? "插入表格" : $"表格   {c} 列 × {r} 行";
+            label.Text = r == 0 ? "▦  插入表格" : $"▦  表格   {c} 列 × {r} 行";
             for (var i = 0; i < grid.Children.Count; i++)
                 grid.Children[i].SetValue(OpacityProperty, i / columns < r && i % columns < c ? 1.0 : 0.22);
         }

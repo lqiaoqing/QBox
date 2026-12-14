@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -197,6 +198,22 @@ internal static class CardMarkdownRenderer
         if (customFont != null) rtb.FontFamily = customFont;
         if (customInk != null) rtb.Foreground = customInk;
         else rtb.SetResourceReference(Control.ForegroundProperty, "WarmInk");
+        // 普通短表仍可跨段选中。窄窗口按可用宽度压缩长列，避免固定列宽裁掉右侧文字。
+        var flowTables = doc.Blocks.OfType<Table>().Select(t =>
+            (Table: t, Widths: t.Columns.Select(c => c.Width.Value).ToArray())).ToArray();
+        if (flowTables.Length > 0)
+        {
+            rtb.SizeChanged += (_, e) =>
+            {
+                if (!e.WidthChanged || e.NewSize.Width <= 8) return;
+                foreach (var (table, widths) in flowTables)
+                {
+                    var scale = Math.Min(1, (e.NewSize.Width - 8) / widths.Sum());
+                    for (var i = 0; i < widths.Length; i++)
+                        table.Columns[i].Width = new GridLength(Math.Floor(widths[i] * scale));
+                }
+            };
+        }
         ForwardMouseWheel(rtb);
         return rtb;
     }
@@ -270,7 +287,7 @@ internal static class CardMarkdownRenderer
 
         var colCount = rows[0].Length;
         for (var c = 0; c < colCount; c++)
-            table.Columns.Add(new TableColumn());
+            table.Columns.Add(new TableColumn { Width = new GridLength(ColumnWidth(rows, c)) });
 
         var group = new TableRowGroup();
         for (var r = 0; r < rows.Length; r++)
@@ -416,6 +433,24 @@ internal static class CardMarkdownRenderer
         return grid;
     }
 
+    // 阅读态按中西文字宽估算，限制长列宽度，避免为每个单元格重复进行字体测量。
+    private static double ColumnWidth(string[][] rows, int column)
+    {
+        var width = 80;
+        foreach (var row in rows)
+        {
+            if (column >= row.Length) continue;
+            var pixels = 18;
+            foreach (var ch in row[column])
+            {
+                pixels += ch < 128 ? 7 : 13;
+                if (pixels >= 320) return 320;
+            }
+            width = Math.Max(width, pixels);
+        }
+        return width;
+    }
+
     private static UIElement BuildStaticTable(string[][] rows, string[]? alignments, Action<string>? onSelectTag, Brush? customInk, Brush? customAccent, FontFamily? customFont)
     {
         var outer = new Border
@@ -429,7 +464,7 @@ internal static class CardMarkdownRenderer
         var grid = new Grid();
         var colCount = rows[0].Length;
         for (var c = 0; c < colCount; c++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth(rows, c)) });
         for (var r = 0; r < rows.Length; r++)
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
@@ -455,8 +490,7 @@ internal static class CardMarkdownRenderer
             }
         }
         outer.Child = grid;
-        if (colCount <= 5) return outer;
-        outer.Width = colCount * 96;
+        outer.HorizontalAlignment = HorizontalAlignment.Left;
         return new ScrollViewer
         {
             Content = outer, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,

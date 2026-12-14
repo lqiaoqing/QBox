@@ -140,10 +140,20 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   font-weight: 500;
 }
 #wysiwyg ul.tasks { list-style:none; padding-left:20px }
-#wysiwyg .todo-item > input { margin: 0 5px 0 -19px; accent-color:var(--accent); cursor:pointer }
+#wysiwyg .todo-item { position:relative }
+#wysiwyg .todo-item > input {
+  position:absolute; left:-20px; top:0.5lh; transform:translateY(-50%);
+  font:inherit; width:13px; height:13px; margin:0; accent-color:var(--accent); cursor:pointer;
+}
 #wysiwyg .todo-item[data-checked="true"] > .todo-text { text-decoration:line-through; color:var(--muted) }
 #wysiwyg li > .list-text { min-width: 3px }
-#wysiwyg .grid-block { overflow-x:auto; margin:4px 0; padding:20px; }
+#wysiwyg .grid-block { overflow-x:auto; margin:4px 0; padding:20px; width:fit-content; max-width:100%; cursor:text }
+#wysiwyg .grid-block .range-cell {
+  background:var(--selected); caret-color:transparent;
+  box-shadow:inset 0 var(--rt,0px) var(--accent),inset 0 var(--rb,0px) var(--accent),
+             inset var(--rl,0px) 0 var(--accent),inset var(--rr,0px) 0 var(--accent);
+}
+#wysiwyg .range-cell::selection { background:transparent }
 #wysiwyg td.active-cell,#wysiwyg th.active-cell { box-shadow:inset 0 0 0 1.5px var(--accent); }
 #table-tools button { font:12px "Microsoft YaHei UI"; color:var(--ink); border:0; border-radius:5px; background:transparent; cursor:pointer }
 #table-tools .grid-handle { position:fixed; z-index:9; padding:0; width:18px; height:18px; background:var(--result); color:var(--accent); touch-action:none; }
@@ -153,7 +163,9 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
 #table-tools button:enabled:hover { color:var(--accent); background:var(--selected) }
 #wysiwyg table {
   border-collapse: collapse;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
+  overflow-wrap:anywhere;
   margin: 0;
   font-size: 12.5px;
 }
@@ -161,7 +173,8 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   border: 1px solid var(--border);
   padding: 4px 8px;
   text-align: left;
-  min-width: 48px;
+  min-width: 80px;
+  height: 32px;
 }
 #wysiwyg th {
   background: var(--result);
@@ -537,9 +550,155 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     revealCaret();
   }
 
+  function outsideTable(wrap,before=false) {
+    wysiwyg.focus({preventScroll:true});
+    if (!before) { afterBlock(wrap); return; }
+    let p=wrap.previousElementSibling;
+    if (!p?.matches('p')) { p=makeRow('p',''); wrap.before(p); }
+    caret(rowsOf(wysiwyg).indexOf(p),p.textContent.length);
+    revealCaret();
+  }
+
+  // 仅单元格接受文字。浏览器也可能用方向键把光标放在 section 或 tbody 上。
+  function escapeShell() {
+    const sel=getSelection();
+    if (isSourceMode || !sel.isCollapsed || currentCell()) return false;
+    const wrap=findCurrentBlock();
+    if (!wrap?.matches('.grid-block')) return false;
+    outsideTable(wrap,sel.anchorNode===wrap && sel.anchorOffset===0);
+    return true;
+  }
+
+  const cellAt=node=>(node?.nodeType===1 ? node : node?.parentElement)?.closest('#wysiwyg td,#wysiwyg th');
+  let gridRange=null, rangeStart=null;
+  function clearRange() {
+    if (!gridRange) return;
+    for (const row of gridRange.cells) for (const c of row) {
+      c.classList.remove('range-cell');
+      for (const key of ['--rt','--rb','--rl','--rr']) c.style.removeProperty(key);
+    }
+    gridRange=null;
+  }
+
+  // 选区和浏览器的文字选区独立，原生连续选区会包含矩形外的整行文字。
+  function selectCells(anchor,head) {
+    const table=anchor.closest('table');
+    if (!table || table!==head?.closest('table')) return;
+    if (gridRange?.anchor===anchor && gridRange.head===head) return;
+    clearRange();
+    const [top,bottom]=[anchor.parentElement.rowIndex,head.parentElement.rowIndex].sort((a,b)=>a-b);
+    const [left,right]=[anchor.cellIndex,head.cellIndex].sort((a,b)=>a-b);
+    const cells=[];
+    for(let r=top;r<=bottom;r++) {
+      const line=[];
+      for(let c=left;c<=right;c++) {
+        const item=table.rows[r].cells[c];
+        line.push(item);
+        item.classList.add('range-cell');
+        if(r===top)item.style.setProperty('--rt','2px');
+        if(r===bottom)item.style.setProperty('--rb','-2px');
+        if(c===left)item.style.setProperty('--rl','2px');
+        if(c===right)item.style.setProperty('--rr','-2px');
+      }
+      cells.push(line);
+    }
+    gridRange={anchor,head,cells};
+    wysiwyg.focus({preventScroll:true});
+    getSelection().collapse(cells[0][0],0);
+  }
+
+  function selectAxis(cell,axis) {
+    const rows=cell.closest('table').rows, r=cell.parentElement.rowIndex,c=cell.cellIndex;
+    selectCells(rows[axis==='row'?r:0].cells[axis==='column'?c:0],
+      rows[axis==='row'?r:rows.length-1].cells[axis==='column'?c:rows[0].cells.length-1]);
+  }
+
+  function selectionGrid() {
+    if (gridRange && !gridRange.anchor.isConnected) clearRange();
+    const sel=getSelection();
+    if (!gridRange && !sel.isCollapsed) {
+      const a=cellAt(sel.anchorNode), b=cellAt(sel.focusNode);
+      if (a && b && a!==b) selectCells(a,b);
+    }
+    return gridRange;
+  }
+
+  function eraseCells() {
+    const {cells}=gridRange;
+    rememberSelection();
+    clearRange();
+    for(const row of cells) for(const cell of row) cell.innerHTML='<br>';
+    focusCell(cells[0][0]);
+    notifyChange();
+  }
+
+  let copyMarkdown=false, clipboardWritten=false;
+  function copyCells(e) {
+    if (!e.clipboardData || !selectionGrid()) return;
+    e.preventDefault();
+    const {cells}=gridRange;
+    const text=cells.map(row=>row.map(c=>{
+      const value=c.textContent.replace(/[\t\r\n]/g,' ');
+      return value.includes('"') ? '"'+value.replaceAll('"','""')+'"' : value;
+    }).join('\t')).join('\n');
+    const table=document.createElement('table');
+    table.dataset.qboxRange='true';
+    for(const row of cells) {
+      const tr=table.insertRow();
+      for(const c of row) {
+        const clone=document.createElement(c.localName);
+        clone.style.textAlign=c.style.textAlign;
+        if (copyMarkdown) clone.append(...Array.from(c.childNodes,n=>n.cloneNode(true)));
+        else clone.textContent=c.textContent;
+        tr.append(clone);
+      }
+    }
+    e.clipboardData.setData('text/plain',copyMarkdown?serializeTable(table).join('\n'):text);
+    if(!copyMarkdown)e.clipboardData.setData('text/html',table.outerHTML);
+    clipboardWritten=true;
+    if(e.type==='cut') eraseCells();
+  }
+  wysiwyg.addEventListener('copy',copyCells);
+  wysiwyg.addEventListener('cut',copyCells);
+
+  wysiwyg.addEventListener('pointerdown',e=>{
+    if (e.button!==0) return;
+    const cell=cellAt(e.target), start=gridRange?.anchor || currentCell();
+    if (cell && e.shiftKey && start && start.closest('table')===cell.closest('table')) {
+      e.preventDefault();
+      selectCells(start,cell);
+      return;
+    }
+    clearRange();
+    rangeStart=cell;
+    if (cell) return;
+    let wrap=e.target.closest('.grid-block');
+    if (e.target===wysiwyg) {
+      wrap=[...wysiwyg.querySelectorAll('.grid-block')].find(block=>{
+        const b=block.getBoundingClientRect();
+        return e.clientY>=b.top && e.clientY<b.bottom && e.clientX>=b.right;
+      });
+    }
+    if (!wrap || e.clientY>=wrap.getBoundingClientRect().top+wrap.clientHeight) return;
+    e.preventDefault();
+    outsideTable(wrap,e.clientY<wrap.querySelector('table').getBoundingClientRect().top);
+  });
+  document.addEventListener('pointermove',e=>{
+    if(!rangeStart || !(e.buttons&1)) return;
+    const target=cellAt(document.elementFromPoint(e.clientX,e.clientY));
+    if (target && (target!==rangeStart || gridRange)) selectCells(rangeStart,target);
+  });
+  document.addEventListener('selectstart',e=>{if(rangeStart && gridRange)e.preventDefault();});
+  function finishRange() {
+    if (rangeStart && gridRange) getSelection().collapse(gridRange.cells[0][0],0);
+    rangeStart=null;
+  }
+  document.addEventListener('pointerup',finishRange);
+  document.addEventListener('pointercancel',finishRange);
+  window.addEventListener('blur',finishRange);
   function insertBlock(block) {
     let row = findCurrentBlock();
-    if (row?.matches('pre,.grid-block')) return;
+    if (row?.matches('pre')) return;
     if (!row) wysiwyg.append(block);
     else if (row.matches('p') && !row.textContent) row.replaceWith(block);
     else if (row.matches('p') && getSelection().isCollapsed) {
@@ -560,6 +719,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       // 相邻管道表格必须用空行隔开，否则回读会把第二张表的表头吞成数据行。
       if (block.previousElementSibling?.matches('.grid-block')) block.before(makeRow('p',''));
       if (block.nextElementSibling?.matches('.grid-block')) block.after(makeRow('p',''));
+      if (!block.nextElementSibling) block.after(makeRow('p',''));
       focusCell(block.querySelector('th'));
     } else afterBlock(block);
   }
@@ -573,12 +733,21 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       const lines = sourceToMarkdown().split('\n');
       const pos = getSourceCaretPosition();
       let idx = pos.line + (lines[pos.line]?.trim()?1:0);
+      // 源码中的插入点要越过整张表，不能把余下的数据行拆成普通段落。
+      let start=pos.line;
+      while (start>0 && splitTableRow(lines[start-1])) start--;
+      const header=splitTableRow(lines[start]||'');
+      if (header && isTableSep(lines[start+1]||'',header.length)) {
+        let end=start+2;
+        while (end<lines.length && splitTableRow(lines[end])) end++;
+        idx=Math.max(idx,end);
+      }
       if (cmd==='table' && idx>0 && splitTableRow(lines[idx-1])) {
         lines.splice(idx,0,'');
         idx++;
       }
       const md = cmd==='divider' ? ['---',''] : serializeTable(block.firstChild);
-      if (cmd==='table' && splitTableRow(lines[idx+(lines[idx]===''?1:0)] || '')) md.push('');
+      if (cmd==='table' && (idx>=lines.length || splitTableRow(lines[idx+(lines[idx]===''?1:0)] || ''))) md.push('');
       lines.splice(idx, lines[idx]===''?1:0, ...md);
       renderSourceFromMarkdown(lines.join('\n'));
       setSourceCaretPosition(cmd==='divider'?idx+1:idx,cmd==='divider'?0:2);
@@ -605,6 +774,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   function tableAction(cell, op, target) {
     if (!cell?.isConnected) return;
+    clearRange();
     rememberSelection();
     const table=cell.closest('table'), wrap=table.parentElement;
     let r=cell.parentElement.rowIndex, c=cell.cellIndex;
@@ -660,6 +830,11 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       hideTableTools();
       afterBlock(table.parentElement);
       return true;
+    }
+    if (!e.shiftKey && getSelection().isCollapsed && (e.key==='ArrowUp' || e.key==='ArrowDown')) {
+      const up=e.key==='ArrowUp', offset=selectionAt()[0].offset;
+      if (up && r===0 && !offset) { outsideTable(table.parentElement,true); return true; }
+      if (!up && r===rows.length-1 && offset===cell.textContent.length) { afterBlock(table.parentElement); return true; }
     }
     if (!['Tab','Enter'].includes(e.key)) return false;
     if (e.key==='Enter') r++;
@@ -727,6 +902,15 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       action('右对齐','right');
       action('删除列','deleteColumn',null,n===1);
     }
+    toolButton('全选表格','选中整张表',()=>{ hideTableTools(); selectAxis(cell,'table'); });
+    for(const [label,md] of [['复制',false],['复制 Markdown',true]]) {
+      toolButton(label,label,()=>{
+        hideTableTools();
+        if (!gridRange) selectAxis(cell,'table');
+        copyMarkdown=md;
+        try { document.execCommand('copy'); } finally { copyMarkdown=false; }
+      });
+    }
     action('删除表格','deleteTable');
     const top=Number(document.body.dataset.clipTop||0);
     const bottom=Math.min(innerHeight,Number(document.body.dataset.clipBottom||innerHeight));
@@ -775,7 +959,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         if(!drag)return;
         const click=Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5;
         drag=null;
-        if(click){menuFor(cell,left,top,axis);return;}
+        if(click){selectAxis(cell,axis);menuFor(cell,left,top,axis);return;}
         const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('td,th');
         if(target?.closest('table')!==table){hideTableTools();return;}
         tableAction(cell,axis==='row'?'moveRow':'moveColumn',axis==='row'?target.parentElement.rowIndex:target.cellIndex);
@@ -783,8 +967,18 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     }
     grip('row','⋮⋮',box.left,y);
     grip('column','⋯',x,Math.max(top,box.top));
-    place(toolButton('+','追加一列',()=>tableAction(cell,'appendColumn')),box.right-19,y);
-    place(toolButton('+','追加一行',()=>tableAction(cell,'appendRow')),x,Math.min(bottom,box.bottom)-19);
+    const bounds=table.getBoundingClientRect();
+    const addCol=toolButton('+','追加一列',()=>tableAction(cell,'appendColumn'));
+    // 将追加按钮限定在边缘中间，四角和其余留白仍可用于定位正文。
+    const visibleTop=Math.max(top,bounds.top), visibleBottom=Math.min(bottom,bounds.bottom);
+    const h=Math.min(42,Math.max(18,visibleBottom-visibleTop-32));
+    place(addCol,box.right-19,(visibleTop+visibleBottom-h)/2);
+    addCol.style.height=h+'px';
+    const addRow=toolButton('+','追加一行',()=>tableAction(cell,'appendRow'));
+    const w=Math.min(64,Math.max(18,box.width-96));
+    place(addRow,box.left+(box.width-w)/2,Math.min(bottom,bounds.bottom+19)-18);
+    addRow.style.width=w+'px';
+    place(toolButton('⤢','全选表格',()=>selectAxis(cell,'table')),box.left,Math.max(top,box.top));
   }
 
   document.addEventListener('pointermove',e=>{
@@ -803,6 +997,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     const cell=e.target.closest('#wysiwyg td,#wysiwyg th');
     if (!cell) return;
     e.preventDefault();
+    if (gridRange && !cell.classList.contains('range-cell')) clearRange();
     menuFor(cell,e.clientX,e.clientY);
   });
   document.addEventListener('scroll',e=>{
@@ -869,6 +1064,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           i++;
         }
         html.push(tableElement(rows,separators,true).outerHTML);
+        if (i===lines.length) html.push('<p><br></p>');
         continue;
       }
 
@@ -1002,8 +1198,12 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         continue;
       }
       if (node.matches('.grid-block')) {
-        const table=node.querySelector('table');
-        if (table) lines.push(...serializeTable(table));
+        // 保留浏览器或输入法意外写在表格两侧的内容，也保护相邻表格的 Markdown 边界。
+        if (node.previousSibling?.matches?.('.grid-block')) lines.push('');
+        for (const child of node.childNodes) {
+          if (child.nodeName==='TABLE') lines.push(...serializeTable(child));
+          else if (child.textContent) lines.push(serializeInlineNode(child,false));
+        }
         continue;
       }
       lines.push(serializeChildrenInlines(node));
@@ -1583,7 +1783,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     for (const row of rows) {
       const code = row.tagName === 'PRE';
       starts.push(next + (code ? 1 : 0));
-      next += row.matches('.grid-block') ? row.querySelector('table').rows.length + 1 : bodyOf(row).textContent.split('\n').length + (code ? 2 : 0);
+      next += row.matches('.grid-block') ? (row.querySelector('table')?.rows.length || 0) + 1 : bodyOf(row).textContent.split('\n').length + (code ? 2 : 0);
     }
     return points.map(({line, offset,cellRow,cellCol,backward}) => {
       const index = toSource ? line : Math.max(0, starts.findLastIndex(n => n <= line));
@@ -1665,6 +1865,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   }
 
   function stepHistory(redo) {
+    clearRange();
     typingEnd = null;
     hideTableTools();
     const from = redo ? redoStack : undoStack;
@@ -1809,6 +2010,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
   // ==================== 视图切换 ====================
   function setMode(sourceMode, notify = true) {
+    clearRange();
     hideTableTools();
     const next = !!sourceMode;
     if (next === isSourceMode) return;
@@ -2436,6 +2638,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   // 浏览器格式命令可同步触发 input，合并到同一快照，避免一次操作需要撤销两次。
   function executeCommand(cmd,arg) {
     if (isComposing) return;
+    clearRange();
     const before=suppressNotify;
     suppressNotify=true;
     try { runCommand(cmd,arg); }
@@ -2593,6 +2796,14 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (e.key === 'F5' || e.key === 'F12') { e.preventDefault(); return; }
     if (e.ctrlKey && !e.altKey) {
       const k = e.key.toLowerCase();
+      if (!isSourceMode && !e.shiftKey && (k==='x' || k==='c') && selectionGrid()) {
+        // 单元格框选时原生文字选区已折叠，浏览器可能不派发 cut。确认复制后才清空。
+        e.preventDefault();
+        clipboardWritten=false;
+        if (document.execCommand('copy') && clipboardWritten && k==='x') eraseCells();
+        return;
+      }
+      if (k==='a') clearRange();
       if (k === 'r' || k === 'p' || (e.shiftKey && (k === 'i' || k === 'j' || k === 'c'))) { e.preventDefault(); return; }
       if (e.key === 'Enter') { e.preventDefault(); post({ type: 'submit' }); return; }
       if (e.key === '/' || e.code === 'Slash') { e.preventDefault(); setMode(!isSourceMode); return; }
@@ -2613,8 +2824,21 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     }
 
     if (e.key==='Escape' && tools.className==='grid-menu') {
-      e.preventDefault(); hideTableTools(); return;
+      e.preventDefault(); hideTableTools(); clearRange(); return;
     }
+    if (!isSourceMode && selectionGrid()) {
+      if (e.key==='Backspace' || e.key==='Delete') {
+        e.preventDefault(); hideTableTools(); eraseCells(); return;
+      }
+      if (e.key==='Escape') {
+        e.preventDefault(); clearRange(); hideTableTools(); return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !['Control','Shift','Alt'].includes(e.key)) clearRange();
+    } else if (!isSourceMode && !getSelection().isCollapsed && (e.key==='Backspace' || e.key==='Delete')) {
+      const sel=getSelection();
+      if (cellAt(sel.anchorNode)!==cellAt(sel.focusNode)) { e.preventDefault(); return; }
+    }
+    if (!isSourceMode && e.key==='Enter' && escapeShell()) { e.preventDefault(); return; }
     const cell = !isSourceMode && currentCell();
     if (cell && tableKeys(e,cell)) { e.preventDefault(); return; }
     if (cell && (e.key==='Backspace'||e.key==='Delete') && getSelection().isCollapsed) {
@@ -2632,6 +2856,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (!isSourceMode && ['Backspace','Delete','ArrowLeft','ArrowRight'].includes(e.key) && getSelection().isCollapsed) {
       const row=findCurrentBlock(), p=selectionAt()?.[0];
       const previous=['Backspace','ArrowLeft'].includes(e.key);
+      const adjacent=previous?row?.previousElementSibling:row?.nextElementSibling;
+      if (adjacent?.matches('.grid-block') && p && (previous?p.offset===0:p.offset===row.textContent.length)) {
+        e.preventDefault();
+        const cells=adjacent.querySelectorAll('td,th');
+        focusCell(previous?cells[cells.length-1]:cells[0],previous);
+        return;
+      }
       const hr=previous?row?.previousElementSibling:row?.nextElementSibling;
       if (hr?.matches('hr') && p && (previous?p.offset===0:p.offset===row.textContent.length)) {
         e.preventDefault();
@@ -3066,6 +3297,28 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
 
     // WYSIWYG 粘贴兜底：若选区尚未落在有效行内，先恢复到文末，确保 Ctrl+V 永不静默失效。
     if (!selectionAt()) placeCaretAtEnd(wysiwyg);
+    // 单列和末尾空行无法只凭 TSV 判断边界。仅提取表格文本，不挂载外部 HTML。
+    let copiedRows=null;
+    if (/<table\b/i.test(html)) {
+      const template=document.createElement('template');
+      template.innerHTML=html;
+      const table=template.content.querySelector('table');
+      if (table?.rows.length && (table.dataset.qboxRange==='true' || !text) &&
+          template.content.textContent.trim()===table.textContent.trim() && !table.querySelector('[rowspan],[colspan],table')) {
+        const rows=Array.from(table.rows,r=>Array.from(r.cells,c=>c.textContent.replace(/[\r\n\t]+/g,' ')));
+        if (rows.every(row=>row.length)) copiedRows=rows;
+      }
+    }
+    if (selectionGrid()) {
+      const start=gridRange.cells[0][0];
+      clearRange();
+      if (text || copiedRows) {
+        pasteCells(copiedRows || (plain?[[text.replace(/[\r\n\t]+/g,' ')]]:tabularData(pasteLines.join('\n').replace(/\n$/,''))),start);
+        notifyChange();
+      }
+      return;
+    }
+    escapeShell();
     const curBlock = findCurrentBlock();
     const curPoints = selectionAt();
     if (curBlock?.matches('pre') && curPoints && curPoints[0].line === curPoints[1].line) {
@@ -3083,8 +3336,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     const points=curPoints;
     if (points && !getSelection().isCollapsed && (points[0].cellRow!=null || points[1].cellRow!=null) &&
         (points[0].line!==points[1].line || points[0].cellRow!==points[1].cellRow || points[0].cellCol!==points[1].cellCol)) return;
-    if (!plain && (text.includes('\t') || (cell && pasteLines.length>1))) {
-      pasteCells(tabularData(pasteLines.join('\n').replace(/\n$/,'')),cell);
+    if (copiedRows || (!plain && (text.includes('\t') || (cell && pasteLines.length>1)))) {
+      pasteCells(copiedRows || tabularData(pasteLines.join('\n').replace(/\n$/,'')),cell);
       notifyChange();
       return;
     }
@@ -3132,6 +3385,15 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       notifyChange();
     });
     ed.addEventListener('beforeinput', e => {
+      if (ed===wysiwyg && !isComposing) {
+        if (e.inputType.startsWith('delete') && selectionGrid()) {
+          e.preventDefault(); eraseCells(); return;
+        }
+        if (e.inputType.startsWith('insert')) {
+          clearRange();
+          if (escapeShell() && e.inputType==='insertParagraph') { e.preventDefault(); return; }
+        }
+      }
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
         e.preventDefault();
         stepHistory(e.inputType === 'historyRedo');
@@ -3262,6 +3524,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
           hideTableTools();
           break;
         case 'setMarkdown': {
+          clearRange();
+          hideTableTools();
           hideTableTools();
           closeTagPopup();
           documentId = msg.documentId;

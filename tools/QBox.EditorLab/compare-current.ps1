@@ -3,7 +3,9 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path "$PSScriptRoot/../..").Path
 $baseline = Join-Path $repo 'releases/1.3.30/EditorLab'
 if (!(Test-Path "$baseline/QBox.EditorLab.exe")) { throw '请先在 codex/notes-editor-lab 上运行 tools/QBox.EditorLab/run.ps1 构建对照包。' }
-$dest = Join-Path $repo 'releases/1.3.31/EditorLab'
+$version = ([xml](Get-Content "$repo/src/QBox.Desktop/QBox.Desktop.csproj" -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+if ($version -notmatch '^\d+\.\d+\.\d+$' -or $version -eq '1.3.30') { throw '需要独立于基线的当前桌面版本号' }
+$dest = Join-Path $repo "releases/$version/EditorLab"
 New-Item -Path $dest -ItemType Directory -Force | Out-Null
 Copy-Item "$baseline/*" -Destination $dest -Recurse -Force
 $old = Get-Content "$baseline/www/qbox.html" -Raw -Encoding UTF8
