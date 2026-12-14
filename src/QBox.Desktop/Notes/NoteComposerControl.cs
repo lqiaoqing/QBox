@@ -227,7 +227,6 @@ internal sealed class NoteComposerControl : UserControl
         insert.Width = 68;
         AddSep();
         AddTool(NotesThemeHelpers.TagGlyph, "插入 #标签（弹出已有标签列表）", () => _editor.ExecuteCommand("tag"), toolGlyphSize);
-        var image = AddTool(NotesThemeHelpers.ImageGlyph, "在光标处插入剪贴板图片 (Ctrl+V)", PasteImageFromClipboard);
         AddSep();
 
         _headingBtn = AddTool(NotesThemeHelpers.HeadingGlyph, "标题样式（选择 H1 / H2 / H3 / 正文）", ToggleHeadingPopup, toolGlyphSize, 1.55);
@@ -242,7 +241,7 @@ internal sealed class NoteComposerControl : UserControl
         AddTool(NotesThemeHelpers.OrderedListGlyph, "有序列表（行首 1. + 空格）", () => _editor.ExecuteCommand("ordered"));
         AddTool(NotesThemeHelpers.TodoGlyph, "待办清单（行首 [] + 空格）", () => _editor.ExecuteCommand("todo"));
         _insertPopup = BuildInsertPopup(insert);
-        Button[] overflow = [image, _strikeBtn, _underlineBtn, _italicBtn];
+        Button[] overflow = [_strikeBtn, _underlineBtn, _italicBtn];
 
         // 将字数增长所占的空间计入折行阈值，避免长文中工具按钮单独掉行。
         tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
