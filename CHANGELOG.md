@@ -1,5 +1,10 @@
 # 版本说明
 
+## 1.3.28
+
+- 升级应用内产品更新检查逻辑：优先从 GitHub Releases 静态清单 `releases/latest/download/latest.json` 读取最新版本、文件大小与 SHA-256 摘要，彻底避开 `api.github.com` 未认证 60 次/小时速率限制导致的 `403 (rate limit exceeded)` 检查更新失败；若最新 Release 尚未附带 `latest.json` 则自动回退至原 API 检查。
+- 更新桌面版打包脚本 `publish-desktop-release.ps1`：生成 `QBox-Setup-<version>-x64.exe` 后自动计算大小与 SHA-256 并同步产出 `latest.json` 清单文件。
+
 ## 1.3.27
 
 - 修复在速记卡片流中点击卡片「原位编辑」或取消编辑时列表滚动位置偶发乱跳的问题：将虚拟化卡片流改为持久化 `ObservableCollection` 绑定，原位编辑与批量勾选仅原地替换对应单张卡片槽位，不重置整个 `ItemsSource`，彻底保持当前视野零跳动。

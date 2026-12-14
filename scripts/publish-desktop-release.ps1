@@ -35,4 +35,16 @@ $release = (New-Item -ItemType Directory -Force (Join-Path $workspace "releases\
 & (Join-Path $PSScriptRoot 'publish-desktop.ps1') -OutputDirectory $release -VersionOverride $version -SkipRust
 & $compiler "/DQBoxVersion=$version" "/DReleaseDirectory=$release" "/DChineseMessages=$messages" (Join-Path $PSScriptRoot 'qbox-installer.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed (exit code $LASTEXITCODE)." }
-Write-Host ("Installer: " + (Join-Path $release "QBox-Setup-$version-x64.exe"))
+$installerPath = Join-Path $release "QBox-Setup-$version-x64.exe"
+$manifestPath = Join-Path $release 'latest.json'
+# 生成静态更新清单，供客户端直接从 GitHub Release 下载校验并避开 API 限流。
+$manifest = [ordered]@{
+    version = $version
+    tag     = "v$version"
+    file    = [System.IO.Path]::GetFileName($installerPath)
+    size    = (Get-Item -LiteralPath $installerPath).Length
+    sha256  = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+} | ConvertTo-Json
+[System.IO.File]::WriteAllText($manifestPath, $manifest + "`n", [System.Text.UTF8Encoding]::new($false))
+Write-Host ("Installer: " + $installerPath)
+Write-Host ("Latest manifest: " + $manifestPath)
