@@ -1,0 +1,37 @@
+<Window x:Class="QBox.EditorLab.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="QBox · 速记编辑器试验室" Width="1120" Height="750" MinWidth="860" MinHeight="530"
+ FontFamily="Microsoft YaHei UI" FontSize="14" Background="#F8F6F3" Foreground="#302822" WindowStartupLocation="CenterScreen">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="#FFFDFC"/><Setter Property="BorderBrush" Value="#DFD6CF"/>
+   <Setter Property="Padding" Value="14,6"/><Setter Property="Margin" Value="0,0,8,0"/>
+   <Setter Property="Focusable" Value="False"/>
+  </Style>
+ </Window.Resources>
+ <Grid Margin="24">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel Margin="0,0,0,18">
+   <TextBlock Text="速记编辑器对比" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"/>
+   <TextBlock Text="离线试验   /   仅使用样例，不写入正式笔记" Foreground="#886D5F" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+  </DockPanel>
+  <DockPanel Grid.Row="1" Margin="0,0,0,12" x:Name="Controls">
+   <ComboBox x:Name="Engine" Width="176" Padding="10,7" Margin="0,0,10,0"/>
+   <ComboBox x:Name="Sample" Width="152" Padding="10,7" Margin="0,0,14,0"/>
+   <Button Content="有序列表" Click="ListClick"/>
+   <Button Content="重置样例" Click="ResetClick"/>
+   <Button Content="查看保存结果" Click="ExportClick" Foreground="White" Background="#A74627" BorderBrush="#A74627"/>
+  </DockPanel>
+  <Grid Grid.Row="2">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+   <Border BorderThickness="1" BorderBrush="#DED6CD" Background="White" x:Name="Host"/>
+   <Grid Grid.Column="2">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <TextBlock Text="原始 Markdown" FontWeight="SemiBold" Margin="0,0,0,8"/>
+    <TextBox x:Name="Original" Grid.Row="1" IsReadOnly="True" Background="#F1ECE6" BorderThickness="0" Padding="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+    <TextBlock Grid.Row="2" Text="导出的 Markdown" FontWeight="SemiBold" Margin="0,14,0,8"/>
+    <TextBox x:Name="Result" Grid.Row="3" IsReadOnly="True" BorderBrush="#DED6CD" Padding="12" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+   </Grid>
+  </Grid>
+  <TextBlock x:Name="Status" Grid.Row="3" Margin="0,14,0,0" Foreground="#765E50" TextWrapping="Wrap"/>
+ </Grid>
+</Window>
