@@ -10,7 +10,7 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.35**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **1.3.36**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
 ---
 
@@ -32,7 +32,7 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 ### 1. 极速文件与应用搜索
 - **毫秒级本地检索**：基于本地固定 NTFS 卷建立索引，并通过后台增量同步追踪文件变化。
-- **后台维护**：内存或磁盘使用率达到 85% 时推迟常规合并，压力解除后等待 20 秒再恢复。默认在 `%LOCALAPPDATA%\QBox` 下记录 `index-ui.log`、`index-worker.log`，各保留约两份 512 KiB 的性能统计，不记录文件名和搜索内容。磁盘计数不可用时使用内存压力判断。
+- **后台维护**：内存或磁盘使用率达到 85% 时推迟常规合并，压力解除后等待 20 秒再恢复。磁盘计数不可用时使用内存压力判断。遇到卡顿或内存飙升，请记下时间，查看 `%LOCALAPPDATA%\QBox` 下的 `index-ui.log` 和 `index-worker.log`。详见[索引性能日志排查指南](docs/INDEX-DIAGNOSTICS.md)。
 - **贴合中文使用习惯**：支持文件名片段、中文汉字、**拼音首字母**及**全拼**混合检索，同时支持已安装应用与快捷方式搜索。
 - **快捷栏 + 工作台双形态**：双击 `Ctrl` 唤出极简搜索栏，键盘上下选择、`Enter` 打开、`Esc` 收起；需要浏览更多结果时可一键展开至完整工作台，并支持基于选择历史的常用结果排序学习。
 

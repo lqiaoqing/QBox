@@ -136,6 +136,8 @@ Windows CI 的检查顺序是：仓库材料检查 → 无构建缓存的发布 
 
 ## 常见问题
 
+排查内存峰值、后台合并或文件批量变更后的卡顿时，先看[索引性能日志排查指南](docs/INDEX-DIAGNOSTICS.md)。隔离实例的日志跟随 `--state-directory`。改动日志字段、轮换或写入时机时，请同步更新该指南。
+
 - **SDK 无法解析**：检查 `dotnet --list-sdks` 与 `global.json`，不要为了在本机运行而直接修改仓库 SDK 约束。
 - **脚本调用找不到 pwsh**：安装 PowerShell 7。普通验证不需要管理员；原始卷读取才需要。
 - **找不到安装包**：双击仓库根目录的 `build-installer.cmd` 生成本地安装包，或前往 [GitHub Releases](https://github.com/lqiaoqing/QBox/releases) 下载正式安装包。
