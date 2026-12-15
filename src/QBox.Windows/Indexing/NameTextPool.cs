@@ -39,9 +39,11 @@ internal sealed class NameTextPool(int capacity)
         }
         return result;
     }
-    public int Add(ReadOnlyMemory<char> value)
+    public int Add(ReadOnlyMemory<char> value, bool bounded = false)
     {
         _offsets ??= new(capacity, new TextComparer());
+        // 标准版只复用附近的名称，按块清理失效的哈希键，避免持有整盘字典。
+        if (bounded && !GlobalSharing && _offsets.Count >= 65536) _offsets.Clear();
         ref var offset = ref CollectionsMarshal.GetValueRefOrAddDefault(_offsets, value, out var found);
         if (found && _text.Length - offset <= MaximumReuseDistance) { Shared = true; return offset; }
         offset = _text.Length;

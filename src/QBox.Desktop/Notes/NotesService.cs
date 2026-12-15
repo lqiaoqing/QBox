@@ -26,6 +26,7 @@ internal sealed class NotesService
     private readonly Func<nint, Task<string?>> _grabSelectionAsync;
     private readonly DispatcherTimer _draftTimer;
     private NotesStore _store;
+    private readonly Dictionary<(string Path, int Width, DateTime Stamp), WeakReference<BitmapImage>> _thumbnails = new();
     // 两个窗口可同时修改同一张卡片，按目录和入口隔离未提交的内容。
     internal sealed record EditDraft(NoteCard Original, NoteDraft Draft);
     private readonly Dictionary<(string Directory, bool Compact, string Id), EditDraft> _edits = new();
@@ -109,6 +110,7 @@ internal sealed class NotesService
         var full = Path.GetFullPath(nextDirectory);
         if (string.Equals(full, _store.DirectoryPath, StringComparison.OrdinalIgnoreCase)) return;
         _store = new NotesStore(full);
+        _thumbnails.Clear();
         LoadStore(null);
         NotifyChanged();
         DraftChanged?.Invoke(null);
@@ -268,13 +270,24 @@ internal sealed class NotesService
         {
             var fullPath = _store.ResolveAttachmentPath(relativePath);
             if (!File.Exists(fullPath)) return null;
+            var key = (fullPath, decodePixelWidth, File.GetLastWriteTimeUtc(fullPath));
+            if (_thumbnails.TryGetValue(key, out var cached) && cached.TryGetTarget(out var existing)) return existing;
+            // 先读尺寸，避免细长截图按宽度解码成超大位图，也不放大小图的解码缓冲。
+            using var stream = File.OpenRead(fullPath);
+            var header = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+            var width = Math.Min(Math.Clamp(decodePixelWidth, 1, 1600), header.PixelWidth);
+            var tall = (long)width * header.PixelHeight > 2048L * header.PixelWidth;
+            stream.Position = 0;
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = decodePixelWidth;
-            bitmap.UriSource = new Uri(fullPath, UriKind.Absolute);
+            if (tall) bitmap.DecodePixelHeight = 2048;
+            else bitmap.DecodePixelWidth = width;
+            bitmap.StreamSource = stream;
             bitmap.EndInit();
             bitmap.Freeze();
+            if (_thumbnails.Count >= 96) _thumbnails.Clear();
+            _thumbnails[key] = new(bitmap);
             return bitmap;
         }
         catch (Exception error)

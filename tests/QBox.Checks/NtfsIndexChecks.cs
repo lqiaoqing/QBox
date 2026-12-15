@@ -721,6 +721,34 @@ internal static class NtfsIndexChecks
                 Equal(3, found.TotalMatches);
                 True(found.Items.All(hit => hit.Match.Highlights[0].Start == 0));
             });
+        checks.Run("增量分片跨目录变更、编号复用及紧凑合并回读", () => WithDirectory(directory =>
+        {
+            var first = new LiveVolumeIndex(original).Apply([new(new(7, 110), [
+                new(Id(20), File(20, "parent", directory:true)),
+                new(Id(21), File(21, "needle.txt", Id(20))),
+                new(Id(53), File(53, "needle2.txt", Id(20))),
+                new(Id(85), File(85, "needle3.txt", Id(20)))])]);
+            Equal(1, Search(first, "parent").TotalMatches);
+            Equal(3, Search(first, "needle").TotalMatches);
+            var reused = File(53, "reused.txt") with { File = new FileReference(53 | (8UL << 48)) };
+            var moved = first.Apply([new(new(7, 120), [
+                new(Id(20), File(20, "moved", Id(22), true)), new(reused.File, reused), new(Id(85), null)])]);
+            var expected = @"X:\other\moved\needle.txt";
+            Equal(expected, Search(moved, "needle").Items.Single().Candidate.Target);
+            Equal(3, Search(first, "needle").TotalMatches);
+            var path = Path.Combine(directory, "X.qbi");
+            VolumeIndexStore.Save(path, VolumeIndex.Merge(moved));
+            var loaded = VolumeIndexStore.Load(path);
+            Equal(moved.Checkpoint, loaded.Checkpoint);
+            Equal(expected, Search(new(loaded), "needle").Items.Single().Candidate.Target);
+            True(loaded.FindFile(Id(85)) == null && loaded.FindFile(reused.File) != null);
+            Throws<OperationCanceledException>(() => VolumeIndex.Merge(moved, new(true)));
+        }));
+        checks.Run("合并遇到缺失父目录不能发布孤儿记录", () =>
+        {
+            var removed = new LiveVolumeIndex(original).Apply([new(new(7, 110), [new(Id(20), null)])]);
+            Throws<InvalidDataException>(() => VolumeIndex.Merge(removed));
+        });
         checks.Run("实时新增中文名称可拼音检索且无重复字面项", () =>
         {
             var next = new LiveVolumeIndex(original).Apply([new(new(7, 110), [new(Id(30), File(30, "豆包资料"))])]);

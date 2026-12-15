@@ -13,6 +13,9 @@ public sealed class PreparedApplicationName
 {
     private readonly record struct Token(int Start, int Length, string[] Readings, bool IsHan);
     private static readonly Lazy<FrozenDictionary<int, string[]>> Readings = new(LoadReadings);
+    // 拼音文件名中常见的数字、扩展名与分隔符共享单字符读音，避免为每个字符常驻一个数组。
+    private static readonly string[][] Ascii = Enumerable.Range(0, 128)
+        .Select(i => new[] { Rune.ToLowerInvariant(new Rune(i)).ToString() }).ToArray();
     private readonly Token[] _tokens;
     public string Text { get; }
     public bool HasPhonetic => _tokens.Length != 0;
@@ -35,7 +38,8 @@ public sealed class PreparedApplicationName
         foreach (var rune in text.EnumerateRunes())
         {
             var han = Readings.Value.TryGetValue(rune.Value, out var readings);
-            tokens.Add(new(offset, rune.Utf16SequenceLength, readings ?? [Rune.ToLowerInvariant(rune).ToString()], han));
+            tokens.Add(new(offset, rune.Utf16SequenceLength, readings ??
+                (rune.IsAscii ? Ascii[rune.Value] : [Rune.ToLowerInvariant(rune).ToString()]), han));
             hasHan |= han;
             offset += rune.Utf16SequenceLength;
         }

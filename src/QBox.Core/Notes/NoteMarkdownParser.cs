@@ -351,7 +351,19 @@ public static partial class NoteMarkdownParser
                 var rel = imgMatch.Groups[2].Value.Trim().Replace('\\', '/');
                 if (!rel.Contains("..", StringComparison.Ordinal))
                 {
-                    blocks.Add(new NoteBlock(NoteBlockKind.Image, imgMatch.Groups[1].Value.Trim(), i, ImagePath: rel));
+                    // 宽度写在替代文本末尾，附件路径保持不变。0 表示随正文宽度适配。
+                    var alt = imgMatch.Groups[1].Value;
+                    var split = alt.LastIndexOf('|');
+                    int? width = null;
+                    if (split >= 0)
+                    {
+                        var suffix = alt[(split + 1)..];
+                        if (suffix == "100%") width = 0;
+                        else if (suffix.Length is >= 2 and <= 4 && suffix.All(char.IsAsciiDigit) &&
+                                 int.TryParse(suffix, out var size) && size is >= 48 and <= 4096) width = size;
+                        if (width.HasValue) alt = alt[..split];
+                    }
+                    blocks.Add(new NoteBlock(NoteBlockKind.Image, alt.Trim(), i, ImagePath: rel, ImageWidth: width));
                     i++;
                     continue;
                 }

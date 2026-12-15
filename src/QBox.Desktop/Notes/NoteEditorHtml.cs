@@ -197,8 +197,20 @@ mark[data-hl="purple"] { background: var(--hl-purple); }
   max-width: 100%;
   max-height: 220px;
   object-fit: contain;
-  cursor: pointer;
+  cursor: zoom-in;
 }
+#wysiwyg .inline-img-block[data-width] img { width:100%; height:auto; max-height:none }
+#wysiwyg .inline-img-block:is(:hover,.img-selected) { overflow:visible; z-index:2 }
+#wysiwyg .img-tools { display:none; position:absolute; left:4px; top:4px; max-width:calc(100% - 32px); flex-wrap:wrap; background:#191919ce; border-radius:6px }
+#wysiwyg .inline-img-block:is(:hover,.img-selected) .img-tools { display:flex; max-width:none; width:max-content; white-space:nowrap }
+#wysiwyg .inline-img-block.img-small .img-tools { top:100%; left:0; z-index:2 }
+#wysiwyg .img-tools button { padding:3px 6px; font-size:12px; background:transparent; border:0; color:white; cursor:pointer }
+#wysiwyg .img-tools button::before { content:attr(data-label) }
+#wysiwyg .img-tools button:hover { background:var(--accent); border-radius:5px }
+#wysiwyg .img-grip { display:none; position:absolute; right:0; bottom:0; width:18px; height:18px; cursor:nwse-resize; touch-action:none;
+  background:linear-gradient(135deg, transparent 40%, white 40% 50%,var(--accent) 50% 65%,white 65% 75%,var(--accent) 75%) }
+#wysiwyg .inline-img-block:is(:hover,.img-selected) .img-grip { display:block }
+#wysiwyg .img-selected { outline:2px solid var(--accent); outline-offset:1px }
 #wysiwyg .inline-img-del {
   position: absolute;
   top: 5px;
@@ -1180,7 +1192,8 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       if (node.classList && node.classList.contains('inline-img-block')) {
         const src = node.getAttribute('data-src') || '';
         const alt = node.getAttribute('data-alt') || '';
-        if (src) lines.push('![' + alt + '](' + src + ')');
+        const width = node.dataset.width;
+        if (src) lines.push('![' + alt + (width?'|'+width:'') + '](' + src + ')');
         continue;
       }
       if (tag === 'PRE') {
@@ -1941,6 +1954,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
   }
 
   document.addEventListener('wheel', e => {
+    const box=e.target.closest('.inline-img-block');
+    if (box && e.ctrlKey && !isSourceMode) {
+      e.preventDefault();
+      resizeImage(box,box.querySelector('img').getBoundingClientRect().width*(e.deltaY<0?1.1:1/1.1));
+      notifyChange();
+      return;
+    }
     if (!inline || e.ctrlKey || tools.contains(e.target) || (e.target.closest('.grid-block') && (e.shiftKey || Math.abs(e.deltaX)>Math.abs(e.deltaY)))) return;
     e.preventDefault();
     post({type:'wheel', delta:e.deltaY * (e.deltaMode === 1 ? 22 : 1)});
@@ -2301,8 +2321,51 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     const safeRel = (relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
     const fileName = safeRel.startsWith('assets/') ? safeRel.slice(7) : safeRel;
     const url = 'https://qbox-assets.local/' + encodeURI(fileName);
-    return '<div class="inline-img-block" contenteditable="false" data-src="' + escHtml(safeRel) + '" data-alt="' + escHtml(alt) + '"><img src="' + url + '" alt="' + escHtml(alt) + '"><button type="button" class="inline-img-del" title="移除图片">&times;</button></div>';
+    const suffix=alt.match(/\|(100%|\d{2,4})$/);
+    let width='';
+    if (suffix && (suffix[1]==='100%' || (+suffix[1]>=48 && +suffix[1]<=4096))) {
+      width=suffix[1];
+      alt=alt.slice(0,suffix.index);
+    }
+    const attrs=width?' data-width="'+width+'" style="width:'+(width==='100%'?width:(+width+2)+'px')+'"':'';
+    const buttons=[['minus','−','缩小'],['plus','＋','放大'],['fit','适宽','适应正文宽度'],['reset','重置','恢复默认大小'],['pin','贴图','查看原图']]
+      .map(([op,label,title])=>'<button type="button" data-img="'+op+'" data-label="'+label+'" title="'+title+'" aria-label="'+title+'"></button>').join('');
+    return '<div class="inline-img-block" contenteditable="false" data-src="' + escHtml(safeRel) + '" data-alt="' + escHtml(alt) + '"'+attrs+'><img loading="lazy" decoding="async" draggable="false" src="' + escHtml(url) + '" alt="' + escHtml(alt) + '" title="双击贴图 · Ctrl + 滚轮缩放"><span class="img-tools">'+buttons+'</span><span class="img-grip" title="拖动调整宽度"></span><button type="button" class="inline-img-del" title="移除图片">&times;</button></div>';
   }
+
+  function resizeImage(box,width) {
+    if (!width) {
+      delete box.dataset.width;
+      box.style.removeProperty('width');
+    } else {
+      const limit=Math.max(48,Math.min(4096,wysiwyg.clientWidth-10));
+      const size=width==='100%'?width:Math.min(limit,Math.max(48,Math.round(width)));
+      box.dataset.width=size;
+      box.style.width=size==='100%'?size:(size+2)+'px';
+    }
+    reportHeight();
+  }
+
+  wysiwyg.addEventListener('pointerdown',e=>{
+    const box=e.target.closest('.inline-img-block');
+    const old=wysiwyg.querySelector('.img-selected');
+    if(old && old!==box)old.classList.remove('img-selected');
+    if (!box || e.button!==0) return;
+    box.classList.add('img-selected');
+    e.preventDefault();
+    const grip=e.target.closest('.img-grip');
+    if (!grip) return;
+    const x=e.clientX, start=box.querySelector('img').getBoundingClientRect().width;
+    const prior=box.dataset.width;
+    grip.setPointerCapture(e.pointerId);
+    // 拖动只更新预览，松手再生成一个撤销记录，避免每一帧序列化长文。
+    grip.onpointermove=move=>resizeImage(box,start+move.clientX-x);
+    grip.onlostpointercapture=()=>{
+      grip.onpointermove=grip.onlostpointercapture=grip.onpointercancel=null;
+      if(box.isConnected)notifyChange();
+    };
+    grip.onpointercancel=()=>resizeImage(box,prior);
+  });
 
   function insertInlineImageAtCaret(relPath) {
     const safeRel = (relPath || '').replace(/\\/g, '/').trim();
@@ -3455,11 +3518,15 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       }
       return;
     }
-    const imgEl = e.target?.closest?.('.inline-img-block img');
-    if (imgEl) {
-      const box = imgEl.closest('.inline-img-block');
-      const src = box?.getAttribute('data-src');
-      if (src) post({ type: 'previewImage', src });
+    const box=e.target.closest('.inline-img-block');
+    if (box) {
+      const op=e.target.dataset.img;
+      if (op==='pin' || (e.target.matches('img') && e.detail===2)) post({type:'previewImage',src:box.dataset.src});
+      else if (op) {
+        const width=box.querySelector('img').getBoundingClientRect().width;
+        resizeImage(box,op==='fit'?'100%':op==='reset'?null:width*(op==='plus'?1.2:1/1.2));
+        notifyChange();
+      }
     }
   });
 
@@ -3488,6 +3555,10 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     }, 60);
   }
   window.addEventListener('resize', reportHeight);
+  wysiwyg.addEventListener('pointerover',e=>{
+    const box=e.target.closest('.inline-img-block');
+    if(box)box.classList.toggle('img-small',box.offsetWidth<205 || box.offsetHeight<55);
+  });
   new ResizeObserver(scheduleResizeHeightReport).observe(wysiwyg);
   new ResizeObserver(scheduleResizeHeightReport).observe(source);
 

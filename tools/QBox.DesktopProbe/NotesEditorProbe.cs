@@ -33,6 +33,16 @@ internal static class NotesEditorProbe
         // 直接加载正式编辑控件，使用独立笔记及浏览器目录，不启动主程序的索引或剪贴板监听。
         var root = Path.GetFullPath(Path.Combine("work", "notes-probe", Guid.NewGuid().ToString("N")));
         var assembly = typeof(MainWindow).Assembly;
+        var pressure = assembly.GetType("QBox.Desktop.IndexPressure")!;
+        long Resume(long previous, long now, int memory, int disk) =>
+            (long)pressure.GetMethod("ResumeTime")!.Invoke(null, [previous, now, memory, disk])!;
+        bool Merge(int count, long bytes, bool busy, long quiet) =>
+            (bool)pressure.GetMethod("CanMerge")!.Invoke(null, [count, bytes, busy, quiet])!;
+        if (Resume(0,100,93,0)!=20100 || Resume(0,100,50,92)!=20100 ||
+            Resume(20100,101,50,20)!=20100 || Merge(40000,0,true,20000) ||
+            Merge(10000,0,false,500) || !Merge(10000,0,false,15000) ||
+            !Merge(500,33554432,false,16000) || Merge(9999,0,false,60000))
+            throw new InvalidOperationException("压力退让或恢复阈值异常");
         var service = Activator.CreateInstance(assembly.GetType("QBox.Desktop.Notes.NotesService")!,
             [Path.Combine(root, "notes"), app.Dispatcher, (Action<Exception>)Console.Error.WriteLine, null, null, null, null])!;
         var composer = (FrameworkElement)Activator.CreateInstance(assembly.GetType("QBox.Desktop.Notes.NoteComposerControl")!,
@@ -131,6 +141,45 @@ internal static class NotesEditorProbe
                 if (hits!=expected) throw new InvalidDataException($"搜索 {query} 高亮次数 {hits}，预期 {expected}");
             }
 
+            var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(240, 100, 96, 96,
+                System.Windows.Media.PixelFormats.Bgra32, null, new byte[240*100*4], 960);
+            var imagePath = (string)Call(service, "SaveBitmapAttachment", bitmap)!;
+            var originalImage = $"![示例]({imagePath})";
+            var thumb = (System.Windows.Media.Imaging.BitmapImage)Call(service,"LoadThumbnail",imagePath,120)!;
+            if (thumb.PixelWidth!=120 || thumb.PixelHeight!=50 || !ReferenceEquals(thumb,Call(service,"LoadThumbnail",imagePath,120)))
+                throw new InvalidOperationException("图片缩略图解码或复用失败");
+            await Set(originalImage);
+            for (var wait=0;wait<30 && !(await Js("return ed.querySelector('img').naturalWidth===240")).GetBoolean();wait++)
+                await Task.Delay(60);
+            await Mouse("mouseMoved",await Position("img"));
+            await ClickAt(await Position("[data-img=plus]"));
+            await Expect($"![示例|288]({imagePath})");
+            await RoundTrip();
+            if (NoteMarkdownParser.ParseBlocks((string)Call(editor,"get_CurrentMarkdown")!).First().ImageWidth != 288)
+                throw new InvalidDataException("卡片图片宽度未识别");
+            if ((await Js("return ed.querySelector('img').offsetWidth")).GetInt32()!=288)
+                throw new InvalidDataException("图片宽度切换源码后丢失");
+            await Mouse("mouseMoved",await Position("img"));
+            var gripPoint = await Position(".img-grip");
+            await Mouse("mousePressed",gripPoint,1);
+            gripPoint[0]-=80;
+            await Mouse("mouseMoved",gripPoint,1);
+            await Mouse("mouseReleased",gripPoint);
+            await Expect($"![示例|208]({imagePath})");
+            await Key("z",2);
+            await Expect($"![示例|288]({imagePath})");
+            var center = await Position("img");
+            await Send("dispatchMouseEvent",new {type="mouseWheel",x=center[0],y=center[1],deltaX=0,deltaY=-120,modifiers=2});
+            await Expect($"![示例|317]({imagePath})");
+            await Js("ed.querySelector('[data-img=fit]').click()");
+            await Expect($"![示例|100%]({imagePath})");
+            var imageMd = (string)Call(editor,"get_CurrentMarkdown")!;
+            if (NoteMarkdownParser.ParseBlocks(imageMd).First().ImageWidth != 0 ||
+                NoteMarkdownParser.ExtractInlineImagePaths(imageMd).Single()!=imagePath)
+                throw new InvalidDataException("图片宽度或附件路径回读失败");
+            await Js("ed.querySelector('[data-img=reset]').click()");
+            await Expect(originalImage);
+            Console.WriteLine("图片缩放、拖动、撤销、适宽、重置与附件路径回读通过");
             await Set("1. 一级\n   - 二级\n     - [ ] 待办\n     - [x] done");
             var offsets = await Js("""
                 return [...ed.querySelectorAll('input')].map(x=>{

@@ -94,7 +94,7 @@ internal static class CardMarkdownRenderer
 
                 case NoteBlockKind.Image:
                     if (!string.IsNullOrWhiteSpace(block.ImagePath))
-                        doc.Blocks.Add(new BlockUIContainer(BuildInlineImageBox(block.ImagePath, service)) { Margin = new Thickness(0, 4, 0, 6) });
+                        doc.Blocks.Add(new BlockUIContainer(BuildInlineImageBox(block.ImagePath, service, block.ImageWidth)) { Margin = new Thickness(0, 4, 0, 6) });
                     break;
 
                 case NoteBlockKind.CodeBlock:
@@ -349,7 +349,7 @@ internal static class CardMarkdownRenderer
 
                 case NoteBlockKind.Image:
                     if (!string.IsNullOrWhiteSpace(block.ImagePath))
-                        panel.Children.Add(BuildInlineImageBox(block.ImagePath, service));
+                        panel.Children.Add(BuildInlineImageBox(block.ImagePath, service, block.ImageWidth));
                     break;
 
                 case NoteBlockKind.CodeBlock:
@@ -498,7 +498,7 @@ internal static class CardMarkdownRenderer
         };
     }
 
-    private static UIElement BuildInlineImageBox(string relativePath, NotesService service)
+    private static UIElement BuildInlineImageBox(string relativePath, NotesService service, int? width)
     {
         var border = new Border
         {
@@ -513,15 +513,23 @@ internal static class CardMarkdownRenderer
         border.SetResourceReference(Border.BackgroundProperty, "WarmCanvas");
         border.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
 
-        var thumb = service.LoadThumbnail(relativePath, 520);
+        if (width.HasValue)
+        {
+            border.HorizontalAlignment = HorizontalAlignment.Stretch;
+            border.MaxWidth = width > 0 ? width.Value + 2 : double.PositiveInfinity;
+        }
+        var thumb = service.LoadThumbnail(relativePath, width switch
+        {
+            null => 520, 0 => 1280, _ => Math.Clamp(width.Value * 2, 128, 1600)
+        });
         if (thumb != null)
         {
             border.Child = new Image
             {
                 Source = thumb,
-                MaxHeight = 220,
+                MaxHeight = width.HasValue ? double.PositiveInfinity : 220,
                 Stretch = Stretch.Uniform,
-                StretchDirection = StretchDirection.DownOnly
+                StretchDirection = width.HasValue ? StretchDirection.Both : StretchDirection.DownOnly
             };
         }
         else

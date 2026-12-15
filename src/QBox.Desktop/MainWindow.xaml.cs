@@ -501,13 +501,19 @@ public partial class MainWindow : Window
         IdleWorkingSetReclaim.TrimCurrentProcess();
         _lastReclaimWorkingSet = Environment.WorkingSet;
         _lastReclaimAt = Environment.TickCount64;
+        if (requestWorker)
+        {
+            var at = _lastReclaimAt;
+            _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", "idle", at, ""));
+        }
         if (requestWorker) _update?.RequestReclaim();
     }
 
     private void StartSearchWarmup()
     {
         if (_quitting || !IsVisible) return;
-        _update?.RequestWarmup();
+        // 只有查询进程需要预热，共享映射不再由后台进程重复读入。
+        if (IndexPressure.Load() >= 75) return;
         _searchWarmup.Begin(_liveIndexes.Select(source => source.View));
     }
     private void OnFocus(object sender, RoutedEventArgs e) => FocusQueryBox();
@@ -608,6 +614,8 @@ public partial class MainWindow : Window
 
     private async Task ReloadAsync(bool background = false)
     {
+        var started = Environment.TickCount64;
+        var memoryBefore = IndexMetrics.Snapshot();
         using var request = _loads.Begin();
         _loading = !background || _indexes.Length == 0;
         if (_loading) Results.IsEnabled = false;
@@ -627,7 +635,9 @@ public partial class MainWindow : Window
                     try
                     {
                         previous.TryGetValue(path, out var saved);
-                        var source = LiveIndexFile.Load(path, request.Token, saved);
+                        var source = background && saved != null && saved.Warning == null && !saved.NeedsReload()
+                            ? saved.Refresh(request.Token)
+                            : LiveIndexFile.Load(path, request.Token, saved);
                         loaded.Add(source);
                         if (source.Warning != null) { warnings.Add(source.Warning); failures.Add(path); }
                     }
@@ -642,7 +652,6 @@ public partial class MainWindow : Window
                 var result = live.Select(source => source.View.Base).ToArray();
                 if (result.Select(i => i.Geometry.Serial).Distinct().Count() != result.Length)
                     throw new InvalidDataException("同一个磁盘存在重复索引，请选择正确的索引目录");
-                foreach (var index in result) index.PrepareSearch(request.Token);
                 var shortcuts = ShortcutCatalog.Load(live.Select(source => source.View).ToArray(), request.Token);
                 var applications = PackagedApplicationCatalog.Load(request.Token);
                 RustSearchEngine? rust = null;
@@ -682,6 +691,7 @@ public partial class MainWindow : Window
                 _liveIndexes.Select(source => source.View).ToArray(), snapshot.Live.Select(source => source.View).ToArray());
             _indexes = indexes;
             _liveIndexes = snapshot.Live;
+            _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", $"reload volumes={snapshot.Live.Length}", started, memoryBefore));
             _failedIndexes = snapshot.Failures; _indexPathCount = snapshot.PathCount;
             _indexRetryAt = _failedIndexes.Count == 0 ? DateTimeOffset.MaxValue : DateTimeOffset.UtcNow.AddSeconds(30);
             _shortcuts = snapshot.Shortcuts;
@@ -1511,7 +1521,7 @@ public partial class MainWindow : Window
             while (!_lifetime.IsCancellationRequested)
             {
                 // 窗口隐藏时放宽增量检查周期至 10 秒，唤出时由信号量立即唤醒同步。
-                await _monitorWake.WaitAsync(IsVisible ? 500 : 10_000, _lifetime.Token);
+                await _monitorWake.WaitAsync(!IsVisible ? 10_000 : IndexPressure.Load() >= 75 ? 1500 : 500, _lifetime.Token);
                 if (_loading) continue;
                 var before = _liveIndexes; var directory = _indexDirectory;
                 var failed = _failedIndexes; var pathCount = _indexPathCount; var retryAt = _indexRetryAt;

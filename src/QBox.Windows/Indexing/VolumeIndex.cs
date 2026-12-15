@@ -46,7 +46,7 @@ internal readonly struct IndexName
     { Parent = parent; Offset = offset; Length = length; Namespace = nameSpace; Attributes = attributes; }
 }
 
-public sealed class VolumeIndex
+public sealed partial class VolumeIndex
 {
     internal IndexNodeTable Nodes { get; }
     internal IndexNameTable Names { get; }
@@ -277,7 +277,7 @@ public sealed class VolumeIndex
         }
     }
 
-    internal IEnumerable<SearchCandidate> ShortcutCandidates(CancellationToken cancellationToken, LiveVolumeIndex? live = null, bool overlay = false, bool resolvePaths = false)
+    internal IEnumerable<SearchCandidate> ShortcutCandidates(CancellationToken cancellationToken, LiveVolumeIndex? live = null, bool overlay = false, bool resolvePaths = false, int part = -1)
     {
         using var textLease = Text.Pin();
         var query = new FuzzyMatcher().Prepare(".lnk");
@@ -285,7 +285,7 @@ public sealed class VolumeIndex
         {
             if ((nodeIndex & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             var node = Nodes[nodeIndex];
-            if (node.IsDirectory || live != null && !(overlay ? live.IncludesOverlay(node.File) : live.IncludesBase(node.File))) continue;
+            if (node.IsDirectory || live != null && !(overlay ? live.IncludesOverlay(node.File, part) : live.IncludesBase(node.File))) continue;
             for (var i = node.FirstName; i < node.FirstName + node.NameCount; i++)
             {
                 var name = Names[i];
@@ -332,7 +332,7 @@ public sealed class VolumeIndex
 
     internal void SearchInto(SearchCollector collector, HistoryView history, CancellationToken cancellationToken,
         ISet<string>? replacedShortcutIds, IReadOnlySet<string>? representedExecutables,
-        LiveVolumeIndex? live, bool overlay, bool resolvePaths)
+        LiveVolumeIndex? live, bool overlay, bool resolvePaths, int part = -1)
     {
         using var textLease = Text.Pin();
         cancellationToken.ThrowIfCancellationRequested();
@@ -344,7 +344,7 @@ public sealed class VolumeIndex
             var nodeIndex = _presence!.Owner(i);
             if (nodeIndex == RootNode) continue;
             var node = Nodes[nodeIndex];
-            if (live != null && !(overlay ? live.IncludesOverlay(node.File) : live.IncludesBase(node.File))) continue;
+            if (live != null && !(overlay ? live.IncludesOverlay(node.File, part) : live.IncludesBase(node.File))) continue;
             var name = Names[i];
             if (name.Namespace == 2 && HasLongName(node, name.Parent)) continue;
             var raw = Text.Slice(name.Offset, name.Length);
@@ -380,7 +380,7 @@ public sealed class VolumeIndex
         foreach (var entry in _phonetic!.Select(collector.Query.Text, cancellationToken))
         {
             var node = Nodes[entry.Node]; var name = Names[entry.Name];
-            if (entry.Node == RootNode || live != null && !(overlay ? live.IncludesOverlay(node.File) : live.IncludesBase(node.File))) continue;
+            if (entry.Node == RootNode || live != null && !(overlay ? live.IncludesOverlay(node.File, part) : live.IncludesBase(node.File))) continue;
             if (name.Namespace == 2 && HasLongName(node, name.Parent)) continue;
             var raw = Text.Slice(name.Offset, name.Length);
             var display = entry.Prepared.Text.AsMemory();
