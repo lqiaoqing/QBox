@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -9,8 +8,7 @@ using QBox.Core.Capture;
 internal sealed partial class NativeCanvas : Form
 {
     private Surface? source, frame;
-    private Rectangle selection, preview, lens;
-    private readonly List<(Rectangle Bounds, bool Ellipse)> marks = [];
+    private Rectangle selection, lens;
     private Point cursor;
     private readonly bool interactive;
     internal Rectangle Selection => selection;
@@ -41,7 +39,7 @@ internal sealed partial class NativeCanvas : Form
         source = original;
         Bounds = bounds;
         frame = new Surface(original.Width, original.Height);
-        selection = preview = lens = Rectangle.Empty;
+        selection = lens = Rectangle.Empty;
         cursor = Point.Empty;
         if (!initialHover) RefreshRegion(null);
     }
@@ -54,7 +52,7 @@ internal sealed partial class NativeCanvas : Form
         inspector?.Dispose();
         inspector = null;
         windows = [];
-        marks.Clear();
+        ClearMarks();
         frame?.Dispose();
         source?.Dispose();
         source = frame = null;
@@ -63,7 +61,7 @@ internal sealed partial class NativeCanvas : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing && source != null) End();
-        if (disposing) hoverRetry.Dispose();
+        if (disposing) { hoverRetry.Dispose(); labelFont?.Dispose(); }
         base.Dispose(disposing);
     }
 
@@ -73,23 +71,7 @@ internal sealed partial class NativeCanvas : Form
             .ClampTo(0, 0, Frame.Width, Frame.Height);
         var rect = r.IsEmpty ? Rectangle.Empty : new Rectangle(r.X, r.Y, r.Width, r.Height);
         if (!annotation) { ChangeSelection(rect, end); return; }
-        rect.Intersect(selection);
-        using var dirty = new Region(Rectangle.Empty);
-        AddMark(dirty, preview, tool == CaptureAnnotationTool.Ellipse);
-        AddMark(dirty, rect, tool == CaptureAnnotationTool.Ellipse);
-        preview = rect;
-        // 标注裁剪在选区内，选区外的遮罩和工具栏都不需要重绘。
-        dirty.Intersect(selection);
-        bool inside = lens.IsEmpty;
-        dirty.Union(lens);
-        lens = Rectangle.Empty;
-        RefreshRegion(dirty, inside);
-    }
-
-    private static void AddMark(Region dirty, Rectangle r, bool ellipse)
-    {
-        if (ellipse) dirty.Union(Rectangle.Inflate(r, 3, 3));
-        else AddEdges(dirty, r);
+        PreviewMark(start, end);
     }
 
     private void ChangeSelection(Rectangle rect, Point end, bool magnify = true, bool full = false)
@@ -100,15 +82,15 @@ internal sealed partial class NativeCanvas : Form
         int margin = locked ? Unit(6) : 3;
         AddEdges(dirty, selection, margin);
         AddEdges(dirty, rect, margin);
-        var dx = rect.X - selection.X;
-        var dy = rect.Y - selection.Y;
-        for (int i = 0; i < marks.Count && (dx != 0 || dy != 0); i++)
+        if (selection != rect)
         {
-            var mark = marks[i];
-            AddMark(dirty, mark.Bounds, mark.Ellipse);
-            mark.Bounds.Offset(dx, dy);
-            marks[i] = mark;
-            AddMark(dirty, mark.Bounds, mark.Ellipse);
+            foreach (var mark in marks)
+            {
+                // 缩小选区会改变马赛克边缘残块的采样位置，即使左上角不动也要更新。
+                if (selection.Location == rect.Location && mark.Kind != CaptureAnnotationTool.Mosaic) continue;
+                Damage(dirty, mark, OnCanvas(mark, selection));
+                Damage(dirty, mark, OnCanvas(mark, rect));
+            }
         }
         selection = rect;
         dirty.Union(lens);
@@ -130,20 +112,11 @@ internal sealed partial class NativeCanvas : Form
 
     internal void Finish()
     {
-        if (preview.Width > 0 && preview.Height > 0) marks.Add((preview, tool == CaptureAnnotationTool.Ellipse));
-        preview = Rectangle.Empty;
+        CommitPreview();
         if (lens.IsEmpty) return;
         using var old = new Region(lens);
         lens = Rectangle.Empty;
         RefreshRegion(old);
-    }
-
-    internal void Undo()
-    {
-        if (marks.Count == 0) return;
-        using var dirty = new Region(Rectangle.Inflate(marks[^1].Bounds, 3, 3));
-        marks.RemoveAt(marks.Count - 1);
-        RefreshRegion(dirty);
     }
 
     private void RefreshRegion(Region? dirty, bool inside = false)
@@ -162,18 +135,7 @@ internal sealed partial class NativeCanvas : Form
         if (!selection.IsEmpty)
         {
             g.DrawRectangle(Pens.DodgerBlue, selection);
-            var clip = g.Save();
-            g.SetClip(selection, CombineMode.Intersect);
-            using var pen = new Pen(Color.Red, 3);
-            void Draw(Rectangle r, bool ellipse)
-            {
-                if (r.Width <= 0 || r.Height <= 0) return;
-                if (ellipse) g.DrawEllipse(pen, r);
-                else g.DrawRectangle(pen, r);
-            }
-            foreach (var mark in marks) Draw(mark.Bounds, mark.Ellipse);
-            Draw(preview, tool == CaptureAnnotationTool.Ellipse);
-            g.Restore(clip);
+            DrawMarks(g, false);
             if (locked) DrawControls(g);
         }
         if (!lens.IsEmpty) DrawLens(g);

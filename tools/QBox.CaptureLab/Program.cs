@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -27,9 +28,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Length == 0) args = ["--manual"];
-        if (args is not ["--manual" or "--native" or "--wpf" or "--stress" or "--stress-live" or "--host-stress" or "--burst" or "--check" or "--host-native" or "--host-wpf"])
+        if (args is not ["--manual" or "--native" or "--wpf" or "--stress" or "--stress-live" or "--host-stress" or "--host-marks" or "--burst" or "--check" or "--host-native" or "--host-wpf"])
         {
-            Console.WriteLine("QBox.CaptureLab --manual | --native | --wpf | --host-native | --host-wpf | --stress | --stress-live | --host-stress | --burst | --check");
+            Console.WriteLine("QBox.CaptureLab --manual | --native | --wpf | --host-native | --host-wpf | --stress | --stress-live | --host-stress | --host-marks | --burst | --check");
             return 2;
         }
         if (args[0] == "--check") { Check(); return 0; }
@@ -37,7 +38,8 @@ internal static class Program
         Console.WriteLine($"{args[0]} {bounds} PID={Self.Id}");
         if (args[0] == "--manual")
         {
-            Console.WriteLine("单击吸附或拖动框选，V 移动，R 矩形，E 椭圆，Ctrl+Z 撤销，右键重新框选，Esc 关闭。");
+            Console.WriteLine("单击吸附或拖动框选。V 移动，R 矩形，E 椭圆，A 箭头，P 画笔，T 文字，N 序号，M 马赛克，X 橡皮。");
+            Console.WriteLine("Ctrl+Z 撤销，Ctrl+Y 重做，Ctrl+Enter 确认文字，Ctrl+C 复制，Ctrl+S 保存，右键重选，Esc 退出。");
             using var canvas = new NativeCanvas(true) { TopMost = true, Text = "QBox 原生截图实验" };
             canvas.OpenDesktop(bounds);
             Forms.Application.Run(canvas);
@@ -102,6 +104,11 @@ internal static class Program
         Run("resize", end, new Point(bounds.Width - 10, bounds.Height - 10));
         canvas.Choose(1);
         Run("mark", new Point(100, 100), new Point(end.X - 45, end.Y - 45));
+        foreach (var kind in new[] { CaptureAnnotationTool.Arrow, CaptureAnnotationTool.Pen, CaptureAnnotationTool.Mosaic })
+        {
+            canvas.Choose((int)kind);
+            Run(kind.ToString(), new Point(120, 120), new Point(end.X - 60, end.Y - 60));
+        }
     }
 
     private static async Task Stress(Rectangle bounds, bool live)
@@ -179,6 +186,7 @@ internal static class Program
         try
         {
             if (mode == "--host-stress") { await Stress(b, true); return; }
+            if (mode == "--host-marks") { await MixedMarks(b); return; }
             for (int round = 1; round <= 3; round++)
             {
                 Console.WriteLine($"round={round}");
@@ -186,6 +194,60 @@ internal static class Program
             }
         }
         finally { native?.Dispose(); host.Close(); }
+    }
+
+    private static async Task MixedMarks(Rectangle bounds)
+    {
+        using var canvas = new NativeCanvas(false);
+        var offscreen = new Rectangle(bounds.Right + 100, bounds.Top, bounds.Width, bounds.Height);
+        long baseline = Sample("marks-before"), first = 0, largest = 0, peak = 0;
+        int handles = 0;
+        int peakHandles = 0;
+        var elapsed = Stopwatch.StartNew();
+        for (int i = 1; i <= 100; i++)
+        {
+            canvas.Begin(offscreen, new Surface(bounds.Width, bounds.Height));
+            canvas.Show();
+            if (canvas.Bounds.IntersectsWith(bounds)) throw new InvalidOperationException("测试窗口未离屏");
+            canvas.Press(new Point(10, 10));
+            canvas.ReleaseAt(new Point(bounds.Width - 20, bounds.Height - 20));
+            foreach (var kind in new[] { 1, 2, 3, 4, 5, 6, 7 })
+            {
+                canvas.Choose(kind);
+                int x = 60 + 90 * kind;
+                canvas.Press(new Point(x, 90));
+                if (kind == 5) canvas.Controls.OfType<Forms.TextBox>().Single().Text = "标注测试";
+                for (int j = 1; j <= 8; j++) canvas.Track(new Point(x + j * 12, 90 + j * 18));
+                canvas.ReleaseAt(new Point(x + 96, 234));
+            }
+            canvas.Choose(8);
+            canvas.Press(new Point(690, 110));
+            canvas.Undo();
+            canvas.Redo();
+            canvas.Undo();
+            using (var image = canvas.RenderResult())
+            using (var png = new MemoryStream())
+            {
+                image.Save(png, ImageFormat.Png);
+                Self.Refresh();
+                peak = Math.Max(peak, Self.PrivateMemorySize64);
+            }
+            canvas.End();
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            if (i == 1)
+            {
+                first = Sample("marks=1");
+                handles = GetGuiResources(Self.Handle, 0);
+            }
+            if (i % 10 == 0)
+            {
+                largest = Math.Max(largest, Sample($"marks={i}") - first);
+                peakHandles = Math.Max(peakHandles, GetGuiResources(Self.Handle, 0));
+            }
+        }
+        Console.WriteLine($"mixedSeconds={elapsed.Elapsed.TotalSeconds:F1} postEncodeDelta={(peak - baseline) / 1048576.0:F2} largestDelta={largest / 1048576.0:F2}");
+        if (peakHandles > handles + 2) throw new Exception("混合标注 GDI 资源增长");
+        if (largest > 10 * 1024 * 1024) throw new Exception("混合标注回收后私有提交增长超过 10 MiB");
     }
 
     private static async Task Round(Rectangle b, bool wpf, Func<NativeCanvas> getCanvas)
@@ -218,6 +280,8 @@ internal static class Program
                 [screen, new CaptureRegionHistory(), Array.Empty<CaptureHistoryEntry>(), null, null, null,
                     null, null, null, null, null, null, null, null, -1], null)!;
             overlay.IsHitTestVisible = false;
+            // 对照窗口仍会主动获取焦点，阻止真实按键触发未接入的复制、保存等回调。
+            overlay.PreviewKeyDown += (_, e) => e.Handled = true;
             overlay.Show();
             var mode = type.GetField("_mode", Private)!;
             mode.SetValue(overlay, Enum.Parse(mode.FieldType, "DraggingNew"));
@@ -360,6 +424,7 @@ internal static class Program
         canvas.Undo();
         Equal(canvas.Frame, before);
         CheckInput(canvas, original, bounds);
+        CheckAnnotations(canvas, original, bounds);
         Console.WriteLine("PASS reverse drag, edge lens, dirty regions, pixels, annotation, undo");
     }
 
@@ -413,6 +478,90 @@ internal static class Program
         if (chain.Count != 2 || chain[0] != top || chain[1] != new CaptureRect(0, 0, 640, 420))
             throw new Exception("窗口层级命中错误");
         Console.WriteLine("PASS Z-order, eight grips, clamp, move, retained marks, ellipse, undo");
+    }
+
+    private static void CheckAnnotations(NativeCanvas canvas, Surface original, Rectangle bounds)
+    {
+        canvas.Begin(bounds, Clone(original));
+        void Stroke(int tool, int x, int y, int right, int bottom)
+        {
+            if (tool >= 0) canvas.Choose(tool);
+            canvas.Press(new Point(x, y));
+            canvas.Track(new Point((x + right) / 2, (y + bottom) / 2));
+            canvas.ReleaseAt(new Point(right, bottom));
+        }
+        Stroke(-1, 20, 20, 600, 325);
+        using (var clean = canvas.RenderResult())
+        {
+            if (clean.Width != 580 || clean.Height != 305) throw new Exception("导出尺寸错误");
+            for (int y = 0; y < clean.Height; y++)
+                for (int x = 0; x < clean.Width; x++)
+                    if (clean.GetPixel(x, y).ToArgb() != original.GetPixel(x + 20, y + 20).ToArgb())
+                        throw new Exception($"原图裁剪含界面或像素偏移 {x},{y}");
+        }
+        Stroke(3, 160, 80, 60, 80);
+        Stroke(4, 80, 125, 200, 195);
+        Stroke(6, 260, 120, 260, 120);
+        Stroke(7, 340, 90, 480, 175);
+        canvas.Choose(5);
+        canvas.Press(new Point(200, 210));
+        var editor = canvas.Controls.OfType<Forms.TextBox>().Single();
+        editor.Text = "中文 QBox\r\n第二行";
+        canvas.Choose(0);
+        using var result = canvas.RenderResult();
+        if (result.GetPixel(80, 60).ToArgb() != Color.Red.ToArgb() ||
+            result.GetPixel(120, 140).ToArgb() != Color.Red.ToArgb()) throw new Exception("反向箭头或画笔丢失");
+        if (result.GetPixel(321, 71) != result.GetPixel(328, 78)) throw new Exception("马赛克未覆盖");
+        bool HasRed(Rectangle r)
+        {
+            for (int y = r.Top; y < r.Bottom; y++)
+                for (int x = r.Left; x < r.Right; x++)
+                    if (result.GetPixel(x, y).ToArgb() == Color.Red.ToArgb()) return true;
+            return false;
+        }
+        if (!HasRed(new Rectangle(220, 80, 40, 40)) || !HasRed(new Rectangle(180, 190, 180, 70)))
+            throw new Exception("序号或文字丢失");
+        using var png = new MemoryStream();
+        var data = NativeCanvas.CopyData(result, png);
+        using var decoded = new Bitmap(png);
+        var target = Path.Combine(Path.GetTempPath(), $"QBox-{Guid.NewGuid():N}.png");
+        try
+        {
+            NativeCanvas.SavePng(result, target);
+            if (!File.ReadAllBytes(target).SequenceEqual(png.ToArray()))
+                throw new Exception("磁盘 PNG 与剪贴板 PNG 不同");
+        }
+        finally { File.Delete(target); }
+        if (!data.ContainsImage() || !data.GetDataPresent("PNG") || decoded.Size != result.Size)
+            throw new Exception("复制格式错误");
+        for (int y = 8; y < result.Height - 8; y++)
+            for (int x = 8; x < result.Width - 8; x++)
+            {
+                var rgb = result.GetPixel(x, y).ToArgb();
+                if (decoded.GetPixel(x, y).ToArgb() != rgb || canvas.Frame.GetPixel(x + 20, y + 20).ToArgb() != rgb)
+                    throw new Exception($"标注导出差异 {x},{y}");
+            }
+        Stroke(8, 100, 80, 100, 80);
+        using (var erased = canvas.RenderResult())
+            if (erased.GetPixel(80, 60).ToArgb() == Color.Red.ToArgb()) throw new Exception("橡皮擦除失败");
+        canvas.Undo();
+        using (var restored = canvas.RenderResult())
+            if (restored.GetPixel(80, 60).ToArgb() != Color.Red.ToArgb()) throw new Exception("撤销擦除失败");
+        canvas.Redo();
+        using (var erased = canvas.RenderResult())
+            if (erased.GetPixel(80, 60).ToArgb() == Color.Red.ToArgb()) throw new Exception("重做擦除失败");
+        canvas.Undo();
+        Stroke(1, 310, 200, 360, 250);
+        canvas.Redo();
+        using var branched = canvas.RenderResult();
+        if (branched.GetPixel(80, 60).ToArgb() != Color.Red.ToArgb()) throw new Exception("新操作没有清空重做栈");
+        Stroke(0, 210, 130, 230, 145);
+        using var moved = canvas.RenderResult();
+        if (moved.GetPixel(80, 60).ToArgb() != Color.Red.ToArgb() ||
+            moved.GetPixel(0, 0).ToArgb() != original.GetPixel(40, 35).ToArgb()) throw new Exception("移动后导出错位");
+        canvas.End();
+        if (moved.GetPixel(0, 0).ToArgb() != original.GetPixel(40, 35).ToArgb()) throw new Exception("导出仍依赖底图");
+        Console.WriteLine("PASS arrow, pen, numbers, mosaic, multiline text, erase, undo/redo, clean crop, PNG and clipboard payload");
     }
 
     private static Surface Clone(Surface original)

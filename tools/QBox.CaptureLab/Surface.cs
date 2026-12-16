@@ -1,12 +1,14 @@
 using System;
+using System.Buffers;
 using System.ComponentModel;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 // 负高度 DIB 与虚拟桌面都从左上角开始。DC 和位图仅由创建它们的 UI 线程使用。
 internal sealed class Surface : IDisposable
 {
-    private nint dc, bitmap, previous;
+    private nint dc, bitmap, previous, pixels;
     internal int Width { get; }
     internal int Height { get; }
     internal Graphics Draw() => Graphics.FromHdc(dc);
@@ -26,7 +28,7 @@ internal sealed class Surface : IDisposable
         {
             dc = CreateCompatibleDC(0);
             if (dc == 0) throw new Win32Exception();
-            bitmap = CreateDIBSection(dc, ref info, 0, out _, 0, 0);
+            bitmap = CreateDIBSection(dc, ref info, 0, out pixels, 0, 0);
             if (bitmap == 0) throw new Win32Exception();
             previous = SelectObject(dc, bitmap);
             if (previous == 0) throw new Win32Exception();
@@ -46,6 +48,55 @@ internal sealed class Surface : IDisposable
         }
         catch { result.Dispose(); throw; }
         finally { if (screen != 0) ReleaseDC(0, screen); }
+    }
+
+    internal Bitmap Crop(Rectangle area)
+    {
+        if (pixels == 0 || area.Width <= 0 || area.Height <= 0 || !new Rectangle(0, 0, Width, Height).Contains(area))
+            throw new ArgumentOutOfRangeException(nameof(area));
+        if (!GdiFlush()) throw new Win32Exception();
+        // DIB 行距已经是 4 字节对齐，借用原像素作为只读视图，仅复制一次选区。
+        using var view = new Bitmap(Width, Height, checked(Width * 4), PixelFormat.Format32bppRgb, pixels);
+        return view.Clone(area, PixelFormat.Format32bppRgb);
+    }
+
+    // 只生成每格一个像素的缩略图。边缘残块从块内采样，不读取选区外的内容。
+    internal void Pixelate(Graphics g, Rectangle area, Point origin, int block)
+    {
+        if (area.Width <= 0 || area.Height <= 0) return;
+        var src = new Rectangle(area.X + origin.X, area.Y + origin.Y, area.Width, area.Height);
+        if (pixels == 0 || !new Rectangle(0, 0, Width, Height).Contains(src))
+            throw new ArgumentOutOfRangeException(nameof(area));
+        if (!GdiFlush()) throw new Win32Exception();
+        using var small = new Bitmap((area.Width + block - 1) / block, (area.Height + block - 1) / block, PixelFormat.Format32bppRgb);
+        // 逐行写入采样点，避免大选区里每个格子都触发一次 GDI+ SetPixel 调用。
+        var data = small.LockBits(new Rectangle(Point.Empty, small.Size), ImageLockMode.WriteOnly, small.PixelFormat);
+        var row = ArrayPool<int>.Shared.Rent(small.Width);
+        try
+        {
+            for (int y = 0; y < small.Height; y++)
+            {
+                int sy = Math.Min(src.Bottom - 1, src.Y + y * block + block / 2);
+                for (int x = 0; x < small.Width; x++)
+                {
+                    int sx = Math.Min(src.Right - 1, src.X + x * block + block / 2);
+                    row[x] = Marshal.ReadInt32(pixels, checked((sy * Width + sx) * 4));
+                }
+                Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, small.Width);
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(row, clearArray: true);
+            small.UnlockBits(data);
+        }
+        var saved = g.Save();
+        g.SetClip(area, System.Drawing.Drawing2D.CombineMode.Intersect);
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+        g.DrawImage(small, new Rectangle(area.X, area.Y, small.Width * block, small.Height * block),
+            0, 0, small.Width, small.Height, GraphicsUnit.Pixel);
+        g.Restore(saved);
     }
 
     internal void Paint(Graphics destination, Rectangle r)
@@ -91,7 +142,7 @@ internal sealed class Surface : IDisposable
         if (previous != 0) SelectObject(dc, previous);
         if (bitmap != 0) DeleteObject(bitmap);
         if (dc != 0) DeleteDC(dc);
-        dc = bitmap = previous = 0;
+        pixels = dc = bitmap = previous = 0;
     }
 
     [StructLayout(LayoutKind.Sequential, Size = 40)]
@@ -103,6 +154,7 @@ internal sealed class Surface : IDisposable
     [DllImport("gdi32", SetLastError = true)] private static extern nint SelectObject(nint dc, nint obj);
     [DllImport("gdi32")] private static extern bool DeleteObject(nint obj);
     [DllImport("gdi32")] private static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32")] private static extern bool GdiFlush();
     [DllImport("gdi32")] private static extern uint GetPixel(nint dc, int x, int y);
     [DllImport("gdi32")] private static extern int SetStretchBltMode(nint dc, int mode);
     [DllImport("gdi32", SetLastError = true)] private static extern bool BitBlt(nint target, int x, int y, int width, int height, nint src, int sx, int sy, uint op);

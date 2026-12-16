@@ -16,7 +16,7 @@ internal sealed partial class NativeCanvas
         Edge.Left | Edge.Top, Edge.Right | Edge.Top, Edge.Right | Edge.Bottom, Edge.Left | Edge.Bottom,
         Edge.Top, Edge.Right, Edge.Bottom, Edge.Left
     ];
-    private static readonly string[] Buttons = ["移动", "矩形", "椭圆", "撤销", "重选", "退出"];
+    private static readonly string[] Buttons = ["移动", "矩形", "椭圆", "箭头", "画笔", "文字", "序号", "马赛克", "橡皮", "撤销", "重做", "重选", "保存", "复制", "退出"];
     private Gesture gesture;
     private Edge edge;
     private Point anchor;
@@ -112,12 +112,12 @@ internal sealed partial class NativeCanvas
         using var accent = new SolidBrush(Color.FromArgb(167, 73, 47));
         using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         g.FillRectangle(background, bar);
-        var active = tool == CaptureAnnotationTool.Rectangle ? 1 : tool == CaptureAnnotationTool.Ellipse ? 2 : 0;
+        var active = (int)tool;
         for (int i = 0; i < Buttons.Length; i++)
         {
             var item = new Rectangle(bar.X + i * ButtonWidth, bar.Y, ButtonWidth, bar.Height);
-            if (active == i) g.FillRectangle(accent, item);
-            g.DrawString(Buttons[i], Font, active == i ? Brushes.White : Brushes.Black, item, format);
+            if (active == i || i == 13) g.FillRectangle(accent, item);
+            g.DrawString(Buttons[i], Font, active == i || i == 13 ? Brushes.White : Brushes.Black, item, format);
         }
         g.DrawRectangle(Pens.Gray, bar.X, bar.Y, bar.Width - 1, bar.Height - 1);
     }
@@ -150,14 +150,16 @@ internal sealed partial class NativeCanvas
 
     internal void Choose(int index)
     {
+        EndText(true);
         switch (index)
         {
-            case 0: tool = CaptureAnnotationTool.None; break;
-            case 1: tool = CaptureAnnotationTool.Rectangle; break;
-            case 2: tool = CaptureAnnotationTool.Ellipse; break;
-            case 3: Undo(); return;
-            case 4: Reselect(cursor); return;
-            case 5: Close(); return;
+            case >= 0 and <= 8: tool = (CaptureAnnotationTool)index; break;
+            case 9: Undo(); return;
+            case 10: Redo(); return;
+            case 11: Reselect(cursor); return;
+            case 12: Output(true); return;
+            case 13: Output(false); return;
+            case 14: Close(); return;
         }
         SetBar(true);
     }
@@ -166,8 +168,8 @@ internal sealed partial class NativeCanvas
     {
         ResetInput();
         Capture = false;
-        marks.Clear();
-        selection = preview = lens = Rectangle.Empty;
+        ClearMarks();
+        selection = lens = Rectangle.Empty;
         Hover(p, true, full: true);
     }
 
@@ -175,6 +177,7 @@ internal sealed partial class NativeCanvas
     {
         if (gesture != Gesture.Idle) return;
         hoverRetry.Stop();
+        EndText(true);
         if (bar.Contains(p)) { Choose((p.X - bar.Left) / ButtonWidth); return; }
         edge = locked ? Hit(p) : Edge.None;
         anchor = p;
@@ -182,7 +185,12 @@ internal sealed partial class NativeCanvas
         threshold = false;
         if (edge != Edge.None) gesture = Gesture.Resize;
         else if (locked && selection.Contains(p))
+        {
+            if (tool == CaptureAnnotationTool.Text) { StartText(p); return; }
+            if (tool == CaptureAnnotationTool.NumberStep) { Stamp(p); return; }
+            if (tool == CaptureAnnotationTool.Eraser) { Erase(p); return; }
             gesture = tool == CaptureAnnotationTool.None ? Gesture.Move : Gesture.Draw;
+        }
         else
         {
             if (locked) Reselect(p);
@@ -248,6 +256,7 @@ internal sealed partial class NativeCanvas
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (!interactive || source == null) return;
+        if (e.Button == MouseButtons.Right && editor != null) { EndText(false); return; }
         if (e.Button == MouseButtons.Right) { Reselect(e.Location); return; }
         if (e.Button != MouseButtons.Left) return;
         Press(e.Location);
@@ -277,13 +286,24 @@ internal sealed partial class NativeCanvas
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        if (!interactive) return;
         if (e.KeyCode == Keys.Escape) Close();
         else if (gesture == Gesture.Idle && locked)
         {
             if (e.Control && e.KeyCode == Keys.Z) Undo();
+            else if (e.Control && e.KeyCode == Keys.Y) Redo();
+            else if (e.KeyData == (Keys.Control | Keys.S)) Output(true);
+            else if (e.KeyData == (Keys.Control | Keys.C) || e.KeyData == Keys.Enter) Output(false);
+            else if (e.Modifiers != Keys.None) return;
             else if (e.KeyCode == Keys.V) Choose(0);
             else if (e.KeyCode == Keys.R) Choose(1);
             else if (e.KeyCode == Keys.E) Choose(2);
+            else if (e.KeyCode == Keys.A) Choose(3);
+            else if (e.KeyCode == Keys.P) Choose(4);
+            else if (e.KeyCode == Keys.T) Choose(5);
+            else if (e.KeyCode == Keys.N) Choose(6);
+            else if (e.KeyCode == Keys.M) Choose(7);
+            else if (e.KeyCode == Keys.X) Choose(8);
         }
     }
 }
