@@ -10,6 +10,7 @@
     <Project Path="tests/QBox.Checks/QBox.Checks.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/QBox.CaptureLab/QBox.CaptureLab.csproj" />
     <Project Path="tools/QBox.DevData/QBox.DevData.csproj" />
     <Project Path="tools/QBox.MemoryProbe/QBox.MemoryProbe.csproj" />
     <Project Path="tools/QBox.DesktopProbe/QBox.DesktopProbe.csproj" />
