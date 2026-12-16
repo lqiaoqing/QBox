@@ -10,9 +10,9 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.42**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **1.3.43**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
-1.3.42 在保留原生双 DIB 截图低内存优势的基础上，完整恢复原版截图的矢量图标工具栏、左侧圆形快捷栏、横向样式属性栏、跟随式尺寸胶囊、放大镜取色、快捷键说明卡片、窗口吸附动画及 WarmTheme 风格 OCR 识字面板，并保留 `QBOX_NATIVE_CAPTURE=0` 的 WPF 回退开关。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
+1.3.43 在原生双 DIB 低内存截图架构上升级为轻盈精细的视觉系统：采用基于真实路径包围盒的数学级光学居中引擎对齐全部主工具栏与左侧栏矢量图标，修复选区控制点脏区刷新缺失，并将选区 8 控制点、3×3 棋盘马赛克图标、圆形色点与粗细圆点、炭灰尺寸胶囊、磨砂深灰左侧圆钮及浅/深色柔和阴影卡片打磨到位，同时保持 `QBOX_NATIVE_CAPTURE=0` 的 WPF 回退开关。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 
 开启自动更新后，实时索引进程意外退出会在 10 秒后尝试恢复，30 分钟内最多自动重试一次。Windows 可能再次请求管理员授权，取消后可手动点击“更新索引”。
 

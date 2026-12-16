@@ -696,9 +696,9 @@ internal static class Program
     {
         using var ui = new NativeToolbarRenderer();
         var bar100 = ui.MeasureActionBar(true, 1.0);
-        if (Math.Abs(bar100.Height - 46) > 2) throw new Exception($"ActionBar 高度偏差: {bar100.Height}");
+        if (bar100.Height is < 38 or > 42) throw new Exception($"ActionBar 高度偏差: {bar100.Height}");
         var side100 = ui.MeasureLeftSideBar(1.0);
-        if (side100.Width != 32 || Math.Abs(side100.Height - 188) > 2) throw new Exception($"LeftSideBar 尺寸偏差: {side100}");
+        if (side100.Width != 34 || Math.Abs(side100.Height - 202) > 2) throw new Exception($"LeftSideBar 尺寸偏差: {side100}");
         var mag100 = ui.MeasureMagnifier(1.0);
         if (mag100.Width != 136) throw new Exception($"Magnifier 宽度偏差: {mag100.Width}");
         string[] expectedHex = ["#E03131", "#F08C00", "#2466D1", "#2F9E44", "#1E293B", "#FFFFFF"];
@@ -706,10 +706,29 @@ internal static class Program
             throw new Exception("色板色值未对齐原版");
         if (!NativeToolbarRenderer.ThicknessStops.Select(t => t.Value).SequenceEqual([2, 4, 7]))
             throw new Exception("粗细档位未对齐原版");
-        var slots = ui.LayoutActionBar(new Rectangle(0, 0, bar100.Width, bar100.Height), true, false, true, 1.0);
+        var barBounds = new Rectangle(0, 0, bar100.Width, bar100.Height);
+        var slots = ui.LayoutActionBar(barBounds, true, false, true, 1.0);
         if (slots.Count != 15 || slots[8].Enabled || !slots[9].Enabled)
             throw new Exception("主工具栏按钮数量或 Undo/Redo 禁用态异常");
-        Console.WriteLine("PASS --ui-parity (dimensions, palette, thickness, 15 action slots, disabled state)");
+        for (int i = 0; i < slots.Count; i++)
+        {
+            if (!barBounds.Contains(slots[i].Bounds))
+                throw new Exception($"ActionBar 槽位越界: {slots[i]}");
+            if (i > 0 && slots[i - 1].Bounds.Right > slots[i].Bounds.Left)
+                throw new Exception($"ActionBar 槽位重叠: {slots[i - 1]} vs {slots[i]}");
+        }
+        var sideBounds = new Rectangle(0, 0, side100.Width, side100.Height);
+        var sideSlots = ui.LayoutLeftSideBar(sideBounds, 1.0);
+        if (sideSlots.Count != 5)
+            throw new Exception("左侧栏按钮数量异常");
+        for (int i = 0; i < sideSlots.Count; i++)
+        {
+            if (!sideBounds.Contains(sideSlots[i].Bounds))
+                throw new Exception($"LeftSideBar 槽位越界: {sideSlots[i]}");
+            if (i > 0 && sideSlots[i - 1].Bounds.Bottom > sideSlots[i].Bounds.Top)
+                throw new Exception($"LeftSideBar 槽位重叠: {sideSlots[i - 1]} vs {sideSlots[i]}");
+        }
+        Console.WriteLine("PASS --ui-parity (dimensions, palette, thickness, 15 action slots, 5 side slots, containment)");
     }
 
     private static void CheckExportParity()
@@ -865,7 +884,7 @@ internal static class Program
             for (int x = 8; x < result.Width - 8; x++)
             {
                 // 选区顶边距离桌面顶部仅 20px，SizeBadge 按原版规则翻转至选区内部左上角显示，导出成品图不包含 UI 胶囊
-                if (x < 220 && y < 44) continue;
+                if (x < 220 && y < 50) continue;
                 var rgb = result.GetPixel(x, y).ToArgb();
                 if (decoded.GetPixel(x, y).ToArgb() != rgb || canvas.Frame.GetPixel(x + 20, y + 20).ToArgb() != rgb)
                     throw new Exception($"标注导出差异 {x},{y}");

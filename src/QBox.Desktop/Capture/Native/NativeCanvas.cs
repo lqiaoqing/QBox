@@ -81,6 +81,8 @@ internal sealed partial class NativeCanvas : Form
             ui.Dispose();
             maskBrush.Dispose();
             selectionPen.Dispose();
+            gripFillBrush.Dispose();
+            gripRingPen.Dispose();
             labelFont?.Dispose();
             foreach (var font in textFonts.Values) font.Dispose();
             textFonts.Clear();
@@ -105,7 +107,7 @@ internal sealed partial class NativeCanvas : Form
         // 交叠部分只修复边框、标注和放大镜，避免拖动时反复重绘整屏。
         using var dirty = new Region(selection);
         dirty.Xor(rect);
-        int margin = locked ? Unit(6) : 3;
+        int margin = locked ? Unit(8) : 4;
         AddEdges(dirty, selection, margin);
         AddEdges(dirty, rect, margin);
         if (selection != rect)
@@ -155,9 +157,11 @@ internal sealed partial class NativeCanvas : Form
     private string? lastBadgeText;
     private Size lastBadgeSize;
     private double lastBadgeScale = -1;
-    private static readonly Color SelectionBlue = Color.FromArgb(0x24, 0x66, 0xD1);
+    private static readonly Color SelectionBlue = Color.FromArgb(0x3B, 0x82, 0xF6);
     private readonly SolidBrush maskBrush = new(Color.FromArgb(122, 0, 0, 0));
-    private readonly Pen selectionPen = new(SelectionBlue, 1f);
+    private readonly Pen selectionPen = new(SelectionBlue, 2f);
+    private readonly SolidBrush gripFillBrush = new(SelectionBlue);
+    private readonly Pen gripRingPen = new(Color.White, 1.8f);
 
     private void RefreshRegion(Region? dirty, bool inside = false)
     {
@@ -206,8 +210,8 @@ internal sealed partial class NativeCanvas : Form
         if (dirty != null && !showPointer) g.SetClip(dirty, CombineMode.Replace);
         if (!selection.IsEmpty)
         {
-            selectionPen.Width = Math.Max(1f, 1.5f / (float)DipScale);
-            g.DrawRectangle(selectionPen, selection);
+            selectionPen.Width = Math.Max(2f, 2.0f / (float)DipScale);
+            g.DrawRectangle(selectionPen, Rectangle.Inflate(selection, 1, 1));
             DrawMarks(g, false);
             DrawExtras(g);
             if (locked) DrawControls(g);

@@ -15,7 +15,7 @@ internal static class NativeOverlayLayout
     internal static Rectangle ComputeActionBarRect(Rectangle selection, Rectangle viewport, Size barSize, double dipScale)
     {
         int margin = ScaleDip(8, dipScale);
-        int gap = ScaleDip(8, dipScale);
+        int gap = ScaleDip(10, dipScale);
         int x = Math.Clamp(selection.Right - barSize.Width, viewport.Left + margin,
             Math.Max(viewport.Left + margin, viewport.Right - barSize.Width - margin));
         int below = selection.Bottom + gap;
@@ -41,10 +41,10 @@ internal static class NativeOverlayLayout
 
     internal static Rectangle ComputeLeftSideBarRect(Rectangle selection, Rectangle viewport, Size sideSize, double dipScale)
     {
-        int gap = ScaleDip(10, dipScale);
+        int gap = ScaleDip(12, dipScale);
         int edgeMargin = ScaleDip(6, dipScale);
         int topMargin = ScaleDip(8, dipScale);
-        int topOffset = ScaleDip(4, dipScale);
+        int topOffset = 0;
         int x = selection.Left - sideSize.Width - gap >= viewport.Left + edgeMargin
             ? selection.Left - sideSize.Width - gap
             : Math.Min(viewport.Right - sideSize.Width - edgeMargin, selection.Left + gap);
@@ -56,7 +56,7 @@ internal static class NativeOverlayLayout
     internal static Rectangle ComputeSizeBadgeRect(Rectangle selection, Rectangle viewport, Size badgeSize, double dipScale)
     {
         int margin = ScaleDip(4, dipScale);
-        int gap = ScaleDip(6, dipScale);
+        int gap = ScaleDip(10, dipScale);
         int y = selection.Top - badgeSize.Height - gap;
         if (y < viewport.Top + margin) y = selection.Top + gap;
         int x = Math.Clamp(selection.Left, viewport.Left + margin,

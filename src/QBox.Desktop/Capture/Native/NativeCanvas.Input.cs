@@ -221,27 +221,35 @@ internal sealed partial class NativeCanvas
 
     private void DrawControls(Graphics g, bool handles = true)
     {
-        if (!bar.IsEmpty && g.IsVisible(Rectangle.Inflate(bar, Unit(8), Unit(8))))
+        if (!bar.IsEmpty && g.IsVisible(Rectangle.Inflate(bar, Unit(14), Unit(14))))
             ui.DrawActionBar(g, bar, actionSlots, tool, ocrPanel != null, hoveredActionId, pressedActionId, service != null, DipScale);
-        if (!sideBar.IsEmpty && g.IsVisible(sideBar))
+        if (!sideBar.IsEmpty && g.IsVisible(Rectangle.Inflate(sideBar, Unit(6), Unit(6))))
             ui.DrawLeftSideBar(g, sideSlots, showPointer, hoveredSideId, pressedSideId, DipScale);
-        if (!styleBar.IsEmpty && g.IsVisible(styleBar))
+        if (!styleBar.IsEmpty && g.IsVisible(Rectangle.Inflate(styleBar, Unit(12), Unit(12))))
             ui.DrawStyleBar(g, styleBar, colorSlots, thickSlots, ink, weight, hoveredThickId, DipScale);
         if (handles)
         {
             var prevMode = g.SmoothingMode;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            int radius = Unit(4);
-            using var gripPen = new Pen(SelectionBlue, Math.Max(1f, 1.5f / (float)DipScale));
+            float radius = 4.5f / (float)DipScale;
+            float ringWidth = Math.Max(1.5f, 1.8f / (float)DipScale);
+            gripRingPen.Width = ringWidth;
             foreach (var e in Handles)
             {
                 var p = Grip(e);
-                var grip = new Rectangle(p.X - radius, p.Y - radius, radius * 2, radius * 2);
-                g.FillEllipse(Brushes.White, grip);
-                g.DrawEllipse(gripPen, grip);
+                g.FillEllipse(gripFillBrush, p.X - radius, p.Y - radius, radius * 2f, radius * 2f);
+                g.DrawEllipse(gripRingPen, p.X - radius, p.Y - radius, radius * 2f, radius * 2f);
             }
             g.SmoothingMode = prevMode;
         }
+    }
+
+    private void AddHandlesDirty(Region dirty)
+    {
+        if (selection.IsEmpty) return;
+        int margin = Unit(8);
+        foreach (var handle in Handles)
+            dirty.Union(Rectangle.Inflate(new Rectangle(Grip(handle), Size.Empty), margin, margin));
     }
 
     private void SetBar(bool visible, bool firstSelection = false)
@@ -249,9 +257,10 @@ internal sealed partial class NativeCanvas
         if (!visible)
         {
             using var dirty = new Region(Rectangle.Empty);
-            if (!bar.IsEmpty) dirty.Union(Rectangle.Inflate(bar, Unit(8), Unit(8)));
-            if (!sideBar.IsEmpty) dirty.Union(Rectangle.Inflate(sideBar, 2, 2));
-            if (!styleBar.IsEmpty) dirty.Union(Rectangle.Inflate(styleBar, 2, 2));
+            if (!bar.IsEmpty) dirty.Union(Rectangle.Inflate(bar, Unit(14), Unit(14)));
+            if (!sideBar.IsEmpty) dirty.Union(Rectangle.Inflate(sideBar, Unit(6), Unit(6)));
+            if (!styleBar.IsEmpty) dirty.Union(Rectangle.Inflate(styleBar, Unit(12), Unit(12)));
+            AddHandlesDirty(dirty);
             bar = sideBar = styleBar = Rectangle.Empty;
             actionSlots.Clear(); sideSlots.Clear(); colorSlots.Clear(); thickSlots.Clear();
             UpdateTip("");
@@ -261,9 +270,9 @@ internal sealed partial class NativeCanvas
         }
 
         using var oldDirty = new Region(Rectangle.Empty);
-        if (!bar.IsEmpty) oldDirty.Union(Rectangle.Inflate(bar, Unit(8), Unit(8)));
-        if (!sideBar.IsEmpty) oldDirty.Union(Rectangle.Inflate(sideBar, 2, 2));
-        if (!styleBar.IsEmpty) oldDirty.Union(Rectangle.Inflate(styleBar, 2, 2));
+        if (!bar.IsEmpty) oldDirty.Union(Rectangle.Inflate(bar, Unit(14), Unit(14)));
+        if (!sideBar.IsEmpty) oldDirty.Union(Rectangle.Inflate(sideBar, Unit(6), Unit(6)));
+        if (!styleBar.IsEmpty) oldDirty.Union(Rectangle.Inflate(styleBar, Unit(12), Unit(12)));
 
         var viewport = CurrentViewport(new Point(Math.Max(0, selection.Right - 1), Math.Max(0, selection.Bottom - 1)));
         var barSize = ui.MeasureActionBar(service != null, DipScale);
@@ -296,18 +305,16 @@ internal sealed partial class NativeCanvas
             thickSlots.Clear();
         }
 
-        using var newDirty = new Region(Rectangle.Inflate(bar, Unit(8), Unit(8)));
-        if (!sideBar.IsEmpty) newDirty.Union(Rectangle.Inflate(sideBar, 2, 2));
-        if (!styleBar.IsEmpty) newDirty.Union(Rectangle.Inflate(styleBar, 2, 2));
-        newDirty.Union(oldDirty);
-        RefreshRegion(newDirty);
-
+        using var newDirty = new Region(Rectangle.Inflate(bar, Unit(14), Unit(14)));
+        if (!sideBar.IsEmpty) newDirty.Union(Rectangle.Inflate(sideBar, Unit(6), Unit(6)));
+        if (!styleBar.IsEmpty) newDirty.Union(Rectangle.Inflate(styleBar, Unit(12), Unit(12)));
         if (firstSelection)
         {
-            int margin = Unit(6);
-            foreach (var handle in Handles)
-                Invalidate(Rectangle.Inflate(new Rectangle(Grip(handle), Size.Empty), margin, margin));
+            AddEdges(newDirty, selection, Unit(4));
+            AddHandlesDirty(newDirty);
         }
+        newDirty.Union(oldDirty);
+        RefreshRegion(newDirty);
     }
 
     internal void Choose(int index)
