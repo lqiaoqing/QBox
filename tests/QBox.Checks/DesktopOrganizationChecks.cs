@@ -318,6 +318,7 @@ internal static class DesktopOrganizationChecks
                 var note = new DesktopStickyNote(Guid.NewGuid(), "保留便签", "内容", NoteColor.Sky, placement, DateTimeOffset.UnixEpoch);
                 var original = DesktopOrganizerState.Empty.WithArrangementEnabled(true) with
                 {
+                    HideAssistantOnRestore = true,
                     Widgets = DesktopWidgetsConfig.Empty with { ShowAssistant = true, AssistantPlacement = placement,
                         AssistantAppearance = new("375E9A", .55),
                         ShowClockWeather = true, WeatherEnabled = true, Notes = [note] }
@@ -330,6 +331,12 @@ internal static class DesktopOrganizationChecks
                 var restarted = DesktopOrganizerStateFile.Read(statePath, (_, _) => throw new InvalidOperationException("无需迁移"));
                 True(!restarted.AssistantVisible && restarted.WithArrangementEnabled(true).AssistantVisible);
                 True(!original.WithLayout(off).WithArrangementEnabled(false).WithArrangementEnabled(true).AssistantVisible);
+                var keepAssistant = (original with { HideAssistantOnRestore = false }).WithArrangementEnabled(false);
+                True(!keepAssistant.Enabled && keepAssistant.AssistantVisible && !keepAssistant.AssistantHiddenForRestore);
+                File.WriteAllText(statePath, JsonSerializer.Serialize(keepAssistant, Json));
+                var keptAfterRestart = DesktopOrganizerStateFile.Read(statePath, (_, _) => throw new InvalidOperationException("无需迁移"));
+                True(!keptAfterRestart.HideAssistantOnRestore && keptAfterRestart.AssistantVisible);
+                True(!keptAfterRestart.WithLayout(off).WithArrangementEnabled(false).AssistantVisible);
 
                 var legacy = new DesktopSavedSnapshot("旧快照", [], [], []);
                 File.WriteAllText(path, JsonSerializer.Serialize(new DesktopLayoutExport(2, on, [off, legacy], UsesFileBoxRules: true), Json));
@@ -457,6 +464,7 @@ internal static class DesktopOrganizationChecks
                 const string legacy = """
                     {"version":2,"hotkey":"Ctrl+Shift+D","startWithWindows":true,"fences":[],"assignments":[],
                     "looseLayout":[],"savedLayouts":[],"usesFileBoxRules":true,"doubleClickHideDesktop":true,
+                    "assistantHiddenForRestore":true,
                     "widgets":{"showAssistant":true,"showClockWeather":true,"weatherEnabled":true,
                     "weatherCity":"深圳","showNotes":true,"showTodo":true,"notes":[],"todos":[]}}
                     """;
@@ -464,6 +472,7 @@ internal static class DesktopOrganizationChecks
                 var loaded = DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException("不需要重写旧配置"));
                 Equal("Ctrl+Shift+D", loaded.Hotkey);
                 True(loaded.StartWithWindows && loaded.Widgets is { ShowAssistant: true, ShowClockWeather: true, WeatherEnabled: true });
+                True(!loaded.HideAssistantOnRestore && loaded.AssistantVisible && loaded.WithArrangementEnabled(false).AssistantVisible);
                 Equal("", DesktopOrganizerState.Empty.Hotkey);
             }
             finally { File.Delete(path); root.Delete(); }
@@ -700,6 +709,48 @@ internal static class DesktopOrganizationChecks
                 [(19, 3), (19, 125), (114, 3)]);
             Equal(95, cw125);
             Equal(122, ch125);
+
+            // 200% DPI 下 GetSpacing 已返回缩放后的 150×204，即使图标碰巧隔列/隔行摆放（间距 300×408），也绝不能二次翻倍。
+            var (cwSparse, chSparse) = DesktopIconCatalog.NormalizeSpacing(150, 204, 96, 2.0,
+                [(27, 2), (327, 2), (27, 410)]);
+            Equal(150, cwSparse);
+            Equal(204, chSparse);
+        });
+
+        checks.Run("休眠唤醒瞬态 DPI 切换不破坏散放图标锚点与网格位置", () =>
+        {
+            var hiDpi = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 2880, 1704), 2.0);
+            var transientLowDpi = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 2880, 1704), 1.0);
+            var original = new[]
+            {
+                DesktopPlacement.Capture("recycle", hiDpi, 0, 0, 27, 2),
+                DesktopPlacement.Capture("pc", hiDpi, 1, 0, 177, 2),
+                DesktopPlacement.Capture("control", hiDpi, 0, 1, 27, 206),
+                DesktopPlacement.Capture("store", hiDpi, 1, 1, 177, 206),
+                DesktopPlacement.Capture("qbox", hiDpi, 0, 2, 27, 410)
+            };
+
+            // 模拟休眠唤醒瞬态：屏幕短暂报告 100% 缩放，而 Explorer 仍沿用 200% 网格 150×204。
+            var duringWake = new List<DesktopLoosePosition>();
+            foreach (var item in original)
+                duringWake.Add(DesktopPlacement.ResolveKnown(item, [transientLowDpi], transientLowDpi, 27, 2, 150, 204, 48, duringWake));
+
+            // 瞬态重排后必须保留原锚点，不能用 scale=1.0 把逻辑锚点翻倍写坏。
+            for (var i = 0; i < original.Length; i++)
+                Equal(original[i].Anchor, duringWake[i].Anchor);
+
+            // 屏幕恢复 200% 缩放后，所有散放图标必须精确回到原始行列和像素坐标。
+            var recovered = new List<DesktopLoosePosition>();
+            foreach (var item in duringWake)
+                recovered.Add(DesktopPlacement.ResolveKnown(item, [hiDpi], hiDpi, 27, 2, 150, 204, 96, recovered));
+
+            for (var i = 0; i < original.Length; i++)
+            {
+                Equal(original[i].GridCol, recovered[i].GridCol);
+                Equal(original[i].GridRow, recovered[i].GridRow);
+                Equal(original[i].X, recovered[i].X);
+                Equal(original[i].Y, recovered[i].Y);
+            }
         });
     }
 }

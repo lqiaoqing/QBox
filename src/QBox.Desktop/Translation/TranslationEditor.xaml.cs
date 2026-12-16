@@ -20,6 +20,7 @@ public partial class TranslationEditor : UserControl
     private Action<bool>? _manage;
     private Action? _openSettings;
     private Action? _openQuick;
+    private Action<string?, string, byte[]?>? _saveToNotes;
     private readonly List<ResultCard> _cards = [];
     private bool _updating;
     private bool _quick;
@@ -40,7 +41,8 @@ public partial class TranslationEditor : UserControl
     }
 
     internal void Initialize(TranslationCoordinator coordinator, Func<DesktopSettings> settings,
-        Action<string, string, bool> saveEngines, Action<bool> manage, Action openSettings, Action? openQuick)
+        Action<string, string, bool> saveEngines, Action<bool> manage, Action openSettings, Action? openQuick,
+        Action<string?, string, byte[]?>? saveToNotes = null)
     {
         _coordinator = coordinator;
         _settings = settings;
@@ -48,6 +50,7 @@ public partial class TranslationEditor : UserControl
         _manage = manage;
         _openSettings = openSettings;
         _openQuick = openQuick;
+        _saveToNotes = saveToNotes;
         _quick = openQuick == null;
         _updating = true;
         WorkbenchTools.Visibility = _quick ? Visibility.Collapsed : Visibility.Visible;
@@ -199,6 +202,7 @@ public partial class TranslationEditor : UserControl
             for (var index = 0; index < results.Length; index++) ShowResult(_cards[index], results[index], request.SourceText);
             var first = results[0];
             CopyButton.IsEnabled = first.ErrorMessage == null;
+            SaveNotesButton.IsEnabled = CopyButton.IsEnabled && _saveToNotes != null;
             Status.Text = first.ErrorMessage == null ? Summary(first) : first.ErrorMessage;
             if (!compare && first.EngineId == TranslationEngineIds.OfflineHyMt && first.ErrorMessage != null
                 && !IsOfflineEngineReady)
@@ -239,6 +243,7 @@ public partial class TranslationEditor : UserControl
         _cards.Clear();
         InstallGuide.Visibility = Visibility.Collapsed;
         CopyButton.IsEnabled = false;
+        SaveNotesButton.IsEnabled = false;
         var count = CompareMode.IsChecked == true && CompareEngine.SelectedValue != null ? 2 : 1;
         OutputRow.MinHeight = count == 2 ? 182 : 86;
         // 视口太矮时让外层滚动，双引擎模式下给两张译文卡都留出正文高度。
@@ -397,6 +402,19 @@ public partial class TranslationEditor : UserControl
     private void OnTranslate(object sender, RoutedEventArgs e) => _ = TranslateAsync();
     private void OnCancel(object sender, RoutedEventArgs e) { CancelCurrent(); Status.Text = "已取消。"; }
     private void OnCopy(object sender, RoutedEventArgs e) { if (_cards.Count != 0) Copy(_cards[0].CopyText); }
+
+    private void OnSaveToNotes(object sender, RoutedEventArgs e)
+    {
+        if (_saveToNotes == null || _cards.Count == 0) return;
+        var translated = _cards[0].CopyText.Trim();
+        var source = Input.Text.Trim();
+        if (string.IsNullOrEmpty(translated) && string.IsNullOrEmpty(source)) return;
+        var content = string.IsNullOrEmpty(source)
+            ? translated
+            : $"> {source.Replace("\r\n", "\n").Replace("\n", "\n> ")}\n\n{translated}\n#翻译";
+        _saveToNotes(content, "来自翻译", null);
+        Status.Text = "已存入速记。";
+    }
     private void OnTidy(object sender, RoutedEventArgs e) => Input.Text = LanguageDetector.MergePdfLineBreaks(Input.Text);
     private void OnClear(object sender, RoutedEventArgs e) { Input.Clear(); Input.Focus(); }
     private void OnInstall(object sender, RoutedEventArgs e) => _manage?.Invoke(false);
@@ -429,6 +447,7 @@ public partial class TranslationEditor : UserControl
         ShowResult(_cards[0], new(entry.EngineId, EngineDisplayName(entry.EngineId), entry.SourceLanguage, entry.TargetLanguage,
             entry.TranslatedText, TimeSpan.Zero, !entry.EngineId.StartsWith("online-", StringComparison.Ordinal)), entry.SourceText);
         CopyButton.IsEnabled = true;
+        SaveNotesButton.IsEnabled = _saveToNotes != null;
         Status.Text = $"历史译文 · {entry.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
     }
 

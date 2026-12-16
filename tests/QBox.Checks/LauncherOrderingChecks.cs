@@ -67,6 +67,50 @@ internal static class LauncherOrderingChecks
                 Equal(expected.TotalMatches, actual.TotalMatches);
                 True(expected.Items.Select(hit => hit.Candidate).SequenceEqual(actual.Items.Select(hit => hit.Candidate)));
             });
+        checks.Run("分类先统计全部命中再截断，原始扩展名优先于显示别名", () =>
+        {
+            SearchCandidate[] entries = [
+                new("dir", "ab.jpg", "", SearchItemKind.Directory),
+                new("app", "ab", "", SearchItemKind.Application),
+                new("txt", "ab.txt", "", SearchItemKind.File),
+                new("raw", "ab", "", SearchItemKind.File),
+                new("pic", "ab.JPEG", "", SearchItemKind.File),
+                new("photo", "ab2.png", "", SearchItemKind.File)
+            ];
+            var source = new Source(entries);
+            foreach (var category in Enum.GetValues<SearchCategory>())
+            {
+                var counts = new SearchCategories(category);
+                var collector = new SearchCollector("ab", 1, categories: counts);
+                for (var i = 0; i < entries.Length; i++)
+                    collector.AddMatched(source, (ulong)i, entries[i].Name.AsMemory(), entries[i].Kind, 0, default,
+                        originalName: i == 3 ? "ab.DOCX".AsMemory() : default);
+                var result = collector.Finish();
+                Equal(6, counts[SearchCategory.All]);
+                Equal(4, counts[SearchCategory.File]);
+                Equal(2, counts[SearchCategory.Document]);
+                Equal(2, counts[SearchCategory.Image]);
+                Equal(1, counts[SearchCategory.Folder]);
+                Equal(1, counts[SearchCategory.Application]);
+                Equal(counts[category], result.TotalMatches);
+                Equal(Math.Min(1, result.TotalMatches), result.Items.Count);
+                if (category == SearchCategory.Image) True(result.Items[0].Candidate.Id is "pic" or "photo");
+            }
+        });
+        checks.Run("分类处理大小写、多段扩展名、无扩展名及普通查询文本", () =>
+        {
+            var entries = new[] { "ab.Ts", "ab.tar.GZ", "ab.mp4", "ab.MP3", "ab", "ab.exe" }
+                .Select(name => new SearchCandidate(name, name, name, SearchItemKind.File)).ToArray();
+            var source = new Source(entries);
+            var counts = new SearchCategories(SearchCategory.File);
+            var collector = new SearchCollector("ab", 0, categories: counts);
+            for (var i = 0; i < entries.Length; i++)
+                collector.Add(source, (ulong)i, entries[i].Name.AsMemory(), entries[i].Kind, 0, default);
+            Equal(5, collector.Finish().TotalMatches);
+            foreach (var type in new[] { SearchCategory.Code, SearchCategory.Archive, SearchCategory.Video,
+                SearchCategory.Audio, SearchCategory.Application }) Equal(1, counts[type]);
+            Equal("doc: ab", new SearchCollector("doc: ab", categories: counts).Query.Text);
+        });
         checks.Run("跨应用来源的晚到强匹配可以替换已满的早到结果", () =>
         {
             var entries = Enumerable.Range(0, 20).Select(index => new SearchCandidate($"early{index}", "Alpha Beta long tool " + index,

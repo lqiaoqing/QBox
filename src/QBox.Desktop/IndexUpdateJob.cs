@@ -16,7 +16,17 @@ internal sealed class IndexUpdateJob : IDisposable
     private readonly DesktopOptions _options;
     private readonly string _indexes;
     private Process? _process;
-    private Timer? _heartbeat;
+    private FileStream? _lease;
+    public bool CancelRequested { get; private set; }
+    public bool Started => _process != null;
+    public int? ExitCode
+    {
+        get
+        {
+            try { return HasExited ? _process?.ExitCode : null; }
+            catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return null; }
+        }
+    }
     public bool HasExited => _process?.HasExited == true;
     public IndexUpdateJob(DesktopOptions options, string indexes)
     {
@@ -24,20 +34,14 @@ internal sealed class IndexUpdateJob : IDisposable
         _indexes = indexes;
         var jobsRoot = Path.Combine(options.StateDirectory, "jobs");
         _jobDirectory = Path.Combine(jobsRoot, Guid.NewGuid().ToString("N"));
-        // 启动新任务前回收已超过租约期（30 秒）的残留任务目录，防止长期运行后堆积。
+        // 仅清理已无持有者、且至少 30 秒未变化的任务目录。
         JobDirectoryCleanup.CleanupStaleDirectories(jobsRoot, TimeSpan.FromSeconds(30), _jobDirectory);
         Directory.CreateDirectory(_jobDirectory);
     }
 
-    public void Start()
+    public void Start(Func<ProcessStartInfo, Process?> launch)
     {
-        void Beat(object? state)
-        {
-            try { File.WriteAllText(Path.Combine(_jobDirectory, "lease"), "active"); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
-        Beat(null);
-        _heartbeat = new Timer(Beat, null, 1000, 1000);
+        _lease = IndexJobLease.Acquire(_jobDirectory);
         var process = new ProcessStartInfo
         {
             FileName = Environment.ProcessPath ?? throw new IOException("无法定位 QBox.exe"),
@@ -49,11 +53,11 @@ internal sealed class IndexUpdateJob : IDisposable
         process.ArgumentList.Add("--index-directory"); process.ArgumentList.Add(_indexes);
         process.ArgumentList.Add("--sync-worker"); process.ArgumentList.Add(_jobDirectory);
         process.ArgumentList.Add("--watch-worker");
-        _process = Process.Start(process) ?? throw new IOException("索引更新进程未启动");
+        _process = launch(process) ?? throw new IOException("索引更新进程未启动");
     }
     public void Dispose()
     {
-        _heartbeat?.Dispose();
+        _lease?.Dispose();
         var canDelete = _process == null || _process.HasExited;
         _process?.Dispose();
         _process = null;
@@ -62,10 +66,13 @@ internal sealed class IndexUpdateJob : IDisposable
 
     public Task WaitForExitAsync() => _process?.WaitForExitAsync() ?? Task.CompletedTask;
 
-    public void Cancel() => File.WriteAllText(Path.Combine(_jobDirectory, "cancel"), "");
+    public void Cancel()
+    {
+        CancelRequested = true;
+        File.WriteAllText(Path.Combine(_jobDirectory, "cancel"), "");
+    }
     public void SetIdle(bool idle) => IdleWorkingSetReclaim.SetIdle(_jobDirectory, idle);
     public void RequestReclaim() => IdleWorkingSetReclaim.RequestReclaim(_jobDirectory);
-    public void RequestWarmup() => IdleWorkingSetReclaim.RequestWarmup(_jobDirectory);
     public UpdateStatus? Read()
     {
         try

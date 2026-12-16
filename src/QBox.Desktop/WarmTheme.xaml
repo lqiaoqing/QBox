@@ -13,6 +13,22 @@
   <SolidColorBrush x:Key="WarmOnAccent" Color="{Binding [OnAccent], Source={x:Static local:QBoxTheme.Current}}"/>
   <SolidColorBrush x:Key="WarmSelected" Color="{Binding [Selected], Source={x:Static local:QBoxTheme.Current}}"/>
   <SolidColorBrush x:Key="WarmSelectedText" Color="{Binding [SelectedText], Source={x:Static local:QBoxTheme.Current}}"/>
+  <Style x:Key="UpdateProgressBar" TargetType="ProgressBar">
+    <Setter Property="Foreground" Value="{StaticResource WarmAccent}"/>
+    <Setter Property="Background" Value="{StaticResource WarmSelected}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ProgressBar">
+          <!-- 使用 WPF 的进度模板部件，同步填充菜单按钮细线和菜单内进度条。 -->
+          <Grid>
+            <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="2"/>
+            <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" CornerRadius="2"
+                    HorizontalAlignment="Left"/>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <SolidColorBrush x:Key="WarmSwitchOff" Color="{Binding [SwitchOff], Source={x:Static local:QBoxTheme.Current}}"/>
   <SolidColorBrush x:Key="WarmSwitchThumb" Color="{Binding [SwitchThumb], Source={x:Static local:QBoxTheme.Current}}"/>
   <SolidColorBrush x:Key="WarmDanger" Color="{Binding [Danger], Source={x:Static local:QBoxTheme.Current}}"/>

@@ -17,7 +17,8 @@ namespace QBox.Desktop;
 
 public partial class MainWindow
 {
-    private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation }
+    private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation, Notes }
+    private enum ProductUpdatePhase { Idle, Available, Downloading, Installing, Retry }
 
     private static readonly Version InstalledProductVersion = new(typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
     private SettingsCategory _settingsCategory;
@@ -25,8 +26,10 @@ public partial class MainWindow
     private Task<ProductUpdate?>? _productUpdateCheck;
     private bool _productUpdateRunning;
     private string _productUpdateStatus = "";
-    private string? _productUpdateTitleText;
+    private ProductUpdatePhase _productUpdatePhase;
+    private int _productUpdatePercent;
     private Action? _refreshProductUpdateControls;
+    private Action? _refreshProductUpdateMenu;
 
     internal void OpenDesktopSettings()
     {
@@ -65,6 +68,7 @@ public partial class MainWindow
             (SettingsCategory.Clipboard, "剪贴板", AddClipboardSettings),
             (SettingsCategory.Capture, "截图与贴图", AddCaptureSettings),
             (SettingsCategory.Translation, "翻译", AddTranslationSettings),
+            (SettingsCategory.Notes, "速记", AddNotesSettings),
             (SettingsCategory.Desktop, "桌面整理", AddDesktopSettings)
         };
         // 同一次打开设置时保留已编辑但尚未保存的内容，切换分类只更换显示区域。
@@ -308,9 +312,86 @@ public partial class MainWindow
         AddSettingsRow(about, "产品更新", controls);
     }
 
-    private async void OnTitleProductUpdate(object sender, RoutedEventArgs e)
+    private void AddProductUpdateMenuItems(ContextMenu menu)
     {
-        if (_productUpdate != null) await RunProductUpdateAsync();
+        var showCheckStatus = false;
+        var check = new MenuItem { Header = "检查更新", StaysOpenOnClick = true };
+        check.Click += async (_, _) =>
+        {
+            showCheckStatus = true;
+            await RunProductUpdateAsync(checkOnly: true);
+        };
+        menu.Items.Add(check);
+
+        var status = Text("", 13);
+        status.Margin = new Thickness(0);
+        var percent = Text("", 13, Accent);
+        percent.Margin = new Thickness(8, 0, 0, 0);
+        percent.FontWeight = FontWeights.SemiBold;
+        var heading = new DockPanel();
+        DockPanel.SetDock(percent, Dock.Right);
+        heading.Children.Add(percent);
+        heading.Children.Add(status);
+        var progress = new ProgressBar
+        {
+            Height = 4, Margin = new Thickness(0, 8, 0, 0),
+            Style = (Style)FindResource("UpdateProgressBar"), IsHitTestVisible = false
+        };
+        var actionText = Text("", 12, Accent);
+        actionText.Margin = new Thickness(0);
+        actionText.FontWeight = FontWeights.SemiBold;
+        var action = new Border
+        {
+            Background = (Brush)FindResource("WarmSelected"), CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 7, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Left, Child = actionText
+        };
+        var content = new StackPanel { Width = 192, Children = { heading, progress, action } };
+        var card = new MenuItem
+        {
+            StaysOpenOnClick = true, Header = new Border
+            {
+                Background = (Brush)FindResource("WarmResult"), CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10), Margin = new Thickness(0, 2, 0, 3), Child = content
+            }
+        };
+        card.Click += async (_, _) =>
+        {
+            if (_productUpdate != null) await RunProductUpdateAsync();
+        };
+        menu.Items.Add(card);
+
+        // 手动检查的反馈只在本次打开菜单时显示，有新版和下载进度仍由共享状态决定。
+        menu.Closed += (_, _) =>
+        {
+            showCheckStatus = false;
+            _refreshProductUpdateMenu?.Invoke();
+        };
+        _refreshProductUpdateMenu = () =>
+        {
+            var downloading = _productUpdatePhase == ProductUpdatePhase.Downloading;
+            var retry = _productUpdatePhase == ProductUpdatePhase.Retry;
+            var canDownload = !_productUpdateRunning && _productUpdate != null;
+            check.IsEnabled = !_productUpdateRunning;
+            card.IsEnabled = canDownload;
+            var showStatus = _productUpdate != null || (showCheckStatus && _productUpdateStatus.Length != 0);
+            card.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
+            status.Text = _productUpdatePhase switch
+            {
+                ProductUpdatePhase.Available => $"有新版本 {_productUpdate!.Version}",
+                ProductUpdatePhase.Downloading => $"正在下载 {_productUpdate!.Version}",
+                ProductUpdatePhase.Idle when !showCheckStatus && _productUpdate != null => $"有新版本 {_productUpdate.Version}",
+                _ => _productUpdateStatus
+            };
+            percent.Text = $"{_productUpdatePercent}%";
+            percent.Visibility = progress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+            progress.Value = _productUpdatePercent;
+            actionText.Text = retry ? "重试" : "下载并安装";
+            action.Visibility = canDownload ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(card, downloading ? $"{status.Text} {percent.Text}" :
+                canDownload ? $"{status.Text}，{actionText.Text}" : status.Text);
+        };
+        _refreshProductUpdateMenu();
     }
 
     private async Task MonitorProductUpdatesAsync(CancellationToken cancellation)
@@ -353,40 +434,40 @@ public partial class MainWindow
 
         var changed = _productUpdate?.Version != latest.Version;
         _productUpdate = latest;
-        if (changed) ReportProductUpdate(ProductUpdateAvailableStatus(latest));
+        if (changed) ReportProductUpdate(ProductUpdateAvailableStatus(latest), ProductUpdatePhase.Available);
     }
 
     private static string ProductUpdateAvailableStatus(ProductUpdate update) =>
         $"发现新版 {update.Version}。安装成功后会重新打开 QBox。";
 
-    private void ReportProductUpdate(string text, string? titleText = null)
+    private void ReportProductUpdate(string text, ProductUpdatePhase phase = ProductUpdatePhase.Idle, int percent = 0)
     {
         _productUpdateStatus = text;
-        _productUpdateTitleText = titleText;
+        _productUpdatePhase = phase;
+        _productUpdatePercent = percent;
         RefreshProductUpdateControls();
     }
 
     private void RefreshProductUpdateControls()
     {
         _refreshProductUpdateControls?.Invoke();
-        var update = _productUpdate;
-        TitleUpdateButton.Visibility = update == null ? Visibility.Collapsed : Visibility.Visible;
-        TitleUpdateButton.IsEnabled = !_productUpdateRunning;
-        if (update == null) return;
-
-        TitleUpdateStatus.Text = _productUpdateTitleText ?? "";
-        TitleUpdateStatus.Visibility = _productUpdateTitleText == null ? Visibility.Collapsed : Visibility.Visible;
-        TitleUpdateIcon.Visibility = _productUpdateTitleText == null ? Visibility.Visible : Visibility.Collapsed;
-        var description = _productUpdateTitleText == null ? $"更新到 {update.Version}，点击下载并安装" : _productUpdateStatus;
-        TitleUpdateButton.ToolTip = description;
-        AutomationProperties.SetName(TitleUpdateButton, description);
+        _refreshProductUpdateMenu?.Invoke();
+        var downloading = _productUpdatePhase == ProductUpdatePhase.Downloading;
+        var showDot = _productUpdate != null && !downloading && _productUpdatePhase != ProductUpdatePhase.Installing;
+        MenuUpdateDot.Visibility = showDot ? Visibility.Visible : Visibility.Collapsed;
+        MenuUpdateProgress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        MenuUpdateProgress.Value = _productUpdatePercent;
+        var description = (showDot || downloading) && _productUpdateStatus.Length != 0 ?
+            $"全局菜单 · {_productUpdateStatus}" : "全局菜单";
+        MenuButton.ToolTip = description;
+        AutomationProperties.SetName(MenuButton, description);
     }
 
-    private async Task RunProductUpdateAsync()
+    private async Task RunProductUpdateAsync(bool checkOnly = false)
     {
         if (_productUpdateRunning || _quitting) return;
         _productUpdateRunning = true;
-        var update = _productUpdate;
+        var update = checkOnly ? null : _productUpdate;
         var cancellation = _lifetime.Token;
         var installerStarted = false;
         try
@@ -395,24 +476,25 @@ public partial class MainWindow
             {
                 ReportProductUpdate("正在检查更新…");
                 var latest = await CheckForProductUpdateAsync(cancellation);
-                if (latest != null && latest.Version > InstalledProductVersion) _productUpdate = latest;
+                _productUpdate = latest != null && latest.Version > InstalledProductVersion ? latest : null;
                 ReportProductUpdate(latest == null ? "暂无可校验的正式安装包。" : _productUpdate == null ? "当前已是最新版。" :
-                    ProductUpdateAvailableStatus(_productUpdate));
+                    ProductUpdateAvailableStatus(_productUpdate),
+                    _productUpdate == null ? ProductUpdatePhase.Idle : ProductUpdatePhase.Available);
             }
             else
             {
-                ReportProductUpdate($"正在下载 {update.Version}…", "0%");
-                // 工作台顶栏和设置共用同一个下载状态，切换页面时继续显示进度。
+                ReportProductUpdate($"正在下载 {update.Version}… 0%", ProductUpdatePhase.Downloading);
+                // 顶栏、菜单和设置共用进度，菜单收起后下载继续。
                 var progress = new Progress<int>(percent =>
                 {
                     if (_productUpdateRunning && !installerStarted && ReferenceEquals(_productUpdate, update))
-                        ReportProductUpdate($"正在下载 {update.Version}… {percent}%", $"{percent}%");
+                        ReportProductUpdate($"正在下载 {update.Version}… {percent}%", ProductUpdatePhase.Downloading, percent);
                 });
                 var path = await ProductUpdates.DownloadAsync(update, _options.StateDirectory, progress, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 ProductUpdates.StartInstaller(path);
                 installerStarted = true;
-                ReportProductUpdate("正在退出 QBox 以安装更新…", "安装…");
+                ReportProductUpdate("正在退出 QBox 以安装更新…", ProductUpdatePhase.Installing);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -422,7 +504,7 @@ public partial class MainWindow
             _store.Log(error);
             // 保留已发现的版本，让下载失败后仍可在原按钮重试。
             ReportProductUpdate(update == null ? "检查更新失败，请稍后重试。" : "无法下载、校验或启动更新安装包，点击重试。",
-                update == null ? null : "重试");
+                update == null ? ProductUpdatePhase.Idle : ProductUpdatePhase.Retry);
         }
         finally
         {
@@ -446,6 +528,13 @@ public partial class MainWindow
                 _notice = DesktopOrganization.SetHotkey(value, _hotkey?.DesktopBoxesSetting ?? "");
                 return _notice == null;
             }, () => DesktopOrganization.Hotkey, Display), "在一键整理与恢复 Windows 桌面之间切换");
+        var hideAssistant = SettingsSwitch(DesktopOrganization.HideAssistantOnRestore);
+        hideAssistant.Click += (_, _) =>
+        {
+            DesktopOrganization.SetHideAssistantOnRestore(hideAssistant.IsChecked == true);
+            hideAssistant.IsChecked = DesktopOrganization.HideAssistantOnRestore;
+        };
+        AddSettingsRow(group, "恢复桌面时隐藏桌面助手", hideAssistant, "关闭后，原本开启的桌面助手会继续显示。");
     }
 
     private void AddSearchSettings(Panel page)
@@ -474,6 +563,72 @@ public partial class MainWindow
         realtime.Checked += (_, _) => ToggleAutoUpdate();
         realtime.Unchecked += (_, _) => ToggleAutoUpdate();
         AddSettingsRow(p, "启动时实时更新索引", realtime);
+
+        p = AddSettingsGroup(page, "文件对话框极速跳转");
+        var jumpEnabled = SettingsSwitch(_settings.DialogJumpEnabled);
+        var jumpBarSwitch = SettingsSwitch(_settings.DialogJumpShowBar);
+        jumpBarSwitch.IsEnabled = _settings.DialogJumpEnabled;
+        jumpEnabled.Click += (_, _) =>
+        {
+            var enabled = jumpEnabled.IsChecked == true;
+            _settings = _settings with { DialogJumpEnabled = enabled };
+            SaveSettings();
+            ApplyDialogJumpSettings();
+            jumpBarSwitch.IsEnabled = enabled;
+        };
+        AddSettingsRow(p, "启用文件对话框极速跳转", jumpEnabled,
+            "在系统「打开 / 保存 / 选择文件夹」对话框中支持快速切换目录与双击 Ctrl 联动");
+
+        jumpBarSwitch.Click += (_, _) =>
+        {
+            _settings = _settings with { DialogJumpShowBar = jumpBarSwitch.IsChecked == true };
+            SaveSettings();
+            ApplyDialogJumpSettings();
+        };
+        AddSettingsRow(p, "显示对话框底部吸附轻条", jumpBarSwitch,
+            "弹出文件对话框时在边缘自动贴合快搜与常用目录条，不抢占输入焦点");
+
+        var jumpPresets = new[]
+        {
+            new KeyValuePair<string, string>("Ctrl+G", "Ctrl + G（默认）"),
+            new KeyValuePair<string, string>("Alt+G", "Alt + G"),
+            new KeyValuePair<string, string>("Ctrl+Shift+G", "Ctrl + Shift + G"),
+            new KeyValuePair<string, string>("", "已禁用")
+        };
+        AddSettingsRow(p, "一键切目录快捷键", BuildHotkeySelector(
+            jumpPresets,
+            _settings.DialogJumpHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetDialogJumpHotkey,
+            () => _settings.DialogJumpHotkey,
+            () => HotkeyRegistration.FormatClipboardDisplay(_settings.DialogJumpHotkey)),
+            "仅在系统文件对话框处于前台时接管，不占用浏览器或编辑器内的同名快捷键");
+
+        var actionChoices = new[]
+        {
+            new KeyValuePair<string, string>(QBox.Core.DialogJump.DialogJumpRules.ActionFill, "填入文件名并定位（推荐）"),
+            new KeyValuePair<string, string>(QBox.Core.DialogJump.DialogJumpRules.ActionOpen, "填入文件名并直接打开")
+        };
+        var fileActionCombo = new ComboBox
+        {
+            Width = 210,
+            ItemsSource = actionChoices,
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(_settings.DialogJumpFileAction)
+        };
+        fileActionCombo.SelectionChanged += (_, _) =>
+        {
+            if (fileActionCombo.SelectedValue is string actionKey)
+            {
+                _settings = _settings with { DialogJumpFileAction = actionKey };
+                SaveSettings();
+                ApplyDialogJumpSettings();
+            }
+        };
+        AddSettingsRow(p, "搜到具体文件按 Enter 动作", fileActionCombo,
+            "「另存为」场景下跳转文件夹时始终自动保留已输入的文件名");
+
         p = AddSettingsGroup(page, "索引");
         AddSettingsRow(p, "当前目录", SettingsValue(_indexDirectory));
 

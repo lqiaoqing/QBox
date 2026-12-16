@@ -6,11 +6,12 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>QBox</AssemblyName>
-    <Version>1.3.0</Version>
+    <Version>1.3.37</Version>
     <Product>QBox</Product>
     <Description>Windows 桌面工具箱：搜索、剪贴板、截图识字、翻译和桌面整理</Description>
     <ApplicationIcon>Assets\QBox.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
   <PropertyGroup Condition="'$(QBoxGlobalNameSharing)' == 'true'">
     <AssemblyName>QBox.GlobalTrial</AssemblyName>
@@ -22,13 +23,14 @@
     <Resource Include="Assets\QBox.ico" />
     <ProjectReference Include="../QBox.Core/QBox.Core.csproj" />
     <ProjectReference Include="../QBox.Windows/QBox.Windows.csproj" />
-    <ProjectReference Include="../QBox.DesktopGuard/QBox.DesktopGuard.csproj" ReferenceOutputAssembly="false"
-                      Condition="'$(RuntimeIdentifier)' == ''" />
+    <ProjectReference Include="../QBox.DesktopGuard/QBox.DesktopGuard.csproj" ReferenceOutputAssembly="false" Condition="'$(RuntimeIdentifier)' == ''" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
   </ItemGroup>
   <Target Name="CopyDesktopGuardForLocalRun" AfterTargets="Build" Condition="'$(RuntimeIdentifier)' == ''">
     <!-- 本地启动也使用独立守护进程；正式打包由发布脚本生成独立单文件。 -->
-    <MSBuild Projects="../QBox.DesktopGuard/QBox.DesktopGuard.csproj" Targets="GetTargetPath"
-             Properties="Configuration=$(Configuration);TargetFramework=net10.0-windows">
+    <MSBuild Projects="../QBox.DesktopGuard/QBox.DesktopGuard.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=net10.0-windows">
       <Output TaskParameter="TargetOutputs" ItemName="_DesktopGuardTarget" />
     </MSBuild>
     <ItemGroup>

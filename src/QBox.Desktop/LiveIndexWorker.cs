@@ -15,32 +15,37 @@ internal static class LiveIndexWorker
         var retry = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
         var drives = new Dictionary<string, UpdateDrive>(StringComparer.OrdinalIgnoreCase);
         using var cancellation = new CancellationTokenSource();
-        using var searchWarmup = new SearchHotPathWarmup();
+        using var pressure = new IndexPressure();
         using var wake = new ManualResetEventSlim(false);
         using var idleWatcher = CreateIdleWatcher(directory, wake);
         void WaitNextPoll()
         {
-            var delay = IdleWorkingSetReclaim.IsIdle(directory) ? 10_000 : 750;
+            var delay = IdleWorkingSetReclaim.IsIdle(directory) ? 10_000 : pressure.Delay;
             WaitHandle.WaitAny([cancellation.Token.WaitHandle, wake.WaitHandle], delay);
             wake.Reset();
             cancellation.Token.ThrowIfCancellationRequested();
         }
-        void PauseWarmupForWrite()
-        {
-            searchWarmup.Cancel();
-            searchWarmup.Wait(TimeSpan.FromSeconds(2));
-            // 写盘打断的预热在窗口仍显示时再排队，避免这一轮 Append/Compact 后不再恢复。
-            if (!IdleWorkingSetReclaim.IsIdle(directory)) IdleWorkingSetReclaim.RequestWarmup(directory);
-        }
-        using var timer = new Timer(_ =>
+        var exitReason = "cancel";
+        var failedProbes = 0;
+        void CheckOwner(object? _)
         {
             try
             {
-                if (File.Exists(Path.Combine(directory, "cancel")) ||
-                    DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(directory, "lease")) > TimeSpan.FromSeconds(12)) cancellation.Cancel();
+                if (File.Exists(Path.Combine(directory, "cancel"))) exitReason = "cancel";
+                else if (IndexJobLease.IsHeld(directory)) { failedProbes = 0; return; }
+                else exitReason = "owner-gone";
+                cancellation.Cancel();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (Interlocked.Increment(ref failedProbes) < 10) return;
+                exitReason = "lease-io";
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
             }
             catch (ObjectDisposedException) { }
-        }, null, 0, 500);
+        }
+        CheckOwner(null);
+        using var timer = new Timer(CheckOwner, null, 1000, 1000);
         string? previousStatus = null;
         long? rebuildReclaimDue = null;
         void ScheduleRebuildReclaim()
@@ -58,11 +63,13 @@ internal static class LiveIndexWorker
         }
         try
         {
+            cancellation.Token.ThrowIfCancellationRequested();
             Save("Running");
             Directory.CreateDirectory(options.IndexDirectory!);
             while (true)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
+                pressure.Sample();
                 var probe = FixedNtfsDriveProbe.Probe();
                 if (probe.EnumerationError != null)
                 {
@@ -78,10 +85,11 @@ internal static class LiveIndexWorker
                     if (!retry.TryGetValue(root, out var next) || next <= DateTimeOffset.UtcNow)
                         retry[root] = DateTimeOffset.UtcNow.AddSeconds(30);
                 }
-                foreach (var gone in sessions.Keys.Where(key => !probe.ReadyRoots.Contains(key) && !probe.FailedRoots.ContainsKey(key)).ToArray())
+                foreach (var gone in drives.Keys.Where(key => !probe.ReadyRoots.Contains(key) && !probe.FailedRoots.ContainsKey(key)).ToArray())
                 {
-                    sessions[gone].Dispose(); sessions.Remove(gone);
-                    drives[gone] = new(gone, "磁盘离线，保留旧索引", 0, 0);
+                    if (sessions.Remove(gone, out var removed)) removed.Dispose();
+                    retry.Remove(gone);
+                    drives[gone] = new(gone, "磁盘离线", 0, 0, "磁盘离线，保留旧索引");
                 }
                 foreach (var root in probe.ReadyRoots)
                 {
@@ -97,8 +105,8 @@ internal static class LiveIndexWorker
                             sessions.Add(root, session);
                             if (rebuilt) ScheduleRebuildReclaim();
                         }
-                        if (session.Poll(cancellation.Token, PauseWarmupForWrite)) ScheduleRebuildReclaim();
-                        drives[root] = new(root, "实时更新中", 0, session.View.Base.FileCount);
+                        if (session.Poll(cancellation.Token, pressure, options.StateDirectory)) ScheduleRebuildReclaim();
+                        drives[root] = new(root, "实时更新中", 0, session.View.Base.FileCount, session.Warning);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception or NotSupportedException or System.Text.Json.JsonException)
@@ -110,31 +118,31 @@ internal static class LiveIndexWorker
                 }
                 Save("Watching");
                 var idle = IdleWorkingSetReclaim.IsIdle(directory);
-                if (idle) searchWarmup.Cancel();
-                else rebuildReclaimDue = null;
+                if (!idle) rebuildReclaimDue = null;
                 if (IdleWorkingSetReclaim.TryConsumeReclaim(directory) ||
                     rebuildReclaimDue is long due && Environment.TickCount64 >= due)
                 {
                     rebuildReclaimDue = null;
-                    searchWarmup.Cancel();
-                    searchWarmup.Wait(TimeSpan.FromSeconds(2));
                     foreach (var session in sessions.Values) session.ReleaseIdleCaches();
                     IdleWorkingSetReclaim.TrimCurrentProcess();
-                }
-                else if (IdleWorkingSetReclaim.TryConsumeWarmup(directory) && !IdleWorkingSetReclaim.IsIdle(directory))
-                {
-                    // 预取放到独立后台线程，不占用 Poll 与空闲等待的主循环。
-                    searchWarmup.Begin(sessions.Values.Select(session => session.View));
                 }
                 WaitNextPoll();
             }
         }
-        catch (OperationCanceledException) { Save("Cancelled"); return 0; }
-        catch (Exception error) { Save("Failed", error.Message); return 2; }
+        catch (OperationCanceledException)
+        {
+            IndexMetrics.Write(options.StateDirectory, "worker", $"exit reason={exitReason}", Environment.TickCount64, "");
+            Save("Cancelled");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            IndexMetrics.Write(options.StateDirectory, "worker", $"exit reason={error.GetType().Name}", Environment.TickCount64, "");
+            Save("Failed", error.Message);
+            return 2;
+        }
         finally
         {
-            searchWarmup.Cancel();
-            searchWarmup.Wait(TimeSpan.FromSeconds(2));
             foreach (var session in sessions.Values) session.Dispose();
         }
     }
@@ -216,44 +224,82 @@ internal static class LiveIndexWorker
 
         public void ReleaseIdleCaches() => View?.ReleaseIdleCaches();
 
-        public bool Poll(CancellationToken token, Action? beforeWrite = null)
+        private long _lastBurst, _lastReport;
+        public string? Warning { get; private set; }
+        private int _pendingCount;
+
+        public bool Poll(CancellationToken token, IndexPressure pressure, string directory)
         {
-            if (NativeFileIdentity.Read(_volume.Geometry.Root).VolumeSerial != _volume.Geometry.Serial)
+            var root = _volume.Geometry.Root;
+            if (NativeFileIdentity.Read(root).VolumeSerial != _volume.Geometry.Serial)
                 throw new IOException("磁盘挂载身份已变化，重新连接后再追赶日志");
+            Warning = null;
+            var start = Environment.TickCount64;
             IndexChangeSet batch;
             try { batch = new NtfsChangeReader(_volume).Read(View, token); }
-            catch (JournalGapException) { beforeWrite?.Invoke(); Compact(token, true); return true; }
-            if (batch.Checkpoint == View.Checkpoint) return false;
-            var next = View.Apply([batch]);
-            // 无名称变化时只定期保存检查点，崩溃重读这一分钟的 USN 不会漏项。
-            if (batch.Changes.Length != 0 || DateTimeOffset.UtcNow - _savedAt > TimeSpan.FromMinutes(1))
+            catch (JournalGapException)
             {
-                beforeWrite?.Invoke();
-                IndexChangeLog.Append(_log, batch); _savedAt = DateTimeOffset.UtcNow;
+                if (pressure.Busy)
+                {
+                    Warning = "变更日志断档，等待系统空闲后重建索引";
+                    return false;
+                }
+                Compact(token, true, directory, pressure);
+                return true;
             }
-            View = next;
-            if (View.ChangedRecords < 10000) return false;
-            beforeWrite?.Invoke();
-            Compact(token, false);
+            if (batch.Checkpoint != View.Checkpoint)
+            {
+                var next = View.Apply([batch]);
+                if (batch.Changes.Length != 0 || DateTimeOffset.UtcNow - _savedAt > TimeSpan.FromMinutes(1))
+                {
+                    IndexChangeLog.Append(_log, batch);
+                    _savedAt = DateTimeOffset.UtcNow;
+                }
+                View = next;
+                _pendingCount += batch.Changes.Length;
+                if (batch.Changes.Length >= 128) _lastBurst = start;
+            }
+            if (_pendingCount > 0 && (start - _lastReport >= 60000 || batch.Changes.Length >= 1000))
+            {
+                IndexMetrics.Write(directory, "worker", $"delta {root[0]} count={_pendingCount} overlay={View.ChangedRecords} disk={pressure.Disk}%", start, "");
+                _pendingCount = 0;
+                _lastReport = start;
+            }
+            // 延迟合并期间照常落增量日志；即使没有新事件，压力退去后也能继续合并。
+            if (!IndexPressure.CanMerge(View.ChangedRecords, new FileInfo(_log).Length,
+                    pressure.Busy, start - _lastBurst)) return false;
+            Compact(token, false, directory, pressure);
             return true;
         }
 
-        private void Compact(CancellationToken token, bool rebuild)
+        private void Compact(CancellationToken token, bool rebuild, string directory, IndexPressure pressure)
         {
+            var start = Environment.TickCount64;
+            var before = IndexMetrics.Snapshot();
+            var count = View.ChangedRecords;
             var builder = new NtfsIndexBuilder(_volume);
             VolumeIndex index;
+            var stage = rebuild ? "rebuild" : "merge";
             if (rebuild) index = builder.Build(new ProgressSink(_progress), token);
             else
             {
-                try { index = builder.Synchronize(View.Base, new ProgressSink(_progress), token); }
-                catch (JournalGapException) { index = builder.Build(new ProgressSink(_progress), token); }
+                try { index = VolumeIndex.Merge(View, token); }
+                catch (InvalidDataException)
+                {
+                    stage = "repair";
+                    try { index = builder.Synchronize(View.Base, new ProgressSink(_progress), token); }
+                    catch (JournalGapException) { stage = "rebuild"; index = builder.Build(new ProgressSink(_progress), token); }
+                }
             }
+            // 写盘前再次检查，合并期间若日志已被截断则保留旧视图，由下一轮重建。
+            if (JournalContinuity.Check(index.Checkpoint, _volume.ReadJournalBounds()) == JournalResume.RebuildRequired) return;
             // 先原子替换完整基础索引，再切换日志身份；读端在间隙继续使用上个完整视图。
             VolumeIndexStore.Save(_path, index, token);
             // 初建、恢复和合并后都转回共享视图，避免工作进程永久保留构建用的大数组。
             index = VolumeIndexStore.Load(_path, token);
             IndexChangeLog.Reset(_log, index);
             View = new(index); _savedAt = DateTimeOffset.UtcNow;
+            IndexMetrics.Write(directory, "worker", $"{stage} {_volume.Geometry.Root[0]} changes={count} files={index.FileCount} disk={pressure.Disk}%", start, before);
         }
         public void Dispose() { _volume.Dispose(); _writer.Dispose(); }
     }

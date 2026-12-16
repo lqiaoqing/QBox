@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using QBox.Core.Clipboard;
+using QBox.Core.Search;
 
 namespace QBox.Desktop;
 
@@ -15,12 +16,16 @@ public partial class ClipboardWorkbenchView : UserControl
     private readonly ClipboardService _service;
     private readonly Action _openQuickPanel;
     private readonly Action<string> _openTranslation;
+    private readonly Action<string?, string, byte[]?>? _saveToNotes;
     private readonly Action<string, string, string> _syncState;
     private string _searchText;
     private string _filterLabel;
     private string _selectedId;
     private bool _updatingList;
     private string _loadedEditorText = "";
+    private readonly LatestQueryGate _queries = new();
+    private ClipboardEntry? _editing;
+    private bool _detached;
 
     internal ClipboardWorkbenchView(
         ClipboardService service,
@@ -30,7 +35,8 @@ public partial class ClipboardWorkbenchView : UserControl
         string hotkeyDisplay,
         Action openQuickPanel,
         Action<string, string, string> syncState,
-        Action<string> openTranslation)
+        Action<string> openTranslation,
+        Action<string?, string, byte[]?>? saveToNotes = null)
     {
         _service = service;
         _searchText = initialSearch;
@@ -39,6 +45,7 @@ public partial class ClipboardWorkbenchView : UserControl
         _openQuickPanel = openQuickPanel;
         _syncState = syncState;
         _openTranslation = openTranslation;
+        _saveToNotes = saveToNotes;
 
         InitializeComponent();
         QuickPanelBtn.Content = hotkeyDisplay == "已禁用" ? "快捷面板" : $"快捷面板 ({hotkeyDisplay})";
@@ -59,6 +66,9 @@ public partial class ClipboardWorkbenchView : UserControl
 
     public void Detach()
     {
+        RememberDraft();
+        _detached = true;
+        _queries.Dispose();
         _service.Changed -= OnServiceChanged;
     }
 
@@ -67,8 +77,10 @@ public partial class ClipboardWorkbenchView : UserControl
         Dispatcher.BeginInvoke(RefreshList);
     }
 
-    private void RefreshList()
+    private async void RefreshList()
     {
+        if (_detached) return;
+        using var request = _queries.Begin();
         var filterKind = _filterLabel switch
         {
             "文字" => ClipboardFilterKind.Text,
@@ -77,7 +89,12 @@ public partial class ClipboardWorkbenchView : UserControl
             _ => ClipboardFilterKind.All
         };
 
-        var raw = _service.Query(_searchText, filterKind, 300);
+        IReadOnlyList<ClipboardEntry> raw;
+        HistoryList.IsEnabled = false;
+        try { raw = await _service.QueryAsync(_searchText, filterKind, 300, request.Token); }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { return; }
+        if (!_queries.IsCurrent(request)) return;
+        HistoryList.IsEnabled = true;
         if (_filterLabel == "置顶")
             raw = raw.Where(e => e.IsPinned).ToArray();
 
@@ -115,8 +132,23 @@ public partial class ClipboardWorkbenchView : UserControl
         }
     }
 
+    private void RememberDraft()
+    {
+        if (_editing is not { } entry) return;
+        if (DetailEditor.Text == _loadedEditorText) _service.Drafts.Remove(entry.Id);
+        else _service.Drafts.AddOrUpdate(entry.Id, new(DetailEditor.Text, DetailEditor.SelectionStart, DetailEditor.SelectionLength));
+    }
+
     private void ShowDetail(ClipboardItemRow? row)
     {
+        // 同一条目的元数据更新不重写 TextBox，保留输入法组合、光标、选区和撤销栈。
+        var keepEditor = _editing != null && row?.Id == _editing.Id &&
+            (row.Entry.Hash == _editing.Hash || DetailEditor.Text != _loadedEditorText);
+        if (!keepEditor)
+        {
+            RememberDraft();
+            _editing = row?.CanEdit == true ? row.Entry : null;
+        }
         ActionNotice.Text = "";
         TranslateBtn.Visibility = row?.CanEdit == true ? Visibility.Visible : Visibility.Collapsed;
         if (row == null)
@@ -153,14 +185,19 @@ public partial class ClipboardWorkbenchView : UserControl
         {
             ImageSurface.Visibility = Visibility.Collapsed;
             DetailImage.Source = null;
-            _loadedEditorText = _service.Store.ReadText(entry);
-            DetailEditor.Text = _loadedEditorText;
+            if (!keepEditor)
+            {
+                _loadedEditorText = _service.Store.ReadText(entry);
+                _service.Drafts.TryGetValue(entry.Id, out var draft);
+                DetailEditor.Text = draft?.Text ?? _loadedEditorText;
+                if (draft != null) DetailEditor.Select(draft.Start, draft.Length);
+            }
             DetailEditor.IsReadOnly = entry.Kind == ClipboardEntryKind.Files;
             EditorSurface.Visibility = Visibility.Visible;
             PlainCopyBtn.Visibility = Visibility.Visible;
             PlainCopyBtn.IsEnabled = true;
             SaveEditBtn.Visibility = entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html ? Visibility.Visible : Visibility.Collapsed;
-            SaveEditBtn.IsEnabled = false;
+            SaveEditBtn.IsEnabled = _editing != null && DetailEditor.Text != _loadedEditorText;
             OpenFolderBtn.Visibility = entry.Kind == ClipboardEntryKind.Files && entry.Files is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         }
         SyncHostState();
@@ -239,13 +276,22 @@ public partial class ClipboardWorkbenchView : UserControl
 
     private void OnCopyClick(object sender, RoutedEventArgs e)
     {
-        if (_service.Store.FindById(_selectedId) is { } entry && _service.CopyToClipboard(entry, false))
+        if (CopyVisible(false))
             ActionNotice.Text = "已复制";
+    }
+
+    private bool CopyVisible(bool plain)
+    {
+        if (_service.Store.FindById(_selectedId) is not { } entry) return false;
+        // 编辑后的正文不再对应原来的富文本载荷，复制草稿时只发送当前文字。
+        if (_editing?.Id == entry.Id && (DetailEditor.Text != _loadedEditorText || _editing.Hash != entry.Hash))
+            entry = entry with { Kind = ClipboardEntryKind.Text, InlineText = DetailEditor.Text, TextBlobName = null, PayloadBlobName = null };
+        return _service.CopyToClipboard(entry, plain);
     }
 
     private void OnPlainCopyClick(object sender, RoutedEventArgs e)
     {
-        if (_service.Store.FindById(_selectedId) is { } entry && _service.CopyToClipboard(entry, true))
+        if (CopyVisible(true))
             ActionNotice.Text = "已按纯文本复制";
     }
 
@@ -253,14 +299,38 @@ public partial class ClipboardWorkbenchView : UserControl
     {
         var entry = _service.Store.FindById(_selectedId);
         if (entry?.Kind is not (ClipboardEntryKind.Text or ClipboardEntryKind.Html)) return;
-        var text = _service.Store.ReadText(entry);
+        var text = DetailEditor.Text;
         if (!string.IsNullOrWhiteSpace(text)) _openTranslation(text);
+    }
+
+    private void OnSaveToNotesClick(object sender, RoutedEventArgs e)
+    {
+        if (_saveToNotes == null) return;
+        var entry = _service.Store.FindById(_selectedId);
+        if (entry == null) return;
+        if (entry.Kind == ClipboardEntryKind.Image)
+        {
+            var path = _service.Store.GetImageBlobPath(entry);
+            var bytes = path != null ? System.IO.File.ReadAllBytes(path) : null;
+            if (bytes is { Length: > 0 })
+            {
+                _saveToNotes(entry.Summary, "来自剪贴板", bytes);
+                ActionNotice.Text = "已存入速记";
+            }
+            return;
+        }
+        var text = entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html ? DetailEditor.Text : _service.Store.ReadText(entry);
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _saveToNotes(text, "来自剪贴板", null);
+        ActionNotice.Text = "已存入速记";
     }
 
     private void OnSaveEditClick(object sender, RoutedEventArgs e)
     {
-        if (_service.UpdateText(_selectedId, DetailEditor.Text) != null)
+        if (_service.UpdateText(_selectedId, DetailEditor.Text) is { } saved)
         {
+            _editing = saved;
+            _service.Drafts.Remove(saved.Id);
             _loadedEditorText = DetailEditor.Text;
             SaveEditBtn.IsEnabled = false;
             ActionNotice.Text = "已保存修改";
@@ -283,7 +353,7 @@ public partial class ClipboardWorkbenchView : UserControl
 
     private void OnItemDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (HistoryList.SelectedItem is ClipboardItemRow row && _service.CopyToClipboard(row.Entry, false))
+        if (HistoryList.SelectedItem is ClipboardItemRow && CopyVisible(false))
             ActionNotice.Text = "已复制";
     }
 

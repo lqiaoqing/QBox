@@ -27,6 +27,8 @@ internal static class DesktopDefaults
     public const string CaptureHotkey = "Ctrl+D1";
     public const string PinClipboardHotkey = "Ctrl+Shift+D1";
     public const string TranslateHotkey = "Ctrl+D2";
+    public const string NotesHotkey = "Ctrl+D3";
+    public const string DialogJumpHotkey = "Ctrl+G";
     public const string TranslateOpenAiBaseUrl = "https://api.deepseek.com/v1";
 }
 
@@ -61,7 +63,16 @@ public sealed record DesktopSettings(
     string TranslateOpenAiApiKey = "",
     string TranslateOpenAiModel = "deepseek-chat",
     string TranslateOpenAiPrompt = "",
-    string Appearance = QBoxTheme.Light);
+    string Appearance = QBoxTheme.Light,
+    string NotesHotkey = DesktopDefaults.NotesHotkey,
+    string? NotesStorageDirectory = null,
+    double? NotesQuickLeft = null,
+    double? NotesQuickTop = null,
+    string NotesDraft = "",
+    bool DialogJumpEnabled = true,
+    bool DialogJumpShowBar = true,
+    string DialogJumpHotkey = DesktopDefaults.DialogJumpHotkey,
+    string DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.ActionFill);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -106,12 +117,12 @@ internal sealed class DesktopStore(string stateDirectory)
     public string DirectoryPath { get; } = stateDirectory;
     private string SettingsPath => Path.Combine(DirectoryPath, "settings.json");
     public string? LoadError { get; private set; }
+    public bool SettingsUnavailable { get; private set; }
 
     public DesktopSettings Load()
     {
         try
         {
-            if (!File.Exists(SettingsPath)) return new();
             // 兼容外部工具（如 PowerShell 5.1）写入的 UTF-8 BOM。
             ReadOnlySpan<byte> bytes = File.ReadAllBytes(SettingsPath);
             if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
@@ -140,12 +151,22 @@ internal sealed class DesktopStore(string stateDirectory)
                 TranslateOpenAiApiKey = ReadTranslationKey(settings.TranslateOpenAiApiKey),
                 TranslateOpenAiBaseUrl = settings.TranslateOpenAiBaseUrl ?? DesktopDefaults.TranslateOpenAiBaseUrl,
                 TranslateOpenAiModel = settings.TranslateOpenAiModel ?? "deepseek-chat",
-                TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? ""
+                TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? "",
+                NotesHotkey = settings.NotesHotkey ?? DesktopDefaults.NotesHotkey,
+                NotesDraft = settings.NotesDraft ?? "",
+                DialogJumpHotkey = settings.DialogJumpHotkey ?? DesktopDefaults.DialogJumpHotkey,
+                DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(settings.DialogJumpFileAction)
             };
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            LoadError = "设置无法读取，原文件已保留。";
+            // 默认值只能维持本次运行，不能据此删除旧历史或覆盖用户配置。
+            SettingsUnavailable = true;
+            LoadError = "设置无法读取，已保留原文件并暂停自动清理历史。请恢复设置文件后重启。";
             Log(error);
             return new();
         }
@@ -160,6 +181,7 @@ internal sealed class DesktopStore(string stateDirectory)
 
     public void Save(DesktopSettings settings)
     {
+        if (SettingsUnavailable) throw new IOException(LoadError);
         try
         {
             WriteJson(SettingsPath, settings with

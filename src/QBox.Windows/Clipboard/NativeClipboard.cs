@@ -85,11 +85,17 @@ public static class NativeClipboard
         bool plainTextOnly,
         out uint sequenceAfterWrite,
         Func<byte[], byte[]?>? pngToDib = null,
-        nint ownerHwnd = 0)
+        nint ownerHwnd = 0,
+        byte[]? preparedPng = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(store);
         sequenceAfterWrite = 0;
+
+        // 长文本正文缺失时保留现有系统剪贴板，不能把摘要或空串当作完整内容粘贴。
+        var text = plainTextOnly || entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html
+            ? store.ReadText(entry) : null;
+        if (text is { Length: 0 }) return false;
 
         // 写入时必须指定所有者窗口，否则清空后无法登记剪贴板数据。
         if (ownerHwnd == 0 || !TryOpenClipboard(ownerHwnd)) return false;
@@ -100,12 +106,11 @@ public static class NativeClipboard
             var written = false;
             if (plainTextOnly || entry.Kind == ClipboardEntryKind.Text)
             {
-                written = SetUnicodeText(store.ReadText(entry));
+                written = SetUnicodeText(text!);
             }
             else if (entry.Kind == ClipboardEntryKind.Html)
             {
-                var text = store.ReadText(entry);
-                written = !string.IsNullOrEmpty(text) && SetUnicodeText(text);
+                written = SetUnicodeText(text!);
                 var htmlBytes = store.ReadHtmlBytes(entry);
                 if (CfHtml != 0 && htmlBytes is { Length: > 0 })
                     written |= SetBytes(CfHtml, htmlBytes, appendNullByte: true);
@@ -116,9 +121,13 @@ public static class NativeClipboard
             }
             else if (entry.Kind == ClipboardEntryKind.Image)
             {
-                var path = store.GetImageBlobPath(entry);
-                if (path == null) return false;
-                var pngBytes = File.ReadAllBytes(path);
+                var pngBytes = preparedPng;
+                if (pngBytes == null)
+                {
+                    var path = store.GetImageBlobPath(entry);
+                    if (path == null) return false;
+                    pngBytes = File.ReadAllBytes(path);
+                }
                 if (CfPng != 0 && pngBytes.Length > 0)
                     written = SetBytes(CfPng, pngBytes, appendNullByte: false);
                 var dib = pngToDib?.Invoke(pngBytes);

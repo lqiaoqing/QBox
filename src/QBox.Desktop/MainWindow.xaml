@@ -5,6 +5,30 @@
         UseLayoutRounding="True" SnapsToDevicePixels="True" WindowStartupLocation="Manual"
         PreviewKeyDown="OnKeyDown" Closing="OnClosing" Loaded="OnLoaded" Deactivated="OnDeactivated">
   <Window.Resources>
+    <Style x:Key="CategoryTab" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Surface" Background="Transparent" CornerRadius="6" Margin="0,0,3,0">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSurface}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSelected}"/>
+                <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Geometry x:Key="SearchGlyph">M6.5,2 A4.5,4.5 0 1 0 6.5,11 A4.5,4.5 0 1 0 6.5,2 M10,10 L15,15</Geometry>
     <Style x:Key="SearchIcon" TargetType="Path">
       <Setter Property="Stretch" Value="Uniform"/>
@@ -59,6 +83,9 @@
               </Trigger>
               <Trigger Property="Tag" Value="Translate">
                 <Setter TargetName="Icon" Property="Data" Value="M1,4 H10 M5.5,2 V4 M3,4 C3,8 6,10 9,12 M8,4 C8,8 5,11 1,13 M10,16 L13.5,7 L17,16 M11,13 H16"/>
+              </Trigger>
+              <Trigger Property="Tag" Value="Notes">
+                <Setter TargetName="Icon" Property="Data" Value="M4,2 H14 Q16,2 16,4 V14 Q16,16 14,16 H4 Q2,16 2,14 V4 Q2,2 4,2 Z M5.5,6 H12.5 M5.5,9.5 H12.5 M5.5,13 H9.5"/>
               </Trigger>
               <Trigger Property="Tag" Value="Settings">
                 <Setter TargetName="Icon" Property="Data" Value="M7,2 H11 L11.7,4.2 L13.8,5.2 L16,4.8 L17.4,7.2 L16,9 L16,11 L17.4,12.8 L16,15.2 L13.8,14.8 L11.7,15.8 L11,18 H7 L6.3,15.8 L4.2,14.8 L2,15.2 L0.6,12.8 L2,11 V9 L0.6,7.2 L2,4.8 L4.2,5.2 L6.3,4.2 Z M9,7 A3,3 0 1 0 9,13 A3,3 0 1 0 9,7 Z"/>
@@ -120,6 +147,7 @@
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -130,33 +158,31 @@
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,12,0">
             <Image Source="{x:Static local:WindowIconHelper.TaskbarIcon}" Width="23" Height="23" Margin="0,0,7,0"/>
             <TextBlock x:Name="BrandText" Text="QBox" FontFamily="Bahnschrift" FontWeight="SemiBold" FontSize="15" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
             <TextBlock Text="文件 · 应用" FontSize="12" Foreground="{StaticResource WarmMuted}" Margin="12,0,0,0" VerticalAlignment="Center"/>
           </StackPanel>
-          <Button x:Name="TitleUpdateButton" Grid.Column="1" Width="42" Height="32" Padding="0" Margin="0,0,6,0"
-                  Style="{StaticResource WarmButton}" Foreground="{StaticResource WarmAccent}" Visibility="Collapsed"
-                  Click="OnTitleProductUpdate" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="下载并安装更新">
-            <Grid>
-              <Path x:Name="TitleUpdateIcon" Data="M 8,2 V 10 M 4.5,7 L 8,10.5 L 11.5,7 M 2,11 V 14 H 14 V 11"
-                    Width="16" Height="16" Stroke="{Binding Foreground, ElementName=TitleUpdateButton}" StrokeThickness="1.5"
-                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-              <TextBlock x:Name="TitleUpdateStatus" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"/>
+          <Button x:Name="MenuButton" Grid.Column="1" FontSize="16" Width="32" Height="32" Padding="0" Click="OnMenu"
+                  ToolTip="全局菜单" AutomationProperties.Name="全局菜单">
+            <Grid Width="30" Height="30">
+              <TextBlock Text="☰" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <Ellipse x:Name="MenuUpdateDot" Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top"
+                       Margin="0,2,2,0" Fill="{StaticResource WarmAccent}" Stroke="{StaticResource WarmShell}" Visibility="Collapsed"/>
+              <ProgressBar x:Name="MenuUpdateProgress" Width="24" Height="2" VerticalAlignment="Bottom" Margin="0,0,0,1"
+                           Style="{StaticResource UpdateProgressBar}" IsHitTestVisible="False" Visibility="Collapsed"/>
             </Grid>
           </Button>
-          <Button x:Name="MenuButton" Grid.Column="2" Content="☰" FontSize="16" Width="32" Height="32" Padding="0" Click="OnMenu" ToolTip="全局菜单" AutomationProperties.Name="全局菜单"/>
-          <Button x:Name="MinimizeButton" Grid.Column="3" Width="32" Height="32" Padding="0" Margin="2,0" Click="OnMinimize" ToolTip="最小化" AutomationProperties.Name="最小化窗口">
+          <Button x:Name="MinimizeButton" Grid.Column="2" Width="32" Height="32" Padding="0" Margin="2,0" Click="OnMinimize" ToolTip="最小化" AutomationProperties.Name="最小化窗口">
             <Path Data="M 1,5.5 H 11" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Button>
-          <Button x:Name="MaximizeButton" Grid.Column="4" Width="32" Height="32" Padding="0" Margin="0,0,2,0" Click="OnToggleMaximize" ToolTip="最大化 / 还原 (F11)" AutomationProperties.Name="最大化或还原">
+          <Button x:Name="MaximizeButton" Grid.Column="3" Width="32" Height="32" Padding="0" Margin="0,0,2,0" Click="OnToggleMaximize" ToolTip="最大化 / 还原 (F11)" AutomationProperties.Name="最大化或还原">
             <Path x:Name="MaxGlyph" Data="M 1.5,1.5 H 10.5 V 10.5 H 1.5 Z" Stroke="{StaticResource WarmMuted}" StrokeThickness="1.3" StrokeLineJoin="Round" Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Button>
-          <Button Grid.Column="5" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Margin="0,0,8,0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
+          <Button Grid.Column="4" Content="×" FontSize="18" Width="32" Height="32" Padding="0" Margin="0,0,8,0" Click="OnHide" ToolTip="收起 · Esc" AutomationProperties.Name="收起搜索栏"/>
         </Grid>
-        <Border x:Name="Navigation" Grid.Row="1" Grid.RowSpan="3" Background="{StaticResource WarmShell}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,1,0" Visibility="Collapsed">
+        <Border x:Name="Navigation" Grid.Row="1" Grid.RowSpan="4" Background="{StaticResource WarmShell}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,0,1,0" Visibility="Collapsed">
           <DockPanel Margin="8,8,8,12">
             <Button x:Name="SettingsNav" DockPanel.Dock="Bottom" Content="设置" ToolTip="设置" AutomationProperties.Name="设置" Tag="Settings" Click="OnNavigate" Style="{StaticResource NavButton}"/>
             <StackPanel>
@@ -164,18 +190,38 @@
               <Button Content="剪贴板" ToolTip="剪贴板" AutomationProperties.Name="剪贴板" Tag="Clipboard" Click="OnNavigate" Style="{StaticResource NavButton}"/>
               <Button Content="截图与贴图" ToolTip="截图与贴图" AutomationProperties.Name="截图与贴图" Tag="Capture" Click="OnNavigate" Style="{StaticResource NavButton}"/>
               <Button Content="翻译" ToolTip="翻译" AutomationProperties.Name="翻译" Tag="Translate" Click="OnNavigate" Style="{StaticResource NavButton}"/>
+              <Button Content="速记" ToolTip="速记" AutomationProperties.Name="速记" Tag="Notes" Click="OnNavigate" Style="{StaticResource NavButton}"/>
               <Button Content="桌面整理" ToolTip="桌面整理" AutomationProperties.Name="桌面整理" Tag="Desktop" Click="OnNavigate" Style="{StaticResource NavButton}"/>
             </StackPanel>
           </DockPanel>
         </Border>
-        <ContentControl x:Name="ToolHost" Grid.Column="1" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed"/>
-        <Grid x:Name="SearchBar" Grid.Column="1" Grid.Row="1" Margin="16,8,16,8" MinHeight="44" Background="Transparent" MouseLeftButtonDown="OnDrag">
+        <ContentControl x:Name="ToolHost" Grid.Column="1" Grid.Row="1" Grid.RowSpan="4" Visibility="Collapsed"/>
+        <StackPanel Grid.Column="1" Grid.Row="1">
+          <!-- 系统文件对话框前台双击 Ctrl 唤起时显示此提示条，常态保持 Collapsed 不改变原窗口布局。 -->
+          <Border x:Name="DialogJumpBanner" Margin="16,8,16,0" Padding="10,5" CornerRadius="7"
+                  Background="{StaticResource WarmSelected}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1"
+                  Visibility="Collapsed">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="×" FontSize="13" Padding="5,0" Background="Transparent" BorderThickness="0"
+                      Foreground="{StaticResource WarmSelectedText}" Cursor="Hand" Focusable="False"
+                      ToolTip="退出跳转模式，切回普通搜索" Click="OnCancelDialogJumpMode"/>
+              <TextBlock DockPanel.Dock="Right" x:Name="DialogJumpBannerHint" Text="Enter 跳转 · Esc 取消" FontSize="11.5"
+                         Foreground="{StaticResource WarmMuted}" VerticalAlignment="Center" Margin="8,0,6,0"/>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="6" Height="6" Fill="{StaticResource WarmAccent}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="DialogJumpBannerText" Text="跳转至系统文件对话框" FontSize="12" FontWeight="SemiBold"
+                           Foreground="{StaticResource WarmSelectedText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+              </StackPanel>
+            </DockPanel>
+          </Border>
+          <Grid x:Name="SearchBar" Margin="16,8,16,8" MinHeight="44" Background="Transparent" MouseLeftButtonDown="OnDrag">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="44"/>
             <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="44"/>
           </Grid.ColumnDefinitions>
-          <Border Grid.ColumnSpan="3" CornerRadius="9" BorderThickness="1"
+          <Border Grid.ColumnSpan="4" CornerRadius="9" BorderThickness="1"
                   Background="{StaticResource WarmSurface}" IsHitTestVisible="False">
             <Border.Style>
               <Style TargetType="Border">
@@ -205,23 +251,67 @@
               </Style>
             </TextBlock.Style>
           </TextBlock>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                      ToolTip="搜索预览 (F4) · 开启后单击预览，双击或按 Enter 打开">
+            <TextBlock Text="预览" Foreground="{StaticResource WarmMuted}" FontSize="13" VerticalAlignment="Center" Margin="4,0,5,0"/>
+            <CheckBox x:Name="FilePreviewSwitch" Style="{StaticResource WarmSettingsSwitch}" Click="OnFilePreviewSwitch"
+                      AutomationProperties.Name="搜索预览" AutomationProperties.AcceleratorKey="F4"/>
+          </StackPanel>
           <!-- 跳转箭头放在搜索行右侧：快捷模式显示展开，完整工作台搜索页显示收起回快捷窗口。 -->
-          <Button x:Name="ExpandFullButton" Grid.Column="2" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
+          <Button x:Name="ExpandFullButton" Grid.Column="3" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
                   Click="OnExpandToFull" ToolTip="完整界面" AutomationProperties.Name="打开完整界面">
             <Path Style="{StaticResource SwitchChevron}" Data="M1,5 L6,1 L11,5"/>
           </Button>
-          <Button x:Name="CollapseQuickButton" Grid.Column="2" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
+          <Button x:Name="CollapseQuickButton" Grid.Column="3" Style="{StaticResource SwitchIconButton}" VerticalAlignment="Center"
                   Visibility="Collapsed" Click="OnCollapseToQuick" ToolTip="回到快捷窗口" AutomationProperties.Name="回到快捷窗口">
             <Path Style="{StaticResource SwitchChevron}" Data="M1,1 L6,5 L11,1"/>
           </Button>
+          </Grid>
+        </StackPanel>
+        <Grid x:Name="CategoryBar" Grid.Column="1" Grid.Row="2" Height="30" Margin="16,0,16,8"
+              Visibility="Collapsed" SizeChanged="OnCategoryBarSizeChanged" AutomationProperties.Name="搜索分类">
+          <StackPanel x:Name="CategoryTabs" Orientation="Horizontal"/>
+          <Button x:Name="MoreCategories" Content="更多 ﹀" HorizontalAlignment="Right" Width="64"
+                  Style="{StaticResource WarmButton}" Padding="5,2" FontSize="13" Click="OnMoreCategories"
+                  AutomationProperties.Name="更多分类"/>
         </Grid>
-        <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="2" Margin="16,0,16,8" Visibility="Collapsed">
+        <Grid x:Name="ResultsPane" Grid.Column="1" Grid.Row="3" Margin="16,0,16,8" Visibility="Collapsed"
+              SizeChanged="OnResultsPaneResized">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Border x:Name="FilePreview" Grid.Column="1" Width="276" Margin="8,0,0,0" Padding="12"
+                  Visibility="Collapsed" CornerRadius="10" Background="{StaticResource WarmSurface}"
+                  BorderBrush="{StaticResource WarmBorder}" BorderThickness="1">
+            <DockPanel>
+              <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                <Button Content="×" DockPanel.Dock="Right" Click="OnCloseFilePreview" Style="{StaticResource WarmButton}"
+                        Padding="8,2" ToolTip="关闭预览 (F4)" AutomationProperties.Name="关闭文件预览"/>
+                <TextBlock x:Name="PreviewName" TextWrapping="Wrap" VerticalAlignment="Center" MaxHeight="44"
+                           Foreground="{StaticResource WarmInk}" FontWeight="SemiBold" FontSize="14"/>
+              </DockPanel>
+              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                <Button Content="打开" Style="{StaticResource WarmPrimaryButton}" Padding="8,4" Click="OnPreviewOpen"/>
+                <Button x:Name="PreviewLocate" Content="打开位置" Margin="5,0" Style="{StaticResource WarmButton}" Padding="8,4" Click="OnPreviewLocate"/>
+                <Button x:Name="PreviewCopy" Content="复制路径" Style="{StaticResource WarmButton}" Padding="8,4" Click="OnPreviewCopy"/>
+              </WrapPanel>
+              <ScrollViewer x:Name="PreviewScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel>
+                  <TextBlock x:Name="PreviewPath" TextWrapping="Wrap" Foreground="{StaticResource WarmMuted}" FontSize="12"/>
+                  <TextBlock x:Name="PreviewInfo" TextWrapping="Wrap" Margin="0,6,0,10" Foreground="{StaticResource WarmMuted}" FontSize="12"/>
+                  <Image x:Name="PreviewImage" MaxHeight="260" Stretch="Uniform" StretchDirection="DownOnly"/>
+                  <TextBlock x:Name="PreviewExcerpt" TextWrapping="Wrap" Foreground="{StaticResource WarmInk}" FontSize="13"/>
+                </StackPanel>
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
           <Border Background="{StaticResource WarmSurface}" BorderBrush="{StaticResource WarmBorder}" BorderThickness="1" CornerRadius="10"/>
           <ListBox x:Name="Results" Margin="4,1,4,1" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                    MouseDoubleClick="OnResultDoubleClick" PreviewMouseLeftButtonDown="OnResultPreviewMouseLeftButtonDown"
                    PreviewMouseLeftButtonUp="OnResultPreviewMouseLeftButtonUp" PreviewMouseRightButtonDown="OnResultPreviewMouseRightButtonDown"
-                   ContextMenuOpening="OnResultContextMenuOpening" SelectionMode="Single" AutomationProperties.Name="搜索结果">
+                   ContextMenuOpening="OnResultContextMenuOpening" SelectionChanged="OnPreviewSelectionChanged" SelectionMode="Single" AutomationProperties.Name="搜索结果">
             <ListBox.Template>
               <ControlTemplate TargetType="ListBox">
                 <!-- 空查询和查询中也由外层主题卡片绘制背景，避免系统禁用模板覆盖成白色。 -->
@@ -310,7 +400,7 @@
             <Button x:Name="BuildButton" Content="建立索引" Margin="0,16,0,0" Style="{StaticResource WarmPrimaryButton}" Click="OnUpdate" Visibility="Collapsed"/>
           </StackPanel>
         </Grid>
-        <Border x:Name="StatusBar" Grid.Column="1" Grid.Row="3" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" MinHeight="32" Visibility="Collapsed">
+        <Border x:Name="StatusBar" Grid.Column="1" Grid.Row="4" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" MinHeight="32" Visibility="Collapsed">
           <Grid Margin="16,6,10,6">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>

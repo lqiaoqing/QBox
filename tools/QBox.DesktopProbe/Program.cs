@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using QBox.Core.Search;
 using QBox.Desktop;
@@ -17,6 +18,8 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--notes-editor-only"]) return NotesEditorProbe.Run();
+        if (args is ["--capture-pipeline-only"]) { CapturePipelineProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-only"]) { DesktopVisualProbe.Run(); return 0; }
         if (args is ["--desktop-visuals-125"]) { DesktopVisualProbe.Run(require125: true); return 0; }
         if (args is ["--desktop-boxes-only"]) return DesktopBoxProbe.Run();
@@ -35,7 +38,12 @@ internal static class Program
             Console.WriteLine("Application resources passed");
             return 0;
         }
+        if (args is ["--probe-wait"]) { Thread.Sleep(1800); return 7; }
+        var recoveryOnly = args is ["--index-recovery-only"];
+        if (recoveryOnly) args = [Path.Combine("work", "watch-probe", Guid.NewGuid().ToString("N"))];
         var organizationOnly = args is ["--desktop-organization-only"];
+        var previewOnly = args is ["--search-preview-only"];
+        if (previewOnly) args = ["work/search-preview/state"];
         var searchHotkeyOnly = args is ["--search-hotkey-only"];
         if (organizationOnly) args = ["work/desktop-ui-125/state"];
         if (searchHotkeyOnly) args = ["work/desktop-search-hotkey/state"];
@@ -68,7 +76,101 @@ internal static class Program
         var store = Activator.CreateInstance(typeof(MainWindow).Assembly.GetType("QBox.Desktop.DesktopStore")!,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
-            [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
+            [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: recoveryOnly)], null)!;
+        if (recoveryOnly)
+        {
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            app.Dispatcher.InvokeAsync(async () =>
+            {
+                try { await IndexRecoveryProbe.Run(window, root); app.Shutdown(0); }
+                catch (Exception error) { Console.Error.WriteLine(error); app.Shutdown(1); }
+            });
+            return app.Run();
+        }
+        if (previewOnly)
+        {
+            // 使用同名文件验证快速切换、截断和关闭后的资源释放，不打开目标文件。
+            Set("_loaded", true);
+            window.ShowActivated = false;
+            window.Left = window.Top = -20000;
+            window.Show();
+            var previewSwitch = (CheckBox)window.FindName("FilePreviewSwitch");
+            Check(previewSwitch.IsVisible && previewSwitch.IsChecked == false, "quick preview switch");
+            // 从快捷窗口预先开启，尚无选中项时开关应保持开启。
+            typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
+            Check(previewSwitch.IsChecked == true, "preview switch without selection");
+            var chrome = (SearchChromeState)Get("_chrome");
+            Check(chrome.Kind == SearchChromeKind.Compact, "preview expanded the quick search bar");
+            chrome.OnQueryText("test");
+            typeof(MainWindow).GetMethod("ApplyChrome", Private)!.Invoke(window, null);
+            var list = (ListBox)window.FindName("Results");
+            var panel = (Border)window.FindName("FilePreview");
+            var excerpt = (TextBlock)window.FindName("PreviewExcerpt");
+            var candidates = new[] { "a", "b" }.Select(id =>
+            {
+                var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, id)).FullName, "test.txt");
+                System.IO.File.WriteAllText(path, new string(id[0], 5000));
+                return new SearchCandidate(id, "test.txt", path, SearchItemKind.File);
+            });
+            var hits = new SearchEngine(new()).Search("test", candidates).Items;
+            var rowType = typeof(MainWindow).Assembly.GetType("QBox.Desktop.ResultRow")!;
+            list.ItemsSource = hits.Select((hit, i) => Activator.CreateInstance(rowType, hit, i, icon, false)).ToArray();
+            list.IsEnabled = true;
+            list.SelectedIndex = 0;
+            var toggle = typeof(MainWindow).GetMethod("ToggleFilePreview", Private)!;
+            // 通过列表的鼠标事件选中另一行，避免直接赋值掩盖不可聚焦行的点击问题。
+            void ClickRow(int index)
+            {
+                window.UpdateLayout();
+                var item = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(index);
+                item.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseDownEvent });
+                item.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                    { RoutedEvent = Mouse.PreviewMouseUpEvent });
+                Check(item.IsSelected && list.SelectedIndex == index, "click did not select row");
+            }
+            ClickRow(1);
+            Wait(() => excerpt.Text.Length > 0);
+            Check(chrome.Kind == SearchChromeKind.Results && panel.IsVisible && excerpt.Text == new string(hits[1].Candidate.Id[0], 2048), "quick preview");
+            toggle.Invoke(window, null);
+            Check(previewSwitch.IsChecked == false && !panel.IsVisible && excerpt.Text.Length == 0, "preview not released");
+            toggle.Invoke(window, null);
+            Check(chrome.Kind == SearchChromeKind.Results && panel.IsVisible, "toggle left quick search");
+            typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
+            ClickRow(0);
+            Wait(() => excerpt.Text == new string(hits[0].Candidate.Id[0], 2048));
+            Check(previewSwitch.IsChecked == true && panel.IsVisible, "preview switch out of sync");
+            // 用全新的行对象模拟后台换表，检查中间帧而非只检查最后显示的文本。
+            var scroll = (ScrollViewer)window.FindName("PreviewScroll");
+            window.UpdateLayout();
+            scroll.ScrollToVerticalOffset(80);
+            Wait(() => scroll.VerticalOffset > 0);
+            var offset = scroll.VerticalOffset;
+            var hidden = false;
+            panel.IsVisibleChanged += (_, _) => hidden |= !panel.IsVisible;
+            void Republish()
+            {
+                var rows = Array.CreateInstance(rowType, hits.Count);
+                for (var i = 0; i < hits.Count; i++)
+                    rows.SetValue(Activator.CreateInstance(rowType, hits[i], i, icon, false), i);
+                Set("_rows", rows);
+                typeof(MainWindow).GetMethod("PublishSearchRows", Private)!.Invoke(window, null);
+                window.UpdateLayout();
+                Check(!hidden && excerpt.Text.Length == 2048 && scroll.VerticalOffset == offset, "preview reset during refresh");
+            }
+            Set("_selectionId", hits[0].Candidate.Id);
+            Republish();
+            System.IO.File.WriteAllText(hits[0].Candidate.Target, new string('z', 5100));
+            Republish();
+            Wait(() => excerpt.Text == new string('z', 2048));
+            window.UpdateLayout();
+            Check(scroll.VerticalOffset == offset && !hidden, "changed preview lost position");
+            typeof(CheckBox).GetMethod("OnClick", Private)!.Invoke(previewSwitch, null);
+            Check(!panel.IsVisible && previewSwitch.IsChecked == false, "switch did not close preview");
+            typeof(MainWindow).GetMethod("Quit", Private)!.Invoke(window, null);
+            Console.WriteLine("Search preview passed");
+            return 0;
+        }
         if (!organizationOnly && !searchHotkeyOnly) DesktopVisualProbe.Run();
         if (!searchHotkeyOnly) DesktopProjectProbe.Run(window);
         if (organizationOnly || searchHotkeyOnly)
@@ -221,7 +323,7 @@ internal static class Program
             times.Add(timer.Elapsed.TotalMilliseconds);
         }
         var wide = VolumeIndex.Create(geometry, new(7, 100), new[] { File(5, ".", true) }
-            .Concat(Enumerable.Range(20, 235).Select(n => File((ulong)n, $"qboxworkbench{n:D4}.txt"))));
+            .Concat(Enumerable.Range(20, 235).Select(n => File((ulong)n, $"qboxworkbench{n:D4}" + (n < 250 ? ".txt" : ".png")))));
         void Capture(string name)
         {
             window.UpdateLayout();
@@ -243,10 +345,32 @@ internal static class Program
         string SelectedId() => ((SearchHit)results.SelectedItem.GetType().GetProperty("Hit")!.GetValue(results.SelectedItem)!).Candidate.Id;
         var selectedId = SelectedId();
         Capture("quick-search");
+        var tabs = (StackPanel)window.FindName("CategoryTabs");
+        var more = (Button)window.FindName("MoreCategories");
+        RadioButton Tab(SearchCategory type) => tabs.Children.OfType<RadioButton>().Single(t => (SearchCategory)t.Tag == type);
+        void SelectTab(SearchCategory type, int expected)
+        {
+            typeof(RadioButton).GetMethod("OnClick", Private)!.Invoke(Tab(type), null);
+            Wait(() => !(bool)Get("_searching") && Rows() == expected);
+            Check(Tab(type).IsVisible && Tab(type).IsChecked == true && query.Text == "qboxworkbench", "category state");
+        }
+        // 快捷窗口只展示 40 行，检查首屏以外的图片和菜单中零命中的分类。
+        var counts = (SearchCategories)Get("_categoryCounts");
+        Check(counts[SearchCategory.All] == 235 && counts[SearchCategory.Image] == 5 && more.IsVisible, "category totals");
+        SelectTab(SearchCategory.Document, 40);
+        Check(SelectedId() == selectedId, "filter lost matching selection");
         typeof(MainWindow).GetMethod("ExpandToFull", Private)!.Invoke(window, null);
-        Wait(() => !(bool)Get("_searching") && Rows() == 235);
+        Wait(() => !(bool)Get("_searching") && Rows() == 230);
+        Check(Tab(SearchCategory.Document).IsChecked == true, "expansion cleared category");
+        SelectTab(SearchCategory.All, 235);
         Check(query.Text == "qboxworkbench" && SelectedId() == selectedId, "workbench expansion or auto-fill lost selection");
         Capture("workbench-search");
+        SelectTab(SearchCategory.Image, 5);
+        results.SelectedIndex = 4;
+        var lateId = SelectedId();
+        SelectTab(SearchCategory.All, 235);
+        Check(SelectedId() == lateId, "filter reset selection beyond first page");
+        results.SelectedIndex = 5;
         var setPage = typeof(MainWindow).GetMethod("SetPage", Private)!;
         setPage.Invoke(window, ["Clipboard"]);
         version = Version();
@@ -262,6 +386,16 @@ internal static class Program
         window.ShowSearch();
         Wait(() => !(bool)Get("_searching") && Rows() == SearchChromeLayout.QuickResultCap);
         Check(SelectedId() == selectedId, "return to quick search lost visible selection");
+        SelectTab(SearchCategory.Image, 5);
+        Check(Has("qboxworkbench0254.png"), "missing image beyond first page");
+        typeof(Button).GetMethod("OnClick", Private)!.Invoke(more, null);
+        var codeItem = more.ContextMenu.Items.OfType<MenuItem>().Single(i => i.Header.ToString()!.StartsWith("代码", StringComparison.Ordinal));
+        codeItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if (more.ContextMenu != null) more.ContextMenu.IsOpen = false;
+        Wait(() => !(bool)Get("_searching") && Rows() == 0);
+        Check(Tab(SearchCategory.Code).IsVisible && Tab(SearchCategory.Code).IsChecked == true, "overflow category invisible");
+        SelectTab(SearchCategory.All, 40);
+        SelectTab(SearchCategory.Document, 40);
         var icons = Get("_icons"); var iconType = icons.GetType(); var completed = 0;
         Action<System.Windows.Media.ImageSource?> callback = _ => Interlocked.Increment(ref completed);
         for (var i = 0; i < 1000; i++) iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-icon-probe-" + i + ".txt", callback, 0, false]);
@@ -273,6 +407,7 @@ internal static class Program
         iconType.GetMethod("Load")!.Invoke(icons, ["X:\\qbox-current-icon.txt", latestCallback, 0, false]);
         Wait(() => Volatile.Read(ref latestIcon) == 1);
         window.Hide();
+        Check((SearchCategory)Get("_category") == SearchCategory.All, "hidden search retained filter");
         System.IO.File.WriteAllText(Path.Combine(root, "../report.json"), JsonSerializer.Serialize(new
         {
             unchangedCatalogPreservedRows = true, hiddenInputAndRefreshSkipped = true,

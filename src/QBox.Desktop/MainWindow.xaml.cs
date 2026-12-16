@@ -108,6 +108,7 @@ public partial class MainWindow : Window
             _history = new(new UnavailableHistory(_historyWarning));
         }
         InitializeComponent();
+        InitializeCategories();
         WindowMaximizeHelper.Attach(this);
         StateChanged += (_, _) => UpdateMaximizedChrome();
 #if QBOX_GLOBAL_NAME_SHARING
@@ -147,15 +148,21 @@ public partial class MainWindow : Window
     {
         if (_loaded) return;
         _loaded = true;
-        _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log);
+        _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log,
+            policyAvailable: !_store.SettingsUnavailable);
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
         InitializeTranslation();
+        InitializeNotes();
+        InitializeDialogJump();
         QBox.Desktop.Capture.RapidOcrBridge.IsEnabled = _settings.UseEnhancedOcrEngine;
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log,
-            _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
-            enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); });
+            _store.SettingsUnavailable ? int.MaxValue : _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
+            enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); },
+            SaveToNotes);
+        _capture.CaptureRendered += () => RecordGraphics("capture-open");
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {
+            RecordGraphics("capture-end");
             if (!_quitting) _hotkey?.EnsureKeyboardHook();
             if (!_quitting && !IsVisible)
             {
@@ -164,7 +171,7 @@ public partial class MainWindow : Window
             }
         });
         _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
-            () => DesktopOrganization.ToggleArrangement(), CaptureRegisteredHotkey);
+            () => DesktopOrganization.ToggleArrangement(), ToggleNotes, CaptureRegisteredHotkey);
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
@@ -178,6 +185,8 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "贴图快捷键注册失败"));
         if (!_hotkey.SetTranslate(_settings.TranslateHotkey))
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
+        if (!_hotkey.SetNotes(_settings.NotesHotkey))
+            _store.Log(new Win32Exception(_hotkey.LastError, "速记快捷键注册失败"));
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
         _ = MonitorProductUpdatesAsync(_lifetime.Token);
@@ -203,6 +212,7 @@ public partial class MainWindow : Window
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("打开搜索", null, (_, _) => Dispatcher.BeginInvoke(ShowSearch));
         menu.Items.Add("打开剪贴板", null, (_, _) => Dispatcher.BeginInvoke(ToggleClipboard));
+        menu.Items.Add("打开速记", null, (_, _) => Dispatcher.BeginInvoke(ToggleNotes));
         menu.Items.Add("截图与贴图", null, (_, _) => Dispatcher.BeginInvoke(StartCapture));
         menu.Items.Add("打开工作台", null, (_, _) => Dispatcher.BeginInvoke(ShowWorkbench));
         var visibility = menu.Items.Add("收起或恢复桌面格子", null, (_, _) => Dispatcher.BeginInvoke(() => DesktopOrganization.ToggleVisibility()));
@@ -246,6 +256,7 @@ public partial class MainWindow : Window
     private void ShowWorkbenchPage(string page)
     {
         if (_quitting) return;
+        SetDialogJumpSession(null);
         var wasVisible = IsVisible;
         if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
         _chrome.TryExpandToFull();
@@ -264,10 +275,12 @@ public partial class MainWindow : Window
     }
     private void ToggleSearch()
     {
-        if (!IsVisible) { ShowSearch(); return; }
+        if (!IsVisible) { TryEnterDialogJumpSession(); ShowSearch(); return; }
         if (WindowState == WindowState.Minimized || !IsActive)
         {
-            if (_chrome.Kind != SearchChromeKind.Full) { ShowSearch(); return; }
+            // 即使工作台在后台打开或最小化，只要当前前台是系统文件对话框，双击 Ctrl 仍优先切入快捷跳转模式。
+            TryEnterDialogJumpSession();
+            if (_dialogJumpSessionTarget != null || _chrome.Kind != SearchChromeKind.Full) { ShowSearch(); return; }
             // 最小化的工作台仍然满足 IsVisible，先恢复窗口，才能激活并聚焦搜索框。
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             SetPage("Search");
@@ -283,6 +296,7 @@ public partial class MainWindow : Window
     private void OnExpandToFull(object sender, RoutedEventArgs e) => ExpandToFull();
     private void ExpandToFull()
     {
+        SetDialogJumpSession(null);
         if (!_chrome.TryExpandToFull()) return;
         SetPage("Search");
         ApplyChromeAfterKindChange();
@@ -382,6 +396,7 @@ public partial class MainWindow : Window
         if (_quitting) return;
         if (IsVisible)
         {
+            _dialogJump?.OnMainWindowShown();
             _idleReclaim.Stop();
             _indexReclaim.Stop();
             _update?.SetIdle(false);
@@ -393,15 +408,22 @@ public partial class MainWindow : Window
             _chrome.ShowFromHidden();
             ApplyChrome();
             UpdateOutsideMouseHook();
-            StartSearchWarmup();
-            if (_loaded) _ = SearchAsync();
+            // 仅在搜索页可见时预热全盘 NTFS 索引；直接打开速记等工具页时不白白拉高 300MB+ 搜索工作集。
+            if (_page == "Search")
+            {
+                StartSearchWarmup();
+                if (_loaded) _ = SearchAsync();
+            }
             return;
         }
         // 结束前台请求而不停止索引监测；下次显示从最新视图重查，旧结果不可打开。
         // 隐藏后不保留输入，下次唤起是空的紧凑搜索框；同一次显示中切完整/快捷界面不走这里。
         UninstallOutsideMouseHook();
+        SetDialogJumpSession(null);
         _hotkey?.EnsureKeyboardHook();
         _chrome.Reset();
+        _category = _displayedCategory = SearchCategory.All;
+        _categoryCounts = null;
         QueryBox.Text = "";
         _resultQuery = "";
         _selectionId = null; _selectionQuery = null;
@@ -429,7 +451,8 @@ public partial class MainWindow : Window
             return;
         }
         // 剪贴板面板可见或前台任务正在执行时延后裁剪，保留定时器等待下一轮重试。
-        if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        if (_clipboardQuick?.IsVisible == true || _notesQuick?.IsVisible == true ||
+            _capture?.HasActiveOverlay == true || _searching || _loading || _opening) return;
         _idleReclaim.Stop();
         ReclaimIdleMemory();
     }
@@ -441,7 +464,8 @@ public partial class MainWindow : Window
             _deactivatedReclaim.Stop();
             return;
         }
-        if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        if (_clipboardQuick?.IsVisible == true || _notesQuick?.IsVisible == true ||
+            _capture?.HasActiveOverlay == true || _searching || _loading || _opening) return;
         _deactivatedReclaim.Stop();
         ReclaimIdleMemory();
     }
@@ -461,7 +485,8 @@ public partial class MainWindow : Window
     {
         _indexReclaim.Stop();
         if (_quitting || IsVisible || Environment.WorkingSet - _lastReclaimWorkingSet < IndexWorkingSetGrowth) return;
-        if (_refreshingIndexes || _loading || _searching || _opening || _clipboardQuick?.IsVisible == true || _capture?.HasActiveOverlay == true)
+        if (_refreshingIndexes || _loading || _searching || _opening || _clipboardQuick?.IsVisible == true ||
+            _notesQuick?.IsVisible == true || _capture?.HasActiveOverlay == true)
         {
             _indexReclaim.Interval = IdleWorkingSetReclaim.Delay;
             _indexReclaim.Start();
@@ -469,6 +494,31 @@ public partial class MainWindow : Window
         }
         // 索引进程单独在合并或重建完成后回收，主进程的增量不向它重复发请求。
         ReclaimIdleMemory(requestWorker: false);
+    }
+
+    private readonly Dictionary<string, long> _lastGraphicsSample = new();
+
+    private void RecordGraphics(string stage)
+    {
+        var at = Environment.TickCount64;
+        if (_quitting || (_lastGraphicsSample.TryGetValue(stage, out var last) && at - last < 10000)) return;
+        _lastGraphicsSample[stage] = at;
+        var windows = Application.Current.Windows;
+        var counts = $"windows={windows.Count} visible={windows.OfType<Window>().Count(w => w.IsVisible)} " +
+            $"pins={_capture?.ActivePins.Count ?? 0} editors={Notes.NoteWebEditorHost.ActiveViews} thumbs={_clipboard?.ThumbnailCount ?? 0}";
+        // 首次初始化 GPU 性能计数器可能超过一秒，不能阻塞截图或持有日志锁。
+        _ = Task.Run(() =>
+        {
+            var memory = IndexMetrics.Snapshot();
+            var graphics = GraphicsMetrics.Sample();
+            IndexMetrics.Write(_options.StateDirectory, "ui", $"{stage} {counts} {graphics}", at, memory);
+        });
+    }
+
+    private void LogWatch(string stage)
+    {
+        var at = Environment.TickCount64;
+        _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", stage, at, ""));
     }
 
     private void ReclaimIdleMemory(bool requestWorker = true)
@@ -481,13 +531,15 @@ public partial class MainWindow : Window
         IdleWorkingSetReclaim.TrimCurrentProcess();
         _lastReclaimWorkingSet = Environment.WorkingSet;
         _lastReclaimAt = Environment.TickCount64;
+        RecordGraphics(requestWorker ? "idle" : "idle-index");
         if (requestWorker) _update?.RequestReclaim();
     }
 
     private void StartSearchWarmup()
     {
         if (_quitting || !IsVisible) return;
-        _update?.RequestWarmup();
+        // 只有查询进程需要预热，共享映射不再由后台进程重复读入。
+        if (IndexPressure.Load() >= 75) return;
         _searchWarmup.Begin(_liveIndexes.Select(source => source.View));
     }
     private void OnFocus(object sender, RoutedEventArgs e) => FocusQueryBox();
@@ -588,6 +640,8 @@ public partial class MainWindow : Window
 
     private async Task ReloadAsync(bool background = false)
     {
+        var started = Environment.TickCount64;
+        var memoryBefore = IndexMetrics.Snapshot();
         using var request = _loads.Begin();
         _loading = !background || _indexes.Length == 0;
         if (_loading) Results.IsEnabled = false;
@@ -607,7 +661,9 @@ public partial class MainWindow : Window
                     try
                     {
                         previous.TryGetValue(path, out var saved);
-                        var source = LiveIndexFile.Load(path, request.Token, saved);
+                        var source = background && saved != null && saved.Warning == null && !saved.NeedsReload()
+                            ? saved.Refresh(request.Token)
+                            : LiveIndexFile.Load(path, request.Token, saved);
                         loaded.Add(source);
                         if (source.Warning != null) { warnings.Add(source.Warning); failures.Add(path); }
                     }
@@ -622,7 +678,6 @@ public partial class MainWindow : Window
                 var result = live.Select(source => source.View.Base).ToArray();
                 if (result.Select(i => i.Geometry.Serial).Distinct().Count() != result.Length)
                     throw new InvalidDataException("同一个磁盘存在重复索引，请选择正确的索引目录");
-                foreach (var index in result) index.PrepareSearch(request.Token);
                 var shortcuts = ShortcutCatalog.Load(live.Select(source => source.View).ToArray(), request.Token);
                 var applications = PackagedApplicationCatalog.Load(request.Token);
                 RustSearchEngine? rust = null;
@@ -662,6 +717,7 @@ public partial class MainWindow : Window
                 _liveIndexes.Select(source => source.View).ToArray(), snapshot.Live.Select(source => source.View).ToArray());
             _indexes = indexes;
             _liveIndexes = snapshot.Live;
+            _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", $"reload volumes={snapshot.Live.Length}", started, memoryBefore));
             _failedIndexes = snapshot.Failures; _indexPathCount = snapshot.PathCount;
             _indexRetryAt = _failedIndexes.Count == 0 ? DateTimeOffset.MaxValue : DateTimeOffset.UtcNow.AddSeconds(30);
             _shortcuts = snapshot.Shortcuts;
@@ -696,7 +752,7 @@ public partial class MainWindow : Window
             if (_loads.IsCurrent(request))
             {
                 _loading = false;
-                if (IsVisible) StartSearchWarmup();
+                if (IsVisible && (_chrome.Kind != SearchChromeKind.Full || _page == "Search")) StartSearchWarmup();
                 if (_indexes.Length == 0 && _applications.Count == 0) SetEmpty("还没有可用索引", _notice ?? _indexWarning ?? "点击建立索引，收录磁盘上的文件、文件夹和应用。", true);
                 else await SearchAsync();
                 RefreshStatus();
@@ -711,7 +767,10 @@ public partial class MainWindow : Window
         _notice = null;
         _autoFillTimer.Stop();
         _limit = SearchChromeLayout.ResultLimit(_chrome.Kind);
+        if (QueryBox.Text.Length == 0) _category = SearchCategory.All;
+        _categoryCounts = null;
         if (IsVisible && _chrome.OnQueryText(QueryBox.Text)) ApplyChrome();
+        else RefreshCategories();
         await SearchAsync();
     }
 
@@ -727,7 +786,11 @@ public partial class MainWindow : Window
         _icons.CancelPending();
         using var request = _queries.Begin();
         _inputVersion = request.Version;
-        if (!silent) Results.IsEnabled = false;
+        if (!silent)
+        {
+            Results.IsEnabled = false;
+            RefreshFilePreview();
+        }
         if (_loading || _indexes.Length == 0 && _applications.Count == 0)
         { _searching = false; _silentRefresh = false; return; }
         if (query.Length == 0)
@@ -754,6 +817,9 @@ public partial class MainWindow : Window
         var shortcuts = _shortcuts;
         var applications = _applications;
         var rustEngine = _rustEngine;
+        if (rustEngine != null && Volatile.Read(ref _rustDisabled) == 0) _category = SearchCategory.All;
+        var category = _category;
+        var counts = new SearchCategories(category);
         var limit = _limit;
         var history = _history.ForQuery(query);
         try
@@ -770,7 +836,7 @@ public partial class MainWindow : Window
                         if (Interlocked.Exchange(ref _rustDisabled, 1) == 0) _store.Log(error);
                     }
                 }
-                var collector = new SearchCollector(query, limit, request.Token);
+                var collector = new SearchCollector(query, limit, request.Token, counts);
                 applications.SearchInto(collector, history, request.Token);
                 shortcuts.SearchInto(collector, history, request.Token);
                 var replaced = shortcuts.ReplacedIds(query);
@@ -786,6 +852,9 @@ public partial class MainWindow : Window
                 _selectionId = currentSelection.Hit.Candidate.Id;
             _resultVersion = request.Version;
             _resultQuery = query;
+            var categoryChanged = _displayedCategory != category;
+            _displayedCategory = category;
+            _categoryCounts = counts;
             _searchElapsed = Stopwatch.GetElapsedTime(started);
             _total = response.TotalMatches;
             _rows = response.Items.Select((hit, i) =>
@@ -800,13 +869,15 @@ public partial class MainWindow : Window
                 }
                 return row;
             }).ToArray();
-            Results.ItemsSource = _rows;
-            Results.IsEnabled = true;
-            var selected = _selectionId == null ? -1 : Array.FindIndex(_rows, row => row.Hit.Candidate.Id == _selectionId);
-            Results.SelectedIndex = _rows.Length == 0 ? -1 : selected >= 0 ? selected : 0;
-            _selectionId = (Results.SelectedItem as ResultRow)?.Hit.Candidate.Id;
+            PublishSearchRows();
+            if (categoryChanged && Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
             EmptyPanel.Visibility = _rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_rows.Length == 0) SetEmpty("没有找到匹配项", "可以尝试名称片段，或在菜单中更新索引。", false);
+            if (_rows.Length == 0)
+            {
+                if (category != SearchCategory.All && counts[SearchCategory.All] > 0)
+                    SetEmpty("当前分类没有匹配项", $"选择「全部」查看 {counts[SearchCategory.All]:N0} 项匹配结果。", false);
+                else SetEmpty("没有找到匹配项", "可以尝试名称片段，或在菜单中更新索引。", false);
+            }
             // 仅预取首屏前 16 条图标，其余行在虚拟化滚动进入视口时按需加载，避免大结果集阻塞队列与 UI。
             var preloadCount = Math.Min(_rows.Length, 16);
             for (var i = 0; i < preloadCount; i++) RequestRowIcon(_rows[i], _resultVersion);
@@ -825,6 +896,22 @@ public partial class MainWindow : Window
         {
             if (_queries.IsCurrent(request)) { _searching = false; _silentRefresh = false; RefreshStatus(); }
         }
+    }
+
+    private void PublishSearchRows()
+    {
+        // 替换 ItemsSource 时 WPF 会先清空选择，预览只处理恢复选择后的最终状态。
+        Results.SelectionChanged -= OnPreviewSelectionChanged;
+        try
+        {
+            Results.ItemsSource = _rows;
+            Results.IsEnabled = true;
+            var selected = _selectionId == null ? -1 : Array.FindIndex(_rows, row => row.Hit.Candidate.Id == _selectionId);
+            Results.SelectedIndex = _rows.Length == 0 ? -1 : selected >= 0 ? selected : 0;
+            _selectionId = (Results.SelectedItem as ResultRow)?.Hit.Candidate.Id;
+        }
+        finally { Results.SelectionChanged += OnPreviewSelectionChanged; }
+        RefreshFilePreview();
     }
 
     private void OnResultRowLoaded(object sender, RoutedEventArgs e)
@@ -875,7 +962,8 @@ public partial class MainWindow : Window
         _ = SearchAsync();
     }
 
-    private bool CurrentResults => SearchResultActivation.CanActivateDisplayed(
+    // 切换分类时保留原预览，直到新结果就绪；期间不能打开上一个分类中的条目。
+    private bool CurrentResults => _category == _displayedCategory && SearchResultActivation.CanActivateDisplayed(
         _loading, _searching, _silentRefresh, Results.IsEnabled, _resultQuery, QueryBox.Text, _resultVersion, _inputVersion);
     private async Task OpenAsync(int index)
     {
@@ -887,9 +975,33 @@ public partial class MainWindow : Window
     {
         if (_opening) return;
         _opening = true;
+        var jumpTarget = _dialogJumpSessionTarget;
         Hide();
         try
         {
+            // 对话框跳转模式下，只允许跳转到本地文件夹或文件（含 .lnk 解包），绝不误启动应用程序。
+            if (jumpTarget != null && _dialogJump != null)
+            {
+                var jumpPath = ResolveDialogJumpCandidatePath(candidate);
+                if (jumpPath == null)
+                {
+                    SetDialogJumpSession(jumpTarget);
+                    ShowSearch();
+                    _notice = "对话框跳转模式仅支持选择文件夹或本地文件";
+                    return;
+                }
+                var jump = await _dialogJump.JumpToPathAsync(jumpTarget, jumpPath);
+                if (!jump.Succeeded && !jump.UsedClipboardFallback)
+                {
+                    ShowSearch();
+                    _notice = jump.Message ?? "对话框跳转失败";
+                }
+                else if (jump.UsedClipboardFallback && !string.IsNullOrEmpty(jump.Message))
+                {
+                    _tray?.ShowBalloonTip(3000, "QBox 文件对话框跳转", jump.Message, System.Windows.Forms.ToolTipIcon.Info);
+                }
+                return;
+            }
             var result = await new SearchActions(_history).ActivateAsync(candidate, query,
                 (target, token) => Task.Run(() => ShellTargetLauncher.OpenIndexed(target, token), token), _lifetime.Token);
             if (!result.Opened)
@@ -923,6 +1035,8 @@ public partial class MainWindow : Window
         else if (key == Key.Escape) { Hide(); e.Handled = true; }
         else if (key == Key.F11 && _chrome.Kind == SearchChromeKind.Full) { ToggleFullMaximize(); e.Handled = true; }
         else if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
+        else if (key == Key.F4 && modifiers == ModifierKeys.None)
+        { e.Handled = true; ToggleFilePreview(); }
         else if (modifiers == ModifierKeys.Control && key == Key.R) { e.Handled = true; await ReloadAsync(); }
         // 本机数字组合键已与截图工具冲突；只有用户启用后才提供 Alt 数字入口。
         else if (_settings.ResultShortcuts && modifiers == ModifierKeys.Alt && key >= Key.D1 && key <= Key.D9)
@@ -950,6 +1064,12 @@ public partial class MainWindow : Window
         if (e.OriginalSource is not DependencyObject source || IsScrollChrome(source)) return;
         if (ItemsControl.ContainerFromElement(Results, source) is ListBoxItem item)
         {
+            // 结果行不接收键盘焦点，显式选中才能让预览跟随鼠标，同时保留搜索框输入。
+            if (FilePreviewEnabled)
+            {
+                item.IsSelected = true;
+                return;
+            }
             _resultPressItem = item;
             _resultPressPosition = e.GetPosition(Results);
         }
@@ -959,6 +1079,8 @@ public partial class MainWindow : Window
     {
         var item = _resultPressItem;
         _resultPressItem = null;
+        // 仅预览开启时单击改为选中，双击与 Enter 仍沿用原来的身份校验。
+        if (FilePreviewEnabled) return;
         if (item == null || e.OriginalSource is not DependencyObject source) return;
         var delta = e.GetPosition(Results) - _resultPressPosition;
         var sameItem = ReferenceEquals(ItemsControl.ContainerFromElement(Results, source), item);
@@ -982,8 +1104,8 @@ public partial class MainWindow : Window
 
     private async void OnResultDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Results, source) is ListBoxItem)
-            await OpenAsync(Results.SelectedIndex);
+        if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Results, source) is ListBoxItem item)
+            await OpenAsync(Results.ItemContainerGenerator.IndexFromContainer(item));
     }
 
     private void OnResultPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -1018,6 +1140,7 @@ public partial class MainWindow : Window
         }
 
         AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
+        AddItem(FilePreviewEnabled ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
         AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
 
         var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
@@ -1141,6 +1264,7 @@ public partial class MainWindow : Window
             SearchBar.Visibility = search ? Visibility.Visible : Visibility.Collapsed;
             StatusBar.Visibility = full && search ? Visibility.Visible : Visibility.Collapsed;
             ResultsPane.Visibility = search && kind != SearchChromeKind.Compact ? Visibility.Visible : Visibility.Collapsed;
+            RefreshCategories();
             ToolHost.Visibility = full && !search ? Visibility.Visible : Visibility.Collapsed;
             ResizeMode = full ? ResizeMode.CanResizeWithGrip : ResizeMode.NoResize;
             // 配合 WindowStyle="None" 移除完整可缩放模式下系统保留的顶部非客户区边框，消除双层横条。
@@ -1178,6 +1302,7 @@ public partial class MainWindow : Window
                 MinHeight = MaxHeight = Height;
             }
             _appliedKind = kind;
+            RefreshFilePreview();
             if (WindowState != WindowState.Maximized) PlaceWindow(false);
         }
         finally { _applyingChrome = false; }
@@ -1198,14 +1323,17 @@ public partial class MainWindow : Window
     private double PreferredHeight(SearchChromeKind kind)
     {
         var border = ShellBorder.BorderThickness.Top + ShellBorder.BorderThickness.Bottom;
+        var jumpBanner = DialogJumpBanner.Visibility == Visibility.Visible
+            ? Math.Max(DialogJumpBanner.ActualHeight, 30) + DialogJumpBanner.Margin.Top + DialogJumpBanner.Margin.Bottom : 0;
         var search = Math.Max(SearchBar.ActualHeight, 44) + SearchBar.Margin.Top + SearchBar.Margin.Bottom;
         var title = TitleBar.Visibility == Visibility.Visible
             ? Math.Max(TitleBar.ActualHeight, 36) + TitleBar.Margin.Top + TitleBar.Margin.Bottom : 0;
         var status = StatusBar.Visibility == Visibility.Visible ? Math.Max(StatusBar.ActualHeight, 32) : 0;
-        if (kind == SearchChromeKind.Compact) return border + search;
+        if (kind == SearchChromeKind.Compact) return border + jumpBanner + search;
         // 快捷窗口高度按 8 行固定，多出的条目用右侧滚动条翻看；完整界面初始也按 8 行视口，并可再拉高。
         var list = ResultRowHeight * SearchChromeLayout.WindowListRows(kind) + ResultsPane.Margin.Top + ResultsPane.Margin.Bottom;
-        return border + title + search + list + status;
+        var categories = CategoryBar.Visibility == Visibility.Visible ? CategoryBar.Height + CategoryBar.Margin.Bottom : 0;
+        return border + title + jumpBanner + search + categories + list + status;
     }
 
     private void PlaceWindow(bool resetTop)
@@ -1244,7 +1372,8 @@ public partial class MainWindow : Window
     private void RefreshStatus()
     {
         if (!IsInitialized) return;
-        var snapshot = _snapshotText + (_realtime ? " · 实时更新" : "");
+        var syncWarning = StatusBarText.FirstNonEmpty(_workerWarning, _monitorWarning, _indexWarning);
+        var snapshot = _snapshotText + (_realtime && syncWarning == null ? " · 实时更新" : "");
         var persistentWarning = StatusBarText.FirstNonEmpty(_indexWarning, _monitorWarning, _catalogWarning, _historyWarning, _workerWarning, _startupWarning);
         var hasCurrentResult = QueryBox.Text.Length != 0 && _resultQuery == QueryBox.Text;
         var summary = $"{_searchElapsed.TotalMilliseconds:0} ms · {_total:N0} 项 · 显示 {_rows.Length} · {snapshot}";
@@ -1254,7 +1383,7 @@ public partial class MainWindow : Window
             _notice,
             SearchProgress.ShowSearching(_searching, _silentRefresh),
             hasCurrentResult,
-            summary,
+            syncWarning == null ? summary : $"{syncWarning} · {summary}",
             persistentWarning,
             snapshot);
         StatusText.ToolTip = StatusText.Text;
@@ -1262,18 +1391,31 @@ public partial class MainWindow : Window
 
     private void OnMenu(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = MenuButton };
+        var menu = MenuButton.ContextMenu ??= BuildGlobalMenu();
+        menu.IsOpen = true;
+    }
+
+    private ContextMenu BuildGlobalMenu()
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = MenuButton, Placement = PlacementMode.Custom,
+            // 菜单向左展开，靠右的工作台也能完整显示进度卡片。
+            CustomPopupPlacementCallback = (popup, button, _) =>
+                [new CustomPopupPlacement(new Point(button.Width - popup.Width, button.Height), PopupPrimaryAxis.Horizontal)]
+        };
         void Item(string text, Action action, bool enabled = true)
         {
             var item = new MenuItem { Header = text, IsEnabled = enabled };
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
+        AddProductUpdateMenuItems(menu);
         Item("打开设置", () => SetPage("Settings"));
         Item("打开数据目录", OpenDataDirectory);
         menu.Items.Add(new Separator());
         Item("退出 QBox", Quit);
-        menu.IsOpen = true;
+        return menu;
     }
 
     private async Task ChooseIndexDirectoryAsync()
@@ -1283,6 +1425,7 @@ public partial class MainWindow : Window
         if (_changingIndexDirectory || picker.ShowDialog(this) != true ||
             string.Equals(_indexDirectory, picker.FolderName, StringComparison.OrdinalIgnoreCase)) return;
         _changingIndexDirectory = true;
+        ++_watchGeneration;
         try
         {
             if (_update != null)
@@ -1304,6 +1447,7 @@ public partial class MainWindow : Window
             RefreshStatus();
         }
         finally { _changingIndexDirectory = false; }
+        if (_settings.AutoUpdate && !_quitting) _ = UpdateAsync();
     }
     private void SaveSettings()
     {
@@ -1311,6 +1455,35 @@ public partial class MainWindow : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { _store.Log(error); _notice = "设置未保存：" + error.Message; }
     }
     private async void OnUpdate(object sender, RoutedEventArgs e) => await UpdateAsync();
+    private int _watchGeneration;
+    private readonly Func<ProcessStartInfo, Process?> _launchIndexWorker = Process.Start;
+    private long _lastWatchRetry = -1;
+
+    private async Task RecoverIndexAsync(int generation, string directory)
+    {
+        if (!_settings.AutoUpdate || _quitting || _changingIndexDirectory || generation != _watchGeneration) return;
+        // 重新提权可能触发 UAC。短时间内连续退出只尝试一次，取消授权后不再自动弹窗。
+        if (_lastWatchRetry >= 0 && Environment.TickCount64 - _lastWatchRetry < 1_800_000)
+        {
+            _notice = null;
+            LogWatch("watch-retry limited");
+            _workerWarning = "实时索引已停止，请点击“更新索引”恢复";
+            RefreshStatus();
+            return;
+        }
+        _notice = null;
+        _workerWarning = "实时索引意外停止，10 秒后尝试恢复";
+        LogWatch("watch-retry pending");
+        RefreshStatus();
+        try { await Task.Delay(TimeSpan.FromSeconds(10), _lifetime.Token); }
+        catch (OperationCanceledException) { return; }
+        if (_quitting || !_settings.AutoUpdate || _changingIndexDirectory || directory != _indexDirectory ||
+            generation != _watchGeneration || _update != null) return;
+        _lastWatchRetry = Environment.TickCount64;
+        LogWatch("watch-retry start");
+        await UpdateAsync();
+    }
+
     private async Task UpdateAsync()
     {
         if (_update != null || _quitting || _changingIndexDirectory) return;
@@ -1319,6 +1492,10 @@ public partial class MainWindow : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { _store.Log(error); _notice = "无法准备索引更新：" + error.Message; RefreshStatus(); return; }
         var job = _update;
+        var generation = ++_watchGeneration;
+        var directory = _indexDirectory;
+        var started = Environment.TickCount64;
+        _workerWarning = null;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _updateCts = cancellation;
@@ -1328,7 +1505,7 @@ public partial class MainWindow : Window
         RefreshStatus();
         try
         {
-            await Task.Run(job.Start, cancellation.Token);
+            await Task.Run(() => job.Start(_launchIndexWorker), cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if (!IsVisible)
             {
@@ -1349,9 +1526,11 @@ public partial class MainWindow : Window
                     _updateText = status.State == "Watching" ? null : current == null ? "正在准备更新…" : $"{current.Drive} {current.Stage} · {current.Files:N0} 项";
                     if (status.State == "Watching")
                     {
-                        var failures = status.Drives.Where(d => d.Error != null).ToArray();
-                        _realtime = failures.Length == 0 && status.Drives.Length != 0;
-                        _workerWarning = failures.Length == 0 ? null : string.Join("；", failures.Select(d => d.Drive + " " + d.Error));
+                        _workerWarning = StatusBarText.IndexWarning(status.Error,
+                            status.Drives.Select(d => (d.Drive, d.Error)), _indexes.Select(i => i.Geometry.Root));
+                        var healthy = _workerWarning == null && status.Drives.Length != 0;
+                        if (healthy && !_realtime) LogWatch("watch-ready");
+                        _realtime = healthy;
                     }
                     RefreshStatus();
                     if (status.State is not ("Running" or "Watching"))
@@ -1363,7 +1542,7 @@ public partial class MainWindow : Window
                             _ => status.Error ?? string.Join("；", status.Drives.Where(d => d.Error != null).Select(d => d.Drive + " " + d.Error))
                         };
                         var notice = _notice;
-                        await ReloadAsync();
+                        if (job.CancelRequested && !_changingIndexDirectory && !_quitting) await ReloadAsync(true);
                         _notice = notice;
                         break;
                     }
@@ -1372,7 +1551,7 @@ public partial class MainWindow : Window
             }
         }
         catch (OperationCanceledException) { }
-        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { _notice = "已取消管理员授权。"; }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { _notice = "已取消管理员授权。"; _workerWarning = "实时索引未启动，请点击“更新索引”恢复"; }
         catch (Exception error) { _store.Log(error); _notice = "索引更新未完成：" + error.Message; }
         finally
         {
@@ -1383,6 +1562,10 @@ public partial class MainWindow : Window
             }
             finally
             {
+                var unexpected = job.Started && !job.CancelRequested && !cancellation.IsCancellationRequested;
+                var reason = job.CancelRequested ? "requested" : unexpected ? "unexpected" : "stopped";
+                var stage = $"watch-exit reason={reason} code={job.ExitCode?.ToString() ?? "unknown"}";
+                _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", stage, started, ""));
                 job.Dispose();
                 _update = null;
                 _updateCts = null;
@@ -1392,6 +1575,7 @@ public partial class MainWindow : Window
                 BuildButton.IsEnabled = true;
                 RefreshStatus();
                 finished.TrySetResult();
+                if (unexpected) _ = RecoverIndexAsync(generation, directory);
             }
         }
     }
@@ -1405,7 +1589,7 @@ public partial class MainWindow : Window
             while (!_lifetime.IsCancellationRequested)
             {
                 // 窗口隐藏时放宽增量检查周期至 10 秒，唤出时由信号量立即唤醒同步。
-                await _monitorWake.WaitAsync(IsVisible ? 500 : 10_000, _lifetime.Token);
+                await _monitorWake.WaitAsync(!IsVisible ? 10_000 : IndexPressure.Load() >= 75 ? 1500 : 500, _lifetime.Token);
                 if (_loading) continue;
                 var before = _liveIndexes; var directory = _indexDirectory;
                 var failed = _failedIndexes; var pathCount = _indexPathCount; var retryAt = _indexRetryAt;
@@ -1554,8 +1738,11 @@ public partial class MainWindow : Window
         _lifetime.Cancel();
         _rustEngine?.Dispose();
         _rustEngine = null;
+        _filePreviews.Dispose();
         _queries.Dispose(); _loads.Dispose(); _catalogs.Dispose(); _icons.Dispose(); _hotkey?.Dispose();
         ShutdownTranslation();
+        ShutdownNotes();
+        ShutdownDialogJump();
         _desktopOrganizer?.Dispose();
         _capture?.Dispose();
         _clipboardQuick?.ShutdownClose();

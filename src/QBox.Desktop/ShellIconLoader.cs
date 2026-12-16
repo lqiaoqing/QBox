@@ -257,6 +257,9 @@ internal sealed class ShellIconLoader : IDisposable
         return source;
     }
 
+    // 只请求系统缩略图，无处理器时由预览面板保留文件信息，不放大通用图标。
+    internal static BitmapSource? PreviewThumbnail(string path) => ReadAtSize(new(path, 512), 0x0008);
+
     private static BitmapSource? ReadAtSize(IconKey key, uint flags = 0x0004)
     {
         var iid = typeof(IShellItemImageFactory).GUID;

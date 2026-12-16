@@ -18,13 +18,16 @@ public sealed class SearchCollector
         .Select(_ => new PriorityQueue<Row, Row>(new WorstFirst())).ToArray();
     private readonly int[] _capacity;
     private int _total;
+    private readonly SearchCategories? _categories;
     public PreparedQuery Query { get; }
 
-    public SearchCollector(string query, int limit = 50, CancellationToken cancellationToken = default)
+    public SearchCollector(string query, int limit = 50, CancellationToken cancellationToken = default,
+        SearchCategories? categories = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         Query = new FuzzyMatcher().Prepare(query);
         _limit = limit;
+        _categories = categories;
         _capacity = new int[_best.Length];
         Array.Fill(_capacity, limit);
         _cancellationToken = cancellationToken;
@@ -42,11 +45,13 @@ public sealed class SearchCollector
     // 调用方已用同一个 Query 核实名称或别名匹配，避免全盘命中在收集阶段重复扫描。
     public void AddMatched(IUniqueSearchSource source, ulong key, ReadOnlyMemory<char> name, SearchItemKind kind,
         ulong priority, HistorySignals history, bool applicationEntry = false, bool directExecutable = false, MatchResult? displayMatch = null,
-        bool supplemental = false)
+        bool supplemental = false, ReadOnlyMemory<char> originalName = default)
     {
         _cancellationToken.ThrowIfCancellationRequested();
         if (displayMatch != null && (!displayMatch.IsMatch || displayMatch.AlignmentScore <= 0))
             throw new ArgumentException("补充匹配必须具有有效分值", nameof(displayMatch));
+        // 去重和匹配已由来源完成。在排名截断前统计全部命中，避免漏掉首屏之外的类型。
+        if (_categories != null && !_categories.Include(kind, originalName.IsEmpty ? name.Span : originalName.Span)) return;
         _total = checked(_total + 1);
         if (_limit == 0) return;
         LauncherLane Lane(int value) => supplemental && history.ExactQuery == null && history.PrefixQuery == null ?

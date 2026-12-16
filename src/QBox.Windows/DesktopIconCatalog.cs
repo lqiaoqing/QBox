@@ -185,6 +185,12 @@ public static class DesktopIconCatalog
         int spacingX, int spacingY, int iconSize, double dpiScale, IReadOnlyList<(int X, int Y)> positions)
     {
         if (dpiScale <= 1.05 || spacingX <= 0 || spacingY <= 0) return (spacingX, spacingY);
+        // 若 GetSpacing 已明显大于当前 DPI 下图标与标签所需空间，说明已是缩放后的物理步长，
+        // 避免图标碰巧隔列/隔行摆放时被误判为未缩放并重复乘以 dpiScale。
+        var minScaledWidth = iconSize + (int)Math.Round(20 * dpiScale, MidpointRounding.AwayFromZero);
+        var minScaledHeight = iconSize + (int)Math.Round(36 * dpiScale, MidpointRounding.AwayFromZero);
+        if (spacingX >= minScaledWidth && spacingY >= minScaledHeight) return (spacingX, spacingY);
+
         var scaledX = (int)Math.Round(spacingX * dpiScale, MidpointRounding.AwayFromZero);
         var scaledY = (int)Math.Round(spacingY * dpiScale, MidpointRounding.AwayFromZero);
 

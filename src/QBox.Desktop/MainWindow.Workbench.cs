@@ -48,6 +48,8 @@ public partial class MainWindow
         _registeredHotkeyCapture = null;
         if (ToolHost.Content is ClipboardWorkbenchView previousClipboardView)
             previousClipboardView.Detach();
+        if (ToolHost.Content is QBox.Desktop.Notes.NotesWorkbenchView previousNotesView)
+            previousNotesView.Detach();
         _previewOpen = false;
         var previousPage = _page;
         _page = page;
@@ -56,29 +58,43 @@ public partial class MainWindow
         if (page == "Search")
         {
             ToolHost.Content = null;
-            if (IsVisible && _loaded && previousPage != "Search" && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full) _ = SearchAsync();
+            if (IsVisible && _loaded && previousPage != "Search" && _chrome.Kind == QBox.Core.Search.SearchChromeKind.Full)
+            {
+                StartSearchWarmup();
+                _ = SearchAsync();
+            }
         }
         else
         {
+            _searchWarmup.Cancel();
             _inputVersion = _queries.Cancel();
             _icons.CancelPending();
             _searching = _silentRefresh = false;
             ToolHost.Content = page == "Settings" ? BuildSettings() : BuildToolPage(page);
+            // 从搜索页切到速记等工具页时，释放搜索专用空闲缓存并温和裁剪工作集（保留底层 mmap 索引，切回搜索依然秒出）。
+            if (previousPage == "Search")
+            {
+                foreach (var live in _liveIndexes) live.View.ReleaseIdleCaches();
+                _icons.ReleaseIdleCache();
+                IdleWorkingSetReclaim.TrimCurrentProcess();
+            }
         }
         ApplyChrome();
         if (page == "Search" && IsVisible) FocusQueryBox();
+        if (page != previousPage && page is "Clipboard" or "Notes" or "Capture") RecordGraphics("page-" + page);
     }
 
     internal void ToggleClipboard()
     {
         if (_quitting || _clipboard == null) return;
-        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, OpenTranslateWithText);
+        _clipboardQuick ??= new ClipboardQuickWindow(_clipboard, ExpandClipboardToWorkbench, OpenTranslateWithText, SaveToNotes);
         if (_clipboardQuick.IsVisible)
         {
             _clipboardQuick.Hide();
             return;
         }
         _clipboardQuick.ShowAtTarget();
+        RecordGraphics("quick-clipboard");
     }
 
     private void ExpandClipboardToWorkbench(string query, ClipboardFilterKind filter, string? selectedId)
@@ -108,12 +124,12 @@ public partial class MainWindow
         _capture.StartCapture();
     }
 
-    private async void StartCaptureFromWorkbench(int historyIndex = -1)
+    private async void StartCaptureFromWorkbench(string? historyId = null)
     {
         if (_quitting || _capture == null) return;
         Hide();
         await Task.Delay(180);
-        if (!_quitting) _capture.StartCapture(historyIndex);
+        if (!_quitting) _capture.StartCapture(historyId);
     }
 
     private void OpenTranslateWithText(string text)
@@ -176,7 +192,15 @@ public partial class MainWindow
                     _clipboardFilter = filter;
                     _clipboardSelected = selected;
                 },
-                OpenTranslateWithText);
+                OpenTranslateWithText,
+                SaveToNotes);
+        }
+        if (page == "Notes" && _notes != null)
+        {
+            return new QBox.Desktop.Notes.NotesWorkbenchView(
+                _notes,
+                HotkeyRegistration.FormatClipboardDisplay(_settings.NotesHotkey),
+                ToggleNotes);
         }
         if (page == "Capture" && _capture != null)
             return BuildRealCapturePage();
@@ -612,7 +636,6 @@ public partial class MainWindow
             clearHistBtn.IsEnabled = histories.Count > 0;
             for (var i = 0; i < histories.Count; i++)
             {
-                var idx = i;
                 var entry = histories[i];
                 // 历史列表按缩略图宽度解码，避免加载所有原图。
                 var thumbBmp = capture.LoadHistoryCropBitmap(entry, decodePixelWidth: 320);
@@ -684,7 +707,7 @@ public partial class MainWindow
                     Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
                 };
                 var recapture = new MenuItem { Header = "重截" };
-                recapture.Click += (_, _) => StartCaptureFromWorkbench(idx);
+                recapture.Click += (_, _) => StartCaptureFromWorkbench(entry.Id);
                 var delete = new MenuItem { Header = "删除", Foreground = danger };
                 delete.Click += (_, _) => capture.DeleteHistoryEntry(entry.Id);
                 menu.Items.Add(recapture);
@@ -916,7 +939,27 @@ public partial class MainWindow
         RefreshStatus();
         return _notice == null;
     }
-    private void ToggleAutoUpdate() { _settings = _settings with { AutoUpdate = !_settings.AutoUpdate }; SaveSettings(); if (!_settings.AutoUpdate) _update?.Cancel(); else _ = UpdateAsync(); }
+    private async void ToggleAutoUpdate()
+    {
+        _settings = _settings with { AutoUpdate = !_settings.AutoUpdate };
+        SaveSettings();
+        if (!_settings.AutoUpdate)
+        {
+            ++_watchGeneration;
+            _workerWarning = null;
+            try { _update?.Cancel(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // 无法写入取消标志时，让轮询退出并释放租约，后台仍可检测到主程序已放弃任务。
+                _store.Log(error);
+                _updateCts?.Cancel();
+            }
+            RefreshStatus();
+            return;
+        }
+        if (_update?.CancelRequested == true && _updateFinished != null) await _updateFinished.Task;
+        if (_settings.AutoUpdate) await UpdateAsync();
+    }
     private async void ToggleResultShortcuts() { _settings = _settings with { ResultShortcuts = !_settings.ResultShortcuts }; SaveSettings(); await SearchAsync(); }
     private void OpenDataDirectory()
     {

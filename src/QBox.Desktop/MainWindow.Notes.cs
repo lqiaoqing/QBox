@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
+using QBox.Core.Notes;
+using QBox.Desktop.Notes;
+using QBox.Desktop.Translation;
+using QBox.Windows.Clipboard;
+using QBox.Windows.Translation;
+
+namespace QBox.Desktop;
+
+public partial class MainWindow
+{
+    private NotesService? _notes;
+    private NotesQuickWindow? _notesQuick;
+    private readonly List<NotesPinWindow> _pinnedNoteWindows = [];
+
+    private void InitializeNotes()
+    {
+        var directory = ResolveNotesDirectory();
+        _notes = new NotesService(
+            directory,
+            Dispatcher,
+            _store.Log,
+            _settings.NotesDraft,
+            PinNoteToScreen,
+            PinAttachmentBitmapToScreen,
+            GrabSelectionForNotesAsync);
+    }
+
+    private void PinAttachmentBitmapToScreen(BitmapSource bitmap)
+    {
+        if (_quitting || _capture == null) return;
+        var cursor = System.Windows.Forms.Cursor.Position;
+        var area = System.Windows.Forms.Screen.FromPoint(cursor).WorkingArea;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        var scaleX = dpi.DpiScaleX <= 0 ? 1.0 : dpi.DpiScaleX;
+        var scaleY = dpi.DpiScaleY <= 0 ? 1.0 : dpi.DpiScaleY;
+        var dipW = bitmap.PixelWidth / scaleX;
+        var dipH = bitmap.PixelHeight / scaleY;
+        var maxW = (area.Width / scaleX) * 0.78;
+        var maxH = (area.Height / scaleY) * 0.78;
+        var ratio = Math.Min(1.0, Math.Min(maxW / Math.Max(1, dipW), maxH / Math.Max(1, dipH)));
+        var targetW = Math.Max(120, dipW * ratio);
+        var targetH = Math.Max(90, dipH * ratio);
+        var left = (area.Left / scaleX) + ((area.Width / scaleX) - targetW) / 2.0;
+        var top = (area.Top / scaleY) + ((area.Height / scaleY) - targetH) / 2.0;
+        _capture.CreatePin(bitmap, left, top, targetW, targetH);
+    }
+
+    private string ResolveNotesDirectory() =>
+        string.IsNullOrWhiteSpace(_settings.NotesStorageDirectory)
+            ? Path.Combine(_options.StateDirectory, "notes")
+            : Path.GetFullPath(_settings.NotesStorageDirectory);
+
+    private async Task<string?> GrabSelectionForNotesAsync(nint targetWindow)
+    {
+        if (_clipboard == null || targetWindow == 0) return null;
+        if (!ClipboardTargetPaster.RestoreFocus(targetWindow)) return null;
+        await Task.Delay(35);
+        return await SelectionTextGrabber.GrabAsync(
+            targetWindow,
+            new WindowInteropHelper(this).Handle,
+            0,
+            AccessibleSelectionReader.ReadAsync,
+            _clipboard.SuspendCapture,
+            _clipboard.SuppressCaptureSequence,
+            _lifetime.Token);
+    }
+
+    internal void ToggleNotes()
+    {
+        if (_quitting || _notes == null) return;
+        _notesQuick ??= new NotesQuickWindow(
+            _notes,
+            ExpandNotesToWorkbench,
+            () => (_settings.NotesQuickLeft, _settings.NotesQuickTop),
+            (left, top) =>
+            {
+                _settings = _settings with { NotesQuickLeft = left, NotesQuickTop = top };
+                SaveSettings();
+            });
+        if (_notesQuick.IsVisible)
+        {
+            _notesQuick.Hide();
+            return;
+        }
+        _notesQuick.ShowAtTarget();
+        RecordGraphics("quick-notes");
+    }
+
+    internal void ExpandNotesToWorkbench()
+    {
+        var wasVisible = IsVisible;
+        if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
+        _chrome.TryExpandToFull();
+        SetPage("Notes");
+        ApplyChromeAfterKindChange();
+        if (!wasVisible) PlaceWindow(true);
+        WindowState = WindowState.Normal;
+        ActivateWindow();
+    }
+
+    internal void SaveToNotes(string? content, string sourceTitle, byte[]? imageBytes = null)
+    {
+        if (_quitting || _notes == null) return;
+        var saved = _notes.SaveFromExternal(content, sourceTitle, imageBytes);
+        if (saved != null)
+            _tray?.ShowBalloonTip(2000, "QBox 速记", $"已存入速记（{sourceTitle}）", System.Windows.Forms.ToolTipIcon.Info);
+    }
+
+    private void PinNoteToScreen(NoteCard card)
+    {
+        if (_quitting || _notes == null) return;
+        var existing = _pinnedNoteWindows.Find(w => w.CardId == card.Id);
+        if (existing != null)
+        {
+            existing.Activate();
+            return;
+        }
+        var pin = new NotesPinWindow(card, _notes);
+        pin.Closed += (_, _) => _pinnedNoteWindows.Remove(pin);
+        _pinnedNoteWindows.Add(pin);
+        pin.Show();
+    }
+
+    private void ShutdownNotes()
+    {
+        _notes?.FlushDraft();
+        foreach (var pin in _pinnedNoteWindows.ToArray())
+            pin.Close();
+        _pinnedNoteWindows.Clear();
+        _notesQuick?.ShutdownClose();
+        _notesQuick = null;
+    }
+
+    private bool SetNotesHotkey(string setting)
+    {
+        if (_hotkey?.SetNotes(setting) != true)
+        {
+            _notice = _hotkey?.LastError == 1409 ? "速记快捷键已被其他功能或软件占用，请换一个组合。" : "速记快捷键注册失败。";
+            return false;
+        }
+        _settings = _settings with { NotesHotkey = _hotkey.NotesSetting };
+        SaveSettings();
+        _notice = string.IsNullOrEmpty(_hotkey.NotesSetting) ? "已禁用速记快捷键" : $"速记快捷键已设为 {_hotkey.NotesDisplay}";
+        return true;
+    }
+
+    private void AddNotesSettings(Panel page)
+    {
+        var group = AddSettingsGroup(page, "速记");
+        AddSettingsRow(group, "速记浮窗快捷键", BuildHotkeySelector(
+            [new(DesktopDefaults.NotesHotkey, "Ctrl + 3（默认）"), new("", "禁用")],
+            _hotkey?.NotesSetting ?? _settings.NotesHotkey,
+            HotkeyRegistration.FormatClipboardDisplay,
+            SetNotesHotkey,
+            () => _hotkey?.NotesSetting ?? _settings.NotesHotkey,
+            () => _hotkey?.NotesDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.NotesHotkey)),
+            "在任意窗口唤起卡片流速记浮窗，自动保留未发送草稿");
+
+        var dirValue = SettingsValue(ResolveNotesDirectory());
+        var dirButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        var openBtn = Button("打开目录", (_, _) => _notes?.OpenStorageDirectory());
+        openBtn.Margin = new Thickness(0, 0, 6, 0);
+        var pickBtn = Button("更改目录", (_, _) =>
+        {
+            using var dialog = new System.Windows.Forms.FolderBrowserDialog
+            {
+                Description = "选择 QBox 速记存储目录（保存 .md 卡片与图片附件）",
+                SelectedPath = ResolveNotesDirectory()
+            };
+            if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                return;
+            _settings = _settings with { NotesStorageDirectory = dialog.SelectedPath };
+            SaveSettings();
+            _notes?.SwitchStorageDirectory(dialog.SelectedPath);
+            dirValue.Text = ResolveNotesDirectory();
+        });
+        pickBtn.Margin = new Thickness(0);
+        dirButtons.Children.Add(openBtn);
+        dirButtons.Children.Add(pickBtn);
+        AddSettingsRow(group, "本地笔记目录", dirButtons, "每张卡片均保存为标准 .md 文件，方便直接查阅与备份");
+        AddSettingsRow(group, "当前路径", dirValue);
+    }
+}

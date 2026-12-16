@@ -17,14 +17,18 @@ internal static class DesktopProjectProbe
 {
     internal static void Run(MainWindow owner)
     {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        var organizerField = typeof(MainWindow).GetField("_desktopOrganizer", members)!;
+        var previousOrganizer = organizerField.GetValue(owner);
         var directory = Directory.CreateTempSubdirectory("qbox-desktop-projects-");
         try
         {
-            const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
             var type = typeof(MainWindow).Assembly.GetType("QBox.Desktop.Organization.DesktopOrganizer", true)!;
             using var organizer = (IDisposable)Activator.CreateInstance(type, members, null,
                 [owner, directory.FullName, (Action<Exception>)(error => throw new InvalidDataException("项目管理无法保存", error)),
                     (Func<string, bool>)(_ => true)], null)!;
+            // 设置页和桌面整理页共用此探针的整理器与独立配置。
+            organizerField.SetValue(owner, organizer);
             var stateField = type.GetField("_state", members)!;
             DesktopOrganizerState Current() => (DesktopOrganizerState)stateField.GetValue(organizer)!;
             var fence = new DesktopFence(Guid.NewGuid(), "第一个格子");
@@ -84,6 +88,9 @@ internal static class DesktopProjectProbe
                 "登录启动应在通用设置");
             Check(HasLabel(settings, "整理快捷键") && HasLabel(settings, "当前：已禁用"), "整理快捷键默认应禁用");
             Check(Find<Button>(settings).Any(button => Equals(button.Content, "录入自定义…")), "整理快捷键缺少自定义录入");
+            var hideOnRestore = Find<CheckBox>(settings).Single(toggle =>
+                AutomationProperties.GetName(toggle) == "恢复桌面时隐藏桌面助手");
+            Check(hideOnRestore.IsChecked == false, "恢复桌面默认应保留助手");
             Check(HasLabel(panel, "显示桌面助手") && HasLabel(panel, "本地天气") && !HasLabel(settings, "显示桌面助手"),
                 "桌面助手和天气应在桌面整理页");
             Check(!HasLabel(panel, "天气城市") && !HasLabel(settings, "双击桌面空白处隐藏或显示项目"),
@@ -132,9 +139,17 @@ internal static class DesktopProjectProbe
             stateField.SetValue(organizer, Current() with { Widgets = preferences });
 
             // 走快捷键的实际整理切换入口，助手探针始终保持未挂到 Explorer 的状态。
+            var toggleArrangement = type.GetMethod("ToggleArrangement", members)!;
+            toggleArrangement.Invoke(organizer, null);
+            Check(!Current().Enabled && !Current().HideAssistantOnRestore && Current().AssistantVisible &&
+                !closed && ReferenceEquals(widgetWindows["assistant"], assistant) && HasLabel(assistant, "一键整理"),
+                "默认恢复桌面应保留助手和一键整理入口");
+            stateField.SetValue(organizer, Current().WithArrangementEnabled(true));
+            hideOnRestore.IsChecked = true;
+            hideOnRestore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             var transferring = type.GetField("_transferring", members)!;
             transferring.SetValue(organizer, true);
-            type.GetMethod("ToggleArrangement", members)!.Invoke(organizer, null);
+            toggleArrangement.Invoke(organizer, null);
             Check(Current().Enabled && !closed, "文件传输结束前不能恢复桌面或关闭助手");
             transferring.SetValue(organizer, false);
             type.GetMethod("RunQueuedAction", members)!.Invoke(organizer, null);
@@ -228,6 +243,7 @@ internal static class DesktopProjectProbe
         }
         finally
         {
+            organizerField.SetValue(owner, previousOrganizer);
             foreach (var file in directory.EnumerateFiles()) file.Delete();
             directory.Delete();
         }
@@ -270,19 +286,37 @@ internal static class DesktopProjectProbe
         // 模拟后台拿到正式发行版，核对更新入口能在原页面切换，并忽略已安装版本。
         var apply = windowType.GetMethod("ApplyBackgroundProductUpdate", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var action = Find<Button>(general).Single(button => Equals(button.Content, "检查更新"));
-        var titleButton = (Button)owner.FindName("TitleUpdateButton");
+        var menuButton = (Button)owner.FindName("MenuButton");
+        var dot = (FrameworkElement)owner.FindName("MenuUpdateDot");
+        var menu = (ContextMenu)windowType.GetMethod("BuildGlobalMenu", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(owner, null)!;
+        var check = (MenuItem)menu.Items[0];
+        var card = (MenuItem)menu.Items[1];
+        Check(Equals(check.Header, "检查更新") && check.StaysOpenOnClick && card.StaysOpenOnClick,
+            "全局菜单缺少可原位反馈的检查更新入口");
         var current = Parse(fixture.Replace(version.ToString(), installed.ToString(3), StringComparison.Ordinal))!;
         apply.Invoke(owner, [current]);
-        Check(Equals(action.Content, "检查更新") && titleButton.Visibility == Visibility.Collapsed,
+        Check(Equals(action.Content, "检查更新") && dot.Visibility == Visibility.Collapsed && card.Visibility == Visibility.Collapsed,
             "已安装版本被识别为新版");
         apply.Invoke(owner, [update]);
         Check(Equals(action.Content, "下载并安装") && Find<TextBlock>(general).Any(item => item.Text.Contains($"发现新版 {version}")),
             "后台发现新版时没有刷新产品更新入口");
-        Check(titleButton.Visibility == Visibility.Visible && ((string)titleButton.ToolTip).Contains(version.ToString()),
-            "后台发现新版时没有在顶栏显示带版本号的入口");
-        CheckTitleProductDownload(owner, titleButton, apply, update.GetType(), version, bytes, hash, action);
+        Check(dot.Visibility == Visibility.Visible && ((string)menuButton.ToolTip).Contains(version.ToString()) && card.IsEnabled,
+            "后台发现新版时没有显示菜单圆点和下载入口");
+        // 已发现新版时点击「检查更新」仍应重新检查，不能误触发安装包下载。
+        var pendingCheck = typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(update.GetType()).Invoke(null, [current]);
+        windowType.GetField("_productUpdateCheck", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(owner, pendingCheck);
+        check.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(dot.Visibility == Visibility.Collapsed && !card.IsEnabled && card.Visibility == Visibility.Visible &&
+            AutomationProperties.GetName(card) == "当前已是最新版。" && Equals(action.Content, "检查更新"),
+            "菜单检查没有按已安装版本刷新更新状态");
+        // 关闭菜单只清除本次检查提示，设置页仍可显示检查结果。
+        menu.RaiseEvent(new RoutedEventArgs(ContextMenu.ClosedEvent));
+        Check(card.Visibility == Visibility.Collapsed && Find<TextBlock>(general).Any(item => item.Text == "当前已是最新版。"),
+            "关菜单后仍保留检查提示，或误清除了设置页状态");
+        CheckMenuProductDownload(owner, menu, menuButton, check, card, dot, apply, update.GetType(), version, bytes, hash, action);
         apply.Invoke(owner, [null]);
-        Check(Equals(action.Content, "检查更新") && titleButton.Visibility == Visibility.Collapsed, "已撤回安装包仍可下载");
+        Check(Equals(action.Content, "检查更新") && dot.Visibility == Visibility.Collapsed && card.Visibility == Visibility.Collapsed,
+            "已撤回安装包仍可下载");
 
         string Save(byte[] content)
         {
@@ -309,8 +343,8 @@ internal static class DesktopProjectProbe
         }
     }
 
-    private static void CheckTitleProductDownload(MainWindow owner, Button titleButton, MethodInfo apply, Type updateType,
-        Version version, byte[] bytes, string hash, Button settingsAction)
+    private static void CheckMenuProductDownload(MainWindow owner, ContextMenu menu, Button menuButton, MenuItem check, MenuItem card,
+        FrameworkElement dot, MethodInfo apply, Type updateType, Version version, byte[] bytes, string hash, Button settingsAction)
     {
         // 只在回环连接提供分段的损坏数据，验证实际点击和下载进度，同时确保探针不会运行安装器。
         using var server = new TcpListener(IPAddress.Loopback, 0);
@@ -318,12 +352,14 @@ internal static class DesktopProjectProbe
         var url = new Uri($"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}/probe.exe");
         var localUpdate = Activator.CreateInstance(updateType, [version, url, (long)bytes.Length, hash]);
         apply.Invoke(owner, [localUpdate]);
-        var status = (TextBlock)owner.FindName("TitleUpdateStatus");
+        var titleProgress = (ProgressBar)owner.FindName("MenuUpdateProgress");
+        var menuProgress = Find<ProgressBar>((Border)card.Header).Single();
         var page = typeof(MainWindow).GetField("_page", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var originalPage = page.GetValue(owner);
-        titleButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        Check(!titleButton.IsEnabled && !settingsAction.IsEnabled && status.Text == "0%" && Equals(page.GetValue(owner), originalPage),
-            "顶栏点击应在原页面开始下载并阻止重复操作");
+        card.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(menuButton.IsEnabled && !check.IsEnabled && !card.IsEnabled && !settingsAction.IsEnabled &&
+            titleProgress.Visibility == Visibility.Visible && titleProgress.Value == 0 && Equals(page.GetValue(owner), originalPage),
+            "菜单下载应留在原页面、显示进度并阻止重复操作");
 
         var incoming = server.AcceptTcpClientAsync();
         Program.Wait(() => incoming.IsCompleted);
@@ -332,18 +368,24 @@ internal static class DesktopProjectProbe
         stream.ReadTimeout = 5000;
         using var request = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
         Check(request.ReadLine() is { } firstLine && firstLine.StartsWith("GET /probe.exe ", StringComparison.Ordinal),
-            "顶栏点击没有直接请求安装包");
+            "菜单下载没有直接请求安装包");
         while (request.ReadLine() is { Length: > 0 }) { }
         var response = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
         stream.Write(response);
         var half = bytes.Length / 2;
         stream.Write(bytes, 0, half);
-        Program.Wait(() => status.Text == $"{100 * half / bytes.Length}%");
+        var expected = 100 * half / bytes.Length;
+        Program.Wait(() => titleProgress.Value == expected && menuProgress.Value == expected);
+        menu.RaiseEvent(new RoutedEventArgs(ContextMenu.ClosedEvent));
+        Check(card.Visibility == Visibility.Visible && menuProgress.Visibility == Visibility.Visible &&
+            AutomationProperties.GetName(card).EndsWith($"{expected}%"),
+            "菜单内外的进度未同步");
         var damaged = bytes[half..];
         damaged[^1] ^= 1;
         stream.Write(damaged);
-        Program.Wait(() => titleButton.IsEnabled);
-        Check(titleButton.Visibility == Visibility.Visible && status.Text == "重试" && settingsAction.IsEnabled,
-            "校验失败后顶栏和设置必须恢复为可重试状态");
+        Program.Wait(() => card.IsEnabled);
+        Check(dot.Visibility == Visibility.Visible && titleProgress.Visibility == Visibility.Collapsed &&
+            AutomationProperties.GetName(card).Contains("重试") && check.IsEnabled && settingsAction.IsEnabled,
+            "校验失败后应恢复圆点和重试入口");
     }
 }

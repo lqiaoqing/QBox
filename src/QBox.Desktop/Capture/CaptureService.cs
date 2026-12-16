@@ -1,4 +1,5 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -18,9 +19,17 @@ internal sealed class CaptureService : IDisposable
     private readonly Func<string?> _getSaveDirectory;
     private readonly Action<Exception> _log;
     private readonly Action<string>? _openTranslate;
+    private readonly Action<string?, string, byte[]?>? _saveToNotes;
     private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly CaptureRegionHistory _regionHistory = new();
     private readonly CaptureHistoryStore _historyStore;
+    private readonly Lock _historyGate = new();
+    private readonly SemaphoreSlim _historySlots = new(2);
+    private Task _historyTail = Task.CompletedTask;
+    private int _historyGeneration;
+    private bool _disposed;
+    // 仅同一张冻结的成品图复用编码，位图释放后不持有历史 PNG 缓冲。
+    private readonly ConditionalWeakTable<BitmapSource, Lazy<byte[]>> _encoded = new();
     private readonly List<PinImageWindow> _pins = [];
     private CaptureOverlayWindow? _activeOverlay;
     private bool _preferOpenOcrPanelOnShiftC = true;
@@ -28,6 +37,7 @@ internal sealed class CaptureService : IDisposable
 
     public event Action? PinsChanged;
     public event Action? HistoryChanged;
+    public event Action? CaptureRendered;
     public event Action? CaptureSessionEnded;
 
     public CaptureService(
@@ -37,13 +47,15 @@ internal sealed class CaptureService : IDisposable
         int historyMaxEntries,
         string? stateDirectory = null,
         Action<string>? openTranslate = null,
-        Action<bool>? onEnhancedEngineChanged = null)
+        Action<bool>? onEnhancedEngineChanged = null,
+        Action<string?, string, byte[]?>? saveToNotes = null)
     {
         _clipboard = clipboard;
         _getSaveDirectory = getSaveDirectory;
         _log = log;
         _openTranslate = openTranslate;
         _onEnhancedEngineChanged = onEnhancedEngineChanged;
+        _saveToNotes = saveToNotes;
         var baseDir = string.IsNullOrWhiteSpace(stateDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QBox")
             : stateDirectory;
@@ -54,7 +66,7 @@ internal sealed class CaptureService : IDisposable
     public CaptureHistoryStore HistoryStore => _historyStore;
     public bool HasActiveOverlay => _activeOverlay != null;
 
-    public void StartCapture(int initialHistoryIndex = -1)
+    public void StartCapture(string? initialHistoryId = null)
     {
         if (_activeOverlay != null)
         {
@@ -63,25 +75,33 @@ internal sealed class CaptureService : IDisposable
         }
         try
         {
+            var history = _historyStore.Entries.ToArray();
+            var initialHistoryIndex = initialHistoryId == null ? -1 : Array.FindIndex(history, item => item.Id == initialHistoryId);
+            if (initialHistoryId != null && initialHistoryIndex < 0) return;
             var (cx, cy) = ScreenCapture.GetCursorPosition();
             NativeUiaSession.WarmupAtPoint(cx, cy);
             var screen = ScreenCapture.CaptureAllScreens();
             var overlay = new CaptureOverlayWindow(
                 screen,
                 _regionHistory,
-                _historyStore,
+                history,
                 TryLoadHistoryScreen,
                 RecordCaptureHistory,
                 CopyBitmap,
                 CopyColorText,
                 CopyOcrText,
                 _openTranslate,
+                text => _saveToNotes?.Invoke(text, "来自截图 OCR", null),
                 (bmp, res) => OpenOcrWorkbench(bmp, res, autoCopyWhenReady: res == null),
                 () => _preferOpenOcrPanelOnShiftC,
                 (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),
                 SaveBitmap,
                 initialHistoryIndex);
             _activeOverlay = overlay;
+            overlay.ContentRendered += (_, _) =>
+            {
+                if (ReferenceEquals(_activeOverlay, overlay)) CaptureRendered?.Invoke();
+            };
             overlay.Closed += (_, _) =>
             {
                 if (ReferenceEquals(_activeOverlay, overlay)) _activeOverlay = null;
@@ -213,17 +233,19 @@ internal sealed class CaptureService : IDisposable
 
     private void ScheduleReclaimLargeCaptureBuffers()
     {
+        if (_disposed) return;
         // 必须等 Close() 退栈后再回收，且严禁使用阻塞式 LOH 压缩（blocking: true）：
         // 阻塞 GC 会暂停 UI 线程超过 LowLevelHooksTimeout，导致双击 Ctrl 的 WH_KEYBOARD_LL 钩子被系统静默摘除。
         _reclaimCts?.Cancel();
         _reclaimCts?.Dispose();
         var cts = new CancellationTokenSource();
         _reclaimCts = cts;
+        var token = cts.Token;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(800, cts.Token);
+                await Task.Delay(800, token);
                 if (cts.IsCancellationRequested || _activeOverlay != null) return;
                 GC.Collect(2, GCCollectionMode.Forced, blocking: false);
                 GC.WaitForPendingFinalizers();
@@ -244,8 +266,9 @@ internal sealed class CaptureService : IDisposable
                 : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
             if (!normalized.IsFrozen) normalized.Freeze();
 
-            var pngBytes = EncodePng(normalized);
-            var published = _clipboard?.PublishCapturedImage(pngBytes, normalized.PixelWidth, normalized.PixelHeight) ?? false;
+            // 复制仍在用户操作内完成，避免稍后覆盖用户新复制的内容。直接用当前像素生成 DIB。
+            var pngBytes = CropPng(source);
+            var published = _clipboard?.PublishCapturedImage(pngBytes, normalized) ?? false;
             if (!published)
                 Clipboard.SetImage(normalized);
         }
@@ -286,22 +309,32 @@ internal sealed class CaptureService : IDisposable
 
     public void DeleteHistoryEntry(string id)
     {
-        if (_historyStore.Delete(id))
-            HistoryChanged?.Invoke();
+        lock (_historyGate)
+            if (!_historyStore.Delete(id)) return;
+        HistoryChanged?.Invoke();
     }
 
     public void SetHistoryMaxEntries(int maxEntries)
     {
-        var previousCount = _historyStore.Count;
-        _historyStore.SetMaxEntries(maxEntries);
-        if (_historyStore.Count != previousCount) HistoryChanged?.Invoke();
+        lock (_historyGate)
+        {
+            var previousCount = _historyStore.Count;
+            _historyStore.SetMaxEntries(maxEntries);
+            if (_historyStore.Count == previousCount) return;
+        }
+        HistoryChanged?.Invoke();
     }
 
     public void ClearHistory()
     {
         try
         {
-            _historyStore.Clear();
+            lock (_historyGate)
+            {
+                _historyStore.Clear();
+                // 排队中或正在编码的旧截图不能在清空之后重新出现。
+                _historyGeneration++;
+            }
             HistoryChanged?.Invoke();
         }
         catch (IOException error) { _log(error); }
@@ -360,35 +393,44 @@ internal sealed class CaptureService : IDisposable
         }
     }
 
-    private void RecordCaptureHistory(CapturedScreen screen, CaptureRect selection, BitmapSource cropBitmap)
+    private void RecordCaptureHistory(CapturedScreen screen, CaptureRect selection, BitmapSource cropBitmap, BitmapSource? desktop)
     {
-        try
+        // 仅将冻结底图交给后台，既不重复创建整屏位图，也不在队列里同时持有原始像素数组。
+        if (desktop is { IsFrozen: false, CanFreeze: true }) desktop.Freeze();
+        if (desktop?.IsFrozen != true) desktop = null;
+        var pixels = desktop == null ? screen.BgraPixels : null;
+        var (left, top, width, height) = (screen.VirtualLeft, screen.VirtualTop, screen.Width, screen.Height);
+        var generation = _historyGeneration;
+        var capturedAt = DateTimeOffset.Now;
+        // 后台依次编码和提交，最多保留两份待写整屏，避免高频截图堆积无界像素缓冲。
+        _historySlots.Wait();
+        _historyTail = _historyTail.ContinueWith(_ =>
         {
-            var cropNorm = cropBitmap.Format == PixelFormats.Bgra32
-                ? cropBitmap
-                : new FormatConvertedBitmap(cropBitmap, PixelFormats.Bgra32, null, 0);
-            if (!cropNorm.IsFrozen) cropNorm.Freeze();
-            var cropBytes = EncodePng(cropNorm);
+            try
+            {
+                if (generation != Volatile.Read(ref _historyGeneration)) return;
+                var cropBytes = CropPng(cropBitmap);
+                var screenSource = desktop ?? BitmapSource.Create(
+                    width, height, 96, 96, PixelFormats.Bgra32, null, pixels!, width * 4);
+                var screenBytes = EncodePng(screenSource);
+                lock (_historyGate)
+                {
+                    if (generation != _historyGeneration) return;
+                    _historyStore.Record(screenBytes, cropBytes, left, top, width, height, selection, capturedAt);
+                }
+                HistoryChanged?.Invoke();
+            }
+            catch (Exception error) { _log(error); }
+            finally { _historySlots.Release(); }
+        }, TaskScheduler.Default);
+    }
 
-            var screenSource = BitmapSource.Create(
-                screen.Width, screen.Height, 96, 96, PixelFormats.Bgra32, null, screen.BgraPixels, screen.Stride);
-            screenSource.Freeze();
-            var screenBytes = EncodePng(screenSource);
-
-            _historyStore.Record(
-                screenBytes,
-                cropBytes,
-                screen.VirtualLeft,
-                screen.VirtualTop,
-                screen.Width,
-                screen.Height,
-                selection);
-            HistoryChanged?.Invoke();
-        }
-        catch (Exception error)
-        {
-            _log(error);
-        }
+    private byte[] CropPng(BitmapSource source)
+    {
+        static byte[] Encode(BitmapSource bitmap) => EncodePng(bitmap.Format == PixelFormats.Bgra32
+            ? bitmap : new FormatConvertedBitmap(bitmap, PixelFormats.Bgra32, null, 0));
+        if (!source.IsFrozen) return Encode(source);
+        return _encoded.GetValue(source, static bitmap => new Lazy<byte[]>(() => Encode(bitmap))).Value;
     }
 
     private static byte[] EncodePng(BitmapSource source)
@@ -418,9 +460,12 @@ internal sealed class CaptureService : IDisposable
                 FileName = $"QBox-Capture-{DateTime.Now:yyyyMMdd-HHmmss}.png"
             };
             if (picker.ShowDialog() != true) return false;
-            BitmapEncoder encoder = Path.GetExtension(picker.FileName).Equals(".jpg", StringComparison.OrdinalIgnoreCase)
-                ? new JpegBitmapEncoder { QualityLevel = 95 }
-                : new PngBitmapEncoder();
+            if (!Path.GetExtension(picker.FileName).Equals(".jpg", StringComparison.OrdinalIgnoreCase))
+            {
+                File.WriteAllBytes(picker.FileName, CropPng(source));
+                return true;
+            }
+            var encoder = new JpegBitmapEncoder { QualityLevel = 95 };
             encoder.Frames.Add(BitmapFrame.Create(source));
             using var fs = File.Create(picker.FileName);
             encoder.Save(fs);
@@ -435,6 +480,11 @@ internal sealed class CaptureService : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        // 写入任务不会同步回调 UI；正常退出等待已确认的截图落盘。
+        _historyTail.GetAwaiter().GetResult();
+        _historySlots.Dispose();
         _reclaimCts?.Cancel();
         _reclaimCts?.Dispose();
         _reclaimCts = null;

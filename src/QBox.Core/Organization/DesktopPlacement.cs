@@ -51,4 +51,38 @@ public static class DesktopPlacement
         var y = (int)Math.Clamp(Math.Round(area.Top + anchor.OffsetY * monitor.Scale), area.Top, Math.Max(area.Top, area.Bottom - cellHeight));
         return saved with { Monitor = monitor.Name, X = x, Y = y, Anchor = anchor };
     }
+
+    /// <summary>
+    /// 将已有散放图标投影到当前屏幕网格；若因休眠唤醒时的 DPI 瞬态切换、分辨率变化或临时冲突需要暂放空格，
+    /// 仍保留原锚点，确保屏幕恢复正常后能回到原位而不会被错误锚点永久覆盖。
+    /// </summary>
+    public static DesktopLoosePosition ResolveKnown(DesktopLoosePosition prior, IReadOnlyList<DesktopMonitorGeometry> monitors,
+        DesktopMonitorGeometry monitor, int originX, int originY, int cellWidth, int cellHeight, int iconSize,
+        IEnumerable<DesktopLoosePosition> occupied)
+    {
+        var candidate = Project(prior, monitors, monitor, iconSize, cellHeight);
+        var area = monitor.WorkArea;
+        var onGrid = candidate.X >= originX && candidate.Y >= originY &&
+            (candidate.X - originX) % cellWidth == 0 &&
+            (candidate.Y - originY) % cellHeight == 0;
+        var inArea = candidate.X >= area.Left && candidate.X < area.Right &&
+            candidate.Y >= area.Top && candidate.Y < area.Bottom;
+        var collides = occupied.Any(item => item.Monitor.Equals(candidate.Monitor, StringComparison.OrdinalIgnoreCase) &&
+            Overlaps(item.X, item.Y, candidate.X, candidate.Y, cellWidth, cellHeight));
+        if (inArea && onGrid && !collides)
+        {
+            return candidate with
+            {
+                GridCol = (candidate.X - originX) / cellWidth,
+                GridRow = (candidate.Y - originY) / cellHeight
+            };
+        }
+        var slot = FreeSlots(monitor, originX, originY, cellWidth, cellHeight, iconSize, occupied,
+                (candidate.X + iconSize / 2.0, candidate.Y + iconSize / 2.0))
+            .Cast<DesktopGridSlot?>().FirstOrDefault();
+        if (slot is not { } picked) return candidate;
+        var placed = Capture(prior.Target, monitor, picked.Column, picked.Row, picked.X, picked.Y);
+        // 仅在自动重排时保留既有锚点；用户主动拖动或排序会直接调用 Capture 更新锚点。
+        return prior.Anchor is { } anchor ? placed with { Anchor = anchor } : placed;
+    }
 }
