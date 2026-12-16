@@ -38,6 +38,9 @@ internal static class Program
             Console.WriteLine("Application resources passed");
             return 0;
         }
+        if (args is ["--probe-wait"]) { Thread.Sleep(1800); return 7; }
+        var recoveryOnly = args is ["--index-recovery-only"];
+        if (recoveryOnly) args = [Path.Combine("work", "watch-probe", Guid.NewGuid().ToString("N"))];
         var organizationOnly = args is ["--desktop-organization-only"];
         var previewOnly = args is ["--search-preview-only"];
         if (previewOnly) args = ["work/search-preview/state"];
@@ -73,7 +76,17 @@ internal static class Program
         var store = Activator.CreateInstance(typeof(MainWindow).Assembly.GetType("QBox.Desktop.DesktopStore")!,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
-            [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: false)], null)!;
+            [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: recoveryOnly)], null)!;
+        if (recoveryOnly)
+        {
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            app.Dispatcher.InvokeAsync(async () =>
+            {
+                try { await IndexRecoveryProbe.Run(window, root); app.Shutdown(0); }
+                catch (Exception error) { Console.Error.WriteLine(error); app.Shutdown(1); }
+            });
+            return app.Run();
+        }
         if (previewOnly)
         {
             // 使用同名文件验证快速切换、截断和关闭后的资源释放，不打开目标文件。

@@ -159,8 +159,10 @@ public partial class MainWindow : Window
             _store.SettingsUnavailable ? int.MaxValue : _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); },
             SaveToNotes);
+        _capture.CaptureRendered += () => RecordGraphics("capture-open");
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {
+            RecordGraphics("capture-end");
             if (!_quitting) _hotkey?.EnsureKeyboardHook();
             if (!_quitting && !IsVisible)
             {
@@ -449,7 +451,8 @@ public partial class MainWindow : Window
             return;
         }
         // 剪贴板面板可见或前台任务正在执行时延后裁剪，保留定时器等待下一轮重试。
-        if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        if (_clipboardQuick?.IsVisible == true || _notesQuick?.IsVisible == true ||
+            _capture?.HasActiveOverlay == true || _searching || _loading || _opening) return;
         _idleReclaim.Stop();
         ReclaimIdleMemory();
     }
@@ -461,7 +464,8 @@ public partial class MainWindow : Window
             _deactivatedReclaim.Stop();
             return;
         }
-        if ((_clipboardQuick?.IsVisible == true) || _searching || _loading || _opening) return;
+        if (_clipboardQuick?.IsVisible == true || _notesQuick?.IsVisible == true ||
+            _capture?.HasActiveOverlay == true || _searching || _loading || _opening) return;
         _deactivatedReclaim.Stop();
         ReclaimIdleMemory();
     }
@@ -481,7 +485,8 @@ public partial class MainWindow : Window
     {
         _indexReclaim.Stop();
         if (_quitting || IsVisible || Environment.WorkingSet - _lastReclaimWorkingSet < IndexWorkingSetGrowth) return;
-        if (_refreshingIndexes || _loading || _searching || _opening || _clipboardQuick?.IsVisible == true || _capture?.HasActiveOverlay == true)
+        if (_refreshingIndexes || _loading || _searching || _opening || _clipboardQuick?.IsVisible == true ||
+            _notesQuick?.IsVisible == true || _capture?.HasActiveOverlay == true)
         {
             _indexReclaim.Interval = IdleWorkingSetReclaim.Delay;
             _indexReclaim.Start();
@@ -489,6 +494,31 @@ public partial class MainWindow : Window
         }
         // 索引进程单独在合并或重建完成后回收，主进程的增量不向它重复发请求。
         ReclaimIdleMemory(requestWorker: false);
+    }
+
+    private readonly Dictionary<string, long> _lastGraphicsSample = new();
+
+    private void RecordGraphics(string stage)
+    {
+        var at = Environment.TickCount64;
+        if (_quitting || (_lastGraphicsSample.TryGetValue(stage, out var last) && at - last < 10000)) return;
+        _lastGraphicsSample[stage] = at;
+        var windows = Application.Current.Windows;
+        var counts = $"windows={windows.Count} visible={windows.OfType<Window>().Count(w => w.IsVisible)} " +
+            $"pins={_capture?.ActivePins.Count ?? 0} editors={Notes.NoteWebEditorHost.ActiveViews} thumbs={_clipboard?.ThumbnailCount ?? 0}";
+        // 首次初始化 GPU 性能计数器可能超过一秒，不能阻塞截图或持有日志锁。
+        _ = Task.Run(() =>
+        {
+            var memory = IndexMetrics.Snapshot();
+            var graphics = GraphicsMetrics.Sample();
+            IndexMetrics.Write(_options.StateDirectory, "ui", $"{stage} {counts} {graphics}", at, memory);
+        });
+    }
+
+    private void LogWatch(string stage)
+    {
+        var at = Environment.TickCount64;
+        _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", stage, at, ""));
     }
 
     private void ReclaimIdleMemory(bool requestWorker = true)
@@ -501,11 +531,7 @@ public partial class MainWindow : Window
         IdleWorkingSetReclaim.TrimCurrentProcess();
         _lastReclaimWorkingSet = Environment.WorkingSet;
         _lastReclaimAt = Environment.TickCount64;
-        if (requestWorker)
-        {
-            var at = _lastReclaimAt;
-            _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", "idle", at, ""));
-        }
+        RecordGraphics(requestWorker ? "idle" : "idle-index");
         if (requestWorker) _update?.RequestReclaim();
     }
 
@@ -1399,6 +1425,7 @@ public partial class MainWindow : Window
         if (_changingIndexDirectory || picker.ShowDialog(this) != true ||
             string.Equals(_indexDirectory, picker.FolderName, StringComparison.OrdinalIgnoreCase)) return;
         _changingIndexDirectory = true;
+        ++_watchGeneration;
         try
         {
             if (_update != null)
@@ -1420,6 +1447,7 @@ public partial class MainWindow : Window
             RefreshStatus();
         }
         finally { _changingIndexDirectory = false; }
+        if (_settings.AutoUpdate && !_quitting) _ = UpdateAsync();
     }
     private void SaveSettings()
     {
@@ -1427,6 +1455,35 @@ public partial class MainWindow : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { _store.Log(error); _notice = "设置未保存：" + error.Message; }
     }
     private async void OnUpdate(object sender, RoutedEventArgs e) => await UpdateAsync();
+    private int _watchGeneration;
+    private readonly Func<ProcessStartInfo, Process?> _launchIndexWorker = Process.Start;
+    private long _lastWatchRetry = -1;
+
+    private async Task RecoverIndexAsync(int generation, string directory)
+    {
+        if (!_settings.AutoUpdate || _quitting || _changingIndexDirectory || generation != _watchGeneration) return;
+        // 重新提权可能触发 UAC。短时间内连续退出只尝试一次，取消授权后不再自动弹窗。
+        if (_lastWatchRetry >= 0 && Environment.TickCount64 - _lastWatchRetry < 1_800_000)
+        {
+            _notice = null;
+            LogWatch("watch-retry limited");
+            _workerWarning = "实时索引已停止，请点击“更新索引”恢复";
+            RefreshStatus();
+            return;
+        }
+        _notice = null;
+        _workerWarning = "实时索引意外停止，10 秒后尝试恢复";
+        LogWatch("watch-retry pending");
+        RefreshStatus();
+        try { await Task.Delay(TimeSpan.FromSeconds(10), _lifetime.Token); }
+        catch (OperationCanceledException) { return; }
+        if (_quitting || !_settings.AutoUpdate || _changingIndexDirectory || directory != _indexDirectory ||
+            generation != _watchGeneration || _update != null) return;
+        _lastWatchRetry = Environment.TickCount64;
+        LogWatch("watch-retry start");
+        await UpdateAsync();
+    }
+
     private async Task UpdateAsync()
     {
         if (_update != null || _quitting || _changingIndexDirectory) return;
@@ -1435,6 +1492,10 @@ public partial class MainWindow : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { _store.Log(error); _notice = "无法准备索引更新：" + error.Message; RefreshStatus(); return; }
         var job = _update;
+        var generation = ++_watchGeneration;
+        var directory = _indexDirectory;
+        var started = Environment.TickCount64;
+        _workerWarning = null;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _updateCts = cancellation;
@@ -1444,7 +1505,7 @@ public partial class MainWindow : Window
         RefreshStatus();
         try
         {
-            await Task.Run(job.Start, cancellation.Token);
+            await Task.Run(() => job.Start(_launchIndexWorker), cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if (!IsVisible)
             {
@@ -1467,7 +1528,9 @@ public partial class MainWindow : Window
                     {
                         _workerWarning = StatusBarText.IndexWarning(status.Error,
                             status.Drives.Select(d => (d.Drive, d.Error)), _indexes.Select(i => i.Geometry.Root));
-                        _realtime = _workerWarning == null && status.Drives.Length != 0;
+                        var healthy = _workerWarning == null && status.Drives.Length != 0;
+                        if (healthy && !_realtime) LogWatch("watch-ready");
+                        _realtime = healthy;
                     }
                     RefreshStatus();
                     if (status.State is not ("Running" or "Watching"))
@@ -1479,7 +1542,7 @@ public partial class MainWindow : Window
                             _ => status.Error ?? string.Join("；", status.Drives.Where(d => d.Error != null).Select(d => d.Drive + " " + d.Error))
                         };
                         var notice = _notice;
-                        await ReloadAsync();
+                        if (job.CancelRequested && !_changingIndexDirectory && !_quitting) await ReloadAsync(true);
                         _notice = notice;
                         break;
                     }
@@ -1488,7 +1551,7 @@ public partial class MainWindow : Window
             }
         }
         catch (OperationCanceledException) { }
-        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { _notice = "已取消管理员授权。"; }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { _notice = "已取消管理员授权。"; _workerWarning = "实时索引未启动，请点击“更新索引”恢复"; }
         catch (Exception error) { _store.Log(error); _notice = "索引更新未完成：" + error.Message; }
         finally
         {
@@ -1499,6 +1562,10 @@ public partial class MainWindow : Window
             }
             finally
             {
+                var unexpected = job.Started && !job.CancelRequested && !cancellation.IsCancellationRequested;
+                var reason = job.CancelRequested ? "requested" : unexpected ? "unexpected" : "stopped";
+                var stage = $"watch-exit reason={reason} code={job.ExitCode?.ToString() ?? "unknown"}";
+                _ = Task.Run(() => IndexMetrics.Write(_options.StateDirectory, "ui", stage, started, ""));
                 job.Dispose();
                 _update = null;
                 _updateCts = null;
@@ -1508,6 +1575,7 @@ public partial class MainWindow : Window
                 BuildButton.IsEnabled = true;
                 RefreshStatus();
                 finished.TrySetResult();
+                if (unexpected) _ = RecoverIndexAsync(generation, directory);
             }
         }
     }

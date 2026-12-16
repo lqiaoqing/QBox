@@ -37,6 +37,7 @@ internal sealed class CaptureService : IDisposable
 
     public event Action? PinsChanged;
     public event Action? HistoryChanged;
+    public event Action? CaptureRendered;
     public event Action? CaptureSessionEnded;
 
     public CaptureService(
@@ -97,6 +98,10 @@ internal sealed class CaptureService : IDisposable
                 SaveBitmap,
                 initialHistoryIndex);
             _activeOverlay = overlay;
+            overlay.ContentRendered += (_, _) =>
+            {
+                if (ReferenceEquals(_activeOverlay, overlay)) CaptureRendered?.Invoke();
+            };
             overlay.Closed += (_, _) =>
             {
                 if (ReferenceEquals(_activeOverlay, overlay)) _activeOverlay = null;
@@ -388,8 +393,13 @@ internal sealed class CaptureService : IDisposable
         }
     }
 
-    private void RecordCaptureHistory(CapturedScreen screen, CaptureRect selection, BitmapSource cropBitmap)
+    private void RecordCaptureHistory(CapturedScreen screen, CaptureRect selection, BitmapSource cropBitmap, BitmapSource? desktop)
     {
+        // 仅将冻结底图交给后台，既不重复创建整屏位图，也不在队列里同时持有原始像素数组。
+        if (desktop is { IsFrozen: false, CanFreeze: true }) desktop.Freeze();
+        if (desktop?.IsFrozen != true) desktop = null;
+        var pixels = desktop == null ? screen.BgraPixels : null;
+        var (left, top, width, height) = (screen.VirtualLeft, screen.VirtualTop, screen.Width, screen.Height);
         var generation = _historyGeneration;
         var capturedAt = DateTimeOffset.Now;
         // 后台依次编码和提交，最多保留两份待写整屏，避免高频截图堆积无界像素缓冲。
@@ -400,14 +410,13 @@ internal sealed class CaptureService : IDisposable
             {
                 if (generation != Volatile.Read(ref _historyGeneration)) return;
                 var cropBytes = CropPng(cropBitmap);
-                var screenSource = BitmapSource.Create(
-                    screen.Width, screen.Height, 96, 96, PixelFormats.Bgra32, null, screen.BgraPixels, screen.Stride);
+                var screenSource = desktop ?? BitmapSource.Create(
+                    width, height, 96, 96, PixelFormats.Bgra32, null, pixels!, width * 4);
                 var screenBytes = EncodePng(screenSource);
                 lock (_historyGate)
                 {
                     if (generation != _historyGeneration) return;
-                    _historyStore.Record(screenBytes, cropBytes, screen.VirtualLeft, screen.VirtualTop,
-                        screen.Width, screen.Height, selection, capturedAt);
+                    _historyStore.Record(screenBytes, cropBytes, left, top, width, height, selection, capturedAt);
                 }
                 HistoryChanged?.Invoke();
             }

@@ -81,7 +81,7 @@ internal static class IndexMetrics
             lock (Gate)
             {
                 if (File.Exists(path) && new FileInfo(path).Length >= 512 * 1024) File.Move(path, path + ".1", true);
-                File.AppendAllText(path, $"{DateTimeOffset.Now:O} {stage} ms={Environment.TickCount64-started} mem={IndexPressure.Load()}% MiB [{before}] -> [{Snapshot()}]{Environment.NewLine}");
+                File.AppendAllText(path, $"{DateTimeOffset.Now:O} {stage} pid={Environment.ProcessId} ms={Environment.TickCount64-started} mem={IndexPressure.Load()}% MiB [{before}] -> [{Snapshot()}]{Environment.NewLine}");
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }

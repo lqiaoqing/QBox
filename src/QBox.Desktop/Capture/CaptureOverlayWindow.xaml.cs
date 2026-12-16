@@ -36,7 +36,7 @@ public partial class CaptureOverlayWindow : Window
     private readonly CaptureRegionHistory _regionHistory;
     private readonly CaptureHistoryEntry[] _history;
     private readonly Func<CaptureHistoryEntry, CapturedScreen?> _loadHistoryScreen;
-    private readonly Action<CapturedScreen, CaptureRect, BitmapSource> _recordHistory;
+    private readonly Action<CapturedScreen, CaptureRect, BitmapSource, BitmapSource?> _recordHistory;
     private readonly UiElementInspector _inspector = new();
     private readonly Action<BitmapSource> _onCopy;
     private readonly Action<string> _onCopyColor;
@@ -105,7 +105,7 @@ public partial class CaptureOverlayWindow : Window
         CaptureRegionHistory regionHistory,
         CaptureHistoryEntry[] history,
         Func<CaptureHistoryEntry, CapturedScreen?> loadHistoryScreen,
-        Action<CapturedScreen, CaptureRect, BitmapSource> recordHistory,
+        Action<CapturedScreen, CaptureRect, BitmapSource, BitmapSource?> recordHistory,
         Action<BitmapSource> onCopy,
         Action<string> onCopyColor,
         Action<string> onCopyOcr,
@@ -1661,7 +1661,7 @@ public partial class CaptureOverlayWindow : Window
 
         if (recordHistory && _historySnapshotIndex < 0)
         {
-            _recordHistory(_screen, _selection, rtb);
+            _recordHistory(_screen, _selection, rtb, (BitmapSource)DesktopImage.Source);
         }
         return rtb;
     }
@@ -1820,7 +1820,8 @@ public partial class CaptureOverlayWindow : Window
         var bmp = RenderSelectionBitmap(recordHistory: false);
         Close();
         if (_onSave(bmp) && _historySnapshotIndex < 0)
-            _recordHistory(_screen, target, bmp);
+            // 保存对话框打开前遮罩已关闭，不为等待用户选择路径而额外保留整屏位图。
+            _recordHistory(_screen, target, bmp, null);
     }
 
     private void ResetToolButtonsHighlight()
@@ -1902,7 +1903,7 @@ public partial class CaptureOverlayWindow : Window
         var bmp = _latestOcrBitmap ?? RenderSelectionBitmap(recordHistory: true);
         var res = _latestOcrResult;
         if (_historySnapshotIndex < 0 && _latestOcrBitmap != null)
-            _recordHistory(_screen, _selection, bmp);
+            _recordHistory(_screen, _selection, bmp, (BitmapSource)DesktopImage.Source);
         Close();
         _onOpenOcrPanel(bmp, res);
     }

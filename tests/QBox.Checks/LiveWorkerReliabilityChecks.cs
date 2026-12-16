@@ -35,6 +35,25 @@ internal static class LiveWorkerReliabilityChecks
             CheckSuite.True(result.EnumerationError != null);
         });
 
+        checks.Run("持有中的索引任务不因时间跳变失效，释放后可回收", () =>
+        {
+            var root = Directory.CreateTempSubdirectory("QBox-Lease-");
+            try
+            {
+                var job = root.CreateSubdirectory("watch").FullName;
+                var future = DateTimeOffset.UtcNow.AddDays(1);
+                using (IndexJobLease.Acquire(job))
+                {
+                    JobDirectoryCleanup.CleanupStaleDirectories(root.FullName, TimeSpan.FromSeconds(30), now: future);
+                    CheckSuite.True(IndexJobLease.IsHeld(job));
+                }
+                CheckSuite.True(!IndexJobLease.IsHeld(job));
+                JobDirectoryCleanup.CleanupStaleDirectories(root.FullName, TimeSpan.FromSeconds(30), now: future);
+                CheckSuite.True(!Directory.Exists(job));
+            }
+            finally { root.Delete(true); }
+        });
+
         checks.Run("任务工作目录仅清理超时残留目录，保留活跃租约与当前目录", () =>
         {
             var root = Path.Combine(Path.GetTempPath(), "QBox-Jobs-Checks-" + Guid.NewGuid().ToString("N"));

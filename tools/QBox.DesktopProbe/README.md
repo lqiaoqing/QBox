@@ -1,5 +1,7 @@
 # 前台生命周期探针
 
+运行 `dotnet run --project tools/QBox.DesktopProbe -c Release -- --index-recovery-only` 可在独立状态目录验证异常退出、自动重启、重试上限及取消授权。探针以短命子进程替代提权入口，不扫描磁盘，不触发真实 UAC。
+
 Windows 上从仓库根运行：
 
 ```powershell

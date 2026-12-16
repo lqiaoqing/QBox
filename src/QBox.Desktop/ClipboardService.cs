@@ -229,6 +229,8 @@ internal sealed class ClipboardService : IDisposable
         return written;
     }
 
+    internal int ThumbnailCount { get { lock (_cacheGate) return _thumbnails.Count; } }
+
     public bool TryGetCachedThumbnail(string entryId, out ImageSource? image)
     {
         lock (_cacheGate)

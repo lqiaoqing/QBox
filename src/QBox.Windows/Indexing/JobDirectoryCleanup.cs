@@ -1,7 +1,7 @@
 namespace QBox.Windows.Indexing;
 
 /// <summary>
-/// 回收已退出或租约超时的后台索引任务工作目录，避免长期运行后在状态目录中累积孤立目录。
+/// 仅回收无活动租约且长期未更新的后台索引任务目录。
 /// </summary>
 public static class JobDirectoryCleanup
 {
@@ -30,7 +30,8 @@ public static class JobDirectoryCleanup
                     var fileWriteUtc = File.GetLastWriteTimeUtc(file);
                     if (fileWriteUtc > latestWriteUtc) latestWriteUtc = fileWriteUtc;
                 }
-                if (currentUtc - latestWriteUtc >= maxAge)
+                // 递归删除可能在遇到仍被占用的 lease 之前就删除活动任务的状态文件。
+                if (currentUtc - latestWriteUtc >= maxAge && !IndexJobLease.IsHeld(directory))
                     Directory.Delete(directory, recursive: true);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

@@ -81,6 +81,7 @@ public partial class MainWindow
         }
         ApplyChrome();
         if (page == "Search" && IsVisible) FocusQueryBox();
+        if (page != previousPage && page is "Clipboard" or "Notes" or "Capture") RecordGraphics("page-" + page);
     }
 
     internal void ToggleClipboard()
@@ -93,6 +94,7 @@ public partial class MainWindow
             return;
         }
         _clipboardQuick.ShowAtTarget();
+        RecordGraphics("quick-clipboard");
     }
 
     private void ExpandClipboardToWorkbench(string query, ClipboardFilterKind filter, string? selectedId)
@@ -937,7 +939,27 @@ public partial class MainWindow
         RefreshStatus();
         return _notice == null;
     }
-    private void ToggleAutoUpdate() { _settings = _settings with { AutoUpdate = !_settings.AutoUpdate }; SaveSettings(); if (!_settings.AutoUpdate) _update?.Cancel(); else _ = UpdateAsync(); }
+    private async void ToggleAutoUpdate()
+    {
+        _settings = _settings with { AutoUpdate = !_settings.AutoUpdate };
+        SaveSettings();
+        if (!_settings.AutoUpdate)
+        {
+            ++_watchGeneration;
+            _workerWarning = null;
+            try { _update?.Cancel(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // 无法写入取消标志时，让轮询退出并释放租约，后台仍可检测到主程序已放弃任务。
+                _store.Log(error);
+                _updateCts?.Cancel();
+            }
+            RefreshStatus();
+            return;
+        }
+        if (_update?.CancelRequested == true && _updateFinished != null) await _updateFinished.Task;
+        if (_settings.AutoUpdate) await UpdateAsync();
+    }
     private async void ToggleResultShortcuts() { _settings = _settings with { ResultShortcuts = !_settings.ResultShortcuts }; SaveSettings(); await SearchAsync(); }
     private void OpenDataDirectory()
     {

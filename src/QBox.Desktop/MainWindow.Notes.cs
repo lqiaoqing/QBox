@@ -91,6 +91,7 @@ public partial class MainWindow
             return;
         }
         _notesQuick.ShowAtTarget();
+        RecordGraphics("quick-notes");
     }
 
     internal void ExpandNotesToWorkbench()

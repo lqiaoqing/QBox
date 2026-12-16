@@ -67,6 +67,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private readonly double _fontSize;
     private readonly double _minEditorHeight;
     private readonly double _maxEditorHeight;
+    internal static int ActiveViews { get; private set; }
     private WebView2? _webView;
     private TextBox? _fallbackBox;
     private ScrollViewer? _clipScrollViewer;
@@ -451,6 +452,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         KeyboardNavigation.SetDirectionalNavigation(wv, KeyboardNavigationMode.None);
         KeyboardNavigation.SetTabNavigation(wv, KeyboardNavigationMode.None);
         _webView = wv;
+        ActiveViews++;
         Children.Clear();
         Children.Add(wv);
 
@@ -796,6 +798,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             }
             catch { }
             _webView = null;
+            ActiveViews--;
         }
     }
 

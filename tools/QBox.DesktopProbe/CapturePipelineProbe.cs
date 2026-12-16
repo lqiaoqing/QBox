@@ -21,15 +21,17 @@ internal static class CapturePipelineProbe
         try
         {
             var screen = new CapturedScreen(0, 0, 32, 32, new byte[4096], null, []);
+            new Random(37).NextBytes(screen.BgraPixels);
+            var desktop = BitmapSource.Create(32, 32, 96, 96, PixelFormats.Bgra32, null, screen.BgraPixels, screen.Stride);
             var crop = new RenderTargetBitmap(8, 8, 96, 96, PixelFormats.Pbgra32);
             crop.Freeze();
             var errors = new List<Exception>();
             var type = typeof(MainWindow).Assembly.GetType("QBox.Desktop.Capture.CaptureService")!;
             var service = Activator.CreateInstance(type, [null, (Func<string?>)(() => null),
-                (Action<Exception>)errors.Add, 30, root.FullName, null, null])!;
+                (Action<Exception>)errors.Add, 30, root.FullName, null, null, null])!;
             byte[] Encode() => (byte[])type.GetMethod("CropPng", Private)!.Invoke(service, [crop])!;
             void Record(int x) => type.GetMethod("RecordCaptureHistory", Private)!.Invoke(service,
-                [screen, new CaptureRect(x, 0, 8, 8), crop]);
+                [screen, new CaptureRect(x, 0, 8, 8), crop, x == 1 ? null : desktop]);
             using ((IDisposable)service)
             {
                 Record(0);
@@ -40,6 +42,11 @@ internal static class CapturePipelineProbe
             }
             if (errors.Count > 0) throw new AggregateException(errors);
             var store = new CaptureHistoryStore(Path.Combine(root.FullName, "capture-history"));
+            // 关闭后保存走原始像素路径，复制和贴图复用冻结底图，两条路径应输出相同的整屏 PNG。
+            if (!desktop.IsFrozen || store.Entries.Count != 2 ||
+                !File.ReadAllBytes(store.GetScreenPath(store.Entries[0])).SequenceEqual(
+                    File.ReadAllBytes(store.GetScreenPath(store.Entries[1]))))
+                throw new InvalidDataException("整屏历史内容不一致");
             if (!store.Entries.Select(item => item.Selection.X).SequenceEqual([2, 1]) ||
                 store.Entries.Any(item => !File.Exists(store.GetScreenPath(item)) ||
                     !File.ReadAllBytes(store.GetCropPath(item)).SequenceEqual(Encode())))
@@ -49,7 +56,7 @@ internal static class CapturePipelineProbe
             var overlayType = typeof(CaptureOverlayWindow);
             var overlay = (CaptureOverlayWindow)Activator.CreateInstance(overlayType, Private, null,
                 [screen, new CaptureRegionHistory(), store.Entries.ToArray(), null, null, null, null, null, null,
-                    null, null, null, null, -1], null)!;
+                    null, null, null, null, null, -1], null)!;
             FieldInfo Field(string name) => overlayType.GetField(name, Private)!;
             var gate = (LatestQueryGate)Field("_ocrGate").GetValue(overlay)!;
             using var request = gate.Begin();

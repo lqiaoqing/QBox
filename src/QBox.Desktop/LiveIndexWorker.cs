@@ -25,15 +25,27 @@ internal static class LiveIndexWorker
             wake.Reset();
             cancellation.Token.ThrowIfCancellationRequested();
         }
-        using var timer = new Timer(_ =>
+        var exitReason = "cancel";
+        var failedProbes = 0;
+        void CheckOwner(object? _)
         {
             try
             {
-                if (File.Exists(Path.Combine(directory, "cancel")) ||
-                    DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(directory, "lease")) > TimeSpan.FromSeconds(12)) cancellation.Cancel();
+                if (File.Exists(Path.Combine(directory, "cancel"))) exitReason = "cancel";
+                else if (IndexJobLease.IsHeld(directory)) { failedProbes = 0; return; }
+                else exitReason = "owner-gone";
+                cancellation.Cancel();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (Interlocked.Increment(ref failedProbes) < 10) return;
+                exitReason = "lease-io";
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
             }
             catch (ObjectDisposedException) { }
-        }, null, 0, 500);
+        }
+        CheckOwner(null);
+        using var timer = new Timer(CheckOwner, null, 1000, 1000);
         string? previousStatus = null;
         long? rebuildReclaimDue = null;
         void ScheduleRebuildReclaim()
@@ -51,6 +63,7 @@ internal static class LiveIndexWorker
         }
         try
         {
+            cancellation.Token.ThrowIfCancellationRequested();
             Save("Running");
             Directory.CreateDirectory(options.IndexDirectory!);
             while (true)
@@ -116,8 +129,18 @@ internal static class LiveIndexWorker
                 WaitNextPoll();
             }
         }
-        catch (OperationCanceledException) { Save("Cancelled"); return 0; }
-        catch (Exception error) { Save("Failed", error.Message); return 2; }
+        catch (OperationCanceledException)
+        {
+            IndexMetrics.Write(options.StateDirectory, "worker", $"exit reason={exitReason}", Environment.TickCount64, "");
+            Save("Cancelled");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            IndexMetrics.Write(options.StateDirectory, "worker", $"exit reason={error.GetType().Name}", Environment.TickCount64, "");
+            Save("Failed", error.Message);
+            return 2;
+        }
         finally
         {
             foreach (var session in sessions.Values) session.Dispose();
