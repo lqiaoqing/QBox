@@ -226,7 +226,7 @@ public static class ScreenCapture
         }
     }
 
-    private static List<CaptureWindowTarget> EnumerateWindowBounds(int vx, int vy, int vw, int vh)
+    public static IReadOnlyList<CaptureWindowTarget> EnumerateWindowBounds(int vx, int vy, int vw, int vh)
     {
         var results = new List<CaptureWindowTarget>();
         var currentPid = (uint)Environment.ProcessId;

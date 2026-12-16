@@ -27,9 +27,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Length == 0) args = ["--manual"];
-        if (args is not ["--manual" or "--native" or "--wpf" or "--stress" or "--check" or "--host-native" or "--host-wpf"])
+        if (args is not ["--manual" or "--native" or "--wpf" or "--stress" or "--stress-live" or "--host-stress" or "--burst" or "--check" or "--host-native" or "--host-wpf"])
         {
-            Console.WriteLine("QBox.CaptureLab --manual | --native | --wpf | --host-native | --host-wpf | --stress | --check");
+            Console.WriteLine("QBox.CaptureLab --manual | --native | --wpf | --host-native | --host-wpf | --stress | --stress-live | --host-stress | --burst | --check");
             return 2;
         }
         if (args[0] == "--check") { Check(); return 0; }
@@ -37,9 +37,9 @@ internal static class Program
         Console.WriteLine($"{args[0]} {bounds} PID={Self.Id}");
         if (args[0] == "--manual")
         {
-            Console.WriteLine("拖动框选，选区内拖动画矩形，Ctrl+Z 撤销，右键重新框选，Esc 关闭。");
+            Console.WriteLine("单击吸附或拖动框选，V 移动，R 矩形，E 椭圆，Ctrl+Z 撤销，右键重新框选，Esc 关闭。");
             using var canvas = new NativeCanvas(true) { TopMost = true, Text = "QBox 原生截图实验" };
-            canvas.Begin(bounds, Surface.Grab(bounds));
+            canvas.OpenDesktop(bounds);
             Forms.Application.Run(canvas);
             return 0;
         }
@@ -52,8 +52,9 @@ internal static class Program
         {
             try
             {
-                if (args[0] == "--stress") Stress(bounds);
-                else await Compare(bounds, args[0].EndsWith("wpf", StringComparison.Ordinal), args[0].StartsWith("--host-", StringComparison.Ordinal));
+                if (args[0] is "--stress" or "--stress-live") await Stress(bounds, args[0] == "--stress-live");
+                else if (args[0] == "--burst") Burst(bounds);
+                else await Compare(bounds, args[0]);
                 app.Shutdown(0);
             }
             catch (Exception error) { Console.Error.WriteLine(error); app.Shutdown(1); }
@@ -65,28 +66,68 @@ internal static class Program
     {
         Self.Refresh();
         Console.WriteLine($"{stage} private={Self.PrivateMemorySize64 / 1048576.0:F1} ws={Self.WorkingSet64 / 1048576.0:F1} " +
-            $"gdi={GetGuiResources(Self.Handle, 0)} user={GetGuiResources(Self.Handle, 1)}");
+            $"gdi={GetGuiResources(Self.Handle, 0)} user={GetGuiResources(Self.Handle, 1)} heap={GC.GetTotalMemory(false) / 1048576.0:F2}");
         return Self.PrivateMemorySize64;
     }
 
-    private static void Stress(Rectangle bounds)
+    private static void Burst(Rectangle bounds)
+    {
+        // 只测输入处理和更新画布的成本，不等待桌面合成，也不把离屏吞吐当作屏幕帧率。
+        using var canvas = new NativeCanvas(false);
+        var offscreen = new Rectangle(bounds.Right + 100, bounds.Top, bounds.Width, bounds.Height);
+        canvas.Begin(offscreen, new Surface(bounds.Width, bounds.Height));
+        canvas.Show();
+        if (canvas.Bounds.IntersectsWith(bounds)) throw new InvalidOperationException("测试窗口未离屏");
+        Point a = new(40, 40);
+        Point end = new(bounds.Width * 3 / 4, bounds.Height * 3 / 4);
+        void Run(string name, Point from, Point to)
+        {
+            canvas.Press(from);
+            var times = new double[240];
+            var point = from;
+            for (int i = 0; i < times.Length; i++)
+            {
+                int n = 60 - Math.Abs(i % 120 - 60);
+                point = new Point(from.X + (to.X - from.X) * n / 60, from.Y + (to.Y - from.Y) * n / 60);
+                var at = Stopwatch.GetTimestamp();
+                canvas.Track(point);
+                canvas.Update();
+                times[i] = Stopwatch.GetElapsedTime(at).TotalMilliseconds;
+            }
+            canvas.ReleaseAt(name == "select" ? to : from);
+            Console.WriteLine($"{name} n={times.Length} avg={times.Average():F2} p95={times.Order().ElementAt(227):F2} max={times.Max():F2} over16={times.Count(t => t > 16.67)}");
+        }
+        Run("select", a, end);
+        Run("move", new Point(160, 160), new Point(160 + bounds.Width / 6, 160 + bounds.Height / 6));
+        Run("resize", end, new Point(bounds.Width - 10, bounds.Height - 10));
+        canvas.Choose(1);
+        Run("mark", new Point(100, 100), new Point(end.X - 45, end.Y - 45));
+    }
+
+    private static async Task Stress(Rectangle bounds, bool live)
     {
         using var canvas = new NativeCanvas(false);
         var offscreen = new Rectangle(bounds.Right + 100, bounds.Top, bounds.Width, bounds.Height);
         Sample("before");
         int gdi = 0, user = 0;
         long first = 0;
+        long largest = 0;
         for (int i = 1; i <= 100; i++)
         {
-            canvas.Begin(offscreen, new Surface(bounds.Width, bounds.Height));
+            if (live) canvas.OpenDesktop(bounds, offscreen);
+            else canvas.Begin(offscreen, new Surface(bounds.Width, bounds.Height));
             canvas.Show();
             if (canvas.Bounds.IntersectsWith(bounds)) throw new InvalidOperationException("测试窗口未离屏");
-            canvas.Drag(new Point(12, 12), new Point(bounds.Width - 20, bounds.Height - 20), false);
-            canvas.Finish();
-            canvas.Drag(new Point(30, 30), new Point(200, 200), true);
-            canvas.Finish();
+            canvas.Press(new Point(12, 12));
+            canvas.ReleaseAt(new Point(bounds.Width - 20, bounds.Height - 20));
+            canvas.Choose(1);
+            canvas.Press(new Point(30, 30));
+            canvas.ReleaseAt(new Point(200, 200));
             canvas.Update();
             canvas.End();
+            // 让每次显隐产生的窗口消息在下一轮之前得到处理，避免整个测试独占 UI 线程。
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            if (live) await Task.Delay(100);
             if (i == 1)
             {
                 first = Sample("cycle=1");
@@ -96,10 +137,14 @@ internal static class Program
             else if (i % 10 == 0)
             {
                 var current = Sample($"cycle={i}");
-                if (GetGuiResources(Self.Handle, 0) > gdi + 2 || GetGuiResources(Self.Handle, 1) > user + 2 ||
-                    current - first > 10 * 1024 * 1024) throw new Exception("回收后资源增长超出实验目标");
+                if (GetGuiResources(Self.Handle, 0) > gdi + 2 || GetGuiResources(Self.Handle, 1) > user + 2)
+                    throw new Exception("回收后窗口资源增长超出实验目标");
+                largest = Math.Max(largest, current - first);
             }
         }
+        // 先收齐后半段曲线，区分预热后平台和持续增长。中途越线仍判失败。
+        Console.WriteLine($"largestDelta={largest / 1048576.0:F2} MiB");
+        if (largest > 10 * 1024 * 1024) throw new Exception("回收后私有提交增长超过 10 MiB");
     }
 
     private static Wpf.Window CreateHost()
@@ -118,11 +163,11 @@ internal static class Program
         return host;
     }
 
-    private static async Task Compare(Rectangle b, bool wpf, bool fullHost)
+    private static async Task Compare(Rectangle b, string mode)
     {
         // 两端均从已启动的 WPF 进程开始。每次调用运行一个后端，避免图形缓存相互污染。
         Sample("beforeHost");
-        var host = fullHost ? CreateHost() : new Wpf.Window { Width = 320, Height = 180 };
+        var host = mode.StartsWith("--host-", StringComparison.Ordinal) ? CreateHost() : new Wpf.Window { Width = 320, Height = 180 };
         host.WindowStartupLocation = Wpf.WindowStartupLocation.Manual;
         host.Left = b.Right + 100;
         host.ShowInTaskbar = host.ShowActivated = false;
@@ -133,10 +178,11 @@ internal static class Program
         NativeCanvas? native = null;
         try
         {
+            if (mode == "--host-stress") { await Stress(b, true); return; }
             for (int round = 1; round <= 3; round++)
             {
                 Console.WriteLine($"round={round}");
-                await Round(b, wpf, () => native ??= new NativeCanvas(false) { TopMost = true });
+                await Round(b, mode.EndsWith("wpf", StringComparison.Ordinal), () => native ??= new NativeCanvas(false) { TopMost = true });
             }
         }
         finally { native?.Dispose(); host.Close(); }
@@ -181,10 +227,7 @@ internal static class Program
         else
         {
             native = getCanvas();
-            native.Begin(b, Surface.Grab(b));
-            var pos = Forms.Cursor.Position;
-            var local = new Point(pos.X - b.Left, pos.Y - b.Top);
-            native.Drag(local, local, false);
+            native.OpenDesktop(b);
             native.Show();
             native.Update();
             if (native.Bounds != b) throw new InvalidOperationException($"窗口尺寸错误 {native.Bounds}");
@@ -194,6 +237,9 @@ internal static class Program
         await Task.Delay(250);
         var shown = Sample("shown");
         var frames = new double[60];
+        var submit = new double[60];
+        var dispatch = new double[60];
+        var composition = new double[60];
         var cpu = Self.TotalProcessorTime;
         var start = watch.Elapsed.TotalMilliseconds;
         for (int i = 0; i < frames.Length; i++)
@@ -206,8 +252,14 @@ internal static class Program
                 : new Point(b.Width * (20 + i * 2) / 100, b.Height * (20 + i * 2) / 100);
             if (native != null)
             {
-                if (i == 40) native.Finish();
-                native.Drag(a, end, annotate);
+                if (i == 0) native.Press(a);
+                if (i == 40)
+                {
+                    native.ReleaseAt(new Point(b.Width * 98 / 100, b.Height * 98 / 100));
+                    native.Choose(1);
+                    native.Press(a);
+                }
+                native.Track(end);
                 native.Update();
             }
             else if (!annotate)
@@ -229,11 +281,21 @@ internal static class Program
                 mark.Width = (end.X - a.X) * sx;
                 mark.Height = (end.Y - a.Y) * sy;
             }
-            await Present();
+            // WPF 的实际合成在渲染线程发生，提交耗时不能直接视为完整绘制时间。
+            var sent = watch.Elapsed.TotalMilliseconds;
+            submit[i] = sent - tick;
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            var yielded = watch.Elapsed.TotalMilliseconds;
+            dispatch[i] = yielded - sent;
+            Marshal.ThrowExceptionForHR(DwmFlush());
+            composition[i] = watch.Elapsed.TotalMilliseconds - yielded;
             frames[i] = watch.Elapsed.TotalMilliseconds - tick;
         }
         Console.WriteLine($"60 updates ms={watch.Elapsed.TotalMilliseconds - start:F1} cpuMs={(Self.TotalProcessorTime - cpu).TotalMilliseconds:F1} " +
             $"p95Ms={frames.Order().ElementAt(56):F1}");
+        var slow = Array.IndexOf(frames, frames.Max());
+        Console.WriteLine($"submit={submit.Sum():F1} dispatch={dispatch.Sum():F1} dwm={composition.Sum():F1} " +
+            $"worst={slow + 1} split={submit[slow]:F1}/{dispatch[slow]:F1}/{composition[slow]:F1}");
         var dragged = Sample("dragged");
         native?.End();
         overlay?.Close();
@@ -297,7 +359,60 @@ internal static class Program
         if (canvas.Frame.GetPixel(300, 240).ToArgb() != Color.Red.ToArgb()) throw new Exception("标注未绘制");
         canvas.Undo();
         Equal(canvas.Frame, before);
+        CheckInput(canvas, original, bounds);
         Console.WriteLine("PASS reverse drag, edge lens, dirty regions, pixels, annotation, undo");
+    }
+
+    private static void CheckInput(NativeCanvas canvas, Surface original, Rectangle bounds)
+    {
+        void Stroke(Point a, Point b)
+        {
+            canvas.Press(a);
+            canvas.Track(new Point((a.X + b.X) / 2, (a.Y + b.Y) / 2));
+            canvas.ReleaseAt(b);
+        }
+        void Expect(Rectangle r)
+        {
+            if (canvas.Selection != r) throw new Exception($"选区不一致 {canvas.Selection} / {r}");
+        }
+        var area = new Rectangle(80, 80, 340, 180);
+        foreach (var (x, y) in new[] { (-1,-1), (0,-1), (1,-1), (1,0), (1,1), (0,1), (-1,1), (-1,0) })
+        {
+            canvas.Begin(bounds, Clone(original));
+            Stroke(new Point(420, 260), area.Location);
+            Expect(area);
+            var grip = new Point(250 + x * 170, 170 + y * 90);
+            Stroke(grip, new Point(grip.X + x * 20, grip.Y + y * 20));
+            Expect(Rectangle.FromLTRB(x < 0 ? 60 : 80, y < 0 ? 60 : 80, x > 0 ? 440 : 420, y > 0 ? 280 : 260));
+        }
+        canvas.Begin(bounds, Clone(original));
+        Stroke(area.Location, new Point(420, 260));
+        canvas.Choose(1);
+        Stroke(new Point(105, 110), new Point(220, 220));
+        canvas.Choose(0);
+        Stroke(new Point(250, 170), new Point(330, 210));
+        Expect(new Rectangle(160, 120, 340, 180));
+        if (canvas.Frame.GetPixel(185, 180).ToArgb() != Color.Red.ToArgb() ||
+            canvas.Frame.GetPixel(105, 180).ToArgb() == Color.Red.ToArgb()) throw new Exception("标注移动残影");
+        canvas.Choose(2);
+        using var prior = Clone(canvas.Frame);
+        Stroke(new Point(260, 160), new Point(390, 260));
+        if (canvas.Frame.GetPixel(325, 160).ToArgb() != Color.Red.ToArgb()) throw new Exception("椭圆未绘制");
+        canvas.Undo();
+        Equal(canvas.Frame, prior);
+        canvas.Choose(0);
+        Stroke(new Point(320, 200), new Point(-50, -50));
+        Expect(new Rectangle(0, 0, 340, 180));
+        Stroke(new Point(0, 0), new Point(620, 320));
+        Expect(new Rectangle(336, 176, 4, 4));
+        using var inspector = new UiElementInspector();
+        var desktop = new CaptureRect(-640, 0, 640, 420);
+        var top = new CaptureRect(50, 20, 260, 170);
+        CaptureWindowTarget[] windows = [new(0, top), new(0, new CaptureRect(10, 10, 400, 300))];
+        var chain = inspector.HitTestHierarchy(desktop, windows, 110, 120, false);
+        if (chain.Count != 2 || chain[0] != top || chain[1] != new CaptureRect(0, 0, 640, 420))
+            throw new Exception("窗口层级命中错误");
+        Console.WriteLine("PASS Z-order, eight grips, clamp, move, retained marks, ellipse, undo");
     }
 
     private static Surface Clone(Surface original)
