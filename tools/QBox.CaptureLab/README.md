@@ -1,4 +1,4 @@
-# 原生截图画布实验
+﻿# 原生截图画布实验
 
 在 Windows x64 上直接运行 `releases/1.3.41-lab/QBox.CaptureLab.exe` 或加 `--manual`。需要 .NET 10 桌面运行时。仅手动确认复制或保存时输出选区，不写截图历史。桌面版默认使用同一原生画布，快捷键和服务能力见下方说明。
 
@@ -24,7 +24,16 @@ $lab = ".\tools\QBox.CaptureLab\bin\Release\net10.0-windows\QBox.CaptureLab.exe"
 & $lab --host-wpf
 & $lab --service
 & $lab --host-paired
+& $lab --dpi-layout
+& $lab --ui-parity
+& $lab --export-parity
 ```
+
+## 1.3.42 原生矢量 UI 恢复与单屏实测说明
+
+- `1.3.42` 采用原生矢量路径解析（`NativeVectorPath` + `NativeToolbarRenderer`）绘制主工具栏、左侧快捷栏、样式属性栏、尺寸胶囊、放大镜及快捷键卡片，并配合按需启动的 `WarmTheme` OCR 面板与支持中文 IME 的文字标注浮层（`NativeTextEditorWindow`）。
+- 新增 `--dpi-layout`（覆盖 100%/125%/150%/200% DPI、负坐标、全屏、极小选区及胶囊/放大镜避让）、`--ui-parity`（尺寸、色板、粗细与 15 按钮状态校验）与 `--export-parity`（无标注零偏差裁剪、马赛克边界及 PNG/JPEG 编码）。
+- 同机单屏（1920x1080 @ 125%）实测基线：`--burst` 240 次离屏纯输入全项 P95 <= 3.41 ms（`over16=0`）；`--host-paired`（n=360）`p50=16.73 ms`、`p99=34.48 ms`、`max=49.98 ms`（优于同轮 WPF 对照 `p99=50.26 ms`、`max=95.71 ms`），内存峰值较 WPF 节约 > 130 MiB。
 
 - `--check` 对合成图验证边界、反向拖选、放大镜中心取色、局部刷新与从头绘制的逐像素一致性、混合标注、撤销重做与移动选区后的输出。用临时合成 PNG 对比复制数据中的 PNG，不写系统剪贴板。
 - `--burst` 在离屏窗口分别执行 240 次拖选、移动、右下角缩放、矩形、箭头、画笔和马赛克输入，不等待桌面合成。

@@ -100,11 +100,7 @@ internal sealed partial class NativeCanvas
     {
         service = owner;
         history = entries;
-        var monitor = Screen.FromPoint(Cursor.Position).Bounds;
-        badgeOrigin = new Point(Math.Clamp(monitor.Left - Left, 0, Math.Max(0, Frame.Width - Unit(300))),
-            Math.Clamp(monitor.Top - Top, 0, Math.Max(0, Frame.Height - Unit(170))));
-        using var g = Frame.Draw();
-        DrawBadge(g);
+        RefreshRegion(null);
     }
 
     private void ReleaseSession()

@@ -8,8 +8,29 @@ namespace QBox.Desktop.Capture;
 
 internal sealed partial class NativeCanvas
 {
-    private bool detect = true, relative, hints;
+    private bool detect = true, relative;
+    private bool? hintsOverride;
     private CaptureColorFormat formatMode;
+
+    private bool ShouldShowHintCard()
+    {
+        if (hintsOverride is { } manual) return manual;
+        if (service == null || !interactive) return false;
+        return !locked && cursor.X >= Unit(310);
+    }
+
+    private string FormatSizeBadgeText()
+    {
+        int x = selection.X + (relative ? 0 : desktop.X);
+        int y = selection.Y + (relative ? 0 : desktop.Y);
+        var histTag = service != null && historyIndex >= 0 && historyIndex < history.Length
+            ? $"历史 {historyIndex + 1}/{history.Length} ({history[historyIndex].CapturedAt:HH:mm:ss}) · "
+            : "";
+        var modeTag = !locked && chain.Count > 0
+            ? (detect ? $"智能 {level + 1}/{chain.Count} · " : $"窗口 {level + 1}/{chain.Count} · ")
+            : "";
+        return $"{histTag}{modeTag}{x},{y}  {selection.Width} × {selection.Height} px";
+    }
 
     private void SelectArea(CaptureRect area, bool clear = false)
     {
@@ -25,7 +46,7 @@ internal sealed partial class NativeCanvas
 
     private void FullScreen() => SelectArea(new CaptureRect(0, 0, Frame.Width, Frame.Height));
     private void TogglePointer() { showPointer = !showPointer; RefreshRegion(null); }
-    private void ToggleHints() { hints = !hints; RefreshRegion(null); }
+    private void ToggleHints() { hintsOverride = !ShouldShowHintCard(); RefreshRegion(null); }
     private void ToggleCoordinates() { relative = !relative; RefreshRegion(null); }
 
     private void Reuse(bool cycle)
@@ -37,7 +58,7 @@ internal sealed partial class NativeCanvas
 
     protected override bool ProcessDialogKey(Keys keyData)
     {
-        if (interactive && editor == null && gesture == Gesture.Idle &&
+        if (interactive && !IsTextEditing && gesture == Gesture.Idle &&
             (keyData & Keys.KeyCode) is Keys.Tab or Keys.Enter or Keys.Escape or Keys.Left or Keys.Right or Keys.Up or Keys.Down)
         {
             OnKeyDown(new KeyEventArgs(keyData));
@@ -46,11 +67,18 @@ internal sealed partial class NativeCanvas
         return base.ProcessDialogKey(keyData);
     }
 
+    private void CommitHoverTargetForAction()
+    {
+        if (locked || targetHoverRect.IsEmpty) return;
+        StopHoverAnimation();
+        selection = targetHoverRect;
+    }
+
     internal bool HandleShortcut(KeyEventArgs e)
     {
         if (e.KeyData == (Keys.Control | Keys.A)) { FullScreen(); return true; }
         if (e.KeyCode == Keys.H) { ToggleHints(); return true; }
-        if (e.KeyCode == Keys.Oemtilde) { CloseRecognition(); TogglePointer(); return true; }
+        if (e.KeyCode == Keys.Oemtilde) { CloseRecognition(); TogglePointer(); if (locked) SetBar(true); return true; }
         if (!locked && e.KeyCode == Keys.Tab) { detect = !detect; Hover(cursor, true); return true; }
         if (!locked && e.KeyCode == Keys.ShiftKey)
         {
@@ -62,6 +90,7 @@ internal sealed partial class NativeCanvas
         {
             CloseRecognition();
             Record(new Edit(selected, marks[selected], false));
+            if (locked) SetBar(true);
             return true;
         }
         if (service != null)
@@ -78,11 +107,11 @@ internal sealed partial class NativeCanvas
                 owner.CopyColorText(CaptureFormatting.FormatColor(c.R, c.G, c.B, formatMode));
                 return true;
             }
-            if (e.KeyData == (Keys.Control | Keys.O)) { ToggleRecognition(); return true; }
-            if (e.KeyData == (Keys.Control | Keys.T)) { Complete(ActionKind.Pin); return true; }
-            if (e.KeyData == (Keys.Shift | Keys.C)) { Complete(ActionKind.Quick); return true; }
-            if (e.KeyData == (Keys.Control | Keys.S)) { Complete(ActionKind.Save); return true; }
-            if (e.KeyCode == Keys.Enter || e.KeyData == (Keys.Control | Keys.C)) { Complete(ActionKind.Copy); return true; }
+            if (e.KeyData == (Keys.Control | Keys.O)) { CommitHoverTargetForAction(); ToggleRecognition(); return true; }
+            if (e.KeyData == (Keys.Control | Keys.T)) { CommitHoverTargetForAction(); Complete(ActionKind.Pin); return true; }
+            if (e.KeyData == (Keys.Shift | Keys.C)) { CommitHoverTargetForAction(); Complete(ActionKind.Quick); return true; }
+            if (e.KeyData == (Keys.Control | Keys.S)) { CommitHoverTargetForAction(); Complete(ActionKind.Save); return true; }
+            if (e.KeyCode == Keys.Enter || e.KeyData == (Keys.Control | Keys.C)) { CommitHoverTargetForAction(); Complete(ActionKind.Copy); return true; }
         }
         if (e.Control && e.KeyCode is Keys.Z or Keys.Y) CloseRecognition();
         int step = e.Shift ? 10 : 1;
@@ -115,33 +144,22 @@ internal sealed partial class NativeCanvas
     {
         if (selected >= 0)
         {
-            using var pen = new Pen(Color.DodgerBlue) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash };
-            g.DrawRectangle(pen, Rectangle.Inflate(OnCanvas(marks[selected], selection), 2, 2));
+            using var pen = new Pen(SelectionBlue, Math.Max(1f, 1.5f / (float)DipScale))
+            {
+                DashPattern = [3f, 2f]
+            };
+            g.DrawRectangle(pen, Rectangle.Inflate(OnCanvas(marks[selected], selection), Unit(4), Unit(4)));
         }
         if (ocrResult == null) return;
         using var fill = new SolidBrush(Color.FromArgb(42, 36, 102, 209));
-        foreach (var line in ocrResult.Lines)
+        using var hoverFill = new SolidBrush(Color.FromArgb(88, 36, 102, 209));
+        using var borderPen = new Pen(Color.FromArgb(200, 36, 102, 209), 1f);
+        for (int i = 0; i < ocrResult.Lines.Count; i++)
         {
-            var r = line.Bounds;
+            var r = ocrResult.Lines[i].Bounds;
             var box = new Rectangle(selection.X + r.X, selection.Y + r.Y, r.Width, r.Height);
-            g.FillRectangle(fill, box);
-            g.DrawRectangle(Pens.DodgerBlue, box);
+            g.FillRectangle(i == hoveredOcrLine ? hoverFill : fill, box);
+            g.DrawRectangle(borderPen, box);
         }
-    }
-
-    private Rectangle Badge => new(badgeOrigin, new Size(Unit(300), Unit(hints ? 170 : 25)));
-    private Point badgeOrigin;
-
-    private void DrawBadge(Graphics g)
-    {
-        var badge = new Rectangle(badgeOrigin, new Size(Unit(300), Unit(25)));
-        var prefix = locked ? "" : (detect ? "智能" : "窗口") + $" {level + 1}/{chain.Count}   ";
-        int x = selection.X + (relative ? 0 : desktop.X), y = selection.Y + (relative ? 0 : desktop.Y);
-        g.FillRectangle(Brushes.Black, badge);
-        g.DrawString($"{prefix}{selection.Width} × {selection.Height}    ({x}, {y})    H 帮助", Font, Brushes.White, badge);
-        if (!hints) return;
-        var help = new Rectangle(badge.Left, badge.Bottom, badge.Width, Unit(145));
-        g.FillRectangle(Brushes.Black, help);
-        g.DrawString("滚轮 切换层级    Tab 控件探测    C 取色\nShift 切换色值    P 坐标    ` 光标\nR 复用选区    , . 历史    Ctrl+A 全屏\n方向键 微调    Ctrl 缩放    Shift 十像素\nCtrl+O 识字    Shift+C 快速识字\nCtrl+T 贴图    Ctrl+S 保存    Enter 复制\n右键 重选    Esc 退出    H 收起帮助", Font, Brushes.White, help);
     }
 }

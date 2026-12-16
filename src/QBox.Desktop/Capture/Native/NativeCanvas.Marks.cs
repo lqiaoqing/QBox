@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -20,11 +20,16 @@ internal sealed partial class NativeCanvas
     private Mark? preview;
     private TextBox? editor;
     private TextBox? textInput;
-    private readonly Pen drawPen = new(Color.Red, 4) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-    private readonly SolidBrush drawBrush = new(Color.Red);
+    private NativeTextEditorWindow? wpfEditor;
+    private bool wpfEditing;
+    private Point textEditOrigin;
+    private readonly Pen drawPen = new(Color.FromArgb(0xE0, 0x31, 0x31), 4) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+    private readonly SolidBrush drawBrush = new(Color.FromArgb(0xE0, 0x31, 0x31));
     private readonly StringFormat centered = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
     private Font? labelFont;
-    private Font LabelFont => labelFont ??= new Font("Microsoft YaHei UI", Unit(17), FontStyle.Regular, GraphicsUnit.Pixel);
+    private Font LabelFont => labelFont ??= new Font("Microsoft YaHei UI", Math.Max(8f, 12f / (float)DipScale), FontStyle.Bold, GraphicsUnit.Pixel);
+    internal NativeTextEditorWindow? WpfTextEditor => wpfEditing ? wpfEditor : null;
+    private bool IsTextEditing => editor != null || wpfEditing;
     private Point Local(Point p) => new(p.X - selection.X, p.Y - selection.Y);
     private Rectangle OnCanvas(Mark item, Rectangle area)
     {
@@ -129,7 +134,7 @@ internal sealed partial class NativeCanvas
         {
             // 同一起点拖动时完整格子的采样不变，只更新边缘的残块与新增或移除的区域。
             var common = Rectangle.Intersect(old, rect);
-            int block = Unit(weight * 3);
+            int block = Math.Max(6, weight * 3);
             common.Width -= common.Width % block;
             common.Height -= common.Height % block;
             common.Offset(selection.Location);
@@ -148,37 +153,47 @@ internal sealed partial class NativeCanvas
         undo.Push(new Edit(marks.Count, item, true));
         redo.Clear();
         marks.Add(item);
+        if (interactive) SelectMark(marks.Count - 1);
     }
 
     private void Stamp(Point p)
     {
         var at = Local(p);
-        int size = Unit(26);
+        int size = Unit(24);
         int next = marks.Where(m => m.Kind == Tool.NumberStep).Select(m => int.Parse(m.Label!)).DefaultIfEmpty().Max() + 1;
         Record(new Edit(marks.Count, new Mark(Tool.NumberStep, new Rectangle(at.X - size / 2,
             at.Y - size / 2, size, size), at, at, Label: next.ToString(), Ink: ink, Weight: weight), true));
+        if (interactive) SelectMark(marks.Count - 1);
     }
 
-    private static PointF[] Arrow(Point a, Point b, int weight)
+    private PointF[] Arrow(Point a, Point b, int weight)
     {
         float dx = b.X - a.X, dy = b.Y - a.Y;
         float length = MathF.Sqrt(dx * dx + dy * dy);
+        if (length < 2f) return [];
         dx /= length;
         dy /= length;
-        float head = Math.Min(10 + weight * 2, length * 0.65f);
-        float shaft = weight * 0.5f, wing = weight + 4;
+        float s = (float)(1.0 / DipScale);
+        float headSize = Math.Min((8f + weight * 2f) * s, length * 0.8f);
+        float shaftHalf = Math.Max(1.2f * s, headSize * 0.16f);
+        float wingHalf = headSize * 0.42f;
         PointF Offset(float back, float side) => new(b.X - dx * back - dy * side, b.Y - dy * back + dx * side);
-        return [Offset(length, shaft), Offset(head, shaft), Offset(head, wing), b, Offset(head, -wing), Offset(head, -shaft), Offset(length, -shaft)];
+        return [Offset(length, shaftHalf), Offset(headSize, shaftHalf), Offset(headSize, wingHalf), b,
+            Offset(headSize, -wingHalf), Offset(headSize, -shaftHalf), Offset(length, -shaftHalf)];
     }
 
-    private static GraphicsPath PathFor(Mark item)
+    private GraphicsPath PathFor(Mark item)
     {
         var path = new GraphicsPath();
         switch (item.Kind)
         {
             case Tool.Rectangle: path.AddRectangle(item.Bounds); break;
             case Tool.Ellipse: path.AddEllipse(item.Bounds); break;
-            case Tool.Arrow: path.AddPolygon(Arrow(item.A, item.B, item.Weight)); break;
+            case Tool.Arrow:
+                var poly = Arrow(item.A, item.B, item.Weight);
+                if (poly.Length >= 3) path.AddPolygon(poly);
+                else path.AddRectangle(item.Bounds);
+                break;
             case Tool.Pen when item.Stroke is { Length: > 1 }: path.AddLines(item.Stroke); break;
             default: path.AddRectangle(item.Bounds); break;
         }
@@ -214,35 +229,65 @@ internal sealed partial class NativeCanvas
         var state = g.Save();
         if (!exporting) g.TranslateTransform(selection.X, selection.Y);
         g.SetClip(new Rectangle(Point.Empty, selection.Size), CombineMode.Intersect);
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
         var pen = drawPen;
         var brush = drawBrush;
-        foreach (var item in marks) Draw(item);
+        float s = (float)(1.0 / DipScale);
+        for (int idx = 0; idx < marks.Count; idx++)
+        {
+            // 二次编辑文字期间隐藏旧文字，防止编辑框与原文字重叠。
+            if (!exporting && wpfEditing && idx == editing) continue;
+            Draw(marks[idx]);
+        }
         if (!exporting && preview != null) Draw(preview);
         g.Restore(state);
 
         void Draw(Mark item)
         {
             var r = item.Bounds;
-            if (!g.IsVisible(Rectangle.Inflate(r, 6, 6))) return;
+            if (!g.IsVisible(Rectangle.Inflate(r, Unit(8), Unit(8)))) return;
             pen.Color = item.Ink;
-            pen.Width = item.Weight;
+            pen.Width = Math.Max(1f, item.Weight * s);
             brush.Color = item.Ink;
             switch (item.Kind)
             {
-                case Tool.Rectangle: g.DrawRectangle(pen, r); break;
-                case Tool.Ellipse: g.DrawEllipse(pen, r); break;
-                case Tool.Arrow: g.FillPolygon(brush, Arrow(item.A, item.B, item.Weight)); break;
+                case Tool.Rectangle:
+                    g.SmoothingMode = SmoothingMode.None;
+                    g.DrawRectangle(pen, r);
+                    break;
+                case Tool.Ellipse:
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.DrawEllipse(pen, r);
+                    break;
+                case Tool.Arrow:
+                    var poly = Arrow(item.A, item.B, item.Weight);
+                    if (poly.Length >= 3)
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.FillPolygon(brush, poly);
+                    }
+                    break;
                 case Tool.Pen:
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
                     IReadOnlyList<Point> points = item.Stroke ?? (IReadOnlyList<Point>)stroke;
                     if (points.Count == 1) g.FillEllipse(brush, points[0].X - pen.Width / 2, points[0].Y - pen.Width / 2, pen.Width, pen.Width);
-                    for (int i = 1; i < points.Count; i++) g.DrawLine(pen, points[i - 1], points[i]);
+                    else if (points.Count > 1)
+                    {
+                        var pts = points as Point[] ?? points.ToArray();
+                        g.DrawLines(pen, pts);
+                    }
                     break;
                 case Tool.Mosaic:
+                    g.SmoothingMode = SmoothingMode.None;
                     source!.Pixelate(g, Rectangle.Intersect(new Rectangle(Point.Empty, selection.Size), r),
-                        selection.Location, Unit(item.Weight * 3));
+                        selection.Location, Math.Max(6, item.Weight * 3));
                     break;
                 case Tool.NumberStep:
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.FillEllipse(brush, r);
+                    pen.Color = Color.White;
+                    pen.Width = Math.Max(1f, 1.5f * s);
+                    g.DrawEllipse(pen, r);
                     g.DrawString(item.Label, LabelFont, Brushes.White, r, centered);
                     break;
                 case Tool.Text:
@@ -252,22 +297,80 @@ internal sealed partial class NativeCanvas
         }
     }
 
-    private void StartText(Point p)
+    private void StartText(Point p, string initialText = "")
     {
-        // 复用原生输入框和字体句柄，提交后清空文本及系统编辑历史。
+        if (interactive)
+        {
+            textEditOrigin = p;
+            wpfEditing = true;
+            if (wpfEditor == null)
+            {
+                wpfEditor = new NativeTextEditorWindow(Handle);
+                wpfEditor.Committed += text => CommitWpfText(text);
+                wpfEditor.Cancelled += () => CancelWpfText();
+            }
+            var dipScale = DipScale;
+            var screenPt = PointToScreen(p);
+            double maxW = Math.Max(84.0, (selection.Right - p.X) * dipScale);
+            double maxH = Math.Max(32.0, (selection.Bottom - p.Y) * dipScale);
+            if (editing >= 0) Redraw(marks[editing]);
+            wpfEditor.BeginEdit(initialText, ink, weight, screenPt.X * dipScale, screenPt.Y * dipScale, maxW, maxH);
+            return;
+        }
+        // 离屏合成测试路径保留 WinForms TextBox 同步兼容。
         editor = textInput ??= CreateInput();
         editor.ForeColor = ink;
         editor.Font = TextFont(weight);
         editor.Bounds = new Rectangle(p.X, p.Y, Math.Min(Unit(300), selection.Right - p.X), Math.Min(Unit(90), selection.Bottom - p.Y));
+        editor.Text = initialText;
         editor.Show();
         editor.Focus();
+    }
+
+    private void CommitWpfText(string label)
+    {
+        if (!wpfEditing) return;
+        wpfEditing = false;
+        var at = Local(textEditOrigin);
+        var index = editing;
+        editing = -1;
+        if (interactive && Visible) FocusCapture();
+        var trimmed = label.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            if (index >= 0) Redraw(marks[index]);
+            return;
+        }
+        Size size;
+        using (var graphics = Frame.Draw()) size = Size.Ceiling(graphics.MeasureString(trimmed, TextFont(weight)));
+        var item = new Mark(Tool.Text, new Rectangle(at, size), at, at, Label: trimmed, Ink: ink, Weight: weight);
+        if (index >= 0)
+        {
+            Record(new Edit(index, item, true, marks[index]));
+            SelectMark(index);
+        }
+        else
+        {
+            Record(new Edit(marks.Count, item, true));
+            SelectMark(marks.Count - 1);
+        }
+    }
+
+    private void CancelWpfText()
+    {
+        if (!wpfEditing) return;
+        wpfEditing = false;
+        var index = editing;
+        editing = -1;
+        if (index >= 0) Redraw(marks[index]);
+        if (interactive && Visible) FocusCapture();
     }
 
     private TextBox CreateInput()
     {
         var box = new TextBox
         {
-            Multiline = true, AcceptsReturn = true, WordWrap = false, Font = LabelFont, ForeColor = Color.Red,
+            Multiline = true, AcceptsReturn = true, WordWrap = false, Font = LabelFont, ForeColor = Color.FromArgb(0xE0, 0x31, 0x31),
             ImeMode = ImeMode.On, BorderStyle = BorderStyle.FixedSingle, Visible = false
         };
         box.KeyDown += (_, e) =>
@@ -282,6 +385,12 @@ internal sealed partial class NativeCanvas
 
     private void EndText(bool commit)
     {
+        if (wpfEditing)
+        {
+            if (commit) wpfEditor?.CommitNow();
+            else wpfEditor?.CancelNow();
+            return;
+        }
         var box = editor;
         if (box == null) return;
         editor = null;

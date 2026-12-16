@@ -11,6 +11,7 @@ namespace QBox.Desktop.Capture;
 internal sealed class Surface : IDisposable
 {
     private nint dc, bitmap, previous, pixels;
+    private Surface? magnifierPatch;
     internal int Width { get; }
     internal int Height { get; }
     internal Graphics Draw() => Graphics.FromHdc(dc);
@@ -140,6 +141,46 @@ internal sealed class Surface : IDisposable
             source.Copy(dc, Rectangle.Intersect(bounds, Rectangle.Round(part)));
     }
 
+    internal void DrawClampedMagnifier(Graphics g, Point cursor, Rectangle destRect)
+    {
+        if (pixels == 0 || Width <= 0 || Height <= 0) return;
+        // 常规内部区域直接从冻结底图 StretchBlt，避免每帧创建 15x15 DIB 与 GdiFlush。
+        if (cursor.X >= 7 && cursor.X < Width - 7 && cursor.Y >= 7 && cursor.Y < Height - 7)
+        {
+            var directTarget = g.GetHdc();
+            try
+            {
+                SetStretchBltMode(directTarget, 3);
+                if (!StretchBlt(directTarget, destRect.X, destRect.Y, destRect.Width, destRect.Height,
+                    dc, cursor.X - 7, cursor.Y - 7, 15, 15, 0xCC0020))
+                    throw new Win32Exception();
+            }
+            finally { g.ReleaseHdc(directTarget); }
+            return;
+        }
+        if (!GdiFlush()) throw new Win32Exception();
+        var patch = magnifierPatch ??= new Surface(15, 15);
+        for (int dy = -7; dy <= 7; dy++)
+        {
+            int sy = Math.Clamp(cursor.Y + dy, 0, Height - 1);
+            for (int dx = -7; dx <= 7; dx++)
+            {
+                int sx = Math.Clamp(cursor.X + dx, 0, Width - 1);
+                int px = Marshal.ReadInt32(pixels, checked((sy * Width + sx) * 4));
+                Marshal.WriteInt32(patch.pixels, checked(((dy + 7) * 15 + (dx + 7)) * 4), px);
+            }
+        }
+        var target = g.GetHdc();
+        try
+        {
+            SetStretchBltMode(target, 3);
+            if (!StretchBlt(target, destRect.X, destRect.Y, destRect.Width, destRect.Height,
+                patch.dc, 0, 0, 15, 15, 0xCC0020))
+                throw new Win32Exception();
+        }
+        finally { g.ReleaseHdc(target); }
+    }
+
     internal void Zoom(Graphics destination, Point cursor, int x, int y)
     {
         var target = destination.GetHdc();
@@ -158,6 +199,8 @@ internal sealed class Surface : IDisposable
 
     public void Dispose()
     {
+        magnifierPatch?.Dispose();
+        magnifierPatch = null;
         if (previous != 0) SelectObject(dc, previous);
         if (bitmap != 0) DeleteObject(bitmap);
         if (dc != 0) DeleteDC(dc);

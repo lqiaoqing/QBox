@@ -18,7 +18,13 @@ internal sealed partial class NativeCanvas
         Edge.Left | Edge.Top, Edge.Right | Edge.Top, Edge.Right | Edge.Bottom, Edge.Left | Edge.Bottom,
         Edge.Top, Edge.Right, Edge.Bottom, Edge.Left
     ];
-    private static readonly string[] Buttons = ["移动", "矩形", "椭圆", "箭头", "画笔", "文字", "序号", "马赛克", "橡皮", "撤销", "重做", "重选", "保存", "复制", "退出", "样式", "识字", "贴图", "更多"];
+    private readonly NativeToolbarRenderer ui = new();
+    private ToolTip? buttonTip;
+    private Rectangle sideBar, styleBar;
+    private List<NativeToolbarRenderer.ButtonSlot> actionSlots = [], sideSlots = [], colorSlots = [], thickSlots = [];
+    private int hoveredActionId = -1, hoveredSideId = -1, hoveredThickId = -1;
+    private int pressedActionId = -1, pressedSideId = -1;
+    private string lastTipText = "";
     private Gesture gesture;
     private Edge edge;
     private Point anchor;
@@ -33,10 +39,22 @@ internal sealed partial class NativeCanvas
     private long lastProbe;
     private CaptureRect desktop;
     private readonly System.Windows.Forms.Timer hoverRetry = new() { Interval = 25 };
+    private System.Windows.Forms.Timer? animTimer;
+    private Rectangle targetHoverRect;
+    private double animL, animT, animR, animB;
+    private bool hasVisualHover, animatingHover;
+    private long lastAnimTick;
     private int Unit(int n) => Math.Max(1, (int)Math.Round(n * DeviceDpi / 96.0));
-    private int ButtonWidth { get; set; }
-    private int ButtonCount => service == null ? 17 : Buttons.Length;
-    private int ButtonIndex(int i) => service == null && i == 16 ? 18 : i;
+    private double DipScale => 96.0 / DeviceDpi;
+
+    private Rectangle CurrentViewport(Point near)
+    {
+        var viewport = new Rectangle(0, 0, Frame.Width, Frame.Height);
+        if (service == null) return viewport;
+        var monitor = Screen.FromPoint(PointToScreen(near)).Bounds;
+        var part = Rectangle.Intersect(viewport, RectangleToClient(monitor));
+        return part.Width >= Unit(120) && part.Height >= Unit(50) ? part : viewport;
+    }
 
     internal void OpenDesktop(Rectangle bounds, Rectangle? placement = null)
     {
@@ -50,16 +68,83 @@ internal sealed partial class NativeCanvas
         Hover(new Point(p.X - bounds.Left, p.Y - bounds.Top), true, full: true);
     }
 
+    private void StopHoverAnimation()
+    {
+        if (!animatingHover) return;
+        animatingHover = false;
+        animTimer?.Stop();
+    }
+
+    private void OnHoverAnimationTick(object? sender, EventArgs e)
+    {
+        if (!animatingHover || locked || gesture != Gesture.Idle || source == null)
+        {
+            StopHoverAnimation();
+            return;
+        }
+        var now = Environment.TickCount64;
+        var dt = Math.Clamp((now - lastAnimTick) / 1000.0, 0.002, 0.050);
+        lastAnimTick = now;
+        double factor = 1.0 - Math.Exp(-dt * 30.0);
+        animL += (targetHoverRect.Left - animL) * factor;
+        animT += (targetHoverRect.Top - animT) * factor;
+        animR += (targetHoverRect.Right - animR) * factor;
+        animB += (targetHoverRect.Bottom - animB) * factor;
+
+        double tol = Math.Max(0.6, 0.6 / DipScale);
+        bool done = Math.Abs(animL - targetHoverRect.Left) < tol &&
+                    Math.Abs(animT - targetHoverRect.Top) < tol &&
+                    Math.Abs(animR - targetHoverRect.Right) < tol &&
+                    Math.Abs(animB - targetHoverRect.Bottom) < tol;
+        Rectangle next;
+        if (done)
+        {
+            StopHoverAnimation();
+            animL = targetHoverRect.Left; animT = targetHoverRect.Top;
+            animR = targetHoverRect.Right; animB = targetHoverRect.Bottom;
+            next = targetHoverRect;
+        }
+        else
+        {
+            int l = (int)Math.Round(animL), t = (int)Math.Round(animT);
+            int r = Math.Max(l + 1, (int)Math.Round(animR));
+            int b = Math.Max(t + 1, (int)Math.Round(animB));
+            next = Rectangle.FromLTRB(l, t, r, b);
+        }
+        ChangeSelection(next, cursor);
+    }
+
     private void ResetInput()
     {
         hoverRetry.Stop();
+        StopHoverAnimation();
+        hasVisualHover = false;
+        targetHoverRect = Rectangle.Empty;
         gesture = Gesture.Idle;
         locked = threshold = false;
         tool = CaptureAnnotationTool.None;
         chain = [];
-        bar = Rectangle.Empty;
+        bar = sideBar = styleBar = Rectangle.Empty;
+        actionSlots.Clear(); sideSlots.Clear(); colorSlots.Clear(); thickSlots.Clear();
+        hoveredActionId = hoveredSideId = hoveredThickId = -1;
+        pressedActionId = pressedSideId = -1;
+        UpdateTip("");
         level = 0;
         Cursor = Cursors.Cross;
+    }
+
+    private void UpdateTip(string text)
+    {
+        if (lastTipText == text) return;
+        lastTipText = text;
+        if (!interactive || !IsHandleCreated) return;
+        if (string.IsNullOrEmpty(text))
+        {
+            buttonTip?.SetToolTip(this, "");
+            return;
+        }
+        buttonTip ??= new ToolTip { ShowAlways = true, InitialDelay = 400, ReshowDelay = 200 };
+        buttonTip.SetToolTip(this, text);
     }
 
     private void Hover(Point p, bool force = false, bool keepLevel = false, bool full = false)
@@ -77,7 +162,39 @@ internal sealed partial class NativeCanvas
         }
         else if (!keepLevel && p != lastHit && interactive) hoverRetry.Start();
         var r = chain[level];
-        ChangeSelection(new Rectangle(r.X, r.Y, r.Width, r.Height), p, full: full);
+        var nextTarget = new Rectangle(r.X, r.Y, r.Width, r.Height);
+        targetHoverRect = nextTarget;
+        if (!interactive || full || !hasVisualHover)
+        {
+            StopHoverAnimation();
+            hasVisualHover = true;
+            animL = nextTarget.Left; animT = nextTarget.Top;
+            animR = nextTarget.Right; animB = nextTarget.Bottom;
+            ChangeSelection(nextTarget, p, full: full);
+            return;
+        }
+        double tol = Math.Max(0.6, 0.6 / DipScale);
+        if (Math.Abs(animL - nextTarget.Left) < tol && Math.Abs(animT - nextTarget.Top) < tol &&
+            Math.Abs(animR - nextTarget.Right) < tol && Math.Abs(animB - nextTarget.Bottom) < tol)
+        {
+            StopHoverAnimation();
+            animL = nextTarget.Left; animT = nextTarget.Top;
+            animR = nextTarget.Right; animB = nextTarget.Bottom;
+            ChangeSelection(nextTarget, p);
+            return;
+        }
+        if (!animatingHover)
+        {
+            animatingHover = true;
+            lastAnimTick = Environment.TickCount64;
+            if (animTimer == null)
+            {
+                animTimer = new System.Windows.Forms.Timer { Interval = 15 };
+                animTimer.Tick += OnHoverAnimationTick;
+            }
+            animTimer.Start();
+        }
+        ChangeSelection(selection.IsEmpty ? nextTarget : selection, p);
     }
 
     private Point Grip(Edge e)
@@ -104,62 +221,87 @@ internal sealed partial class NativeCanvas
 
     private void DrawControls(Graphics g, bool handles = true)
     {
-        int radius = Unit(4);
-        if (handles) foreach (var e in Handles)
+        if (!bar.IsEmpty && g.IsVisible(Rectangle.Inflate(bar, Unit(8), Unit(8))))
+            ui.DrawActionBar(g, bar, actionSlots, tool, ocrPanel != null, hoveredActionId, pressedActionId, service != null, DipScale);
+        if (!sideBar.IsEmpty && g.IsVisible(sideBar))
+            ui.DrawLeftSideBar(g, sideSlots, showPointer, hoveredSideId, pressedSideId, DipScale);
+        if (!styleBar.IsEmpty && g.IsVisible(styleBar))
+            ui.DrawStyleBar(g, styleBar, colorSlots, thickSlots, ink, weight, hoveredThickId, DipScale);
+        if (handles)
         {
-            var p = Grip(e);
-            var grip = new Rectangle(p.X - radius, p.Y - radius, radius * 2, radius * 2);
-            g.FillRectangle(Brushes.White, grip);
-            g.DrawRectangle(Pens.DodgerBlue, grip);
-        }
-        if (bar.IsEmpty || !g.IsVisible(bar)) return;
-        using var background = new SolidBrush(Color.FromArgb(253, 250, 248));
-        using var accent = new SolidBrush(Color.FromArgb(167, 73, 47));
-        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.FillRectangle(background, bar);
-        var active = (int)tool;
-        for (int i = 0; i < ButtonCount; i++)
-        {
-            var item = new Rectangle(bar.X + i * ButtonWidth, bar.Y, ButtonWidth, bar.Height);
-            if (active == i || i == 13) g.FillRectangle(accent, item);
-            if (i == 15)
+            var prevMode = g.SmoothingMode;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int radius = Unit(4);
+            using var gripPen = new Pen(SelectionBlue, Math.Max(1f, 1.5f / (float)DipScale));
+            foreach (var e in Handles)
             {
-                using var swatch = new SolidBrush(ink);
-                g.FillRectangle(swatch, item.X + 4, item.Bottom - weight - 1, item.Width - 8, weight);
+                var p = Grip(e);
+                var grip = new Rectangle(p.X - radius, p.Y - radius, radius * 2, radius * 2);
+                g.FillEllipse(Brushes.White, grip);
+                g.DrawEllipse(gripPen, grip);
             }
-            g.DrawString(Buttons[ButtonIndex(i)], Font, active == i || i == 13 ? Brushes.White : Brushes.Black, item, format);
+            g.SmoothingMode = prevMode;
         }
-        g.DrawRectangle(Pens.Gray, bar.X, bar.Y, bar.Width - 1, bar.Height - 1);
     }
 
     private void SetBar(bool visible, bool firstSelection = false)
     {
         if (!visible)
         {
-            using var dirty = new Region(bar);
-            bar = Rectangle.Empty;
-            RefreshRegion(dirty);
+            using var dirty = new Region(Rectangle.Empty);
+            if (!bar.IsEmpty) dirty.Union(Rectangle.Inflate(bar, Unit(8), Unit(8)));
+            if (!sideBar.IsEmpty) dirty.Union(Rectangle.Inflate(sideBar, 2, 2));
+            if (!styleBar.IsEmpty) dirty.Union(Rectangle.Inflate(styleBar, 2, 2));
+            bar = sideBar = styleBar = Rectangle.Empty;
+            actionSlots.Clear(); sideSlots.Clear(); colorSlots.Clear(); thickSlots.Clear();
+            UpdateTip("");
+            using var check = Frame.Draw();
+            if (!dirty.IsEmpty(check)) RefreshRegion(dirty);
             return;
         }
-        var viewport = new Rectangle(0, 0, Frame.Width, Frame.Height);
+
+        using var oldDirty = new Region(Rectangle.Empty);
+        if (!bar.IsEmpty) oldDirty.Union(Rectangle.Inflate(bar, Unit(8), Unit(8)));
+        if (!sideBar.IsEmpty) oldDirty.Union(Rectangle.Inflate(sideBar, 2, 2));
+        if (!styleBar.IsEmpty) oldDirty.Union(Rectangle.Inflate(styleBar, 2, 2));
+
+        var viewport = CurrentViewport(new Point(Math.Max(0, selection.Right - 1), Math.Max(0, selection.Bottom - 1)));
+        var barSize = ui.MeasureActionBar(service != null, DipScale);
+        bar = NativeOverlayLayout.ComputeActionBarRect(selection, viewport, barSize, DipScale);
+        actionSlots = ui.LayoutActionBar(bar, service != null, undo.Count > 0, redo.Count > 0, DipScale);
+
         if (service != null)
         {
-            // 工具条留在选区末端所在屏内，避免显示器高低错位时落入虚拟桌面空洞。
-            var monitor = Screen.FromPoint(PointToScreen(new Point(selection.Right - 1, selection.Bottom - 1))).Bounds;
-            var part = Rectangle.Intersect(viewport, RectangleToClient(monitor));
-            if (part.Width >= ButtonCount && part.Height >= Unit(50)) viewport = part;
+            var sideSize = ui.MeasureLeftSideBar(DipScale);
+            sideBar = NativeOverlayLayout.ComputeLeftSideBarRect(selection, viewport, sideSize, DipScale);
+            sideSlots = ui.LayoutLeftSideBar(sideBar, DipScale);
         }
-        ButtonWidth = Math.Min(Unit(48), Math.Max(1, viewport.Width / ButtonCount));
-        int width = ButtonWidth * ButtonCount, height = Unit(34), gap = Unit(12);
-        int y = selection.Bottom + gap;
-        if (y + height > viewport.Bottom) y = selection.Top - height - gap;
-        if (y < viewport.Top) y = Math.Max(viewport.Top, viewport.Bottom - height - gap);
-        bar = new Rectangle(Math.Clamp(selection.Right - width, viewport.Left, Math.Max(viewport.Left, viewport.Right - width)), y, width, height);
-        // 工具栏完全不透明，切换工具只覆盖原区域，无需重建整圈选区。
-        using var g = Frame.Draw();
-        DrawControls(g, firstSelection);
-        if (service != null && firstSelection) { DrawBadge(g); Invalidate(Badge); }
-        Invalidate(bar);
+        else
+        {
+            sideBar = Rectangle.Empty;
+            sideSlots.Clear();
+        }
+
+        bool showStyle = tool is not (CaptureAnnotationTool.None or CaptureAnnotationTool.Eraser) || selected >= 0;
+        if (showStyle)
+        {
+            var styleSize = ui.MeasureStyleBar(DipScale);
+            styleBar = NativeOverlayLayout.ComputeStyleBarRect(bar, viewport, styleSize, DipScale);
+            (colorSlots, thickSlots) = ui.LayoutStyleBar(styleBar, DipScale);
+        }
+        else
+        {
+            styleBar = Rectangle.Empty;
+            colorSlots.Clear();
+            thickSlots.Clear();
+        }
+
+        using var newDirty = new Region(Rectangle.Inflate(bar, Unit(8), Unit(8)));
+        if (!sideBar.IsEmpty) newDirty.Union(Rectangle.Inflate(sideBar, 2, 2));
+        if (!styleBar.IsEmpty) newDirty.Union(Rectangle.Inflate(styleBar, 2, 2));
+        newDirty.Union(oldDirty);
+        RefreshRegion(newDirty);
+
         if (firstSelection)
         {
             int margin = Unit(6);
@@ -178,18 +320,137 @@ internal sealed partial class NativeCanvas
                 SelectMark(-1);
                 tool = service != null && (int)tool == index ? CaptureAnnotationTool.None : (CaptureAnnotationTool)index;
                 break;
-            case 9: Undo(); return;
-            case 10: Redo(); return;
+            case 9: Undo(); SetBar(true); return;
+            case 10: Redo(); SetBar(true); return;
             case 11: Reselect(cursor); return;
             case 12: Output(true); return;
             case 13: Output(false); return;
             case 14: Close(); return;
-            case 15: ShowMenu(true); return;
             case 16: ToggleRecognition(); return;
             case 17: Complete(ActionKind.Pin); return;
-            case 18: ShowMenu(false); return;
         }
         SetBar(true);
+    }
+
+    private void TriggerActionItem(NativeToolbarRenderer.ActionItemId id)
+    {
+        switch (id)
+        {
+            case NativeToolbarRenderer.ActionItemId.Rectangle: Choose(1); break;
+            case NativeToolbarRenderer.ActionItemId.Ellipse: Choose(2); break;
+            case NativeToolbarRenderer.ActionItemId.Arrow: Choose(3); break;
+            case NativeToolbarRenderer.ActionItemId.Pen: Choose(4); break;
+            case NativeToolbarRenderer.ActionItemId.Text: Choose(5); break;
+            case NativeToolbarRenderer.ActionItemId.NumberStep: Choose(6); break;
+            case NativeToolbarRenderer.ActionItemId.Mosaic: Choose(7); break;
+            case NativeToolbarRenderer.ActionItemId.Eraser: Choose(8); break;
+            case NativeToolbarRenderer.ActionItemId.Undo: Choose(9); break;
+            case NativeToolbarRenderer.ActionItemId.Redo: Choose(10); break;
+            case NativeToolbarRenderer.ActionItemId.Ocr: Choose(16); break;
+            case NativeToolbarRenderer.ActionItemId.Pin: Choose(17); break;
+            case NativeToolbarRenderer.ActionItemId.Save: Choose(12); break;
+            case NativeToolbarRenderer.ActionItemId.Cancel: Choose(14); break;
+            case NativeToolbarRenderer.ActionItemId.Copy: Choose(13); break;
+        }
+    }
+
+    private void TriggerSideItem(NativeToolbarRenderer.SideItemId id)
+    {
+        switch (id)
+        {
+            case NativeToolbarRenderer.SideItemId.Reselect: Reselect(cursor); break;
+            case NativeToolbarRenderer.SideItemId.FullScreen: FullScreen(); break;
+            case NativeToolbarRenderer.SideItemId.ToggleCursor: TogglePointer(); SetBar(true); break;
+            case NativeToolbarRenderer.SideItemId.ReuseRegion: Reuse(true); break;
+            case NativeToolbarRenderer.SideItemId.PrevHistory:
+                if (history.Length > 0) SwitchHistory((historyIndex + 1) % history.Length);
+                break;
+        }
+    }
+
+    private bool IsOverUiBar(Point p) =>
+        (!bar.IsEmpty && bar.Contains(p)) ||
+        (!sideBar.IsEmpty && sideBar.Contains(p)) ||
+        (!styleBar.IsEmpty && styleBar.Contains(p));
+
+    private bool HandleUiPress(Point p)
+    {
+        if (!bar.IsEmpty && bar.Contains(p))
+        {
+            foreach (var slot in actionSlots)
+            {
+                if (!slot.Bounds.Contains(p)) continue;
+                if (slot.Enabled) TriggerActionItem((NativeToolbarRenderer.ActionItemId)slot.Id);
+                return true;
+            }
+            return true;
+        }
+        if (!sideBar.IsEmpty && sideBar.Contains(p))
+        {
+            foreach (var slot in sideSlots)
+            {
+                if (!slot.Bounds.Contains(p)) continue;
+                TriggerSideItem((NativeToolbarRenderer.SideItemId)slot.Id);
+                return true;
+            }
+            return true;
+        }
+        if (!styleBar.IsEmpty && styleBar.Contains(p))
+        {
+            foreach (var slot in colorSlots)
+            {
+                if (!slot.Bounds.Contains(p)) continue;
+                SetStyle(NativeToolbarRenderer.PaletteColors[slot.Id].Color, weight);
+                return true;
+            }
+            foreach (var slot in thickSlots)
+            {
+                if (!slot.Bounds.Contains(p)) continue;
+                SetStyle(ink, slot.Id);
+                return true;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void UpdateToolbarHover(Point p)
+    {
+        int nextAct = -1, nextSide = -1, nextThick = -1;
+        string tip = "";
+        if (!bar.IsEmpty && bar.Contains(p))
+        {
+            foreach (var s in actionSlots)
+                if (s.Bounds.Contains(p)) { nextAct = s.Id; tip = s.ToolTip; break; }
+        }
+        else if (!sideBar.IsEmpty && sideBar.Contains(p))
+        {
+            foreach (var s in sideSlots)
+                if (s.Bounds.Contains(p)) { nextSide = s.Id; tip = s.ToolTip; break; }
+        }
+        else if (!styleBar.IsEmpty && styleBar.Contains(p))
+        {
+            foreach (var s in thickSlots)
+                if (s.Bounds.Contains(p)) { nextThick = s.Id; break; }
+        }
+
+        UpdateTip(tip);
+        if (nextAct == hoveredActionId && nextSide == hoveredSideId && nextThick == hoveredThickId) return;
+        hoveredActionId = nextAct;
+        hoveredSideId = nextSide;
+        hoveredThickId = nextThick;
+        using var dirty = new Region(Rectangle.Empty);
+        if (!bar.IsEmpty) dirty.Union(bar);
+        if (!sideBar.IsEmpty) dirty.Union(sideBar);
+        if (!styleBar.IsEmpty) dirty.Union(styleBar);
+        using var check = Frame.Draw();
+        if (!dirty.IsEmpty(check))
+        {
+            using var g = Frame.Draw();
+            g.SetClip(dirty, System.Drawing.Drawing2D.CombineMode.Replace);
+            DrawControls(g, false);
+            Invalidate(dirty);
+        }
     }
 
     private void Reselect(Point p)
@@ -207,7 +468,7 @@ internal sealed partial class NativeCanvas
         if (gesture != Gesture.Idle) return;
         hoverRetry.Stop();
         EndText(true);
-        if (bar.Contains(p)) { Choose(ButtonIndex((p.X - bar.Left) / ButtonWidth)); return; }
+        if (HandleUiPress(p)) return;
         if (ClickLine(p)) return;
         CloseRecognition();
         edge = locked ? Hit(p) : Edge.None;
@@ -250,12 +511,15 @@ internal sealed partial class NativeCanvas
             case Gesture.Idle:
                 if (!locked) { Hover(p); return; }
                 cursor = p;
-                Cursor = bar.Contains(p) ? Cursors.Hand : Hit(p) switch
+                UpdateToolbarHover(p);
+                UpdateOcrHover(p);
+                Cursor = IsOverUiBar(p) || hoveredOcrLine >= 0 ? Cursors.Hand : Hit(p) switch
                 {
                     Edge.Top or Edge.Bottom => Cursors.SizeNS,
                     Edge.Left or Edge.Right => Cursors.SizeWE,
                     (Edge.Top | Edge.Left) or (Edge.Bottom | Edge.Right) => Cursors.SizeNWSE,
-                    Edge.None => selection.Contains(p) && tool == CaptureAnnotationTool.None ? Cursors.SizeAll : Cursors.Cross,
+                    Edge.None => selection.Contains(p) && tool == CaptureAnnotationTool.None ? Cursors.SizeAll :
+                        (selection.Contains(p) && tool == CaptureAnnotationTool.Text ? Cursors.IBeam : Cursors.Cross),
                     _ => Cursors.SizeNESW
                 };
                 return;
@@ -287,10 +551,15 @@ internal sealed partial class NativeCanvas
         Track(p);
         if (gesture == Gesture.Select && (!threshold || selection.Width < 4 || selection.Height < 4))
         {
-            // 拖出再回到起点、单向微抖与单击一样锁定悬停目标，保留滚轮选中的层级。
+            // 拖出再回到起点、单向微抖与单击一样锁定悬停真实目标（不截取动画中间帧），保留滚轮层级。
             bool cached = chain.Count > 0 && chain[level].Contains(anchor.X, anchor.Y) &&
                 Math.Abs(anchor.X - lastHit.X) <= 3 && Math.Abs(anchor.Y - lastHit.Y) <= 3;
-            Hover(anchor, force: !cached, keepLevel: cached);
+            Hover(anchor, force: !cached, keepLevel: cached, full: !interactive);
+            if (!targetHoverRect.IsEmpty)
+            {
+                StopHoverAnimation();
+                ChangeSelection(targetHoverRect, p, magnify: false);
+            }
         }
         CommitMove();
         gesture = Gesture.Idle;
@@ -304,7 +573,7 @@ internal sealed partial class NativeCanvas
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (!interactive || source == null) return;
-        if (e.Button == MouseButtons.Right && editor != null) { EndText(true); return; }
+        if (e.Button == MouseButtons.Right && IsTextEditing) { EndText(true); return; }
         if (e.Button == MouseButtons.Right)
         {
             if (gesture != Gesture.Idle) { Reselect(e.Location); return; }
@@ -315,12 +584,22 @@ internal sealed partial class NativeCanvas
             return;
         }
         if (e.Button != MouseButtons.Left) return;
-        if (e.Clicks == 2 && service != null && !bar.Contains(e.Location) && selection.Contains(e.Location))
+        if (e.Clicks == 2 && service != null && !IsOverUiBar(e.Location))
         {
-            int hit = HitMark(e.Location);
-            if (hit >= 0 && marks[hit].Kind == CaptureAnnotationTool.Text) EditText(hit);
-            else Complete(ActionKind.Copy);
-            return;
+            if (locked && selection.Contains(e.Location))
+            {
+                int hit = HitMark(e.Location);
+                if (hit >= 0 && marks[hit].Kind == CaptureAnnotationTool.Text) { EditText(hit); return; }
+                Complete(ActionKind.Copy);
+                return;
+            }
+            if (!locked && !targetHoverRect.IsEmpty)
+            {
+                StopHoverAnimation();
+                selection = targetHoverRect;
+                Complete(ActionKind.Copy);
+                return;
+            }
         }
         Press(e.Location);
         if (gesture != Gesture.Idle) Capture = true;
@@ -350,7 +629,7 @@ internal sealed partial class NativeCanvas
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if (!interactive) return;
-        if (editor != null) return;
+        if (IsTextEditing) return;
         if (e.KeyCode == Keys.Escape && ocrPanel != null) { CloseRecognition(); return; }
         if (gesture == Gesture.Idle && HandleShortcut(e)) { e.SuppressKeyPress = true; return; }
         if (e.KeyCode == Keys.Escape) Close();
@@ -360,16 +639,18 @@ internal sealed partial class NativeCanvas
             else if (e.Control && e.KeyCode == Keys.Y) Redo();
             else if (e.KeyData == (Keys.Control | Keys.S)) Output(true);
             else if (e.KeyData == (Keys.Control | Keys.C) || e.KeyData == Keys.Enter) Output(false);
-            else if (e.Modifiers != Keys.None) return;
-            else if (e.KeyCode == Keys.V) Choose(0);
-            else if (e.KeyCode == Keys.R) Choose(1);
-            else if (e.KeyCode == Keys.E) Choose(2);
-            else if (e.KeyCode == Keys.A) Choose(3);
-            else if (e.KeyCode == Keys.P) Choose(4);
-            else if (e.KeyCode == Keys.T) Choose(5);
-            else if (e.KeyCode == Keys.N) Choose(6);
-            else if (e.KeyCode == Keys.M) Choose(7);
-            else if (e.KeyCode == Keys.X) Choose(8);
+            else if (service == null && e.Modifiers == Keys.None)
+            {
+                if (e.KeyCode == Keys.V) Choose(0);
+                else if (e.KeyCode == Keys.R) Choose(1);
+                else if (e.KeyCode == Keys.E) Choose(2);
+                else if (e.KeyCode == Keys.A) Choose(3);
+                else if (e.KeyCode == Keys.P) Choose(4);
+                else if (e.KeyCode == Keys.T) Choose(5);
+                else if (e.KeyCode == Keys.N) Choose(6);
+                else if (e.KeyCode == Keys.M) Choose(7);
+                else if (e.KeyCode == Keys.X) Choose(8);
+            }
         }
     }
 }

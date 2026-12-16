@@ -1,0 +1,21 @@
+<Window x:Class="QBox.Desktop.Capture.NativeTextEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="Transparent"
+        SizeToContent="WidthAndHeight"
+        ShowInTaskbar="False">
+  <TextBox x:Name="EditorBox"
+           Background="#E1FFFFFF"
+           BorderThickness="1"
+           FontWeight="SemiBold"
+           FontFamily="Microsoft YaHei UI"
+           MinWidth="84"
+           Padding="4,2"
+           AcceptsReturn="True"
+           TextWrapping="NoWrap"
+           HorizontalScrollBarVisibility="Auto"
+           VerticalScrollBarVisibility="Auto"
+           InputMethod.IsInputMethodEnabled="True"
+           PreviewKeyDown="OnEditorPreviewKeyDown"
+           LostKeyboardFocus="OnEditorLostFocus"/>
+</Window>

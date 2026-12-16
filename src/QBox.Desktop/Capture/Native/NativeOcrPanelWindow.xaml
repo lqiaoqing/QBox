@@ -1,0 +1,86 @@
+<Window x:Class="QBox.Desktop.Capture.NativeOcrPanelWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="Transparent"
+        SizeToContent="WidthAndHeight"
+        ShowInTaskbar="False">
+  <Window.Resources>
+    <Style x:Key="OcrToolBtn" TargetType="Button">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource WarmInk}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="7">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="B" Property="Background" Value="{DynamicResource WarmShell}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="B" Property="Background" Value="{DynamicResource WarmSelected}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="14,12,14,18" Background="Transparent">
+    <Border x:Name="OcrBorder" Background="{DynamicResource WarmSurface}" BorderBrush="{DynamicResource WarmBorder}"
+            BorderThickness="1" CornerRadius="10" Padding="10,8" Width="356">
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
+      </Border.Effect>
+      <StackPanel>
+        <Grid Margin="0,0,0,6">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock x:Name="OcrStatusText" Text="正在识别文字…" FontSize="12" FontWeight="SemiBold"
+                     Foreground="{DynamicResource WarmInk}" VerticalAlignment="Center"/>
+          <Button Grid.Column="1" Content="排版面板 ↗" Style="{StaticResource OcrToolBtn}" Width="74" Height="26"
+                  FontSize="11.5" Foreground="{DynamicResource WarmSelectedText}" FontWeight="SemiBold"
+                  ToolTip="打开 PixPin 风格双栏文本识别与排版面板" Click="OnOpenWorkbenchClick"/>
+          <Button Grid.Column="2" Content="复制全部" Style="{StaticResource OcrToolBtn}" Width="60" Height="26"
+                  FontSize="11.5" Foreground="{DynamicResource WarmSelectedText}" Click="OnCopyAllClick"/>
+          <Button Grid.Column="3" Content="转翻译" Style="{StaticResource OcrToolBtn}" Width="46" Height="26"
+                  FontSize="11.5" Click="OnTranslateClick"/>
+          <Button Grid.Column="4" Content="存速记" Style="{StaticResource OcrToolBtn}" Width="46" Height="26"
+                  FontSize="11.5" Click="OnSaveNotesClick"/>
+          <Button Grid.Column="5" Content="×" Style="{StaticResource OcrToolBtn}" Width="24" Height="26"
+                  FontSize="13" Click="OnCloseClick"/>
+        </Grid>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+          <Button x:Name="BtnOcrSmart" Content="智能分段" Style="{StaticResource OcrToolBtn}" Width="58" Height="22"
+                  FontSize="11" Background="{DynamicResource WarmSelected}" Foreground="{DynamicResource WarmSelectedText}"
+                  Click="OnQuickLayoutClick" Tag="SmartParagraphs"/>
+          <Button x:Name="BtnOcrMerge" Content="合并换行" Style="{StaticResource OcrToolBtn}" Width="58" Height="22"
+                  FontSize="11" Click="OnQuickLayoutClick" Tag="MergeLineBreaks"/>
+          <Button x:Name="BtnOcrPreserve" Content="保留换行" Style="{StaticResource OcrToolBtn}" Width="58" Height="22"
+                  FontSize="11" Click="OnQuickLayoutClick" Tag="PreserveLineBreaks"/>
+          <CheckBox x:Name="ChkOcrQuickRemoveSpace" Content="移除空格" FontSize="11"
+                    Foreground="{DynamicResource WarmMuted}" VerticalAlignment="Center" Margin="8,0,0,0"
+                    Click="OnQuickRemoveSpaceClick"/>
+        </StackPanel>
+        <TextBox x:Name="OcrResultTextBox" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="165" MinHeight="56"
+                 VerticalScrollBarVisibility="Auto" FontSize="12.5" Foreground="{DynamicResource WarmInk}"
+                 Background="{DynamicResource WarmShell}" BorderBrush="#E2E8F0" BorderThickness="1" Padding="6,5"
+                 InputMethod.IsInputMethodEnabled="True" PreviewMouseLeftButtonDown="OnTextBoxMouseDown"
+                 PreviewKeyDown="OnTextBoxKeyDown"/>
+        <TextBlock Text="提示：点击选区内蓝色高亮行可直接复制单行，或点「排版面板 ↗」双栏对照"
+                   FontSize="10.5" Foreground="{DynamicResource WarmMuted}" Margin="0,5,0,0"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

@@ -59,6 +59,13 @@ internal sealed partial class NativeCanvas : Form
         frame?.Dispose();
         source?.Dispose();
         source = frame = null;
+        if (wpfEditor != null)
+        {
+            var ed = wpfEditor;
+            wpfEditor = null;
+            wpfEditing = false;
+            ed.Close();
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -67,8 +74,13 @@ internal sealed partial class NativeCanvas : Form
         if (disposing)
         {
             hoverRetry.Dispose();
+            animTimer?.Dispose();
             ocrGate.Dispose();
             textInput?.Dispose();
+            buttonTip?.Dispose();
+            ui.Dispose();
+            maskBrush.Dispose();
+            selectionPen.Dispose();
             labelFont?.Dispose();
             foreach (var font in textFonts.Values) font.Dispose();
             textFonts.Clear();
@@ -107,12 +119,18 @@ internal sealed partial class NativeCanvas : Form
             }
         }
         selection = rect;
-        dirty.Union(lens);
+        if (!lens.IsEmpty) dirty.Union(Rectangle.Inflate(lens, 2, 2));
         cursor = new Point(Math.Clamp(end.X, 0, Frame.Width - 1), Math.Clamp(end.Y, 0, Frame.Height - 1));
-        lens = !magnify ? Rectangle.Empty : new Rectangle(
-            Math.Max(0, cursor.X + 182 < Frame.Width ? cursor.X + 20 : cursor.X - 182),
-            Math.Max(0, cursor.Y + 208 < Frame.Height ? cursor.Y + 20 : cursor.Y - 208), 162, 188);
-        dirty.Union(lens);
+        if (!magnify) lens = Rectangle.Empty;
+        else
+        {
+            var magSize = ui.MeasureMagnifier(DipScale);
+            var vp = CurrentViewport(cursor);
+            Rectangle? badgeHint = rect.IsEmpty ? null : NativeOverlayLayout.ComputeSizeBadgeRect(rect, vp,
+                new Size(Unit(160), Unit(24)), DipScale);
+            lens = NativeOverlayLayout.ComputeMagnifierRect(cursor, vp, badgeHint, magSize, DipScale);
+        }
+        if (!lens.IsEmpty) dirty.Union(Rectangle.Inflate(lens, 2, 2));
         RefreshRegion(full ? null : dirty);
     }
 
@@ -128,16 +146,53 @@ internal sealed partial class NativeCanvas : Form
     {
         CommitPreview();
         if (lens.IsEmpty) return;
-        using var old = new Region(lens);
+        using var old = new Region(Rectangle.Inflate(lens, 2, 2));
         lens = Rectangle.Empty;
         RefreshRegion(old);
     }
 
-    private Rectangle badgeSelection;
-    private bool badgeLocked;
+    private Rectangle badgeRect, hintRect;
+    private string? lastBadgeText;
+    private Size lastBadgeSize;
+    private double lastBadgeScale = -1;
+    private static readonly Color SelectionBlue = Color.FromArgb(0x24, 0x66, 0xD1);
+    private readonly SolidBrush maskBrush = new(Color.FromArgb(122, 0, 0, 0));
+    private readonly Pen selectionPen = new(SelectionBlue, 1f);
 
     private void RefreshRegion(Region? dirty, bool inside = false)
     {
+        var nextHint = ShouldShowHintCard() ? ui.MeasureShortcutHintCard(CurrentViewport(cursor), DipScale) : Rectangle.Empty;
+        Rectangle nextBadge = badgeRect;
+        string? badgeText = lastBadgeText;
+        if (!inside)
+        {
+            if (selection.IsEmpty)
+            {
+                nextBadge = Rectangle.Empty;
+                badgeText = null;
+            }
+            else
+            {
+                badgeText = FormatSizeBadgeText();
+                if (lastBadgeText == null || badgeText.Length != lastBadgeText.Length || Math.Abs(DipScale - lastBadgeScale) > 0.001)
+                {
+                    using var mg = Frame.Draw();
+                    lastBadgeSize = ui.MeasureSizeBadge(mg, badgeText, DipScale);
+                    lastBadgeScale = DipScale;
+                }
+                lastBadgeText = badgeText;
+                nextBadge = NativeOverlayLayout.ComputeSizeBadgeRect(selection, CurrentViewport(selection.Location), lastBadgeSize, DipScale);
+            }
+        }
+
+        if (dirty != null && !inside)
+        {
+            if (!badgeRect.IsEmpty) dirty.Union(Rectangle.Inflate(badgeRect, 2, 2));
+            if (!nextBadge.IsEmpty) dirty.Union(Rectangle.Inflate(nextBadge, 2, 2));
+            if (!hintRect.IsEmpty) dirty.Union(Rectangle.Inflate(hintRect, 2, 2));
+            if (!nextHint.IsEmpty) dirty.Union(Rectangle.Inflate(nextHint, 2, 2));
+        }
+
         Frame.Restore(source!, dirty);
         using var g = Frame.Draw();
         if (dirty != null && showPointer) g.SetClip(dirty, CombineMode.Replace);
@@ -146,40 +201,48 @@ internal sealed partial class NativeCanvas : Form
         {
             using var outside = dirty?.Clone() ?? new Region(new Rectangle(0, 0, Frame.Width, Frame.Height));
             outside.Exclude(selection);
-            using var mask = new SolidBrush(Color.FromArgb(122, 0, 0, 0));
-            g.FillRegion(mask, outside);
+            g.FillRegion(maskBrush, outside);
         }
         if (dirty != null && !showPointer) g.SetClip(dirty, CombineMode.Replace);
         if (!selection.IsEmpty)
         {
-            g.DrawRectangle(Pens.DodgerBlue, selection);
+            selectionPen.Width = Math.Max(1f, 1.5f / (float)DipScale);
+            g.DrawRectangle(selectionPen, selection);
             DrawMarks(g, false);
             DrawExtras(g);
             if (locked) DrawControls(g);
         }
-        if (!lens.IsEmpty) DrawLens(g);
-        if (service != null && (dirty == null || badgeSelection != selection || badgeLocked != locked || dirty.IsVisible(Badge)))
+        if (!inside)
         {
-            badgeSelection = selection;
-            badgeLocked = locked;
-            // 在内存 DC 上合成文字，避免窗口 DC 在每次拖动时回读桌面像素。
             g.ResetClip();
-            DrawBadge(g);
-            Invalidate(Badge);
+            badgeRect = nextBadge;
+            if (!badgeRect.IsEmpty && badgeText != null)
+                ui.DrawSizeBadge(g, badgeRect, badgeText, DipScale);
+
+            if (!lens.IsEmpty) DrawLens(g);
+
+            hintRect = nextHint;
+            if (!hintRect.IsEmpty)
+                ui.DrawShortcutHintCard(g, hintRect, DipScale);
+        }
+        else if (dirty != null)
+        {
+            if (!badgeRect.IsEmpty && dirty.IsVisible(badgeRect) && badgeText != null)
+                ui.DrawSizeBadge(g, badgeRect, badgeText, DipScale);
+            if (!hintRect.IsEmpty && dirty.IsVisible(hintRect))
+                ui.DrawShortcutHintCard(g, hintRect, DipScale);
         }
         if (dirty == null) Invalidate(); else Invalidate(dirty);
     }
 
     private void DrawLens(Graphics g)
     {
-        int x = lens.Left + 6, y = lens.Top + 6;
-        g.FillRectangle(Brushes.Black, lens);
-        source!.Zoom(g, cursor, x, y);
-        g.DrawRectangle(Pens.White, x + 69, y + 69, 11, 11);
         var color = source!.GetPixel(cursor.X, cursor.Y);
-        var hex = CaptureFormatting.FormatColor(color.R, color.G, color.B, formatMode);
-        if (service != null) hex += $"  {(relative ? cursor.X - selection.X : cursor.X + desktop.X)},{(relative ? cursor.Y - selection.Y : cursor.Y + desktop.Y)}";
-        g.DrawString(hex, Font, Brushes.White, x, y + 152);
+        var colorText = CaptureFormatting.FormatColor(color.R, color.G, color.B, formatMode);
+        string coordText = relative && !selection.IsEmpty
+            ? $"Δ({cursor.X - selection.X}, {cursor.Y - selection.Y})"
+            : $"({cursor.X + desktop.X}, {cursor.Y + desktop.Y})";
+        ui.DrawMagnifier(g, source!, cursor, lens, coordText, color, colorText, DipScale);
     }
 
     protected override void OnPaint(PaintEventArgs e)

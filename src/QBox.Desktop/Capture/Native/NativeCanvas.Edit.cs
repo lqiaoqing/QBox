@@ -9,15 +9,15 @@ namespace QBox.Desktop.Capture;
 internal sealed partial class NativeCanvas
 {
     private Mark? moving;
-    private Color ink = Color.Red;
+    private Color ink = Color.FromArgb(0xE0, 0x31, 0x31);
     private int weight = 4, selected = -1, editing = -1;
     // 三档字号由画布持有，避免 WinForms 忽略等值赋值后仍引用已经释放的字体。
     private readonly Dictionary<float, Font> textFonts = [];
     private Font TextFont(int value)
     {
-        float size = Unit(14) + value * 1.5f;
+        float size = Math.Max(8f, (14f + value * 1.5f) / (float)DipScale);
         if (!textFonts.TryGetValue(size, out var font))
-            textFonts[size] = font = new Font("Microsoft YaHei UI", size, FontStyle.Regular, GraphicsUnit.Pixel);
+            textFonts[size] = font = new Font("Microsoft YaHei UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
         return font;
     }
 
@@ -27,11 +27,14 @@ internal sealed partial class NativeCanvas
         var prior = selected;
         selected = index;
         if (prior >= 0) Redraw(marks[prior]);
-        if (index < 0) return;
-        var item = marks[index];
-        ink = item.Ink;
-        weight = item.Weight;
-        Redraw(item);
+        if (index >= 0)
+        {
+            var item = marks[index];
+            ink = item.Ink;
+            weight = item.Weight;
+            Redraw(item);
+        }
+        if (locked) SetBar(true);
     }
 
     internal void SetStyle(Color color, int thickness)
@@ -61,9 +64,7 @@ internal sealed partial class NativeCanvas
         var at = OnCanvas(item, selection).Location;
         at.X = Math.Clamp(at.X, selection.Left, selection.Right - 1);
         at.Y = Math.Clamp(at.Y, selection.Top, selection.Bottom - 1);
-        StartText(at);
-        editor!.Text = item.Label;
-        editor.SelectAll();
+        StartText(at, item.Label ?? "");
     }
 
     private static Mark OffsetMark(Mark item, int dx, int dy)
@@ -99,41 +100,5 @@ internal sealed partial class NativeCanvas
             redo.Clear();
         }
         moving = null;
-    }
-
-    private void ShowMenu(bool styles)
-    {
-        var menu = new ContextMenuStrip();
-        void Add(string name, Action action) => menu.Items.Add(name, null, (_, _) => action());
-        if (styles)
-        {
-            foreach (var (name, rgb) in new[] { ("红", 0xE03131), ("橙", 0xF08C00), ("蓝", 0x2466D1),
-                ("绿", 0x2F9E44), ("深灰", 0x1E293B), ("白", 0xFFFFFF) })
-            {
-                var color = Color.FromArgb(rgb | unchecked((int)0xff000000));
-                Add("●  " + name, () => SetStyle(color, weight));
-                menu.Items[menu.Items.Count - 1].ForeColor = color;
-                if (rgb == 0xffffff) menu.Items[menu.Items.Count - 1].BackColor = Color.DimGray;
-            }
-            menu.Items.Add(new ToolStripSeparator());
-            foreach (var (name, value) in new[] { ("细", 2), ("中", 4), ("粗", 7) })
-                Add((weight == value ? "✓  " : "    ") + name, () => SetStyle(ink, value));
-        }
-        else
-        {
-            Add("全屏    Ctrl+A", FullScreen);
-            Add("捕获光标    `", TogglePointer);
-            Add("快捷键    H", ToggleHints);
-            Add("相对坐标    P", ToggleCoordinates);
-            if (service != null)
-            {
-                Add("上次选区    R", () => Reuse(false));
-                Add("上一张截图    ,", () => SwitchHistory(historyIndex + 1));
-                Add("下一张截图    .", () => SwitchHistory(historyIndex - 1));
-                Add("快速识字    Shift+C", () => Complete(ActionKind.Quick));
-            }
-        }
-        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
-        menu.Show(this, new Point(bar.X + (styles ? 15 : ButtonCount - 1) * ButtonWidth, bar.Bottom));
     }
 }
