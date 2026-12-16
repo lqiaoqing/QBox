@@ -29,22 +29,22 @@ internal sealed class NativeToolbarRenderer : IDisposable
 
     private readonly record struct IconMetric(GraphicsPath Path, float CenterX, float CenterY);
 
-    // 主工具栏 15 个矢量图标（统一 18x18 设计坐标，运行时按真实包围盒光学居中）
+    // 路径与 CaptureOverlayWindow.xaml 中的 ToolIcon、SideIcon 保持一致。
     private static readonly (ActionItemId Id, string? PathData, string Tip, bool NeedsService)[] ActionDefs =
     [
-        (ActionItemId.Rectangle, "M3.5,4.5 H14.5 A1.2,1.2 0 0 1 15.7,5.7 V12.3 A1.2,1.2 0 0 1 14.5,13.5 H3.5 A1.2,1.2 0 0 1 2.3,12.3 V5.7 A1.2,1.2 0 0 1 3.5,4.5 Z", "矩形标注", false),
+        (ActionItemId.Rectangle, "M3,4 H15 A1,1 0 0 1 16,5 V13 A1,1 0 0 1 15,14 H3 A1,1 0 0 1 2,13 V5 A1,1 0 0 1 3,4 Z", "矩形标注", false),
         (ActionItemId.Ellipse, "M9,3 A6,6 0 1 1 8.99,3 Z", "椭圆标注", false),
-        (ActionItemId.Arrow, "M3.5,14.5 L14.5,3.5 M8.5,3.5 H14.5 V9.5", "箭头标注", false),
-        (ActionItemId.Pen, "M3.5,14.5 L4.5,10.5 L12.5,2.5 L15.5,5.5 L7.5,13.5 Z M10.5,4.5 L13.5,7.5", "画笔", false),
-        (ActionItemId.Text, "M4,4 H14 M9,4 V14.5 M6.5,14.5 H11.5", "文字标注", false),
-        (ActionItemId.NumberStep, "M9,2.5 A6.5,6.5 0 1 1 8.99,2.5 Z", "序号标注", false),
-        (ActionItemId.Mosaic, "M3.5,3.5 H14.5 A1,1 0 0 1 15.5,4.5 V13.5 A1,1 0 0 1 14.5,14.5 H3.5 A1,1 0 0 1 2.5,13.5 V4.5 A1,1 0 0 1 3.5,3.5 Z", "马赛克", false),
-        (ActionItemId.Eraser, "M7.2,14 L14.8,6.4 L10.8,2.4 L3.2,10 L6.4,14 H14.8 M6.2,7 L10.2,11", "橡皮擦（点击删除标注）", false),
-        (ActionItemId.Undo, "M5.5,6.5 H11.5 A3.8,3.8 0 0 1 11.5,14.1 H7.5 M5.5,6.5 L8,4 M5.5,6.5 L8,9", "撤销 (Ctrl+Z)", false),
-        (ActionItemId.Redo, "M12.5,6.5 H6.5 A3.8,3.8 0 0 0 6.5,14.1 H10.5 M12.5,6.5 L10,4 M12.5,6.5 L10,9", "重做 (Ctrl+Y)", false),
-        (ActionItemId.Ocr, "M2.5,5.5 V2.5 H5.5 M12.5,2.5 H15.5 V5.5 M15.5,12.5 V15.5 H12.5 M5.5,15.5 H2.5 V12.5", "识别图中文字 (Ctrl+O · Shift+C直接复制)", true),
-        (ActionItemId.Pin, "M7,3.5 L14.5,3.5 L12.5,7.5 L14.5,9.5 L13.5,10.5 L9.5,9.5 L5,14 L4,13 L8.5,8.5 L7.5,4.5 Z", "贴图到桌面 (Ctrl+T)", true),
-        (ActionItemId.Save, "M9,3 V11.5 M5.5,8 L9,11.5 L12.5,8 M3.5,14.5 H14.5", "保存图片 (Ctrl+S)", false),
+        (ActionItemId.Arrow, "M3,15 L15,3 M8,3 H15 V10", "箭头标注", false),
+        (ActionItemId.Pen, "M3,15 L4,11 L13,2 L16,5 L7,14 Z M11,4 L14,7", "画笔", false),
+        (ActionItemId.Text, "M4,4 H14 M9,4 V15 M6.5,15 H11.5", "文字标注", false),
+        (ActionItemId.NumberStep, null, "序号标注", false),
+        (ActionItemId.Mosaic, "M3,3 H15 V15 H3 Z M7,3 V15 M11,3 V15 M3,7 H15 M3,11 H15", "马赛克", false),
+        (ActionItemId.Eraser, "M7,14 L15,6 L11,2 L3,10 L6,14 H15 M6,7 L10,11", "橡皮擦（点击删除标注）", false),
+        (ActionItemId.Undo, "M6,6 H12 A4,4 0 0 1 12,14 H8 M6,6 L8.5,3.5 M6,6 L8.5,8.5", "撤销 (Ctrl+Z)", false),
+        (ActionItemId.Redo, "M12,6 H6 A4,4 0 0 0 6,14 H10 M12,6 L9.5,3.5 M12,6 L9.5,8.5", "重做 (Ctrl+Y)", false),
+        (ActionItemId.Ocr, "M2,5 V2 H5 M13,2 H16 V5 M16,13 V16 H13 M5,16 H2 V13", "识别图中文字 (Ctrl+O · Shift+C直接复制)", true),
+        (ActionItemId.Pin, "M6,3 H12 L11,8 L14,10 V11 H9.5 V16 L8.5,16 V11 H4 V10 L7,8 Z", "贴图到桌面 (Ctrl+T)", true),
+        (ActionItemId.Save, "M9,3 V12 M5.5,8.5 L9,12 L12.5,8.5 M3.5,14.5 H14.5", "保存图片 (Ctrl+S)", false),
         (ActionItemId.Cancel, "M4.5,4.5 L13.5,13.5 M13.5,4.5 L4.5,13.5", "取消 (Esc)", false),
         (ActionItemId.Copy, "M3.5,9.5 L7.2,13.2 L14.5,5", "复制到剪贴板 (Enter)", false),
     ];
@@ -52,10 +52,10 @@ internal sealed class NativeToolbarRenderer : IDisposable
     private static readonly (SideItemId Id, string PathData, string Tip)[] SideDefs =
     [
         (SideItemId.Reselect, "M3,6 V3 H6 M12,3 H15 V6 M15,12 V15 H12 M6,15 H3 V12", "重新选择区域 (右键)"),
-        (SideItemId.FullScreen, "M2.5,7 V2.5 H7 M11,2.5 H15.5 V7 M15.5,11 V15.5 H11 M7,15.5 H2.5 V11 M2.5,2.5 L6.5,6.5 M15.5,2.5 L11.5,6.5 M2.5,15.5 L6.5,11.5 M15.5,15.5 L11.5,11.5", "全屏选区 (Ctrl+A)"),
-        (SideItemId.ToggleCursor, "M4.5,2.5 L4.5,13.5 L7.5,10.7 L9.8,15.2 L11.6,14.3 L9.3,9.8 L13.2,9.8 Z", "显示/隐藏捕获光标 (`)"),
-        (SideItemId.ReuseRegion, "M3.2,8.2 A5.8,5.8 0 1 1 5.2,12.6 M3.2,4.5 V8.5 H7.2", "复用上次截图区域 (R)"),
-        (SideItemId.PrevHistory, "M9,4.5 V9 L12.2,11 M3.2,9 A5.8,5.8 0 1 1 9,14.8 A5.8,5.8 0 0 1 3.2,9 Z", "回溯上一张历史截图 (, / .)"),
+        (SideItemId.FullScreen, "M2,7 V2 H7 M11,2 H16 V7 M16,11 V16 H11 M7,16 H2 V11 M2,2 L6.5,6.5 M16,2 L11.5,6.5 M2,16 L6.5,11.5 M16,16 L11.5,11.5", "全屏选区 (Ctrl+A)"),
+        (SideItemId.ToggleCursor, "M4,2 L4,13 L7.2,10.2 L9.5,15 L11.3,14.1 L9,9.3 L13,9.3 Z", "显示/隐藏捕获光标 (`)"),
+        (SideItemId.ReuseRegion, "M3,8 A6,6 0 1 1 5,12.5 M3,4.5 V8.5 H7", "复用上次截图区域 (R)"),
+        (SideItemId.PrevHistory, "M9,4 V9 L12.5,11 M3,9 A6,6 0 1 1 9,15 A6,6 0 0 1 3,9 Z", "回溯上一张历史截图 (, / .)"),
     ];
 
     internal static readonly (Color Color, string Hex)[] PaletteColors =
@@ -90,9 +90,8 @@ internal sealed class NativeToolbarRenderer : IDisposable
 
     private static readonly Dictionary<ActionItemId, IconMetric> ActionIcons = InitActionIcons();
     private static readonly Dictionary<SideItemId, IconMetric> SideIcons = InitSideIcons();
-    private static readonly IconMetric NumberGlyphIcon = CreateGlyphMetric("1", 10.5f, FontStyle.Bold);
-    private static readonly IconMetric OcrGlyphIcon = CreateGlyphMetric("文", 9.0f, FontStyle.Bold);
-    private static readonly GraphicsPath MosaicCheckerPath = InitMosaicCheckerPath();
+    private static readonly IconMetric NumberGlyphIcon = CreateGlyphMetric("1", 11f, FontStyle.Bold);
+    private static readonly IconMetric OcrGlyphIcon = CreateGlyphMetric("文", 10f, FontStyle.Bold);
 
     private static IconMetric ToMetric(GraphicsPath path)
     {
@@ -108,24 +107,31 @@ internal sealed class NativeToolbarRenderer : IDisposable
         return ToMetric(path);
     }
 
-    private static GraphicsPath InitMosaicCheckerPath()
+    private static IconMetric FitIcon(GraphicsPath path, float size, float stroke)
     {
-        // 3x3 棋盘格 5 个实心方格（设计坐标以 9,9 为中心，边长 10）
-        var path = new GraphicsPath();
-        const float cell = 3.2f;
-        const float ox = 4.2f;
-        const float oy = 4.2f;
-        (int gx, int gy)[] cells = [(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)];
-        foreach (var (gx, gy) in cells)
-            path.AddRectangle(new RectangleF(ox + gx * cell, oy + gy * cell, cell, cell));
-        return path;
+        // 对应 WPF 的 Stretch=Uniform，先扣除描边再等比缩放，线宽仅随 DPI 变化。
+        var bounds = path.GetBounds();
+        float factor = (size - stroke) / Math.Max(bounds.Width, bounds.Height);
+        using var transform = new Matrix();
+        transform.Scale(factor, factor);
+        path.Transform(transform);
+        return ToMetric(path);
     }
 
     private static Dictionary<ActionItemId, IconMetric> InitActionIcons()
     {
         var d = new Dictionary<ActionItemId, IconMetric>();
         foreach (var (id, data, _, _) in ActionDefs)
-            if (data != null) d[id] = ToMetric(NativeVectorPath.Parse(data));
+        {
+            if (id == ActionItemId.NumberStep)
+            {
+                var circle = new GraphicsPath();
+                circle.AddEllipse(0, 0, 16.4f, 16.4f);
+                d[id] = ToMetric(circle);
+            }
+            else if (data != null)
+                d[id] = FitIcon(NativeVectorPath.Parse(data), 18f, id == ActionItemId.Copy ? 2f : 1.6f);
+        }
         return d;
     }
 
@@ -133,7 +139,7 @@ internal sealed class NativeToolbarRenderer : IDisposable
     {
         var d = new Dictionary<SideItemId, IconMetric>();
         foreach (var (id, data, _) in SideDefs)
-            d[id] = ToMetric(NativeVectorPath.Parse(data));
+            d[id] = FitIcon(NativeVectorPath.Parse(data), 15f, 1.5f);
         return d;
     }
 
@@ -358,29 +364,27 @@ internal sealed class NativeToolbarRenderer : IDisposable
 
             float cx = slot.Bounds.X + slot.Bounds.Width / 2f;
             float cy = slot.Bounds.Y + slot.Bounds.Height / 2f;
-            float iconScale = 0.92f * s;
 
             workPen.Color = fg;
-            workPen.Width = id == ActionItemId.Copy ? 2.1f : 1.65f;
+            workPen.Width = id == ActionItemId.Copy ? 2f : 1.6f;
 
             if (ActionIcons.TryGetValue(id, out var metric))
             {
+                // 18 DIP 在 125% 下按 WPF 布局取整为 22 像素，偶数尺寸的中心落在两像素之间。
+                float pixels = MathF.Round(18f * s);
+                float iconScale = pixels / 18f;
+                if (pixels % 2 == 0) { cx -= 0.5f; cy -= 0.5f; }
                 var st = g.Save();
                 g.TranslateTransform(cx, cy);
                 g.ScaleTransform(iconScale, iconScale);
                 g.TranslateTransform(-metric.CenterX, -metric.CenterY);
                 g.DrawPath(workPen, metric.Path);
-                if (id == ActionItemId.Mosaic)
-                {
-                    workBrush.Color = fg;
-                    g.FillPath(workBrush, MosaicCheckerPath);
-                }
                 g.Restore(st);
 
                 if (id == ActionItemId.NumberStep)
-                    DrawCenteredGlyph(g, NumberGlyphIcon, cx, cy, iconScale, fg);
+                    DrawCenteredGlyph(g, NumberGlyphIcon, cx, cy, s, fg);
                 else if (id == ActionItemId.Ocr)
-                    DrawCenteredGlyph(g, OcrGlyphIcon, cx, cy, iconScale, fg);
+                    DrawCenteredGlyph(g, OcrGlyphIcon, cx, cy, s, fg);
             }
         }
         g.Restore(state);
@@ -449,12 +453,11 @@ internal sealed class NativeToolbarRenderer : IDisposable
             {
                 float cx = slot.Bounds.X + slot.Bounds.Width / 2f;
                 float cy = slot.Bounds.Y + slot.Bounds.Height / 2f;
-                float iconScale = 0.88f * s;
                 workPen.Color = Color.White;
-                workPen.Width = 1.65f;
+                workPen.Width = 1.5f;
                 var st = g.Save();
                 g.TranslateTransform(cx, cy);
-                g.ScaleTransform(iconScale, iconScale);
+                g.ScaleTransform(s, s);
                 g.TranslateTransform(-metric.CenterX, -metric.CenterY);
                 g.DrawPath(workPen, metric.Path);
                 g.Restore(st);
