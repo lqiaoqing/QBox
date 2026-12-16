@@ -180,7 +180,12 @@ public partial class CaptureOverlayWindow : Window
     /// </summary>
     internal void ForceForegroundFocus()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
+        FocusCaptureHandle(new WindowInteropHelper(this).Handle);
+        ActivateAndFocus();
+    }
+
+    internal static void FocusCaptureHandle(nint hwnd)
+    {
         if (hwnd != 0)
         {
             var fg = GetForegroundWindow();
@@ -203,6 +208,10 @@ public partial class CaptureOverlayWindow : Window
                 SetFocus(hwnd);
             }
         }
+    }
+
+    private void ActivateAndFocus()
+    {
         Activate();
         Focus();
         Keyboard.Focus(this);

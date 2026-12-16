@@ -28,9 +28,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Length == 0) args = ["--manual"];
-        if (args is not ["--manual" or "--native" or "--wpf" or "--stress" or "--stress-live" or "--host-stress" or "--host-marks" or "--burst" or "--check" or "--host-native" or "--host-wpf"])
+        if (args is not ["--host-paired" or "--service" or "--manual" or "--native" or "--wpf" or "--stress" or "--stress-live" or "--host-stress" or "--host-marks" or "--burst" or "--check" or "--host-native" or "--host-wpf"])
         {
-            Console.WriteLine("QBox.CaptureLab --manual | --native | --wpf | --host-native | --host-wpf | --stress | --stress-live | --host-stress | --host-marks | --burst | --check");
+            Console.WriteLine("QBox.CaptureLab --host-paired | --service | --manual | --native | --wpf | --host-native | --host-wpf | --stress | --stress-live | --host-stress | --host-marks | --burst | --check");
             return 2;
         }
         if (args[0] == "--check") { Check(); return 0; }
@@ -54,7 +54,8 @@ internal static class Program
         {
             try
             {
-                if (args[0] is "--stress" or "--stress-live") await Stress(bounds, args[0] == "--stress-live");
+                if (args[0] == "--service") await CheckService();
+                else if (args[0] is "--stress" or "--stress-live") await Stress(bounds, args[0] == "--stress-live");
                 else if (args[0] == "--burst") Burst(bounds);
                 else await Compare(bounds, args[0]);
                 app.Shutdown(0);
@@ -187,13 +188,154 @@ internal static class Program
         {
             if (mode == "--host-stress") { await Stress(b, true); return; }
             if (mode == "--host-marks") { await MixedMarks(b); return; }
-            for (int round = 1; round <= 3; round++)
+            using var owner = new CaptureService(null, () => null, Console.Error.WriteLine, 4,
+                Path.Combine(Path.GetTempPath(), "QBox-Canvas-Compare"));
+            var samples = new[] { new System.Collections.Generic.List<double>(), new System.Collections.Generic.List<double>() };
+            bool paired = mode == "--host-paired";
+            for (int round = 1; round <= (paired ? 12 : 3); round++)
             {
-                Console.WriteLine($"round={round}");
-                await Round(b, mode.EndsWith("wpf", StringComparison.Ordinal), () => native ??= new NativeCanvas(false) { TopMost = true });
+                // ABBA 交叉切换，避免两套画布各自独占一段系统负载。共用进程不用于比较内存。
+                bool wpf = paired ? round % 4 is 2 or 3 : mode.EndsWith("wpf", StringComparison.Ordinal);
+                Console.WriteLine($"round={round} wpf={wpf}");
+                samples[wpf ? 1 : 0].AddRange(await Round(b, wpf, () => native = new NativeCanvas(false) { TopMost = true }, owner));
+            }
+            foreach (var times in samples.Where(values => values.Count != 0))
+            {
+                times.Sort();
+                double Percentile(double p) => times[(int)Math.Ceiling(times.Count * p) - 1];
+                Console.WriteLine($"summary native={times == samples[0]} n={times.Count} p50={Percentile(.50):F2} p95={Percentile(.95):F2} p99={Percentile(.99):F2} max={times[^1]:F2} over25={times.Count(t => t > 25)} over42={times.Count(t => t > 42)}");
             }
         }
         finally { native?.Dispose(); host.Close(); }
+    }
+
+    private static async Task CheckService()
+    {
+        var root = Directory.CreateTempSubdirectory("QBox-Native-");
+        try { await CheckServiceIn(root); }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private static async Task CheckServiceIn(DirectoryInfo root)
+    {
+        var errors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        string? note = null;
+        using var owner = new CaptureService(null, () => root.FullName, errors.Enqueue, 4, root.FullName,
+            saveToNotes: (text, _, _) => note = text);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        owner.HistoryChanged += () => ready.TrySetResult();
+        using var canvas = new NativeCanvas(true);
+        var b = new Rectangle(120, 100, 960, 540);
+        var bg = new Surface(b.Width, b.Height);
+        using (var g = bg.Draw())
+        using (var font = new Font("Arial", 42))
+        {
+            g.Clear(Color.White);
+            g.DrawString("QBox 12345", font, Brushes.Black, 65, 60);
+        }
+        canvas.Begin(b, bg);
+        canvas.Connect(owner, []);
+        canvas.Show();
+        canvas.Press(new Point(30, 30));
+        canvas.ReleaseAt(new Point(790, 370));
+        bool Key(Forms.Keys key) => canvas.HandleShortcut(new Forms.KeyEventArgs(key));
+        Key(Forms.Keys.Control | Forms.Keys.O);
+        await Task.Delay(20);
+        Key(Forms.Keys.Right);
+        if (canvas.OwnedForms.Length != 0) throw new Exception("移动后旧识字窗口仍存在");
+        Key(Forms.Keys.Left);
+        Key(Forms.Keys.Control | Forms.Keys.O);
+        for (int i = 0; i < 300 && canvas.OwnedForms.FirstOrDefault()?.Text == "正在识别文字…"; i++) await Task.Delay(100);
+        var panel = canvas.OwnedForms.Single();
+        var output = panel.Controls.OfType<Forms.TextBox>().Single();
+        if (!output.Text.Contains("12345")) throw new Exception("识字内容异常 " + panel.Text);
+        var layout = panel.Controls.OfType<Forms.FlowLayoutPanel>().Single().Controls.OfType<Forms.ComboBox>().Single();
+        foreach (var mode in new[] { 1, 2, 0 })
+        {
+            layout.SelectedIndex = mode;
+            if (!output.Text.Contains("12345")) throw new Exception("识字排版异常");
+        }
+        panel.Controls.OfType<Forms.FlowLayoutPanel>().Single().Controls.OfType<Forms.Button>()
+            .Single(button => button.Text == "存入速记").PerformClick();
+        if (note == null || !note.Contains("12345")) throw new Exception("识字结果未送达速记回调");
+        Key(Forms.Keys.Control | Forms.Keys.O);
+        canvas.Choose(1);
+        canvas.Press(new Point(90, 180));
+        canvas.ReleaseAt(new Point(310, 270));
+        canvas.Choose(0);
+        canvas.Press(new Point(90, 210));
+        canvas.ReleaseAt(new Point(120, 230));
+        canvas.SetStyle(Color.Blue, 7);
+        void Pixel(Color color)
+        {
+            using var result = canvas.RenderResult();
+            if (result.GetPixel(90, 200).ToArgb() != color.ToArgb()) throw new Exception("编辑标注像素错误");
+        }
+        Pixel(Color.Blue);
+        canvas.Undo(); Pixel(Color.Red);
+        canvas.Redo(); Pixel(Color.Blue);
+        canvas.Press(new Point(120, 230)); canvas.ReleaseAt(new Point(120, 230));
+        Key(Forms.Keys.Delete); Pixel(Color.White);
+        canvas.Undo(); Pixel(Color.Blue);
+        var frozen = canvas.FreezeResult();
+        if (!frozen.IsFrozen || frozen.PixelWidth != 760) throw new Exception("选区尺寸错误");
+        Key(Forms.Keys.Control | Forms.Keys.T);
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        if (owner.ActivePins.Count != 1 || !owner.ActivePins.Single().IsVisible) throw new Exception("贴图未显示");
+        owner.CloseAllPins();
+        var entry = owner.HistoryStore.Entries.Single();
+        using (var crop = new Bitmap(owner.HistoryStore.GetCropPath(entry)))
+            if (crop.GetPixel(90, 200).ToArgb() != Color.Blue.ToArgb()) throw new Exception("历史裁剪标注丢失");
+        using (var screen = new Bitmap(owner.HistoryStore.GetScreenPath(entry)))
+            if (screen.GetPixel(120, 230).ToArgb() != Color.White.ToArgb()) throw new Exception("冻结底图被污染");
+        using var replay = new NativeCanvas(false);
+        replay.Begin(b, new Surface(b.Width, b.Height));
+        replay.Connect(owner, [entry]);
+        if (!replay.SwitchHistory(0) || replay.Selection != new Rectangle(30, 30, 760, 340)) throw new Exception("历史定位失败");
+        if (!replay.SwitchHistory(-1)) throw new Exception("返回实时底图失败");
+        replay.HandleShortcut(new Forms.KeyEventArgs(Forms.Keys.R));
+        if (replay.Selection != new Rectangle(30, 30, 760, 340)) throw new Exception("选区复用失败");
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var clipboard = typeof(QBox.Desktop.ClipboardService);
+        var normalized = new System.Windows.Media.Imaging.FormatConvertedBitmap(frozen,
+            System.Windows.Media.PixelFormats.Bgra32, null, 0);
+        var dib = (byte[])clipboard.GetMethod("EncodeDib", flags)!.Invoke(null, [normalized])!;
+        var decoded = ((byte[] Png, int Width, int Height))clipboard.GetMethod("DibToPng", flags)!.Invoke(null, [dib])!;
+        using (var stream = new MemoryStream(decoded.Png))
+        using (var copied = new Bitmap(stream))
+            if (decoded.Width != 760 || decoded.Height != 340 || copied.GetPixel(90, 200).ToArgb() != Color.Blue.ToArgb())
+                throw new Exception("剪贴板 DIB 往返失败");
+
+        // 从真实服务入口回看合成图，只取消会话；不向剪贴板或历史提交桌面内容。
+        int renders = 0;
+        owner.CaptureRendered += () => renders++;
+        owner.StartCapture(entry.Id);
+        var active = Forms.Application.OpenForms.OfType<NativeCanvas>().Single(f => f.Visible);
+        owner.StartCapture();
+        if (renders != 1 || !owner.HasActiveOverlay || active.Selection != replay.Selection)
+            throw new Exception("截图服务重复唤起或历史初始选区错误");
+        active.Choose(5);
+        active.Press(new Point(70, 200));
+        var input = active.Controls.OfType<Forms.TextBox>().Single();
+        if (!input.Visible || !input.Focused || input.ImeMode == Forms.ImeMode.Disable)
+            throw new Exception("文字焦点或输入法未启用");
+        input.Text = "中文输入测试";
+        active.Choose(0);
+        active.Press(new Point(74, 212));
+        active.ReleaseAt(new Point(74, 212));
+        if (!active.HandleShortcut(new Forms.KeyEventArgs(Forms.Keys.Delete))) throw new Exception("文字选择失败");
+        active.Undo();
+        if (!active.SwitchHistory(-1)) throw new Exception("服务未返回实时底图");
+        active.Close();
+        if (owner.HasActiveOverlay || owner.HistoryStore.Entries.Count != 1) throw new Exception("关闭状态错误");
+        owner.StartCapture();
+        var next = Forms.Application.OpenForms.OfType<NativeCanvas>().Single(f => f.Visible);
+        if (renders != 2 || !next.HandleShortcut(new Forms.KeyEventArgs(Forms.Keys.Control | Forms.Keys.A)) ||
+            next.Selection.Size != Forms.SystemInformation.VirtualScreen.Size) throw new Exception("再次唤起全屏选区错误");
+        next.Close();
+        Console.WriteLine("PASS service entry, focus, text, DIB round-trip, repeated activation and close");
+        if (!errors.IsEmpty) throw new AggregateException(errors);
+        Console.WriteLine("PASS OCR, cancellation, layout, move, restyle, delete, undo, pin, history, live restore and reuse");
     }
 
     private static async Task MixedMarks(Rectangle bounds)
@@ -250,7 +392,7 @@ internal static class Program
         if (largest > 10 * 1024 * 1024) throw new Exception("混合标注回收后私有提交增长超过 10 MiB");
     }
 
-    private static async Task Round(Rectangle b, bool wpf, Func<NativeCanvas> getCanvas)
+    private static async Task<double[]> Round(Rectangle b, bool wpf, Func<NativeCanvas> getCanvas, CaptureService owner)
     {
         var baseline = Sample("before");
         long peak = baseline;
@@ -292,6 +434,7 @@ internal static class Program
         {
             native = getCanvas();
             native.OpenDesktop(b);
+            native.Connect(owner, []);
             native.Show();
             native.Update();
             if (native.Bounds != b) throw new InvalidOperationException($"窗口尺寸错误 {native.Bounds}");
@@ -357,11 +500,19 @@ internal static class Program
         }
         Console.WriteLine($"60 updates ms={watch.Elapsed.TotalMilliseconds - start:F1} cpuMs={(Self.TotalProcessorTime - cpu).TotalMilliseconds:F1} " +
             $"p95Ms={frames.Order().ElementAt(56):F1}");
+        int streak = 0, longest = 0;
+        foreach (var duration in frames)
+        {
+            streak = duration > 25 ? streak + 1 : 0;
+            longest = Math.Max(longest, streak);
+        }
+        Console.WriteLine($"consecutiveOver25={longest}");
         var slow = Array.IndexOf(frames, frames.Max());
+        Console.WriteLine($"submit95={submit.Order().ElementAt(56):F2} over25={frames.Count(x => x > 25)}");
         Console.WriteLine($"submit={submit.Sum():F1} dispatch={dispatch.Sum():F1} dwm={composition.Sum():F1} " +
             $"worst={slow + 1} split={submit[slow]:F1}/{dispatch[slow]:F1}/{composition[slow]:F1}");
         var dragged = Sample("dragged");
-        native?.End();
+        native?.Dispose();
         overlay?.Close();
         overlay = null;
         mark = null;
@@ -382,6 +533,7 @@ internal static class Program
         await Task.Delay(1000);
         Sample("after1s");
         await Task.Delay(250);
+        return frames;
     }
 
     private static async Task Present()
@@ -440,6 +592,12 @@ internal static class Program
         {
             if (canvas.Selection != r) throw new Exception($"选区不一致 {canvas.Selection} / {r}");
         }
+        canvas.Begin(bounds, Clone(original));
+        canvas.Track(new Point(120, 120));
+        canvas.Press(new Point(120, 120));
+        canvas.Track(new Point(340, 260));
+        canvas.ReleaseAt(new Point(120, 120));
+        Expect(new Rectangle(Point.Empty, bounds.Size));
         var area = new Rectangle(80, 80, 340, 180);
         foreach (var (x, y) in new[] { (-1,-1), (0,-1), (1,-1), (1,0), (1,1), (0,1), (-1,1), (-1,0) })
         {

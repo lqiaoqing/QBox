@@ -4,6 +4,8 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using QBox.Core.Capture;
 
+namespace QBox.Desktop.Capture;
+
 // 画布使用虚拟桌面的物理像素。窗口可复用，整屏像素只在一次框选期间有效。
 internal sealed partial class NativeCanvas : Form
 {
@@ -47,6 +49,7 @@ internal sealed partial class NativeCanvas : Form
     internal void End()
     {
         Hide();
+        ReleaseSession();
         ResetInput();
         Capture = false;
         inspector?.Dispose();
@@ -61,7 +64,18 @@ internal sealed partial class NativeCanvas : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing && source != null) End();
-        if (disposing) { hoverRetry.Dispose(); labelFont?.Dispose(); }
+        if (disposing)
+        {
+            hoverRetry.Dispose();
+            ocrGate.Dispose();
+            textInput?.Dispose();
+            labelFont?.Dispose();
+            foreach (var font in textFonts.Values) font.Dispose();
+            textFonts.Clear();
+            drawPen.Dispose();
+            drawBrush.Dispose();
+            centered.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -119,26 +133,40 @@ internal sealed partial class NativeCanvas : Form
         RefreshRegion(old);
     }
 
+    private Rectangle badgeSelection;
+    private bool badgeLocked;
+
     private void RefreshRegion(Region? dirty, bool inside = false)
     {
         Frame.Restore(source!, dirty);
         using var g = Frame.Draw();
-        if (dirty != null) g.SetClip(dirty, CombineMode.Replace);
+        if (dirty != null && showPointer) g.SetClip(dirty, CombineMode.Replace);
+        DrawPointer(g, false);
         if (!inside)
         {
             using var outside = dirty?.Clone() ?? new Region(new Rectangle(0, 0, Frame.Width, Frame.Height));
             outside.Exclude(selection);
-            using var identity = new Matrix();
             using var mask = new SolidBrush(Color.FromArgb(122, 0, 0, 0));
-            foreach (var part in outside.GetRegionScans(identity)) g.FillRectangle(mask, part);
+            g.FillRegion(mask, outside);
         }
+        if (dirty != null && !showPointer) g.SetClip(dirty, CombineMode.Replace);
         if (!selection.IsEmpty)
         {
             g.DrawRectangle(Pens.DodgerBlue, selection);
             DrawMarks(g, false);
+            DrawExtras(g);
             if (locked) DrawControls(g);
         }
         if (!lens.IsEmpty) DrawLens(g);
+        if (service != null && (dirty == null || badgeSelection != selection || badgeLocked != locked || dirty.IsVisible(Badge)))
+        {
+            badgeSelection = selection;
+            badgeLocked = locked;
+            // 在内存 DC 上合成文字，避免窗口 DC 在每次拖动时回读桌面像素。
+            g.ResetClip();
+            DrawBadge(g);
+            Invalidate(Badge);
+        }
         if (dirty == null) Invalidate(); else Invalidate(dirty);
     }
 
@@ -149,8 +177,9 @@ internal sealed partial class NativeCanvas : Form
         source!.Zoom(g, cursor, x, y);
         g.DrawRectangle(Pens.White, x + 69, y + 69, 11, 11);
         var color = source!.GetPixel(cursor.X, cursor.Y);
-        var hex = CaptureFormatting.FormatColor(color.R, color.G, color.B, CaptureColorFormat.Hex);
-        g.DrawString(hex, Font, Brushes.White, x, y + 154);
+        var hex = CaptureFormatting.FormatColor(color.R, color.G, color.B, formatMode);
+        if (service != null) hex += $"  {(relative ? cursor.X - selection.X : cursor.X + desktop.X)},{(relative ? cursor.Y - selection.Y : cursor.Y + desktop.Y)}";
+        g.DrawString(hex, Font, Brushes.White, x, y + 152);
     }
 
     protected override void OnPaint(PaintEventArgs e)

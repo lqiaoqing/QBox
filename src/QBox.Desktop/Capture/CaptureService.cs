@@ -13,7 +13,7 @@ namespace QBox.Desktop.Capture;
 /// <summary>
 /// 统一协调全屏截图会话、置顶贴图生命周期、离线 OCR、截图历史快照及工作台状态同步。
 /// </summary>
-internal sealed class CaptureService : IDisposable
+internal sealed partial class CaptureService : IDisposable
 {
     private readonly ClipboardService? _clipboard;
     private readonly Func<string?> _getSaveDirectory;
@@ -64,10 +64,11 @@ internal sealed class CaptureService : IDisposable
 
     public IReadOnlyList<PinImageWindow> ActivePins => _pins;
     public CaptureHistoryStore HistoryStore => _historyStore;
-    public bool HasActiveOverlay => _activeOverlay != null;
+    public bool HasActiveOverlay => _activeOverlay != null || _native != null;
 
     public void StartCapture(string? initialHistoryId = null)
     {
+        if (_native != null) { _native.FocusCapture(); return; }
         if (_activeOverlay != null)
         {
             _activeOverlay.ForceForegroundFocus();
@@ -80,6 +81,9 @@ internal sealed class CaptureService : IDisposable
             if (initialHistoryId != null && initialHistoryIndex < 0) return;
             var (cx, cy) = ScreenCapture.GetCursorPosition();
             NativeUiaSession.WarmupAtPoint(cx, cy);
+            // 保留旧画布用于兼容性排查；原生初始化失败也自动回退。
+            if (Environment.GetEnvironmentVariable("QBOX_NATIVE_CAPTURE") != "0" &&
+                TryStartNative(history, initialHistoryIndex)) return;
             var screen = ScreenCapture.CaptureAllScreens();
             var overlay = new CaptureOverlayWindow(
                 screen,
@@ -246,7 +250,7 @@ internal sealed class CaptureService : IDisposable
             try
             {
                 await Task.Delay(800, token);
-                if (cts.IsCancellationRequested || _activeOverlay != null) return;
+                if (cts.IsCancellationRequested || HasActiveOverlay) return;
                 GC.Collect(2, GCCollectionMode.Forced, blocking: false);
                 GC.WaitForPendingFinalizers();
                 GC.Collect(2, GCCollectionMode.Forced, blocking: false);
@@ -488,6 +492,7 @@ internal sealed class CaptureService : IDisposable
         _reclaimCts?.Cancel();
         _reclaimCts?.Dispose();
         _reclaimCts = null;
+        _native?.Close();
         _activeOverlay?.Close();
         _activeOverlay = null;
         CloseAllPins();

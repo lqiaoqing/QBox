@@ -5,6 +5,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
+namespace QBox.Desktop.Capture;
+
 internal sealed partial class NativeCanvas
 {
     internal Bitmap RenderResult()
@@ -15,6 +17,7 @@ internal sealed partial class NativeCanvas
         try
         {
             using var g = Graphics.FromImage(result);
+            DrawPointer(g, true);
             DrawMarks(g, true);
             return result;
         }
@@ -53,6 +56,7 @@ internal sealed partial class NativeCanvas
     {
         if (!interactive || !locked || gesture != Gesture.Idle) return;
         EndText(true);
+        if (service != null) { Complete(save ? ActionKind.Save : ActionKind.Copy); return; }
         try
         {
             if (save)

@@ -5,6 +5,8 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
+namespace QBox.Desktop.Capture;
+
 // 负高度 DIB 与虚拟桌面都从左上角开始。DC 和位图仅由创建它们的 UI 线程使用。
 internal sealed class Surface : IDisposable
 {
@@ -48,6 +50,23 @@ internal sealed class Surface : IDisposable
         }
         catch { result.Dispose(); throw; }
         finally { if (screen != 0) ReleaseDC(0, screen); }
+    }
+
+    internal void Load(byte[] data)
+    {
+        if (data.Length != checked(Width * Height * 4)) throw new ArgumentException(nameof(data));
+        if (!GdiFlush()) throw new Win32Exception();
+        Marshal.Copy(data, 0, pixels, data.Length);
+    }
+
+    internal byte[] Snapshot()
+    {
+        if (!GdiFlush()) throw new Win32Exception();
+        var data = new byte[checked(Width * Height * 4)];
+        Marshal.Copy(pixels, data, 0, data.Length);
+        // 屏幕 DC 的第四字节没有透明度语义，历史 PNG 必须显式设为不透明。
+        for (int i = 3; i < data.Length; i += 4) data[i] = 255;
+        return data;
     }
 
     internal Bitmap Crop(Rectangle area)

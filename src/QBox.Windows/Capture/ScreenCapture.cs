@@ -167,7 +167,7 @@ public static class ScreenCapture
         }
     }
 
-    private static CapturedCursor? TryCaptureCursor(int vx, int vy, int vw, int vh)
+    public static CapturedCursor? TryCaptureCursor(int vx, int vy, int vw, int vh)
     {
         var ci = new CursorInfo { cbSize = Marshal.SizeOf<CursorInfo>() };
         if (!GetCursorInfo(ref ci) || (ci.flags & CursorShowing) == 0 || ci.hCursor == 0)
