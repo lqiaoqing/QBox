@@ -7,6 +7,7 @@ Windows 上从仓库根运行：
 ```powershell
 dotnet run --project tools/QBox.DesktopProbe -c Release -- work/desktop-lifecycle/state
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --resources-only
+dotnet run --project tools/QBox.DesktopProbe -c Release -- --desktop-commands-only
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --desktop-boxes-only
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --desktop-menu-only
 dotnet run --project tools/QBox.DesktopProbe -c Release -- --search-hotkey-only
@@ -21,6 +22,8 @@ dotnet run --project tools/QBox.DesktopProbe -c Release -- --search-hotkey-only
 测试通过反射驱动内部状态，窗口字段/方法改名时需要同步探针。自动检查中的 `LatestQueryGate`、目录等价和实时视图检查仍独立执行，不由此探针替代。
 
 `--resources-only` 单独验证真实 App.xaml 的资源和程序集名解析，随后立即退出，不进入 Dispatcher/Startup 或正式状态入口。
+
+`--desktop-commands-only` 在独立临时目录验证新建、同名递增、混合扩展名批量改名、复制与移动。真实 Shell 文件操作可能更新系统撤销栈。剪贴板使用进程内数据对象，撤销与重做测试用回调记录系统命令分流，不会执行共享栈上的用户操作。测试包含布局失效、剪贴板替换与滚轮边界。正式桌面验收另需隔离账户验证 Explorer 交错撤销、系统剪贴板、物理滚轮与菜单。
 
 `--desktop-boxes-only` 验证 WPF 格子的过滤、置顶、视图切换、内联改名和空格删除按钮。窗口保持未挂载状态，探针可在已有桌面整理实例时运行。
 

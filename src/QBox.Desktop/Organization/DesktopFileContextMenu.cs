@@ -32,7 +32,52 @@ internal static class DesktopFileContextMenu
         return fallback;
     }
 
-    internal static bool Show(HwndSource source, IReadOnlyList<string> targets, int x, int y, Action? release, Action? rename = null)
+    // Shell 可调用第三方信息提示处理程序，不能在桌面输入线程同步等待。
+    internal static async void UpdateTip(FrameworkElement element, DesktopIcon icon)
+    {
+        var context = element.DataContext;
+        var fallback = icon.Name;
+        if (!icon.IsShellItem && icon.ModifiedUtc is { } modified)
+            fallback += $"\n修改日期: {modified.ToLocalTime():yyyy/MM/dd HH:mm}";
+        element.SetCurrentValue(FrameworkElement.ToolTipProperty, fallback);
+        var tip = await Task.Run(() => ReadTip(icon));
+        if (element.IsLoaded && element.IsMouseOver && ReferenceEquals(element.DataContext, context) && !string.IsNullOrWhiteSpace(tip))
+            element.SetCurrentValue(FrameworkElement.ToolTipProperty, tip);
+    }
+
+    internal static string? ReadTip(DesktopIcon icon)
+    {
+        nint pidl = 0;
+        IShellFolder? parent = null;
+        object? handler = null;
+        try
+        {
+            var folderId = typeof(IShellFolder).GUID;
+            var tipId = typeof(IQueryInfo).GUID;
+            if (SHParseDisplayName(icon.Target, 0, out pidl, 0, out _) >= 0 && pidl != 0 &&
+                SHBindToParent(pidl, in folderId, out parent, out var child) >= 0 && parent != null &&
+                parent.GetUIObjectOf(0, 1, [child], in tipId, 0, out handler) >= 0 && handler is IQueryInfo query &&
+                query.GetInfoTip(0, out var text) >= 0 && !string.IsNullOrWhiteSpace(text)) return text;
+            if (icon.IsShortcut) return DesktopShellActions.ReadShortcutTarget(icon.Target);
+            return null;
+        }
+        catch (Exception e) when (e is COMException or IOException or UnauthorizedAccessException or ArgumentException or InvalidCastException) { return null; }
+        finally
+        {
+            if (handler != null) Marshal.ReleaseComObject(handler);
+            if (parent != null) Marshal.ReleaseComObject(parent);
+            if (pidl != 0) Marshal.FreeCoTaskMem(pidl);
+        }
+    }
+
+    [ComImport, Guid("00021500-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IQueryInfo
+    {
+        [PreserveSig] int GetInfoTip(uint flags, [MarshalAs(UnmanagedType.LPWStr)] out string? text);
+        void GetInfoFlags();
+    }
+
+    internal static bool Show(HwndSource source, IReadOnlyList<string> targets, int x, int y, Action? release, Action? rename = null, bool properties = false, bool extended = false, Action? cutFiles = null)
     {
         if (targets.Count == 0) return false;
         var owner = ResolveMenuOwner(source);
@@ -55,13 +100,25 @@ internal static class DesktopFileContextMenu
             }
             // 用户桌面和公共桌面的混合选区统一交给桌面命名空间处理。
             else if (SHGetDesktopFolder(out parent) < 0 || parent == null) return false;
-            if (parent.GetUIObjectOf(owner.Handle, (uint)children.Length, children, in menuId, 0, out shell) < 0 ||
-                shell == null) return false;
+            if (parent.GetUIObjectOf(owner.Handle, (uint)children.Length, children, in menuId, 0, out var handler) < 0 ||
+                handler is not IContextMenu menuHandler) return false;
+            shell = menuHandler;
             popup = CreatePopupMenu();
             if (popup == 0) return false;
             var queryFlags = rename != null ? 0x00000010u /* CMF_CANRENAME */ : 0u;
+            if (extended) queryFlags |= 0x100; // CMF_EXTENDEDVERBS
             var result = shell.QueryContextMenu(popup, 0, FirstShellCommand, LastShellCommand, queryFlags);
             if (result < 0) return false;
+            if (properties)
+            {
+                var verb = Marshal.StringToHGlobalAnsi("properties");
+                try
+                {
+                    var invoke = new InvokeInfo { Size = Marshal.SizeOf<InvokeInfo>(), Window = owner.Handle, Verb = verb, Show = 1 };
+                    return shell.InvokeCommand(ref invoke) >= 0;
+                }
+                finally { Marshal.FreeHGlobal(verb); }
+            }
             if (release != null)
             {
                 if ((result & 0xffff) != 0) AppendMenuW(popup, 0x0800, 0, null);
@@ -101,16 +158,15 @@ internal static class DesktopFileContextMenu
             {
                 var verb = new StringBuilder(64);
                 var cmdOffset = (nuint)(command - FirstShellCommand);
-                if (rename != null &&
-                    shell.GetCommandString(cmdOffset, 0x0004 /* GCS_VERBW */, 0, verb, (uint)verb.Capacity) >= 0 &&
-                    verb.ToString().Equals("rename", StringComparison.OrdinalIgnoreCase))
+                if (shell.GetCommandString(cmdOffset, 0x0004 /* GCS_VERBW */, 0, verb, (uint)verb.Capacity) == 0)
                 {
-                    rename();
-                    return true;
+                    var name = verb.ToString().ToLowerInvariant();
+                    if (rename != null && name == "rename") { rename(); return true; }
                 }
                 var invoke = new InvokeInfo { Size = Marshal.SizeOf<InvokeInfo>(), Window = owner.Handle,
                     Verb = (nint)cmdOffset, Show = 1 };
-                shell.InvokeCommand(ref invoke);
+                if (shell.InvokeCommand(ref invoke) == 0 && verb.ToString().Equals("cut", StringComparison.OrdinalIgnoreCase))
+                    cutFiles?.Invoke();
             }
             return true;
         }
@@ -128,9 +184,9 @@ internal static class DesktopFileContextMenu
     internal static bool ShowDesktopBackground(HwndSource source, int x, int y, Action refresh, Action<Func<bool>> createShellItem,
         Action<DesktopAction> command, Func<DesktopWidgetKind, bool> widgetEnabled, Action<DesktopFenceSortMode> sort,
         DesktopFenceSortMode? currentSort, Action<int> resize, Action toggleIcons, bool iconsVisible, int? iconSize, Action paste,
-        Action newFolder, Action newTextFile, Action displaySettings, Action personalization, Action addNote, Action addTodo)
+        Action newFolder, Action newTextFile, Action displaySettings, Action personalization, Action addNote, Action addTodo, bool layoutPaste)
     {
-        const uint populateCascades = 0x00001000; // CMF_SYNCCASCADEMENU，要求 Shell 在搬移之前填充级联命令。
+        var populateCascades = 0x00001000u | (System.Windows.Input.Keyboard.Modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift) ? 0x100u : 0u); // CMF_SYNCCASCADEMENU，要求 Shell 在搬移之前填充级联命令。
         var owner = ResolveMenuOwner(source);
         var popup = CreatePopupMenu();
         if (popup == 0) return false;
@@ -225,8 +281,9 @@ internal static class DesktopFileContextMenu
             Add(popup, "刷新(&E)", refresh);
             AppendMenuW(popup, MfSeparator, 0, null);
 
-            if (!AddNative(DesktopMenuSlot.Paste)) Add(popup, "粘贴(&P)", paste, IsClipboardFormatAvailable(15) ? MfString : MfGrayed);
+            if (layoutPaste || !AddNative(DesktopMenuSlot.Paste)) Add(popup, "粘贴(&P)", paste, IsClipboardFormatAvailable(15) ? MfString : MfGrayed);
             AddNative(DesktopMenuSlot.Undo);
+            AddNative(DesktopMenuSlot.Redo);
             if (!AddNative(DesktopMenuSlot.New)) AddSubmenu(popup, "新建(&W)", create =>
             {
                 Add(create, "文件夹", newFolder);
@@ -418,6 +475,35 @@ internal static class DesktopFileContextMenu
         return entries;
     }
 
+    // 每次按键都从当前桌面视图取最新命令，不缓存菜单编号，也不向前台窗口发送组合键。
+    internal static bool SystemHistory(nint owner, bool redo, bool execute)
+    {
+        return DesktopIconCatalog.WithDesktopView(view =>
+        {
+            var menuId = typeof(IContextMenu).GUID;
+            if (((IShellView)view).GetItemObject(0, in menuId, out var shell) < 0 || shell == null) return false;
+            var popup = CreatePopupMenu();
+            try
+            {
+                IUnknown_SetSite(shell, view);
+                if (popup == 0 || shell.QueryContextMenu(popup, 0, FirstShellCommand, LastShellCommand, 0) < 0) return false;
+                var slot = redo ? DesktopMenuSlot.Redo : DesktopMenuSlot.Undo;
+                var entry = ReadShellMenu(popup, shell).FirstOrDefault(item => DesktopBackgroundMenu.Classify(item.Item) == slot);
+                if (entry == null || (entry.Data.State & 3) != 0 || entry.Data.Submenu != 0 ||
+                    entry.Data.Id is < FirstShellCommand or > LastShellCommand) return false;
+                if (!execute) return true;
+                var command = new InvokeInfo { Size = Marshal.SizeOf<InvokeInfo>(), Window = owner,
+                    Verb = (nint)(entry.Data.Id - FirstShellCommand), Show = 1 };
+                return shell.InvokeCommand(ref command) == 0;
+            }
+            finally
+            {
+                if (popup != 0) DestroyMenu(popup);
+                Marshal.ReleaseComObject(shell);
+            }
+        });
+    }
+
     internal static void RefreshNativeDesktop() =>
         DesktopIconCatalog.WithDesktopView(view => ((IShellView)view).Refresh());
 
@@ -493,7 +579,7 @@ internal static class DesktopFileContextMenu
         [PreserveSig] int CreateViewObject(nint owner, in Guid iid, [MarshalAs(UnmanagedType.Interface)] out IContextMenu? menu);
         void GetAttributesOf();
         [PreserveSig] int GetUIObjectOf(nint owner, uint count, [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] nint[] children,
-            in Guid iid, nint reserved, [MarshalAs(UnmanagedType.Interface)] out IContextMenu? menu);
+            in Guid iid, nint reserved, [MarshalAs(UnmanagedType.IUnknown)] out object? handler);
     }
 
     [ComImport, Guid("000214E4-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

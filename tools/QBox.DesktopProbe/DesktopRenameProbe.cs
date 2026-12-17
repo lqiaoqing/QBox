@@ -401,8 +401,12 @@ internal static class DesktopRenameProbe
             row0.Focus();
             PostMessageW(hwnd, 0x0100, (IntPtr)0x71, (IntPtr)1); // F2
             PostMessageW(hwnd, 0x0101, (IntPtr)0x71, IntPtr.Zero);
-            PumpMs(box.Dispatcher, 120);
-            var tabBox = selectionCanvas.Children.OfType<TextBox>().Single();
+            // F2 经消息队列派发，按编辑器实际就绪条件等待，超时保留焦点信息便于定位。
+            var deadline = Environment.TickCount64 + 2000;
+            while (!selectionCanvas.Children.OfType<TextBox>().Any() && Environment.TickCount64 < deadline)
+                PumpMs(box.Dispatcher, 20);
+            var tabBox = selectionCanvas.Children.OfType<TextBox>().SingleOrDefault()
+                ?? throw new InvalidOperationException($"格子 {mode} F2 未进入编辑，激活={box.IsActive}，焦点={Keyboard.FocusedElement}");
             tabBox.Text = Path.GetFileName(tabDst);
             PostMessageW(hwnd, 0x0100, (IntPtr)0x09, (IntPtr)1); // Tab
             PostMessageW(hwnd, 0x0101, (IntPtr)0x09, IntPtr.Zero);

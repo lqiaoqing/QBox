@@ -113,4 +113,40 @@ public static class DesktopRenamePolicy
         }
         return userInput;
     }
+
+    // 首项决定主文件名，各项保留自己的后缀。先规划整批名称，再让 Shell 提交，避免中途发现非法名称。
+    public static IReadOnlyList<(string Path, string Name)> PlanBatch(IReadOnlyList<DesktopIcon> selection,
+        string input, bool hideExtensions, Func<string, bool> exists)
+    {
+        var changes = new List<(string Path, string Name)>();
+        if (selection.Count == 0) return changes;
+        var first = selection[0];
+        var stem = input;
+        if (!first.IsDirectory && !IsExtensionHiddenInEditor(first, hideExtensions) &&
+            first.Extension.Length > 0 && input.EndsWith(first.Extension, StringComparison.OrdinalIgnoreCase))
+            stem = input[..^first.Extension.Length];
+        if (ValidateFileNameSyntax(stem) is { } error) throw new IOException(error);
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var counters = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in selection)
+        {
+            if (item.IsShellItem || Path.GetDirectoryName(item.Target) is not { } directory)
+                throw new IOException("所选项目包含不支持批量重命名的对象。");
+            var ext = item.IsDirectory || Path.GetFileName(item.Target) == item.Extension ? "" : item.Extension;
+            var key = Path.Combine(directory, stem + ext);
+            var n = counters.GetValueOrDefault(key, 1);
+            while (true)
+            {
+                var name = $"{stem} ({n++}){ext}";
+                if (name.Length > 255 || n > 100001) throw new IOException("文件名过长或同名项目过多。");
+                var dest = Path.Combine(directory, name);
+                if (reserved.Contains(dest) || (!dest.Equals(item.Target, StringComparison.OrdinalIgnoreCase) && exists(dest))) continue;
+                reserved.Add(dest);
+                counters[key] = n;
+                if (dest != item.Target) changes.Add((item.Target, name));
+                break;
+            }
+        }
+        return changes;
+    }
 }

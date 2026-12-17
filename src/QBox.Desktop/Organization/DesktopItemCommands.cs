@@ -12,6 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using QBox.Core.Organization;
 using QBox.Windows;
+using QBox.Windows.Clipboard;
 using OleDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 
 namespace QBox.Desktop.Organization;
@@ -22,11 +23,24 @@ internal sealed record DragGhostInfo(BitmapSource Bitmap, Point Offset, int Coun
 internal interface IDesktopRenameHost
 {
     bool BeginItemRename(string target);
+    bool BeginBatchRename(DesktopIcon[] selection);
 }
 
 internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<string, string> renamed,
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
 {
+    internal Func<nint, IEnumerable<string>, bool, Action<string>, string[]> PasteFiles { get; init; } = DesktopShellActions.Paste;
+    internal Func<bool, string> CreateItem { get; init; } = DesktopShellActions.CreateDesktopItem;
+    internal Action<Window>? NewFolder { get; init; }
+    internal Action<Window, bool>? History { get; init; }
+    internal Action? FilesChanged { get; init; }
+    internal Action<int>? Zoom { get; init; }
+    internal event Action? CutChanged;
+    internal DesktopFileClipboard FileClipboard { get; init; } = new();
+    private uint _cutSequence;
+    private readonly HashSet<string> _cutPaths = new(StringComparer.OrdinalIgnoreCase);
+    internal bool HasCut => _cutPaths.Count > 0 && FileClipboard.Sequence == _cutSequence;
+    internal bool IsCut(string path) => _cutPaths.Contains(path);
     private const string PreferredDropEffect = "Preferred DropEffect";
     private const int CsidlDesktop = 0;
 
@@ -256,7 +270,7 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     internal string? Create(bool directory)
     {
         string? path = null;
-        Try(() => path = DesktopShellActions.CreateDesktopItem(directory));
+        Try(() => path = CreateItem(directory));
         return path;
     }
 
@@ -272,42 +286,83 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     {
         if (e.OriginalSource is TextBox) return;
         var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
-        var modifiers = Keyboard.Modifiers;
-        if (modifiers == ModifierKeys.Control)
+        e.Handled = HandleKey(window, key, Keyboard.Modifiers, selection, selectAll, anchor);
+    }
+
+    internal bool HandleKey(Window window, Key key, ModifierKeys modifiers, IReadOnlyList<DesktopIcon> selection,
+        Action selectAll, FrameworkElement anchor)
+    {
+        if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
+            if (key == System.Windows.Input.Key.N) NewFolder?.Invoke(window);
+            else if (key == System.Windows.Input.Key.C)
+            {
+                var paths = selection.Where(item => !item.IsShellItem).Select(item => $"\"{item.Target}\"").ToArray();
+                if (paths.Length != 0) Try(() => FileClipboard.WriteText(string.Join(Environment.NewLine, paths)));
+            }
+            else return false;
+        }
+        else if (modifiers == ModifierKeys.None && key == System.Windows.Input.Key.Escape && _cutPaths.Count > 0)
+            CancelCut();
+        else if (modifiers == ModifierKeys.Control)
+        {
+            if (key is System.Windows.Input.Key.Z or System.Windows.Input.Key.Y)
+            {
+                Try(() => History?.Invoke(window, key == System.Windows.Input.Key.Y));
+                return true;
+            }
             if (key == System.Windows.Input.Key.A) selectAll();
             else if (key == System.Windows.Input.Key.C) PutClipboard(selection, false);
             else if (key == System.Windows.Input.Key.X) PutClipboard(selection, true);
             else if (key == System.Windows.Input.Key.V) Paste(window);
-            else return;
+            else return false;
         }
         else if (modifiers == ModifierKeys.Alt && key == System.Windows.Input.Key.Enter && selection.Count > 0)
         {
-            Try(() => DesktopShellActions.ShowProperties(new WindowInteropHelper(window).Handle, selection[0].Target));
+            ShowProperties(window, selection);
         }
         else
         {
             if (key == System.Windows.Input.Key.Delete) Recycle(window, selection);
-            else if (key == System.Windows.Input.Key.F2 && selection.Count == 1) Rename(window, selection[0], anchor);
+            else if (key == System.Windows.Input.Key.F2 && selection.Count > 0)
+            {
+                if (selection.Count == 1) Rename(window, selection[0], anchor);
+                else if (window is IDesktopRenameHost host && selection.All(item => !item.IsShellItem))
+                    host.BeginBatchRename(selection.ToArray());
+            }
             else if (key == System.Windows.Input.Key.Enter) foreach (var icon in selection) open(icon);
             else if (key == System.Windows.Input.Key.Apps || (key == System.Windows.Input.Key.F10 && modifiers == ModifierKeys.Shift))
             {
-                var point = anchor.PointToScreen(new Point(10, 12));
+                var point = anchor.PointToScreen(new Point(Math.Min(16, anchor.ActualWidth / 2), Math.Max(0, anchor.ActualHeight - 2)));
                 ShowMenu(window, selection, point);
             }
-            else return;
+            else return false;
         }
-        e.Handled = true;
+        return true;
+    }
+
+    internal void ShowProperties(Window window, IReadOnlyList<DesktopIcon> selection)
+    {
+        if (selection.Count == 0) return;
+        Try(() =>
+        {
+            if (selection.Count == 1) DesktopShellActions.ShowProperties(new WindowInteropHelper(window).Handle, selection[0].Target);
+            else if (PresentationSource.FromVisual(window) is HwndSource source &&
+                !DesktopFileContextMenu.Show(source, selection.Select(item => item.Target).ToArray(), 0, 0, null, properties: true))
+                report("系统无法显示当前选区的组合属性。");
+        });
     }
 
     internal bool ShowMenu(Window window, IReadOnlyList<DesktopIcon> selection, Point point, Action? release = null)
     {
         if (PresentationSource.FromVisual(window) is not HwndSource source) return false;
-        Action? rename = selection.Count == 1 && !selection[0].IsShellItem && window is IDesktopRenameHost host
-            ? () => host.BeginItemRename(selection[0].Target)
+        Action? rename = selection.Count > 0 && selection.All(item => !item.IsShellItem) && window is IDesktopRenameHost host
+            ? () => { if (selection.Count == 1) host.BeginItemRename(selection[0].Target); else host.BeginBatchRename(selection.ToArray()); }
             : null;
         return DesktopFileContextMenu.Show(source, selection.Select(item => item.Target).ToArray(),
-            (int)point.X, (int)point.Y, release, rename);
+            (int)point.X, (int)point.Y, release, rename,
+            extended: Keyboard.Modifiers.HasFlag(ModifierKeys.Shift),
+            cutFiles: () => ObserveShellCut(selection));
     }
 
     internal void Rename(Window window, DesktopIcon item, FrameworkElement anchor)
@@ -324,6 +379,27 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     /// <summary>
     /// 通过 Windows Shell IFileOperation 提交原位重命名，保留原始输入空白并在取消或失败时返回明确会话指令。
     /// </summary>
+    internal RenameCommitResult CommitBatch(Window window, DesktopIcon[] selection, string input)
+    {
+        var hide = DesktopShellActions.IsHideKnownFileExtensions();
+        if (input == DesktopRenamePolicy.GetEditableName(selection[0], hide)) return RenameCommitResult.Committed;
+        var owner = new WindowInteropHelper(window).Handle;
+        var completed = 0;
+        try
+        {
+            var changes = DesktopRenamePolicy.PlanBatch(selection, input, hide, p => File.Exists(p) || Directory.Exists(p));
+            DesktopShellActions.RenameGroup(owner, changes, (before, after) => { completed++; renamed(before, after); });
+            return RenameCommitResult.Committed;
+        }
+        catch (OperationCanceledException) { return RenameCommitResult.CancelEditing; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or Win32Exception)
+        {
+            DesktopShellActions.NotifyRenameError(owner, error.Message);
+            return completed == 0 ? RenameCommitResult.RetryEditing : RenameCommitResult.CancelEditing;
+        }
+        finally { if (completed > 0) FilesChanged?.Invoke(); refresh(); }
+    }
+
     internal RenameCommitResult CommitRename(Window window, DesktopIcon item, string userInput)
     {
         if (item.IsShellItem || string.IsNullOrWhiteSpace(userInput))
@@ -339,7 +415,10 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             var destination = DesktopShellActions.Rename(owner, item.Target, resolvedName,
                 confirmExtensionChange: !isExtHidden && DesktopRenamePolicy.ChangesExtension(item, resolvedName));
             if (!destination.Equals(item.Target, StringComparison.Ordinal))
+            {
                 renamed(item.Target, destination);
+                FilesChanged?.Invoke();
+            }
             return RenameCommitResult.Committed;
         }
         catch (DesktopShellActions.RenameConflictDeclinedException)
@@ -380,39 +459,103 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     internal void Recycle(Window window, IReadOnlyList<DesktopIcon> selection)
     {
         if (selection.Count != 0 && Try(() => DesktopShellActions.Recycle(new WindowInteropHelper(window).Handle,
-            selection.Where(icon => !icon.IsShellItem).Select(icon => icon.Target)))) refresh();
+            selection.Where(icon => !icon.IsShellItem).Select(icon => icon.Target))))
+        {
+            FilesChanged?.Invoke();
+            refresh();
+        }
     }
 
     internal void Paste(Window window)
     {
         Try(() =>
         {
-            var data = Clipboard.GetDataObject();
+            var sequence = FileClipboard.Sequence;
+            var data = FileClipboard.Read();
             if (data?.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return;
-            var cut = data.GetData(PreferredDropEffect) is MemoryStream effect && effect.Length >= 4 &&
-                (BitConverter.ToInt32(effect.ToArray()) & 2) != 0;
-            // 同一个 Windows 桌面的剪切粘贴用于调整归属；外部路径才交给 Shell 搬移。
-            if (!cut || !placeCutIcons(window, paths))
-                DesktopShellActions.Paste(new WindowInteropHelper(window).Handle, paths, cut);
-            // Shell 使用该格式区分剪切和复制；成功后清除剪切标记，避免重复移动。
-            if (cut && Clipboard.ContainsFileDropList() && Clipboard.GetFileDropList().Cast<string>().SequenceEqual(paths))
-                Clipboard.Clear();
+            var cut = IsMove(data);
+            if (sequence != FileClipboard.Sequence) return;
+            if (cut && placeCutIcons(window, paths))
+            {
+                if (_cutSequence == sequence) CancelCut();
+            }
+            else
+            {
+                var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try { PasteFiles(new WindowInteropHelper(window).Handle, paths, cut, path => completed.Add(path)); }
+                finally
+                {
+                    // 取消与部分失败也可能已经移动了一部分文件，只消费 Shell 明确回报成功的源项。
+                    if (completed.Count != 0)
+                    {
+                        FilesChanged?.Invoke();
+                        refresh();
+                        if (cut && _cutSequence == sequence && FileClipboard.Sequence == sequence)
+                        {
+                            var remaining = paths.Where(path => !completed.Contains(path)).ToArray();
+                            if (remaining.Length == 0) CancelCut();
+                            else WriteFiles(remaining, true);
+                        }
+                    }
+                }
+                return;
+            }
             refresh();
         });
     }
 
-    private void PutClipboard(IReadOnlyList<DesktopIcon> selection, bool cut)
+    private static bool IsMove(IDataObject data) =>
+        data.GetData(PreferredDropEffect) is MemoryStream effect && effect.Length >= 4 &&
+        (BitConverter.ToInt32(effect.ToArray()) & 2) != 0;
+
+    private void ObserveShellCut(IReadOnlyList<DesktopIcon> selection)
     {
+        // 右键剪切保留原生 OLE 格式，只在确认列表和移动标记匹配时同步淡化。
         Try(() =>
         {
-            var paths = new StringCollection();
-            paths.AddRange(selection.Where(icon => !icon.IsShellItem).Select(icon => icon.Target).ToArray());
-            if (paths.Count == 0) return;
-            var data = new DataObject();
-            data.SetFileDropList(paths);
-            data.SetData(PreferredDropEffect, new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1), writable: false));
-            Clipboard.SetDataObject(data, true);
+            var version = FileClipboard.Sequence;
+            if (FileClipboard.Read() is not { } data || !IsMove(data) ||
+                data.GetData(DataFormats.FileDrop) is not string[] paths || FileClipboard.Sequence != version ||
+                !paths.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(selection.Select(icon => icon.Target))) return;
+            _cutSequence = version;
+            _cutPaths.Clear();
+            _cutPaths.UnionWith(paths);
+            CutChanged?.Invoke();
         });
+    }
+
+    internal void ClipboardUpdated()
+    {
+        if (_cutPaths.Count == 0 || _cutSequence == FileClipboard.Sequence) return;
+        _cutPaths.Clear();
+        _cutSequence = 0;
+        CutChanged?.Invoke();
+    }
+
+    private void CancelCut()
+    {
+        if (_cutSequence != 0) FileClipboard.ClearIfCurrent(_cutSequence);
+        ClipboardUpdated();
+    }
+
+    internal void PutClipboard(IReadOnlyList<DesktopIcon> selection, bool cut)
+    {
+        var paths = selection.Where(icon => !icon.IsShellItem).Select(icon => icon.Target).ToArray();
+        if (paths.Length != 0) Try(() => WriteFiles(paths, cut));
+    }
+
+    private void WriteFiles(string[] paths, bool cut)
+    {
+        var files = new StringCollection();
+        files.AddRange(paths);
+        var data = new DataObject();
+        data.SetFileDropList(files);
+        data.SetData(PreferredDropEffect, new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1), writable: false));
+        FileClipboard.Write(data);
+        _cutSequence = cut ? FileClipboard.Sequence : 0;
+        _cutPaths.Clear();
+        if (cut) _cutPaths.UnionWith(paths);
+        CutChanged?.Invoke();
     }
 
     private bool Try(Action action)
@@ -561,4 +704,25 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
             _window.Close();
         }
     }
+}
+
+// 将 Win32 剪贴板边界集中在此处，探针可以用进程内数据对象验证剪切，避免改动用户剪贴板。
+internal class DesktopFileClipboard
+{
+    internal virtual uint Sequence => NativeClipboard.GetSequenceNumber();
+    internal virtual IDataObject? Read() => Clipboard.GetDataObject();
+    internal virtual void Write(DataObject data) => Clipboard.SetDataObject(data, true);
+    internal virtual void WriteText(string text) => Clipboard.SetText(text);
+
+    internal virtual void ClearIfCurrent(uint sequence)
+    {
+        // 先取得剪贴板锁再检查序号，不能仅凭路径相同就清空其他程序刚复制的数据。
+        if (!OpenClipboard(0)) return;
+        try { if (Sequence == sequence) EmptyClipboard(); }
+        finally { CloseClipboard(); }
+    }
+
+    [DllImport("user32.dll")] private static extern bool OpenClipboard(nint owner);
+    [DllImport("user32.dll")] private static extern bool EmptyClipboard();
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
 }

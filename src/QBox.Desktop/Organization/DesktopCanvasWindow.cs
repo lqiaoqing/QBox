@@ -84,6 +84,13 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
         Panel.SetZIndex(_marquee, 4);
         _canvas.Children.Add(_preview);
         DesktopItemCommands.ActiveDragChanged += OnActiveDragChanged;
+        _files.CutChanged += RefreshCut;
+        PreviewMouseWheel += (_, e) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.Control || _renameEditor.IsActive) return;
+            _files.Zoom?.Invoke(e.Delta);
+            e.Handled = true;
+        };
         SourceInitialized += (_, _) =>
         {
             var source = HwndSource.FromHwnd(Handle)!;
@@ -108,6 +115,7 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
             _flashTimer.Stop();
             CompositionTarget.Rendering -= StartFlashTimer;
             DesktopItemCommands.ActiveDragChanged -= OnActiveDragChanged;
+            _files.CutChanged -= RefreshCut;
             DesktopDisplay.Detach(Handle);
         };
 
@@ -186,14 +194,15 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
             if (_collapseOnRelease && hit == _pressed && hit != null) Select([hit.Icon.Target]);
             EndPress();
             e.Handled = true;
-            if (Keyboard.Modifiers == ModifierKeys.None && hit != null)
+            if (hit != null && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Alt)
             {
                 if (outcome == DesktopClickOutcome.Activate)
                 {
                     CancelPendingRename();
-                    open(hit.Icon);
+                    if (Keyboard.Modifiers == ModifierKeys.Alt) files.ShowProperties(this, [hit.Icon]);
+                    else open(hit.Icon);
                 }
-                else if (outcome == DesktopClickOutcome.PendingRename)
+                else if (outcome == DesktopClickOutcome.PendingRename && Keyboard.Modifiers == ModifierKeys.None)
                 {
                     _pendingRenameTarget = hit.Icon.Target;
                     _renameDelayTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(100, System.Windows.Forms.SystemInformation.DoubleClickTime));
@@ -246,7 +255,14 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
                 return;
             }
             var selected = Selection();
-            FrameworkElement anchor = selected.Length == 1 && _tiles.TryGetValue(selected[0].Target, out var tile) ? tile : _canvas;
+            if (selected.Length == 0 && (key == Key.Apps || key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift) &&
+                HwndSource.FromHwnd(Handle) is { } source)
+            {
+                backgroundMenu(source, PointToScreen(new Point(12, 12)));
+                e.Handled = true;
+                return;
+            }
+            FrameworkElement anchor = selected.Length > 0 && _tiles.TryGetValue(selected[0].Target, out var tile) ? tile : _canvas;
             files.Key(this, e, selected, () => Select(_tiles.Keys), anchor);
         };
         _canvas.TextInput += (_, e) =>
@@ -300,11 +316,13 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
         _flashTimer.Start();
     }
 
+    private void RefreshCut() => OnActiveDragChanged(DesktopItemCommands.ActiveDrag?.Targets);
+
     private void OnActiveDragChanged(string[]? targets)
     {
         var dragging = targets is { Length: > 0 } ? targets.ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
         foreach (var (path, tile) in _tiles)
-            tile.Opacity = dragging != null && dragging.Contains(path) ? 0.42 : 1.0;
+            tile.Opacity = dragging != null && dragging.Contains(path) ? 0.42 : _files.IsCut(path) ? 0.5 : 1.0;
     }
 
     private void ResetDrop()
@@ -365,7 +383,7 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
         {
             if (!_tiles.TryGetValue(icon.Target, out var tile))
             {
-                tile = new Tile(icon);
+                tile = new Tile(icon) { Opacity = _files.IsCut(icon.Target) ? 0.5 : 1 };
                 _tiles.Add(icon.Target, tile);
                 _canvas.Children.Add(tile);
             }
@@ -493,7 +511,9 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
         return null;
     }
 
-    private DesktopIcon[] Selection() => _tiles.Values.Where(tile => _selected.Contains(tile.Icon.Target)).Select(tile => tile.Icon).ToArray();
+    private DesktopIcon[] Selection() => _tiles.Values.Where(tile => _selected.Contains(tile.Icon.Target))
+        .OrderByDescending(tile => tile.Icon.Target == _anchor).ThenBy(Canvas.GetLeft).ThenBy(Canvas.GetTop)
+        .Select(tile => tile.Icon).ToArray();
 
     internal bool ContainsTarget(string target) => _tiles.ContainsKey(target);
 
@@ -503,12 +523,17 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
         if (string.Equals(_anchor, before, StringComparison.OrdinalIgnoreCase)) _anchor = after;
     }
 
-    public bool BeginItemRename(string target)
+    public bool BeginItemRename(string target) => StartRename(target, null);
+
+    public bool BeginBatchRename(DesktopIcon[] selection) =>
+        selection.Length > 1 && StartRename(selection[0].Target, selection);
+
+    private bool StartRename(string target, DesktopIcon[]? batch)
     {
         if (_closing || !_tiles.TryGetValue(target, out var tile) || tile.Icon.IsShellItem)
             return false;
         CancelPendingRename();
-        Select([target]);
+        if (batch == null) Select([target]);
         _anchor = target;
         // 确保刚新增的图标或切换选中展开后的标题已完成 Measure/Arrange，避免 TranslatePoint 返回 (0,0)。
         _canvas.UpdateLayout();
@@ -536,7 +561,7 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
             {
                 foreach (var item in _tiles.Values) item.SetTitleHidden(false);
             },
-            commit: text => _files.CommitRename(this, _tiles.TryGetValue(target, out var cur) ? cur.Icon : icon, text),
+            commit: text => batch != null ? _files.CommitBatch(this, batch, text) : _files.CommitRename(this, _tiles.TryGetValue(target, out var cur) ? cur.Icon : icon, text),
             onTab: backward => RenameAdjacentItem(target, backward),
             onClosed: restoreFocus => { if (restoreFocus && !_closing) _canvas.Focus(); });
         return true;
@@ -688,29 +713,9 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
             MouseEnter += (_, _) => ApplySurface();
             MouseLeave += (_, _) => ApplySurface();
             ToolTip = "";
-            ToolTipOpening += (_, _) => ToolTip = BuildTooltip(Icon);
+            ToolTipOpening += (_, _) => DesktopFileContextMenu.UpdateTip(this, Icon);
             ApplySurface();
         }
-
-        private static string BuildTooltip(DesktopIcon icon)
-        {
-            if (icon.IsShellItem) return icon.Name;
-            var lines = new List<string>(3);
-            if (icon.IsDirectory) lines.Add("类型: 文件夹");
-            else if (icon.IsShortcut) lines.Add("类型: 快捷方式");
-            else lines.Add($"大小: {FormatSize(icon.Length)}");
-            if (icon.ModifiedUtc is { } modified)
-                lines.Add($"修改日期: {modified.ToLocalTime():yyyy/MM/dd HH:mm}");
-            return string.Join(Environment.NewLine, lines);
-        }
-
-        private static string FormatSize(long bytes) => bytes switch
-        {
-            < 1024 => $"{bytes} 字节",
-            < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
-            < 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024):0.##} MB",
-            _ => $"{bytes / (1024.0 * 1024 * 1024):0.##} GB"
-        };
 
         internal void Present(DesktopIcon icon, DesktopIconMetrics metrics, double scale, int titleWidth, ImageSource? image)
         {

@@ -212,7 +212,7 @@ internal static class DesktopProjectProbe
             type.GetMethod("ResetImages", members)!.Invoke(organizer, null);
 
             var canvasType = type.Assembly.GetType("QBox.Desktop.Organization.DesktopCanvasWindow", true)!;
-            var desktop = (Window)Activator.CreateInstance(canvasType, members, null, [screen, null, null, null, null, null, null], null)!;
+            var desktop = (Window)Activator.CreateInstance(canvasType, members, null, [screen, DesktopCommandsProbe.Commands(), null, null, null, null, null], null)!;
             try
             {
                 var layer = (Canvas)canvasType.GetField("_canvas", members)!.GetValue(desktop)!;

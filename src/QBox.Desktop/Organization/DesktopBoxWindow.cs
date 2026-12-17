@@ -271,6 +271,13 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
 
         InitializeListInteraction(drop, release);
         ApplyItemContainerStyle();
+        files.CutChanged += RefreshCut;
+        Closed += (_, _) => files.CutChanged -= RefreshCut;
+        _items.ToolTipOpening += (_, e) =>
+        {
+            if (RowAt(e.OriginalSource) is { Content: FenceEntry entry } row)
+                DesktopFileContextMenu.UpdateTip(row, entry.Icon);
+        };
     }
 
     internal nint Handle => new WindowInteropHelper(this).Handle;
@@ -361,15 +368,16 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
             _rowForDrag = null;
             _selectOnRelease = null;
             EndFrameSelection();
-            if (hit != null && Keyboard.Modifiers == ModifierKeys.None)
+            if (hit != null && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Alt)
             {
                 if (outcome == DesktopClickOutcome.Activate)
                 {
                     CancelPendingRename();
                     e.Handled = true;
-                    _open(hit.Icon);
+                    if (Keyboard.Modifiers == ModifierKeys.Alt) _files.ShowProperties(this, [hit.Icon]);
+                    else _open(hit.Icon);
                 }
-                else if (outcome == DesktopClickOutcome.PendingRename)
+                else if (outcome == DesktopClickOutcome.PendingRename && Keyboard.Modifiers == ModifierKeys.None)
                 {
                     _pendingRenameTarget = hit.Icon.Target;
                     _renameDelayTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(100, System.Windows.Forms.SystemInformation.DoubleClickTime));
@@ -749,14 +757,22 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
         if (_items.IsMouseCaptured) _items.ReleaseMouseCapture();
     }
 
-    public bool BeginItemRename(string target)
+    public bool BeginItemRename(string target) => StartRename(target, null);
+
+    public bool BeginBatchRename(DesktopIcon[] selection) =>
+        selection.Length > 1 && StartRename(selection[0].Target, selection);
+
+    private bool StartRename(string target, DesktopIcon[]? batch)
     {
         if (_closing || _fence.Collapsed) return false;
         var entry = _entries.FirstOrDefault(item => item.Icon.Target.Equals(target, StringComparison.OrdinalIgnoreCase));
         if (entry == null || entry.Icon.IsShellItem) return false;
         CancelPendingRename();
-        _items.SelectedItems.Clear();
-        _items.SelectedItem = entry;
+        if (batch == null)
+        {
+            _items.SelectedItems.Clear();
+            _items.SelectedItem = entry;
+        }
         _items.ApplyTemplate();
         _items.ScrollIntoView(entry);
         _items.UpdateLayout();
@@ -789,6 +805,7 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
             restoreTitle: RestoreAllEntryTitles,
             commit: text =>
             {
+                if (batch != null) return _files.CommitBatch(this, batch, text);
                 var currentIcon = _entries.FirstOrDefault(item => item.Icon.Target.Equals(activeTarget, StringComparison.OrdinalIgnoreCase))?.Icon
                     ?? entry.Icon;
                 return _files.CommitRename(this, currentIcon, text);
@@ -798,7 +815,7 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
             {
                 _selectionCanvas.IsHitTestVisible = false;
                 RestoreAllEntryTitles();
-                if (restoreFocus && !_closing) RestoreSelectionFocus(activeTarget);
+                if (restoreFocus && !_closing && batch == null) RestoreSelectionFocus(activeTarget);
             });
         return true;
     }
@@ -892,7 +909,13 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
         return null;
     }
 
-    private DesktopIcon[] Selection() => _items.SelectedItems.OfType<FenceEntry>().Select(entry => entry.Icon).ToArray();
+    private DesktopIcon[] Selection()
+    {
+        var selected = _items.SelectedItems.OfType<FenceEntry>().ToHashSet();
+        return _items.Items.OfType<FenceEntry>().Where(selected.Contains)
+            .OrderByDescending(item => _items.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem { IsKeyboardFocusWithin: true })
+            .Select(entry => entry.Icon).ToArray();
+    }
 
     private void Reorder(string[] paths, string target, bool insertAfter)
     {
@@ -1033,6 +1056,7 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
             !_entries.Zip(entries).All(pair => pair.First.SameItem(pair.Second)))
         {
             _entries = entries;
+            RefreshCut();
             _grouped = group;
             _items.GroupStyle.Clear();
             if (group)
@@ -1248,6 +1272,11 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
         _items.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(compact ? typeof(VirtualizingStackPanel) : typeof(WrapPanel)));
     }
 
+    private void RefreshCut()
+    {
+        foreach (var entry in _entries) entry.SetCut(_files.IsCut(entry.Icon.Target));
+    }
+
     private void ApplyItemContainerStyle()
     {
         var border = new FrameworkElementFactory(typeof(Border));
@@ -1270,6 +1299,8 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
         itemTemplate.Triggers.Add(selected);
 
         var style = new Style(typeof(ListBoxItem));
+        style.Setters.Add(new Setter(ToolTipProperty, new Binding("Icon.Name")));
+        style.Setters.Add(new Setter(OpacityProperty, new Binding(nameof(FenceEntry.IconOpacity))));
         style.Setters.Add(new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         style.Setters.Add(new Setter(FocusVisualStyleProperty, null));
         style.Setters.Add(new Setter(TemplateProperty, itemTemplate));
@@ -1455,6 +1486,14 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
     private sealed class FenceEntry(DesktopIcon icon, ImageSource? image, DesktopTimeBand band, bool pinned) : INotifyPropertyChanged
     {
         public DesktopIcon Icon { get; } = icon;
+        public double IconOpacity { get; private set; } = 1;
+        public void SetCut(bool cut)
+        {
+            var opacity = cut ? 0.5 : 1;
+            if (opacity == IconOpacity) return;
+            IconOpacity = opacity;
+            PropertyChanged?.Invoke(this, new(nameof(IconOpacity)));
+        }
         public ImageSource? Image { get; private set; } = image;
         public DesktopTimeBand Band { get; } = band;
         public bool Pinned { get; } = pinned;

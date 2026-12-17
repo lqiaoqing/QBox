@@ -22,7 +22,8 @@ internal sealed partial class DesktopOrganizer
             CellWidth = Math.Max(1, Pixels(native.CellWidth) + delta),
             CellHeight = Math.Max(1, Pixels(native.CellHeight) + delta),
             IconSize = size,
-            IconOffsetX = Pixels(native.IconOffsetX) + (originalSize - size) / 2,
+            // 放大时网格已同步变宽，继续减去半个增量会把首列图标和标题推到屏幕左侧。
+            IconOffsetX = Pixels(native.IconOffsetX) + Math.Max(0, originalSize - size) / 2,
             IconOffsetY = Pixels(native.IconOffsetY),
             Scale = scale
         };
@@ -193,7 +194,7 @@ internal sealed partial class DesktopOrganizer
         var layout = _state.LooseLayout.Where(item => !changed.Contains(item.Target));
         var added = accepted.Zip(placements, (target, slot) =>
             DesktopPlacement.Capture(target, monitor, slot.Column, slot.Row, slot.X, slot.Y));
-        if (!Save(_state.Assign(accepted, null) with { LooseSortMode = null, LooseLayout = [.. layout, .. added] })) return false;
+        if (!SaveMovement(_state.Assign(accepted, null) with { LooseSortMode = null, LooseLayout = [.. layout, .. added] })) return false;
         _ = ApplyDesktopPresentationAsync();
         return true;
     }
@@ -219,6 +220,8 @@ internal sealed partial class DesktopOrganizer
                 .Where(path => !string.Equals(Path.GetDirectoryName(path), target, StringComparison.OrdinalIgnoreCase)).ToArray();
             var moving = drop.Effect == DragDropEffects.Move;
             var transferred = DesktopShellActions.TransferToFolder(_source?.Handle ?? handle, incoming, target, moving);
+            _externalTransfer = transferred.Length != 0;
+            if (_externalTransfer) _history.FileOperation();
             if (_disposed || _snapshot is not { } snapshot) return transferred.Length != 0;
             if (drop.Folder != null)
             {
@@ -256,6 +259,7 @@ internal sealed partial class DesktopOrganizer
         }
         finally
         {
+            _externalTransfer = false;
             _transferring = false;
             RunQueuedAction();
         }
@@ -278,7 +282,7 @@ internal sealed partial class DesktopOrganizer
             sorted.AddRange(items.Zip(slots, (icon, slot) =>
                 DesktopPlacement.Capture(icon.Target, monitor, slot.Column, slot.Row, slot.X, slot.Y)));
         }
-        if (!Save(next with { LooseSortMode = mode, LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) return;
+        if (!SaveMovement(next with { LooseSortMode = mode, LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) return;
         LoadMissingImages();
         PresentCanvases();
     }
@@ -286,8 +290,25 @@ internal sealed partial class DesktopOrganizer
     private void ResizeLooseIcons(int size)
     {
         if (_snapshot == null) return;
+        _wheelSize = null;
         var next = _state with { LooseIconSize = size };
+        var assigned = next.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var visible = _snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).Select(icon => icon.Target)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var screen in Screen.AllScreens)
+        {
+            var count = next.LooseLayout.Count(p => p.Monitor == screen.DeviceName && visible.Contains(p.Target));
+            if (count > 0 && FindLooseSlots(screen, _snapshot, size, [], null).Take(count).Count() < count)
+            {
+                Report("当前屏幕已没有足够的图标位置。");
+                return;
+            }
+        }
         if (!Save(next with { LooseLayout = CompleteLooseLayout(next, _snapshot) })) return;
+        // 滚轮连续输入时撤销上一个尺寸的排队任务，当前位图保留到新结果可用。
+        _icons.CancelPending();
+        _imageRevision++;
+        _imageSizes.Clear();
         LoadMissingImages();
         PresentCanvases();
     }

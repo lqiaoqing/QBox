@@ -61,7 +61,12 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _statePath = Path.Combine(directory, "desktop-organization.json");
         _log = log;
         _setHotkey = setHotkey;
-        _fileCommands = new(Open, RenameDesktopIcon, QueueIconUpdate, Report, PlaceCutIcons);
+        _fileCommands = new(Open, RenameDesktopIcon, QueueIconUpdate, Report, PlaceCutIcons)
+        {
+            NewFolder = CreateFolder, History = ApplyHistory, FilesChanged = _history.FileOperation, Zoom = ZoomDesktop
+        };
+        _zoomTimer = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(40) };
+        _zoomTimer.Tick += (_, _) => FlushZoom();
         _desktopDebounce = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(220) };
         _desktopDebounce.Tick += (_, _) => _ = RefreshIconCatalogAsync();
         _hostDebounce = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(360) };
@@ -254,7 +259,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             _state.LooseIconsVisible && !_hidden, size, () => _fileCommands.Paste(canvas),
             () => RememberNewIcon(_fileCommands.Create(true), point, autoRename: true), () => RememberNewIcon(_fileCommands.Create(false), point, autoRename: true),
             _fileCommands.DisplaySettings,
-            _fileCommands.PersonalizationSettings, AddNote, AddTodo);
+            _fileCommands.PersonalizationSettings, AddNote, AddTodo, _fileCommands.HasCut);
     }
 
     private void CreateFromShellMenu(Func<bool> create, Point point)
@@ -279,6 +284,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     {
         if (path != null)
         {
+            _history.FileOperation();
             _newIconLocations[path] = point;
             if (autoRename)
             {
@@ -560,7 +566,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             return item with { ManualOrder = [.. existing] };
         }).ToArray() };
         if (_snapshot != null) next = next with { LooseLayout = CompleteLooseLayout(next, _snapshot) };
-        if (!Save(next)) return false;
+        if (!SaveMovement(next)) return false;
         _ = ApplyDesktopPresentationAsync();
         return true;
     }
@@ -574,9 +580,15 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private bool PlaceCutIcons(Window window, string[] paths)
     {
         if (AvailableTargets(paths).Length != paths.Distinct(StringComparer.OrdinalIgnoreCase).Count()) return false;
-        if (window is DesktopBoxWindow fence) return DropOnFence(fence.FenceId, paths);
-        if (window is DesktopCanvasWindow) return DropOnCanvas(paths, window.PointToScreen(new Point(50, 50)));
-        return false;
+        // 同桌面的放置失败不能降级为物理搬移，保留剪切数据供用户重试。
+        var placed = window switch
+        {
+            DesktopBoxWindow fence => DropOnFence(fence.FenceId, paths),
+            DesktopCanvasWindow => DropOnCanvas(paths, window.PointToScreen(new Point(50, 50))),
+            _ => false
+        };
+        if (!placed) throw new IOException("当前无法放置这些图标，文件未移动。");
+        return true;
     }
 
     private void DeleteEmpty(Guid id)
@@ -807,6 +819,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
     private nint HandleHostMessage(nint window, int message, nint wp, nint lp, ref bool handled)
     {
+        if (message == QBox.Windows.Clipboard.NativeClipboard.WmClipboardUpdate) _fileCommands.ClipboardUpdated();
         if (message == _taskbarCreated) ScheduleHostRefresh(replace: true);
         else if (message is 0x007E or 0x02E0) ScheduleHostRefresh(replace: true);
         else if (message == 0x001A && (wp == 0x0014 || wp == 0) && _canvases.Count != 0)
@@ -877,6 +890,10 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _watcher = null;
         _renames.Clear();
         _removed.Clear();
+        _zoomTimer.Stop();
+        _wheelDelta = 0;
+        _wheelSize = null;
+        _history.Clear();
         _newIconLocations.Clear();
         _pendingAutoRenameTarget = null;
         ReleaseDesktopCanvas();

@@ -127,39 +127,54 @@ public static class DesktopShellActions
             throw new OperationCanceledException();
         }
 
-        var type = Type.GetTypeFromCLSID(FileOperationClass, throwOnError: true)!;
-        var operation = (IFileOperation)Activator.CreateInstance(type)!;
-        IDesktopShellItem? item = null;
-        var results = new TransferProgress([path]);
+        string? actual = null;
+        RenameGroup(owner, [(path, name)], (_, target) => actual = target);
+        return actual ?? throw new IOException("系统未返回重命名结果。");
+    }
+
+    // 同一批只提交一次。即使后续项目被取消，也必须同步已经成功的文件。
+    public static void RenameGroup(nint owner, IReadOnlyList<(string Path, string Name)> changes, Action<string, string> renamed)
+    {
+        if (changes.Count == 0) return;
+        var operation = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOperationClass, true)!)!;
+        var items = new List<IDesktopShellItem>();
+        var results = new TransferProgress(changes.Select(item => item.Path));
         uint cookie = 0;
         try
         {
-            var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
-            Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, 0, in iid, out item));
             if (owner != 0) Marshal.ThrowExceptionForHR(operation.SetOwnerWindow(owner));
             Marshal.ThrowExceptionForHR(operation.Advise(results, out cookie));
-            // 保留 FOF_ALLOWUNDO 进入系统撤销栈；同时设 FOF_NOERRORUI，防止 Shell CopyEngine 弹出进程级「2 个已中断的操作」聚合错误窗。
-            const uint allowUndo = 0x0040;
-            const uint noErrorUi = 0x0400;
-            Marshal.ThrowExceptionForHR(operation.SetOperationFlags(allowUndo | noErrorUi));
-            Marshal.ThrowExceptionForHR(operation.RenameItem(item, name, 0));
+            const uint addUndoRecord = 0x20000000, noErrorUi = 0x0400;
+            Marshal.ThrowExceptionForHR(operation.SetOperationFlags(addUndoRecord | noErrorUi));
+            var iid = typeof(IDesktopShellItem).GUID;
+            foreach (var (path, name) in changes)
+            {
+                if (!Path.IsPathFullyQualified(path) || QBox.Core.Organization.DesktopRenamePolicy.ValidateFileNameSyntax(name) != null)
+                    throw new IOException("文件路径或目标名称无效。");
+                Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, 0, in iid, out var item));
+                items.Add(item);
+                Marshal.ThrowExceptionForHR(operation.RenameItem(item, name, 0));
+            }
             Marshal.ThrowExceptionForHR(operation.PerformOperations());
             Marshal.ThrowExceptionForHR(operation.GetAnyOperationsAborted(out var aborted));
-            if (results.Destinations.Count == 0 && results.Error < 0) Marshal.ThrowExceptionForHR(results.Error);
-            if (aborted && results.Destinations.Count == 0) throw new OperationCanceledException();
-            return results.Destinations.Count > 0 ? results.Destinations[0] : destination;
+            if (results.Error < 0) Marshal.ThrowExceptionForHR(results.Error);
+            if (aborted) throw new OperationCanceledException();
+            if (results.Completed.Count != changes.Count) throw new IOException($"已重命名 {results.Completed.Count}/{changes.Count} 项，请检查文件状态。");
         }
         finally
         {
             if (cookie != 0) operation.Unadvise(cookie);
-            if (item != null) Marshal.ReleaseComObject(item);
+            foreach (var item in items) Marshal.ReleaseComObject(item);
             Marshal.ReleaseComObject(operation);
+            foreach (var pair in results.Completed) renamed(pair.Key, pair.Value);
         }
     }
 
-    public static string CreateDesktopItem(bool directory)
+    public static string CreateDesktopItem(bool directory) =>
+        CreateItem(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), directory);
+
+    public static string CreateItem(string desktop, bool directory)
     {
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         if (!Directory.Exists(desktop)) throw new IOException("Windows 桌面目录不可用。");
         var stem = directory ? "新建文件夹" : "新建文本文档";
         for (var index = 1; index <= 10000; index++)
@@ -168,9 +183,29 @@ public static class DesktopShellActions
             var path = Path.Combine(desktop, directory ? name : name + ".txt");
             if (directory)
             {
-                if (CreateDirectoryW(path, 0)) return path;
-                var code = Marshal.GetLastWin32Error();
-                if (code != 183) throw new System.ComponentModel.Win32Exception(code);
+                if (Directory.Exists(path) || File.Exists(path)) continue;
+                var operation = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOperationClass, true)!)!;
+                IDesktopShellItem? parent = null;
+                var progress = new TransferProgress([]);
+                uint cookie = 0;
+                try
+                {
+                    var iid = typeof(IDesktopShellItem).GUID;
+                    Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(desktop, 0, in iid, out parent));
+                    Marshal.ThrowExceptionForHR(operation.Advise(progress, out cookie));
+                    Marshal.ThrowExceptionForHR(operation.SetOperationFlags(0x20000000 | 0x0008));
+                    Marshal.ThrowExceptionForHR(operation.NewItem(parent, 0x10, name, 0, 0));
+                    Marshal.ThrowExceptionForHR(operation.PerformOperations());
+                    if (progress.NewPath is { } actual) return actual;
+                    if (progress.Error < 0) Marshal.ThrowExceptionForHR(progress.Error);
+                    throw new OperationCanceledException();
+                }
+                finally
+                {
+                    if (cookie != 0) operation.Unadvise(cookie);
+                    if (parent != null) Marshal.ReleaseComObject(parent);
+                    Marshal.ReleaseComObject(operation);
+                }
             }
             else
             {
@@ -183,8 +218,9 @@ public static class DesktopShellActions
 
     public static void Recycle(nint owner, IEnumerable<string> paths) => Operate(owner, paths, null, false);
 
-    public static void Paste(nint owner, IEnumerable<string> paths, bool cut) =>
-        Operate(owner, paths, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), cut);
+    public static string[] Paste(nint owner, IEnumerable<string> paths, bool cut, Action<string> completed) =>
+        Operate(owner, paths, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), cut,
+            captureTransfers: true, completed);
 
     /// <summary>
     /// 调用 Windows Shell 打开文件、目录、快捷方式或虚拟桌面项目的「属性」对话框。
@@ -224,12 +260,18 @@ public static class DesktopShellActions
 
     public static string? ReadFolderShortcut(string path)
     {
+        var target = ReadShortcutTarget(path);
+        return target != null && Directory.Exists(target) ? target : null;
+    }
+
+    public static string? ReadShortcutTarget(string path)
+    {
         if (!Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)) return null;
         try
         {
             // 只读快捷方式已保存的路径，不调用 Resolve 搜索或修复失效链接。
             var action = ShellLinkReader.ReadPath(path, allowNetworkTarget: true);
-            return action != null && Directory.Exists(action.Target) ? action.Target : null;
+            return action?.Target;
         }
         catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -270,7 +312,7 @@ public static class DesktopShellActions
         return @"\\?\GLOBALROOT" + buffer;
     }
 
-    private static string[] Operate(nint owner, IEnumerable<string> paths, string? destination, bool cut, bool captureTransfers = false)
+    private static string[] Operate(nint owner, IEnumerable<string> paths, string? destination, bool cut, bool captureTransfers = false, Action<string>? completed = null)
     {
         var targets = paths.Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (targets.Length == 0) return [];
@@ -313,6 +355,8 @@ public static class DesktopShellActions
         finally
         {
             if (cookie != 0) operation.Unadvise(cookie);
+            if (completed != null && results != null)
+                foreach (var source in results.Completed.Keys) completed(source);
             foreach (var item in comObjects) Marshal.ReleaseComObject(item);
             Marshal.ReleaseComObject(operation);
         }
@@ -330,7 +374,8 @@ public static class DesktopShellActions
     private sealed class TransferProgress(IEnumerable<string> sources) : ITransferProgress
     {
         private readonly HashSet<string> _sources = new(sources, StringComparer.OrdinalIgnoreCase);
-        internal List<string> Destinations { get; } = [];
+        internal Dictionary<string, string> Completed { get; } = new(StringComparer.OrdinalIgnoreCase);
+        internal IReadOnlyCollection<string> Destinations => Completed.Values;
         internal int Error { get; private set; }
 
         private int Record(IDesktopShellItem source, int error, IDesktopShellItem? created)
@@ -339,7 +384,7 @@ public static class DesktopShellActions
             if (source.GetDisplayName(0x80058000, out var path) >= 0 && _sources.Remove(path))
             {
                 if (error < 0) Error = error;
-                else if (created != null && created.GetDisplayName(0x80058000, out var target) >= 0) Destinations.Add(target);
+                else if (created != null && created.GetDisplayName(0x80058000, out var target) >= 0) Completed[path] = target;
             }
             return 0;
         }
@@ -358,7 +403,13 @@ public static class DesktopShellActions
         public int PreDeleteItem(uint flags, IDesktopShellItem source) => 0;
         public int PostDeleteItem(uint flags, IDesktopShellItem source, int result, IDesktopShellItem? created) => 0;
         public int PreNewItem(uint flags, IDesktopShellItem folder, string? name) => 0;
-        public int PostNewItem(uint flags, IDesktopShellItem folder, string? name, string? template, uint attributes, int result, IDesktopShellItem? created) => 0;
+        internal string? NewPath { get; private set; }
+        public int PostNewItem(uint flags, IDesktopShellItem folder, string? name, string? template, uint attributes, int result, IDesktopShellItem? created)
+        {
+            if (result < 0) Error = result;
+            else if (created != null && created.GetDisplayName(0x80058000, out var actual) >= 0) NewPath = actual;
+            return 0;
+        }
         public int UpdateProgress(uint total, uint completed) => 0;
         public int ResetTimer() => 0;
         public int PauseTimer() => 0;
@@ -410,7 +461,8 @@ public static class DesktopShellActions
         void CopyItems();
         [PreserveSig] int DeleteItem(IDesktopShellItem item, nint sink);
         void DeleteItems();
-        void NewItem();
+        [PreserveSig] int NewItem(IDesktopShellItem folder, uint attributes,
+            [MarshalAs(UnmanagedType.LPWStr)] string name, nint template, nint sink);
         [PreserveSig] int PerformOperations();
         [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
     }
@@ -451,10 +503,6 @@ public static class DesktopShellActions
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SHCreateItemFromParsingName(string path, nint binding, in Guid iid,
         [MarshalAs(UnmanagedType.Interface)] out IDesktopShellItem item);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern bool MoveFileExW(string existing, string destination, uint flags);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern bool CreateDirectoryW(string path, nint security);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security,
         uint creation, uint flags, nint template);

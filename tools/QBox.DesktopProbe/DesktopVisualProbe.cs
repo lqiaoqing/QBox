@@ -109,7 +109,7 @@ internal static class DesktopVisualProbe
             scales.Add(scale);
             var monitor = (string)screenType.GetProperty("DeviceName")!.GetValue(screen)!;
             // 不显示窗口，直接调用画布的正常 Present 路径并读取传给标题的物理宽度。
-            var canvas = (Window)constructor.Invoke([screen, null, null, null, null, null, null]);
+            var canvas = (Window)constructor.Invoke([screen, DesktopCommandsProbe.Commands(), null, null, null, null, null]);
             try
             {
                 const int cellWidth = 101;
