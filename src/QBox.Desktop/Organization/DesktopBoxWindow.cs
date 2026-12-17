@@ -17,7 +17,7 @@ namespace QBox.Desktop.Organization;
 /// <summary>
 /// 桌面整理格子窗口，负责格内交互和外观，位置与文件归属由整理控制器管理。
 /// </summary>
-internal sealed class DesktopBoxWindow : Window
+internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
 {
     private const double CaptionHeight = 34;
     internal const double CollapsedHeight = CaptionHeight + 2;
@@ -87,6 +87,9 @@ internal sealed class DesktopBoxWindow : Window
     private bool _menuOpen;
     private (Point ScreenCursor, FenceBounds StartRect)? _moveDrag;
     private readonly DesktopClickGesture _itemClick = new();
+    private readonly DesktopRenameEditor _renameEditor;
+    private readonly System.Windows.Threading.DispatcherTimer _renameDelayTimer;
+    private string? _pendingRenameTarget;
     private Border? _dropFolder;
     private string? _selectOnRelease;
     private FrameworkElement? _rowForDrag;
@@ -199,6 +202,21 @@ internal sealed class DesktopBoxWindow : Window
         _frame.Child = root;
         Content = _frame;
 
+        _renameEditor = new DesktopRenameEditor(_selectionCanvas);
+        _renameDelayTimer = new(System.Windows.Threading.DispatcherPriority.Input, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(Math.Max(100, System.Windows.Forms.SystemInformation.DoubleClickTime))
+        };
+        _renameDelayTimer.Tick += (_, _) =>
+        {
+            _renameDelayTimer.Stop();
+            var target = _pendingRenameTarget;
+            _pendingRenameTarget = null;
+            if (!_closing && target != null && _items.SelectedItems.Count == 1 &&
+                _items.SelectedItem is FenceEntry entry && entry.Icon.Target.Equals(target, StringComparison.OrdinalIgnoreCase))
+                BeginItemRename(target);
+        };
+
         // 标题栏自定义无激活拖拽（彻底避免 DragMove 抢系统焦点触发全桌面闪跳，并支持实时磁吸参考线）。
         _captionGrid.MouseLeftButtonDown += (_, e) =>
         {
@@ -258,6 +276,18 @@ internal sealed class DesktopBoxWindow : Window
     internal nint Handle => new WindowInteropHelper(this).Handle;
     internal Guid FenceId => _fence.Id;
 
+    // 重命名后文件列表尚未刷新，先记录旧路径到新路径的映射，待下一次 Present 重建数据源后恢复选中状态。
+    private readonly Dictionary<string, string> _renamedSelection = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void NotifyRenamed(string before, string after)
+    {
+        var selected = _items.SelectedItems.OfType<FenceEntry>().Any(item => item.Icon.Target.Equals(before, StringComparison.OrdinalIgnoreCase));
+        if (!selected) return;
+        _renamedSelection[before] = after;
+        var next = _entries.FirstOrDefault(item => item.Icon.Target.Equals(after, StringComparison.OrdinalIgnoreCase));
+        if (next != null) _items.SelectedItem = next;
+    }
+
     private void EndMoveDrag()
     {
         if (_moveDrag == null) return;
@@ -272,6 +302,13 @@ internal sealed class DesktopBoxWindow : Window
     {
         ScrollViewer.SetHorizontalScrollBarVisibility(_items, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_items, ScrollBarVisibility.Auto);
+        TextSearch.SetTextPath(_items, "Icon.Name");
+        _items.PreviewTextInput += (_, e) =>
+        {
+            // Esc/Enter 等按键紧随产生的 WM_CHAR 控制字符不能触发 ListBox TextSearch 跳转选择。
+            if (string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0]))
+                e.Handled = true;
+        };
         _items.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
             Source = new Uri("/" + GetType().Assembly.GetName().Name + ";component/Organization/DesktopFenceScrollBar.xaml", UriKind.Relative)
@@ -287,6 +324,9 @@ internal sealed class DesktopBoxWindow : Window
         };
         _items.PreviewMouseLeftButtonDown += (_, e) =>
         {
+            if (_renameEditor.IsActive && IsInsideRenameEditor(e.OriginalSource))
+                return;
+            CancelPendingRename();
             _rowForDrag = RowAt(e.OriginalSource);
             _selectOnRelease = null;
             var point = e.GetPosition(_items);
@@ -302,7 +342,10 @@ internal sealed class DesktopBoxWindow : Window
                 e.Handled = true;
                 return;
             }
-            _itemClick.Press(entry.Icon.Target, point.X, point.Y);
+            var wasOnlySelected = row.IsSelected && Keyboard.Modifiers == ModifierKeys.None && _items.SelectedItems.Count == 1;
+            var nameBlock = FindEntryName(row);
+            var onTitle = nameBlock != null && new Rect(new Point(0, 0), nameBlock.RenderSize).Contains(e.GetPosition(nameBlock));
+            _itemClick.Press(entry.Icon.Target, point.X, point.Y, wasOnlySelected, onTitle);
             if (row.IsSelected && Keyboard.Modifiers == ModifierKeys.None && _items.SelectedItems.Count > 1)
             {
                 _selectOnRelease = entry.Icon.Target;
@@ -313,15 +356,25 @@ internal sealed class DesktopBoxWindow : Window
         {
             var point = e.GetPosition(_items);
             var hit = RowAt(_items.InputHitTest(point))?.Content as FenceEntry;
-            var activate = DesktopItemCommands.CompleteClick(_itemClick, hit?.Icon.Target, point);
+            var outcome = DesktopItemCommands.CompleteClickOutcome(_itemClick, hit?.Icon.Target, point);
             if (hit != null && _selectOnRelease == hit.Icon.Target) _items.SelectedItem = hit;
             _rowForDrag = null;
             _selectOnRelease = null;
             EndFrameSelection();
-            if (activate && hit != null && Keyboard.Modifiers == ModifierKeys.None)
+            if (hit != null && Keyboard.Modifiers == ModifierKeys.None)
             {
-                e.Handled = true;
-                _open(hit.Icon);
+                if (outcome == DesktopClickOutcome.Activate)
+                {
+                    CancelPendingRename();
+                    e.Handled = true;
+                    _open(hit.Icon);
+                }
+                else if (outcome == DesktopClickOutcome.PendingRename)
+                {
+                    _pendingRenameTarget = hit.Icon.Target;
+                    _renameDelayTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(100, System.Windows.Forms.SystemInformation.DoubleClickTime));
+                    _renameDelayTimer.Start();
+                }
             }
         };
         _items.PreviewMouseMove += (_, e) =>
@@ -336,6 +389,7 @@ internal sealed class DesktopBoxWindow : Window
             if (_rowForDrag is not ListBoxItem { Content: FenceEntry entry }) return;
             _itemClick.ObserveTarget((RowAt(_items.InputHitTest(point))?.Content as FenceEntry)?.Icon.Target);
             if (!DesktopItemCommands.DragThreshold(_itemClick, point)) return;
+            CancelPendingRename();
             _itemClick.Cancel();
             var dragRow = _rowForDrag;
             _rowForDrag = null;
@@ -356,6 +410,10 @@ internal sealed class DesktopBoxWindow : Window
         };
         _items.PreviewMouseRightButtonUp += (_, e) =>
         {
+            if (_renameEditor.IsActive && IsInsideRenameEditor(e.OriginalSource))
+                return;
+            CancelPendingRename();
+            _renameEditor.Cancel();
             _itemClick.Cancel();
             if (RowAt(e.OriginalSource) is not { } row) return;
             if (!row.IsSelected) _items.SelectedItem = row.Content;
@@ -364,8 +422,13 @@ internal sealed class DesktopBoxWindow : Window
             var at = PointToScreen(e.GetPosition(this));
             e.Handled = _files.ShowMenu(this, selection, at, () => release(_fence.Id, selection.Select(icon => icon.Target).ToArray()));
         };
-        PreviewKeyDown += (_, e) => _files.Key(this, e, Selection(), _items.SelectAll,
-            _items.ItemContainerGenerator.ContainerFromItem(_items.SelectedItem) as FrameworkElement ?? _items);
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.OriginalSource is TextBox) return;
+            CancelPendingRename();
+            _files.Key(this, e, Selection(), _items.SelectAll,
+                _items.ItemContainerGenerator.ContainerFromItem(_items.SelectedItem) as FrameworkElement ?? _items);
+        };
 
         AllowDrop = true;
         DragOver += (_, e) =>
@@ -642,6 +705,8 @@ internal sealed class DesktopBoxWindow : Window
     {
         // 关闭时 HWND 失焦会同步触发改名结束，先取消编辑，避免回调重入 Close。
         _closing = true;
+        CancelPendingRename();
+        _renameEditor.Cancel();
         var editor = _captionEditor;
         _captionEditor = null;
         if (editor != null) _captionGrid?.Children.Remove(editor);
@@ -682,6 +747,149 @@ internal sealed class DesktopBoxWindow : Window
         _frameStart = null;
         _selectionCanvas.Children.Remove(_selectionBorder);
         if (_items.IsMouseCaptured) _items.ReleaseMouseCapture();
+    }
+
+    public bool BeginItemRename(string target)
+    {
+        if (_closing || _fence.Collapsed) return false;
+        var entry = _entries.FirstOrDefault(item => item.Icon.Target.Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (entry == null || entry.Icon.IsShellItem) return false;
+        CancelPendingRename();
+        _items.SelectedItems.Clear();
+        _items.SelectedItem = entry;
+        _items.ApplyTemplate();
+        _items.ScrollIntoView(entry);
+        _items.UpdateLayout();
+
+        if (_items.ItemContainerGenerator.ContainerFromItem(entry) is not ListBoxItem row) return false;
+        row.ApplyTemplate();
+        row.UpdateLayout();
+        var nameBlock = FindEntryName(row);
+        if (nameBlock == null) return false;
+
+        var hideExt = DesktopShellActions.IsHideKnownFileExtensions();
+        var editable = DesktopRenamePolicy.GetEditableName(entry.Icon, hideExt);
+        var isHidden = DesktopRenamePolicy.IsExtensionHiddenInEditor(entry.Icon, hideExt);
+        var selLen = DesktopRenamePolicy.GetInitialSelectionLength(editable, entry.Icon.IsDirectory, isHidden);
+
+        var compact = _fence.ViewMode == DesktopFenceViewMode.CompactList;
+        var (titleRect, hostBounds) = ComputeItemTitleBounds(nameBlock);
+        var activeTarget = entry.Icon.Target;
+
+        _selectionCanvas.IsHitTestVisible = true;
+        if (IsVisible) Activate();
+        _renameEditor.Begin(
+            activeTarget,
+            editable,
+            selLen,
+            titleRect,
+            hostBounds,
+            centered: !compact,
+            hideTitle: () => SetEntryTitleHidden(activeTarget, true),
+            restoreTitle: RestoreAllEntryTitles,
+            commit: text =>
+            {
+                var currentIcon = _entries.FirstOrDefault(item => item.Icon.Target.Equals(activeTarget, StringComparison.OrdinalIgnoreCase))?.Icon
+                    ?? entry.Icon;
+                return _files.CommitRename(this, currentIcon, text);
+            },
+            onTab: backward => RenameAdjacentEntry(activeTarget, backward),
+            onClosed: restoreFocus =>
+            {
+                _selectionCanvas.IsHitTestVisible = false;
+                RestoreAllEntryTitles();
+                if (restoreFocus && !_closing) RestoreSelectionFocus(activeTarget);
+            });
+        return true;
+    }
+
+    private (Rect TitleRect, Rect HostBounds) ComputeItemTitleBounds(TextBlock nameBlock)
+    {
+        var compact = _fence.ViewMode == DesktopFenceViewMode.CompactList;
+        _body.UpdateLayout();
+        var topLeft = nameBlock.TranslatePoint(new Point(0, 0), _selectionCanvas);
+        var canvasWidth = _selectionCanvas.ActualWidth > 0 ? _selectionCanvas.ActualWidth : Math.Max(120, _body.ActualWidth);
+        var canvasHeight = _selectionCanvas.ActualHeight > 0 ? _selectionCanvas.ActualHeight : Math.Max(80, _body.ActualHeight);
+        var width = compact
+            ? Math.Max(Math.Min(nameBlock.ActualWidth, Math.Max(40, canvasWidth - topLeft.X - 6)), 80)
+            : Math.Max(nameBlock.ActualWidth, 64);
+        var height = Math.Max(nameBlock.ActualHeight, 18);
+        return (new Rect(topLeft, new Size(width, height)), new Rect(0, 0, canvasWidth, canvasHeight));
+    }
+
+    private void SetEntryTitleHidden(string target, bool hidden)
+    {
+        var entry = _entries.FirstOrDefault(item => item.Icon.Target.Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (entry == null) return;
+        if (_items.ItemContainerGenerator.ContainerFromItem(entry) is ListBoxItem row && FindEntryName(row) is { } label)
+            label.Visibility = hidden ? Visibility.Hidden : Visibility.Visible;
+    }
+
+    private void RestoreAllEntryTitles()
+    {
+        foreach (var item in _items.Items)
+        {
+            if (_items.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem row && FindEntryName(row) is { } label)
+                label.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RestoreSelectionFocus(string target)
+    {
+        var entry = _entries.FirstOrDefault(item => item.Icon.Target.Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (entry != null)
+        {
+            _items.SelectedItems.Clear();
+            _items.SelectedItem = entry;
+            _items.ScrollIntoView(entry);
+            _items.UpdateLayout();
+            if (_items.ItemContainerGenerator.ContainerFromItem(entry) is ListBoxItem row)
+            {
+                row.Focus();
+                return;
+            }
+        }
+        _items.Focus();
+    }
+
+    private void RenameAdjacentEntry(string currentTarget, bool backward)
+    {
+        var items = _items.Items.OfType<FenceEntry>().Where(e => !e.Icon.IsShellItem).ToArray();
+        if (items.Length == 0) return;
+        var idx = Array.FindIndex(items, e => e.Icon.Target.Equals(currentTarget, StringComparison.OrdinalIgnoreCase));
+        var nextIdx = idx < 0 ? 0 : (idx + (backward ? -1 : 1) + items.Length) % items.Length;
+        BeginItemRename(items[nextIdx].Icon.Target);
+    }
+
+    private void CancelPendingRename()
+    {
+        _pendingRenameTarget = null;
+        _renameDelayTimer.Stop();
+    }
+
+    private static bool IsInsideRenameEditor(object? source)
+    {
+        for (var element = source as DependencyObject; element != null; element = VisualTreeHelper.GetParent(element))
+            if (element is TextBox) return true;
+        return false;
+    }
+
+    // FrameworkElementFactory.Name 只登记在模板名称作用域内，实例的 Name 属性为空，
+    // 因此必须通过承载条目的 ContentPresenter 及其 DataTemplate.FindName 取回真实的文件名 TextBlock。
+    private static TextBlock? FindEntryName(DependencyObject root)
+    {
+        if (root is ContentPresenter { Content: FenceEntry, ContentTemplate: { } template } presenter)
+        {
+            presenter.ApplyTemplate();
+            if (template.FindName("FenceEntryName", presenter) is TextBlock found) return found;
+        }
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            if (FindEntryName(VisualTreeHelper.GetChild(root, i)) is { } child)
+                return child;
+        }
+        return null;
     }
 
     private DesktopIcon[] Selection() => _items.SelectedItems.OfType<FenceEntry>().Select(entry => entry.Icon).ToArray();
@@ -779,6 +987,13 @@ internal sealed class DesktopBoxWindow : Window
     internal void Present(DesktopFence fence, DesktopIcon[] items, IReadOnlyDictionary<string, ImageSource?> images)
     {
         var selected = Selection().Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // 把仍指向旧路径的选中项映射到重命名后的新路径；新路径尚未出现在数据源时保持原状，等待下一次刷新。
+        foreach (var (before, after) in _renamedSelection.ToArray())
+        {
+            if (!items.Any(icon => icon.Target.Equals(after, StringComparison.OrdinalIgnoreCase))) continue;
+            if (selected.Remove(before)) selected.Add(after);
+            _renamedSelection.Remove(before);
+        }
         var move = _fence.Monitor != fence.Monitor ||
             Math.Abs(_fence.Left - fence.Left) > 1.2 || Math.Abs(_fence.Top - fence.Top) > 1.2 ||
             Math.Abs(_fence.Width - fence.Width) > 1.2 || Math.Abs(_fence.Height - fence.Height) > 1.2 ||
@@ -796,6 +1011,11 @@ internal sealed class DesktopBoxWindow : Window
         _moreButton.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         SetButtonGlyph(_viewButton, fence.ViewMode == DesktopFenceViewMode.CompactList ? GlyphList : GlyphGrid,
             fence.ViewMode == DesktopFenceViewMode.CompactList ? "切换到图标模式" : "切换到列表模式");
+        if (fence.Collapsed || view)
+        {
+            CancelPendingRename();
+            _renameEditor.Cancel(restoreFocus: false);
+        }
         if (fence.Collapsed) EndFrameSelection();
         _body.Visibility = fence.Collapsed ? Visibility.Collapsed : Visibility.Visible;
 
@@ -824,6 +1044,42 @@ internal sealed class DesktopBoxWindow : Window
             }
             else _items.ItemsSource = entries;
             foreach (var entry in entries.Where(item => selected.Contains(item.Icon.Target))) _items.SelectedItems.Add(entry);
+            if (_items.SelectedItems.Count == 1) _items.SelectedItem = _items.SelectedItems[0];
+        }
+
+        if (_renameEditor.IsActive && _renameEditor.ActiveTarget is { } editingTarget)
+        {
+            var editingEntry = _entries.FirstOrDefault(item => item.Icon.Target.Equals(editingTarget, StringComparison.OrdinalIgnoreCase));
+            if (editingEntry == null)
+            {
+                _renameEditor.Cancel(restoreFocus: false);
+            }
+            else
+            {
+                if (!_items.SelectedItems.Contains(editingEntry) || _items.SelectedItems.Count != 1)
+                {
+                    _items.SelectedItems.Clear();
+                    _items.SelectedItem = editingEntry;
+                }
+                _items.ScrollIntoView(editingEntry);
+                _items.UpdateLayout();
+                foreach (var item in _items.Items)
+                {
+                    if (_items.ItemContainerGenerator.ContainerFromItem(item) is ListBoxItem container)
+                    {
+                        container.ApplyTemplate();
+                        container.UpdateLayout();
+                        if (FindEntryName(container) is { } label)
+                            label.Visibility = ReferenceEquals(item, editingEntry) ? Visibility.Hidden : Visibility.Visible;
+                    }
+                }
+                if (_items.ItemContainerGenerator.ContainerFromItem(editingEntry) is ListBoxItem editingRow &&
+                    FindEntryName(editingRow) is { } editingLabel)
+                {
+                    var (newTitleRect, newHostBounds) = ComputeItemTitleBounds(editingLabel);
+                    _renameEditor.UpdateAnchor(newTitleRect, newHostBounds);
+                }
+            }
         }
 
         PresentImages(images, null);

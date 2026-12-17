@@ -19,6 +19,11 @@ namespace QBox.Desktop.Organization;
 internal readonly record struct DesktopDrop(string[] Paths, bool Internal, string? Folder, DragDropEffects Effect);
 internal sealed record DragGhostInfo(BitmapSource Bitmap, Point Offset, int Count, string[] Targets);
 
+internal interface IDesktopRenameHost
+{
+    bool BeginItemRename(string target);
+}
+
 internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<string, string> renamed,
     Action refresh, Action<string> report, Func<Window, string[], bool> placeCutIcons)
 {
@@ -244,6 +249,10 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         gesture.Release(target, point.X, point.Y, Environment.TickCount64, System.Windows.Forms.SystemInformation.DoubleClickTime,
             SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
 
+    internal static DesktopClickOutcome CompleteClickOutcome(DesktopClickGesture gesture, string? target, Point point) =>
+        gesture.ReleaseWithOutcome(target, point.X, point.Y, Environment.TickCount64, System.Windows.Forms.SystemInformation.DoubleClickTime,
+            SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
+
     internal string? Create(bool directory)
     {
         string? path = null;
@@ -291,26 +300,62 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
         e.Handled = true;
     }
 
-    internal bool ShowMenu(Window window, IReadOnlyList<DesktopIcon> selection, Point point, Action? release = null) =>
-        PresentationSource.FromVisual(window) is HwndSource source && DesktopFileContextMenu.Show(source,
-            selection.Select(item => item.Target).ToArray(), (int)point.X, (int)point.Y, release);
+    internal bool ShowMenu(Window window, IReadOnlyList<DesktopIcon> selection, Point point, Action? release = null)
+    {
+        if (PresentationSource.FromVisual(window) is not HwndSource source) return false;
+        Action? rename = selection.Count == 1 && !selection[0].IsShellItem && window is IDesktopRenameHost host
+            ? () => host.BeginItemRename(selection[0].Target)
+            : null;
+        return DesktopFileContextMenu.Show(source, selection.Select(item => item.Target).ToArray(),
+            (int)point.X, (int)point.Y, release, rename);
+    }
 
     internal void Rename(Window window, DesktopIcon item, FrameworkElement anchor)
     {
         if (item.IsShellItem) return;
+        if (window is IDesktopRenameHost host && host.BeginItemRename(item.Target)) return;
         var original = Path.GetFileName(item.Target);
         var input = new TextBox { Text = original, MinWidth = Math.Max(110, anchor.ActualWidth), MaxWidth = 420, Padding = new(4) };
-        InlineEdit(anchor, input, text =>
-        {
-            var accepted = Try(() =>
-            {
-                var destination = DesktopShellActions.Rename(item.Target, text);
-                if (!destination.Equals(item.Target, StringComparison.Ordinal)) renamed(item.Target, destination);
-            });
-            return accepted;
-        });
+        InlineEdit(anchor, input, text => CommitRename(window, item, text) == RenameCommitResult.Committed);
         if (!item.IsDirectory && item.Extension.Length < original.Length)
             input.Select(0, original.Length - item.Extension.Length);
+    }
+
+    /// <summary>
+    /// 通过 Windows Shell IFileOperation 提交原位重命名，保留原始输入空白并在取消或失败时返回明确会话指令。
+    /// </summary>
+    internal RenameCommitResult CommitRename(Window window, DesktopIcon item, string userInput)
+    {
+        if (item.IsShellItem || string.IsNullOrWhiteSpace(userInput))
+            return RenameCommitResult.CancelEditing;
+        var hideExt = DesktopShellActions.IsHideKnownFileExtensions();
+        var isExtHidden = DesktopRenamePolicy.IsExtensionHiddenInEditor(item, hideExt);
+        var resolvedName = DesktopRenamePolicy.ResolveTargetFileName(item, userInput, hideExt);
+        if (string.Equals(Path.GetFileName(item.Target), resolvedName, StringComparison.Ordinal))
+            return RenameCommitResult.Committed;
+        var owner = new WindowInteropHelper(window).Handle;
+        try
+        {
+            var destination = DesktopShellActions.Rename(owner, item.Target, resolvedName,
+                confirmExtensionChange: !isExtHidden && DesktopRenamePolicy.ChangesExtension(item, resolvedName));
+            if (!destination.Equals(item.Target, StringComparison.Ordinal))
+                renamed(item.Target, destination);
+            return RenameCommitResult.Committed;
+        }
+        catch (DesktopShellActions.RenameConflictDeclinedException)
+        {
+            return RenameCommitResult.RetryEditing;
+        }
+        catch (OperationCanceledException)
+        {
+            return RenameCommitResult.CancelEditing;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or Win32Exception)
+        {
+            report(error.Message);
+            DesktopShellActions.NotifyRenameError(owner, error.Message);
+            return RenameCommitResult.RetryEditing;
+        }
     }
 
     internal static void InlineEdit(FrameworkElement anchor, TextBox input, Func<string, bool> save)

@@ -752,5 +752,102 @@ internal static class DesktopOrganizationChecks
                 Equal(original[i].Y, recovered[i].Y);
             }
         });
+
+        checks.Run("慢速二次单击文件名触发待重命名，双击、拖动与点击图标均正确互斥", () =>
+        {
+            var gesture = new DesktopClickGesture();
+            DesktopClickOutcome Up(string? target, double x, double y, long time) =>
+                gesture.ReleaseWithOutcome(target, x, y, time, 500, 8, 10);
+
+            // 未选中项单击标题 -> 仅选中，不触发重命名
+            gesture.Press("a.txt", 20, 40, wasSelected: false, onTitle: true);
+            Equal(DesktopClickOutcome.None, Up("a.txt", 20, 40, 100));
+
+            // 已选中项超过双击时间间隔后再次单击标题 -> PendingRename
+            gesture.Press("a.txt", 20, 40, wasSelected: true, onTitle: true);
+            Equal(DesktopClickOutcome.PendingRename, Up("a.txt", 20, 40, 800));
+
+            // 已选中项快速双击（<=500ms） -> Activate（打开），不进入重命名
+            gesture.Press("a.txt", 20, 40, wasSelected: true, onTitle: true);
+            Equal(DesktopClickOutcome.Activate, Up("a.txt", 20, 40, 1000));
+
+            // 已选中项单击图标图案而非标题 -> None
+            gesture.Press("a.txt", 20, 10, wasSelected: true, onTitle: false);
+            Equal(DesktopClickOutcome.None, Up("a.txt", 20, 10, 2000));
+
+            // 选中后拖动 -> None（不误触重命名）
+            gesture.Press("a.txt", 20, 40, wasSelected: true, onTitle: true);
+            True(gesture.Move(32, 40, 8, 10));
+            Equal(DesktopClickOutcome.None, Up("a.txt", 32, 40, 2800));
+
+            // 切换目标或取消 -> None
+            gesture.Press("a.txt", 20, 40, wasSelected: true, onTitle: true);
+            gesture.ObserveTarget("b.txt");
+            Equal(DesktopClickOutcome.None, Up("a.txt", 20, 40, 3500));
+            gesture.Press("a.txt", 20, 40, wasSelected: true, onTitle: true);
+            gesture.Cancel();
+            Equal(DesktopClickOutcome.None, Up("a.txt", 20, 40, 4200));
+        });
+
+        checks.Run("重命名策略对齐 Windows 扩展名显示/隐藏、快捷方式、点开头文件与零静默 Trim", () =>
+        {
+            DesktopIcon FileIcon(string name, string target, bool dir = false) =>
+                new(name, target, dir, false, new(0, 0, 80, 90, 48));
+
+            // 显示已知扩展名
+            var txtShown = FileIcon("1.txt", @"C:\Desktop\1.txt");
+            Equal("1.txt", DesktopRenamePolicy.GetEditableName(txtShown, hideKnownExtensions: false));
+            Equal(1, DesktopRenamePolicy.GetInitialSelectionLength("1.txt", false, isExtensionHidden: false));
+            Equal("new 1.txt", DesktopRenamePolicy.ResolveTargetFileName(txtShown, "new 1.txt", hideKnownExtensions: false));
+
+            // 隐藏已知扩展名：编辑框隐藏 .txt，选区为全长，提交自动补回 .txt（防止生成 .txt.txt）
+            var txtHidden = FileIcon("1", @"C:\Desktop\1.txt");
+            Equal("1", DesktopRenamePolicy.GetEditableName(txtHidden, hideKnownExtensions: true));
+            True(DesktopRenamePolicy.IsExtensionHiddenInEditor(txtHidden, hideKnownExtensions: true));
+            Equal(1, DesktopRenamePolicy.GetInitialSelectionLength("1", false, isExtensionHidden: true));
+            Equal("新名称.txt", DesktopRenamePolicy.ResolveTargetFileName(txtHidden, "新名称", hideKnownExtensions: true));
+
+            // 多重扩展名
+            var multi = FileIcon("report.final.xlsx", @"C:\Desktop\report.final.xlsx");
+            Equal(12, DesktopRenamePolicy.GetInitialSelectionLength("report.final.xlsx", false, isExtensionHidden: false));
+
+            // 无扩展名与点开头文件（Windows 实测 .gitignore 全选 10 字符）
+            Equal(6, DesktopRenamePolicy.GetInitialSelectionLength("README", false, isExtensionHidden: false));
+            Equal(10, DesktopRenamePolicy.GetInitialSelectionLength(".gitignore", false, isExtensionHidden: false));
+
+            // 带点文件夹全选
+            var dir = FileIcon("文件夹.v1", @"C:\Desktop\文件夹.v1", dir: true);
+            Equal("文件夹.v1", DesktopRenamePolicy.GetEditableName(dir, hideKnownExtensions: true));
+            Equal(6, DesktopRenamePolicy.GetInitialSelectionLength("文件夹.v1", isDirectory: true, isExtensionHidden: false));
+
+            // .lnk / .url 快捷方式始终隐藏真实后缀，提交时保留后缀
+            var lnk = FileIcon("文本编辑器快捷方式", @"C:\Desktop\文本编辑器快捷方式.lnk");
+            Equal("文本编辑器快捷方式", DesktopRenamePolicy.GetEditableName(lnk, hideKnownExtensions: false));
+            Equal("改名后.lnk", DesktopRenamePolicy.ResolveTargetFileName(lnk, "改名后", hideKnownExtensions: false));
+
+            // 隐藏扩展名状态下若用户已输入原后缀，不再叠加为 .txt.txt
+            Equal("报告.txt", DesktopRenamePolicy.ResolveTargetFileName(txtHidden, "报告.txt", hideKnownExtensions: true));
+
+            // 扩展名修改检测（仅大小写不同不算变更，目录不算变更）
+            True(DesktopRenamePolicy.ChangesExtension(txtShown, "1.log"));
+            True(!DesktopRenamePolicy.ChangesExtension(txtShown, "1.TXT"));
+            True(!DesktopRenamePolicy.ChangesExtension(dir, "文件夹.v2"));
+
+            // 语法与保留设备名校验
+            True(DesktopRenamePolicy.ValidateFileNameSyntax("正常测试😀.txt") == null);
+            True(DesktopRenamePolicy.ValidateFileNameSyntax("a/b.txt") != null);
+            True(DesktopRenamePolicy.ValidateFileNameSyntax("test.") != null);
+            True(DesktopRenamePolicy.ValidateFileNameSyntax("test ") != null);
+            True(DesktopRenamePolicy.ValidateFileNameSyntax("CON") != null);
+            True(DesktopRenamePolicy.ValidateFileNameSyntax("con.txt") != null);
+
+            // 重名递增建议名称
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "exists.txt", "exists (2).txt" };
+            Equal("exists (3).txt", DesktopRenamePolicy.BuildUniqueCollisionName("exists.txt", existing.Contains));
+            Equal("folder (2)", DesktopRenamePolicy.BuildUniqueCollisionName("folder", n => n == "folder", isDirectory: true));
+
+            // 不静默 Trim 用户输入的尾部空格
+            Equal("abc ", DesktopRenamePolicy.ResolveTargetFileName(txtShown, "abc ", hideKnownExtensions: false));
+        });
     }
 }

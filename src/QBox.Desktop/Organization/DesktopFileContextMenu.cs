@@ -32,7 +32,7 @@ internal static class DesktopFileContextMenu
         return fallback;
     }
 
-    internal static bool Show(HwndSource source, IReadOnlyList<string> targets, int x, int y, Action? release)
+    internal static bool Show(HwndSource source, IReadOnlyList<string> targets, int x, int y, Action? release, Action? rename = null)
     {
         if (targets.Count == 0) return false;
         var owner = ResolveMenuOwner(source);
@@ -59,7 +59,8 @@ internal static class DesktopFileContextMenu
                 shell == null) return false;
             popup = CreatePopupMenu();
             if (popup == 0) return false;
-            var result = shell.QueryContextMenu(popup, 0, FirstShellCommand, LastShellCommand, 0);
+            var queryFlags = rename != null ? 0x00000010u /* CMF_CANRENAME */ : 0u;
+            var result = shell.QueryContextMenu(popup, 0, FirstShellCommand, LastShellCommand, queryFlags);
             if (result < 0) return false;
             if (release != null)
             {
@@ -98,8 +99,17 @@ internal static class DesktopFileContextMenu
             if (command == ReleaseCommand) release?.Invoke();
             else if (command >= FirstShellCommand && command <= LastShellCommand)
             {
+                var verb = new StringBuilder(64);
+                var cmdOffset = (nuint)(command - FirstShellCommand);
+                if (rename != null &&
+                    shell.GetCommandString(cmdOffset, 0x0004 /* GCS_VERBW */, 0, verb, (uint)verb.Capacity) >= 0 &&
+                    verb.ToString().Equals("rename", StringComparison.OrdinalIgnoreCase))
+                {
+                    rename();
+                    return true;
+                }
                 var invoke = new InvokeInfo { Size = Marshal.SizeOf<InvokeInfo>(), Window = owner.Handle,
-                    Verb = (nint)(command - FirstShellCommand), Show = 1 };
+                    Verb = (nint)cmdOffset, Show = 1 };
                 shell.InvokeCommand(ref invoke);
             }
             return true;

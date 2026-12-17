@@ -9,6 +9,12 @@ namespace QBox.Desktop;
 
 public partial class App : System.Windows.Application
 {
+    static App()
+    {
+        // 关闭 WPF 选区 Adorner 覆盖层，使 TextBox 能够以深蓝底白字（SelectionOpacity = 1）渲染选区，对齐 Windows 原生编辑框。
+        AppContext.SetSwitch("Switch.System.Windows.Controls.Text.UseAdornerForTextboxSelectionRendering", false);
+    }
+
     private Mutex? _instance;
     private EventWaitHandle? _show;
     private readonly List<EventWaitHandle> _desktopActions = [];

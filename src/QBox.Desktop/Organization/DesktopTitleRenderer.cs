@@ -10,6 +10,26 @@ internal static class DesktopTitleRenderer
         NoPrefix = 0x0800, EditControl = 0x2000, EndEllipsis = 0x8000, WordEllipsis = 0x40000;
     private const int ShadowOffset = 1;
 
+    /// <summary>
+    /// 读取 Windows 系统桌面图标标题字体（返回 WPF DIP 单位），供原位重命名编辑器复用。
+    /// </summary>
+    internal static (System.Windows.Media.FontFamily Family, double FontSizeDip, FontWeight Weight, FontStyle Style) GetNativeIconFont()
+    {
+        if (!SystemParametersInfoW(0x001f, (uint)Marshal.SizeOf<LogFont>(), out var style, 0))
+            return (SystemFonts.IconFontFamily, SystemFonts.IconFontSize, SystemFonts.IconFontWeight, SystemFonts.IconFontStyle);
+        var sysDpi = Math.Max(96.0, GetDpiForSystem());
+        var height = style.Height < 0 ? -style.Height : Math.Max(9, style.Height * 0.85);
+        var sizeDip = height * 96.0 / sysDpi;
+        var family = string.IsNullOrWhiteSpace(style.FaceName)
+            ? SystemFonts.IconFontFamily
+            : new System.Windows.Media.FontFamily(style.FaceName);
+        var weight = style.Weight > 0
+            ? FontWeight.FromOpenTypeWeight(Math.Clamp(style.Weight, 1, 999))
+            : FontWeights.Normal;
+        var fontStyle = style.Italic != 0 ? FontStyles.Italic : FontStyles.Normal;
+        return (family, sizeDip, weight, fontStyle);
+    }
+
     internal static BitmapSource? Render(string text, int width, bool expanded, double scale, bool wrap, bool highContrast)
     {
         if (text.Length == 0 || width <= 0) return null;

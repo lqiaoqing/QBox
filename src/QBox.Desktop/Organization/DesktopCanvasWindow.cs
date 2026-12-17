@@ -10,7 +10,7 @@ using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
 
-internal sealed class DesktopCanvasWindow : Window
+internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
 {
     private static readonly Brush Hover = new SolidColorBrush(Color.FromArgb(45, 230, 240, 255));
     private static readonly Brush Selected = new SolidColorBrush(Color.FromArgb(100, 58, 126, 209));
@@ -24,6 +24,10 @@ internal sealed class DesktopCanvasWindow : Window
     private readonly Border _marquee = new() { Background = DropFill, BorderBrush = Outline, BorderThickness = new(1), IsHitTestVisible = false };
     private readonly System.Windows.Threading.DispatcherTimer _flashTimer;
     private readonly DesktopClickGesture _gesture = new();
+    private readonly DesktopItemCommands _files;
+    private readonly DesktopRenameEditor _renameEditor;
+    private readonly System.Windows.Threading.DispatcherTimer _renameDelayTimer;
+    private string? _pendingRenameTarget;
     private readonly Dictionary<string, Tile> _tiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _selected = new(StringComparer.OrdinalIgnoreCase);
     private readonly Screen _screen;
@@ -45,6 +49,20 @@ internal sealed class DesktopCanvasWindow : Window
         Action<HwndSource, Point> backgroundMenu, Action refresh)
     {
         _screen = screen;
+        _files = files;
+        _renameEditor = new DesktopRenameEditor(_canvas);
+        _renameDelayTimer = new(System.Windows.Threading.DispatcherPriority.Input, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(Math.Max(100, System.Windows.Forms.SystemInformation.DoubleClickTime))
+        };
+        _renameDelayTimer.Tick += (_, _) =>
+        {
+            _renameDelayTimer.Stop();
+            var target = _pendingRenameTarget;
+            _pendingRenameTarget = null;
+            if (!_closing && target != null && _selected.Count == 1 && _selected.Contains(target))
+                BeginItemRename(target);
+        };
         _flashTimer = new(System.Windows.Threading.DispatcherPriority.Render, Dispatcher) { Interval = TimeSpan.FromMilliseconds(18) };
         _flashTimer.Tick += (_, _) => { _flashTimer.Stop(); _canvas.Visibility = Visibility.Visible; };
         WindowStyle = WindowStyle.None;
@@ -85,6 +103,8 @@ internal sealed class DesktopCanvasWindow : Window
         Closing += (_, _) =>
         {
             _closing = true;
+            CancelPendingRename();
+            _renameEditor.Cancel();
             _flashTimer.Stop();
             CompositionTarget.Rendering -= StartFlashTimer;
             DesktopItemCommands.ActiveDragChanged -= OnActiveDragChanged;
@@ -93,12 +113,18 @@ internal sealed class DesktopCanvasWindow : Window
 
         _canvas.PreviewMouseLeftButtonDown += (_, e) =>
         {
+            if (_renameEditor.IsActive && IsInsideRenameEditor(e.OriginalSource))
+                return;
+            CancelPendingRename();
             var point = e.GetPosition(_canvas);
             _pressed = FindTile(e.OriginalSource);
-            _gesture.Press(_pressed?.Icon.Target ?? "", point.X, point.Y);
+            var modifiers = Keyboard.Modifiers;
+            var wasOnlySelected = _pressed != null && modifiers == ModifierKeys.None &&
+                _selected.Count == 1 && _selected.Contains(_pressed.Icon.Target);
+            var onTitle = _pressed != null && _pressed.HitTestTitle(_canvas.TranslatePoint(point, _pressed));
+            _gesture.Press(_pressed?.Icon.Target ?? "", point.X, point.Y, wasOnlySelected, onTitle);
             _collapseOnRelease = false;
             _canvas.Focus();
-            var modifiers = Keyboard.Modifiers;
             if (_pressed is { } tile)
             {
                 var target = tile.Icon.Target;
@@ -131,6 +157,7 @@ internal sealed class DesktopCanvasWindow : Window
             var point = e.GetPosition(_canvas);
             _gesture.ObserveTarget(FindTile(_canvas.InputHitTest(point))?.Icon.Target ?? "");
             var dragging = DesktopItemCommands.DragThreshold(_gesture, point);
+            if (dragging) CancelPendingRename();
             if (_pressed is { } tile && dragging && _selected.Contains(tile.Icon.Target))
             {
                 var offset = e.GetPosition(tile);
@@ -155,11 +182,24 @@ internal sealed class DesktopCanvasWindow : Window
             if (!_canvas.IsMouseCaptured) return;
             var point = e.GetPosition(_canvas);
             var hit = FindTile(_canvas.InputHitTest(point));
-            var activate = DesktopItemCommands.CompleteClick(_gesture, hit?.Icon.Target ?? "", point);
+            var outcome = DesktopItemCommands.CompleteClickOutcome(_gesture, hit?.Icon.Target ?? "", point);
             if (_collapseOnRelease && hit == _pressed && hit != null) Select([hit.Icon.Target]);
             EndPress();
             e.Handled = true;
-            if (Keyboard.Modifiers == ModifierKeys.None && activate && hit != null) open(hit.Icon);
+            if (Keyboard.Modifiers == ModifierKeys.None && hit != null)
+            {
+                if (outcome == DesktopClickOutcome.Activate)
+                {
+                    CancelPendingRename();
+                    open(hit.Icon);
+                }
+                else if (outcome == DesktopClickOutcome.PendingRename)
+                {
+                    _pendingRenameTarget = hit.Icon.Target;
+                    _renameDelayTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(100, System.Windows.Forms.SystemInformation.DoubleClickTime));
+                    _renameDelayTimer.Start();
+                }
+            }
         };
         _canvas.LostMouseCapture += (_, _) =>
         {
@@ -169,6 +209,11 @@ internal sealed class DesktopCanvasWindow : Window
         };
         _canvas.PreviewMouseRightButtonUp += (_, e) =>
         {
+            // 编辑框内部右键（复制/粘贴等）交由 TextBox 原生菜单处理，不取消重命名。
+            if (_renameEditor.IsActive && IsInsideRenameEditor(e.OriginalSource))
+                return;
+            CancelPendingRename();
+            _renameEditor.Cancel();
             _gesture.Cancel();
             var point = PointToScreen(e.GetPosition(this));
             if (FindTile(e.OriginalSource) is { } tile)
@@ -185,6 +230,7 @@ internal sealed class DesktopCanvasWindow : Window
         PreviewKeyDown += (_, e) =>
         {
             if (e.OriginalSource is TextBox) return;
+            CancelPendingRename();
             var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
             if (key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None)
             {
@@ -304,6 +350,10 @@ internal sealed class DesktopCanvasWindow : Window
         var live = entries.Select(entry => entry.Icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var path in _tiles.Keys.Where(path => !live.Contains(path)).ToArray())
         {
+            if (string.Equals(_pendingRenameTarget, path, StringComparison.OrdinalIgnoreCase))
+                CancelPendingRename();
+            if (string.Equals(_renameEditor.ActiveTarget, path, StringComparison.OrdinalIgnoreCase))
+                _renameEditor.Cancel();
             _canvas.Children.Remove(_tiles[path]);
             _tiles.Remove(path);
             _selected.Remove(path);
@@ -323,6 +373,23 @@ internal sealed class DesktopCanvasWindow : Window
             var point = DesktopPlacement.ToLocal(monitor, position.X + metrics.IconOffsetX, position.Y + metrics.IconOffsetY);
             Position(tile, point.X + (metrics.IconSize / monitor.Scale - tile.Width) / 2, point.Y - 2);
             tile.SetSelected(_selected.Contains(icon.Target));
+        }
+
+        if (_renameEditor.IsActive && _renameEditor.ActiveTarget is { } editingTarget)
+        {
+            if (_tiles.TryGetValue(editingTarget, out var editingTile))
+            {
+                editingTile.SetTitleHidden(true);
+                _canvas.UpdateLayout();
+                var hostBounds = new Rect(0, 0,
+                    _canvas.ActualWidth > 0 ? _canvas.ActualWidth : Width,
+                    _canvas.ActualHeight > 0 ? _canvas.ActualHeight : Height);
+                _renameEditor.UpdateAnchor(editingTile.TitleBoundsIn(_canvas), hostBounds);
+            }
+            else
+            {
+                _renameEditor.Cancel(restoreFocus: false);
+            }
         }
     }
 
@@ -428,6 +495,80 @@ internal sealed class DesktopCanvasWindow : Window
 
     private DesktopIcon[] Selection() => _tiles.Values.Where(tile => _selected.Contains(tile.Icon.Target)).Select(tile => tile.Icon).ToArray();
 
+    internal bool ContainsTarget(string target) => _tiles.ContainsKey(target);
+
+    internal void NotifyRenamed(string before, string after)
+    {
+        if (_selected.Remove(before)) _selected.Add(after);
+        if (string.Equals(_anchor, before, StringComparison.OrdinalIgnoreCase)) _anchor = after;
+    }
+
+    public bool BeginItemRename(string target)
+    {
+        if (_closing || !_tiles.TryGetValue(target, out var tile) || tile.Icon.IsShellItem)
+            return false;
+        CancelPendingRename();
+        Select([target]);
+        _anchor = target;
+        // 确保刚新增的图标或切换选中展开后的标题已完成 Measure/Arrange，避免 TranslatePoint 返回 (0,0)。
+        _canvas.UpdateLayout();
+
+        var icon = tile.Icon;
+        var hideExt = DesktopShellActions.IsHideKnownFileExtensions();
+        var editable = DesktopRenamePolicy.GetEditableName(icon, hideExt);
+        var isHidden = DesktopRenamePolicy.IsExtensionHiddenInEditor(icon, hideExt);
+        var selLen = DesktopRenamePolicy.GetInitialSelectionLength(editable, icon.IsDirectory, isHidden);
+        var titleRect = tile.TitleBoundsIn(_canvas);
+        var hostBounds = new Rect(0, 0,
+            _canvas.ActualWidth > 0 ? _canvas.ActualWidth : Width,
+            _canvas.ActualHeight > 0 ? _canvas.ActualHeight : Height);
+
+        if (IsVisible) Activate();
+        _renameEditor.Begin(
+            target,
+            editable,
+            selLen,
+            titleRect,
+            hostBounds,
+            centered: true,
+            hideTitle: () => { if (_tiles.TryGetValue(target, out var cur)) cur.SetTitleHidden(true); },
+            restoreTitle: () =>
+            {
+                foreach (var item in _tiles.Values) item.SetTitleHidden(false);
+            },
+            commit: text => _files.CommitRename(this, _tiles.TryGetValue(target, out var cur) ? cur.Icon : icon, text),
+            onTab: backward => RenameAdjacentItem(target, backward),
+            onClosed: restoreFocus => { if (restoreFocus && !_closing) _canvas.Focus(); });
+        return true;
+    }
+
+    private void RenameAdjacentItem(string currentTarget, bool backward)
+    {
+        var ordered = _tiles.Values
+            .Where(t => !t.Icon.IsShellItem)
+            .OrderBy(t => Math.Round(Canvas.GetLeft(t)))
+            .ThenBy(t => Math.Round(Canvas.GetTop(t)))
+            .Select(t => t.Icon.Target)
+            .ToArray();
+        if (ordered.Length == 0) return;
+        var index = Array.FindIndex(ordered, p => p.Equals(currentTarget, StringComparison.OrdinalIgnoreCase));
+        var nextIndex = index < 0 ? 0 : (index + (backward ? -1 : 1) + ordered.Length) % ordered.Length;
+        BeginItemRename(ordered[nextIndex]);
+    }
+
+    private void CancelPendingRename()
+    {
+        _pendingRenameTarget = null;
+        _renameDelayTimer.Stop();
+    }
+
+    private static bool IsInsideRenameEditor(object? source)
+    {
+        for (var element = source as DependencyObject; element != null; element = VisualTreeHelper.GetParent(element))
+            if (element is TextBox) return true;
+        return false;
+    }
+
     private void Select(IEnumerable<string> targets)
     {
         _selected.Clear();
@@ -523,11 +664,7 @@ internal sealed class DesktopCanvasWindow : Window
 
     private nint WindowMessage(nint hwnd, int message, nint wp, nint lp, ref bool handled)
     {
-        if (!_closing && message == 0x0021) // WM_MOUSEACTIVATE
-        {
-            handled = true;
-            return 3; // MA_NOACTIVATE
-        }
+        // 点击桌面画布与图标后需要正常激活以接收 F2、方向键、Delete 等键盘操作，仅在程序化刷新时保持无激活。
         return 0;
     }
 
@@ -537,7 +674,7 @@ internal sealed class DesktopCanvasWindow : Window
         private readonly IconTitle _title = new() { Margin = new(0, 3, 0, 1), IsHitTestVisible = false };
         private BitmapSource? _sourceBitmap, _monitorBitmap;
         private double _scale;
-        private bool _selected, _drop;
+        private bool _selected, _drop, _editing;
         internal DesktopIcon Icon { get; private set; }
 
         internal Tile(DesktopIcon icon)
@@ -619,8 +756,47 @@ internal sealed class DesktopCanvasWindow : Window
             ApplySurface();
         }
 
+        internal void SetTitleHidden(bool hidden)
+        {
+            _title.Visibility = hidden ? Visibility.Hidden : Visibility.Visible;
+            _editing = hidden;
+            ApplySurface();
+        }
+
+        internal bool HitTestTitle(Point tilePoint)
+        {
+            var topLeft = _title.TranslatePoint(new Point(0, 0), this);
+            var rect = new Rect(topLeft, new Size(_title.ActualWidth, _title.ActualHeight));
+            return rect.Contains(tilePoint);
+        }
+
+        internal Rect TitleBoundsIn(UIElement ancestor)
+        {
+            var topLeft = _title.TranslatePoint(new Point(0, 0), ancestor);
+            var tileLeft = Canvas.GetLeft(this);
+            var tileTop = Canvas.GetTop(this);
+            if (_title.ActualWidth <= 0 || (topLeft == default && (tileLeft > 0 || tileTop > 0)))
+            {
+                // 尚未完成首次布局时按 Tile 画布坐标与图标高度推算标题区域，防止退回到左上角 (0,0)。
+                var fallbackWidth = Math.Max(48, Width - 4);
+                var fallbackLeft = double.IsNaN(tileLeft) ? 0 : tileLeft + 2;
+                var fallbackTop = (double.IsNaN(tileTop) ? 0 : tileTop) + (_image.Height > 0 ? _image.Height : 48) + 4;
+                return new Rect(fallbackLeft, fallbackTop, fallbackWidth, 20);
+            }
+            var width = _title.ActualWidth;
+            var height = _title.ActualHeight > 0 ? _title.ActualHeight : 20;
+            return new Rect(topLeft, new Size(width, height));
+        }
+
         private void ApplySurface()
         {
+            // 编辑期间弱化图标选中底色（接近 Windows 原生编辑态的淡色高亮），避免与编辑框抢视觉焦点。
+            if (_editing)
+            {
+                Background = Hover;
+                BorderBrush = Brushes.Transparent;
+                return;
+            }
             Background = _drop ? DropFill : _selected ? Selected : IsMouseOver ? Hover : Brushes.Transparent;
             BorderBrush = _drop || _selected ? Outline : Brushes.Transparent;
         }

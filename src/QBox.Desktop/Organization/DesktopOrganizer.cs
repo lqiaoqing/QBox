@@ -52,6 +52,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private int _hostRetries;
     private (DesktopAction Action, bool RestoreOnly)? _queuedAction;
     private nint _interactingHandle;
+    private string? _pendingAutoRenameTarget;
+    private long _pendingAutoRenameExpiresAt;
 
     internal DesktopOrganizer(MainWindow owner, string directory, Action<Exception> log, Func<string, bool> setHotkey)
     {
@@ -250,7 +252,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             create => CreateFromShellMenu(create, point),
             action => _ = RunCommandAsync(action), IsWidgetEnabled, SortLooseIcons, _state.LooseSortMode, ResizeLooseIcons, ToggleLooseIcons,
             _state.LooseIconsVisible && !_hidden, size, () => _fileCommands.Paste(canvas),
-            () => RememberNewIcon(_fileCommands.Create(true), point), () => RememberNewIcon(_fileCommands.Create(false), point),
+            () => RememberNewIcon(_fileCommands.Create(true), point, autoRename: true), () => RememberNewIcon(_fileCommands.Create(false), point, autoRename: true),
             _fileCommands.DisplaySettings,
             _fileCommands.PersonalizationSettings, AddNote, AddTodo);
     }
@@ -263,7 +265,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
 
         // Shell 不返回新建路径。只认领命令执行期间唯一出现的项目，避免移动同时写入桌面的其它文件。
         var added = before == null ? null : ReadDesktopEntries(desktop)?.Except(before, StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
-        RememberNewIcon(added is [var path] ? path : null, point);
+        RememberNewIcon(added is [var path] ? path : null, point, autoRename: true);
     }
 
     private string[]? ReadDesktopEntries(string directory)
@@ -273,9 +275,17 @@ internal sealed partial class DesktopOrganizer : IDisposable
         catch (Exception error) when (IsFileError(error)) { _log(error); return null; }
     }
 
-    private void RememberNewIcon(string? path, Point point)
+    private void RememberNewIcon(string? path, Point point, bool autoRename = false)
     {
-        if (path != null) _newIconLocations[path] = point;
+        if (path != null)
+        {
+            _newIconLocations[path] = point;
+            if (autoRename)
+            {
+                _pendingAutoRenameTarget = path;
+                _pendingAutoRenameExpiresAt = Environment.TickCount64 + 10_000;
+            }
+        }
         QueueIconUpdate();
     }
 
@@ -591,7 +601,35 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private void RenameDesktopIcon(string before, string after)
     {
         _renames.Add((before, after));
+        foreach (var canvas in _canvases.Values) canvas.NotifyRenamed(before, after);
+        foreach (var window in _windows.Values) window.NotifyRenamed(before, after);
         QueueIconUpdate();
+    }
+
+    private void TryStartPendingAutoRename()
+    {
+        var target = _pendingAutoRenameTarget;
+        if (target == null) return;
+        if (Environment.TickCount64 > _pendingAutoRenameExpiresAt)
+        {
+            _pendingAutoRenameTarget = null;
+            return;
+        }
+        var canvas = _canvases.Values.FirstOrDefault(item => item.ContainsTarget(target));
+        if (canvas != null)
+        {
+            _pendingAutoRenameTarget = null;
+            canvas.BeginItemRename(target);
+            return;
+        }
+        foreach (var box in _windows.Values)
+        {
+            if (box.BeginItemRename(target))
+            {
+                _pendingAutoRenameTarget = null;
+                return;
+            }
+        }
     }
 
     private void QueueIconUpdate()
@@ -671,6 +709,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 if (_newIconLocations.TryGetValue(path, out var latest) && latest == point) _newIconLocations.Remove(path);
             _snapshot = current;
             await ApplyDesktopPresentationAsync(refreshImages: manual);
+            TryStartPendingAutoRename();
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception error) when (IsFileError(error) || error is COMException or TimeoutException or InvalidOperationException)
@@ -839,6 +878,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _renames.Clear();
         _removed.Clear();
         _newIconLocations.Clear();
+        _pendingAutoRenameTarget = null;
         ReleaseDesktopCanvas();
         var windows = _windows.Values.ToArray();
         _windows.Clear();

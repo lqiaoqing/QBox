@@ -11,17 +11,150 @@ public static class DesktopShellActions
 {
     private static readonly Guid FileOperationClass = new("3AD05575-8857-4850-9277-11B85BDB8E09");
 
-    public static string Rename(string path, string name)
+    /// <summary>
+    /// 查询当前 Windows 资源管理器是否启用了「隐藏已知文件类型的扩展名」。
+    /// </summary>
+    public static bool IsHideKnownFileExtensions()
     {
-        if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            name.EndsWith('.') || name.EndsWith(' ') || !Path.IsPathFullyQualified(path))
+        try
+        {
+            SHGetSettings(out var state, 0x00000002 /* SSF_SHOWEXTENSIONS */);
+            return (state.Flags & 0x00000002u) == 0;
+        }
+        catch (Exception error) when (error is EntryPointNotFoundException or SEHException)
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+            return key?.GetValue("HideFileExt") is int value && value != 0;
+        }
+    }
+
+    /// <summary>
+    /// 用户在重名冲突提示中选择放弃建议名称（留在编辑框修改）时抛出，不作为通用取消直接关闭编辑器。
+    /// </summary>
+    public sealed class RenameConflictDeclinedException : OperationCanceledException
+    {
+        public RenameConflictDeclinedException() : base("已取消覆盖或重名改名。") { }
+    }
+
+    /// <summary>
+    /// 允许测试替换扩展名修改确认回调，避免自动化测试被模态弹窗阻塞。
+    /// </summary>
+    public static Func<nint, bool>? ExtensionChangeConfirmer { get; set; }
+
+    /// <summary>
+    /// 允许测试替换重名冲突确认回调（参数：owner, 当前文件名, 目标名, 建议递增名），避免测试被模态弹窗阻塞。
+    /// </summary>
+    public static Func<nint, string, string, string, bool>? NameConflictConfirmer { get; set; }
+
+    /// <summary>
+    /// 允许测试拦截重命名错误提示弹窗。
+    /// </summary>
+    public static Action<nint, string>? RenameErrorNotifier { get; set; }
+
+    /// <summary>
+    /// 弹出 Windows 资源管理器同款的「更改扩展名」确认框。IFileOperation.RenameItem 不会自行询问，必须由调用方在提交前确认。
+    /// </summary>
+    public static bool ConfirmExtensionChange(nint owner = 0)
+    {
+        if (ExtensionChangeConfirmer is { } custom) return custom(owner);
+        const uint yesNo = 0x04, warning = 0x30, taskModal = 0x2000, setForeground = 0x10000;
+        const int yes = 6;
+        return MessageBoxW(owner, "如果改变文件扩展名，可能会导致文件不可用。\n\n确实要更改吗？", "重命名",
+            yesNo | warning | taskModal | setForeground) == yes;
+    }
+
+    /// <summary>
+    /// 弹出 Windows 资源管理器同款的重名冲突询问框，询问是否自动追加序号重命名。
+    /// </summary>
+    public static bool ConfirmNameConflict(nint owner, string currentName, string requestedName, string suggestedName)
+    {
+        if (NameConflictConfirmer is { } custom) return custom(owner, currentName, requestedName, suggestedName);
+        const uint yesNo = 0x04, question = 0x20, taskModal = 0x2000, setForeground = 0x10000;
+        const int yes = 6;
+        return MessageBoxW(owner,
+            $"此目标已包含名为“{requestedName}”的项目。\n\n是否要将“{currentName}”重命名为“{suggestedName}”？",
+            "确认文件重命名",
+            yesNo | question | taskModal | setForeground) == yes;
+    }
+
+    /// <summary>
+    /// 向桌面用户展示清晰的单次重命名错误原因，避免静默或吞进后台状态栏。
+    /// </summary>
+    public static void NotifyRenameError(nint owner, string message)
+    {
+        if (RenameErrorNotifier is { } custom) { custom(owner, message); return; }
+        const uint ok = 0x00, warning = 0x30, taskModal = 0x2000, setForeground = 0x10000;
+        MessageBoxW(owner, message, "重命名", ok | warning | taskModal | setForeground);
+    }
+
+    public static string Rename(string path, string name) => Rename(0, path, name);
+
+    /// <summary>
+    /// 通过 Windows Shell IFileOperation 执行重命名，前置处理语法/重名/扩展名确认，关闭 Shell 聚合错误窗口以保留清晰的错误反馈与撤销栈记录。
+    /// </summary>
+    public static string Rename(nint owner, string path, string name, bool confirmExtensionChange = true)
+    {
+        if (!Path.IsPathFullyQualified(path))
             throw new IOException("请输入有效的文件名。");
-        var destination = Path.Combine(Path.GetDirectoryName(path)!, name);
+        if (QBox.Core.Organization.DesktopRenamePolicy.ValidateFileNameSyntax(name) is { } syntaxError)
+            throw new IOException(syntaxError);
+
+        var directory = Path.GetDirectoryName(path)
+            ?? throw new IOException("无法确定文件所在目录。");
+        var destination = Path.Combine(directory, name);
         if (path.Equals(destination, StringComparison.Ordinal)) return path;
+
+        var isDirectory = Directory.Exists(path);
+        // 仅改大小写不视为重名冲突；真正与其它项目重名时按原生交互询问是否递增编号，绝不直接覆盖或抛 0x80070057。
         if (!path.Equals(destination, StringComparison.OrdinalIgnoreCase) &&
-            (File.Exists(destination) || Directory.Exists(destination))) throw new IOException("同名项目已存在。");
-        if (!MoveFileExW(path, destination, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        return destination;
+            (File.Exists(destination) || Directory.Exists(destination)))
+        {
+            var suggested = QBox.Core.Organization.DesktopRenamePolicy.BuildUniqueCollisionName(name,
+                candidate => File.Exists(Path.Combine(directory, candidate)) || Directory.Exists(Path.Combine(directory, candidate)),
+                isDirectory);
+            if (!ConfirmNameConflict(owner, Path.GetFileName(path), name, suggested))
+                throw new RenameConflictDeclinedException();
+            name = suggested;
+            destination = Path.Combine(directory, name);
+        }
+
+        // 仅对普通文件且扩展名实际变更（忽略大小写）时弹出原生确认；目录、隐藏扩展名或仅改大小写不弹。
+        if (confirmExtensionChange && File.Exists(path) && !isDirectory &&
+            !string.Equals(Path.GetExtension(path), Path.GetExtension(name), StringComparison.OrdinalIgnoreCase) &&
+            !ConfirmExtensionChange(owner))
+        {
+            throw new OperationCanceledException();
+        }
+
+        var type = Type.GetTypeFromCLSID(FileOperationClass, throwOnError: true)!;
+        var operation = (IFileOperation)Activator.CreateInstance(type)!;
+        IDesktopShellItem? item = null;
+        var results = new TransferProgress([path]);
+        uint cookie = 0;
+        try
+        {
+            var iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+            Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(path, 0, in iid, out item));
+            if (owner != 0) Marshal.ThrowExceptionForHR(operation.SetOwnerWindow(owner));
+            Marshal.ThrowExceptionForHR(operation.Advise(results, out cookie));
+            // 保留 FOF_ALLOWUNDO 进入系统撤销栈；同时设 FOF_NOERRORUI，防止 Shell CopyEngine 弹出进程级「2 个已中断的操作」聚合错误窗。
+            const uint allowUndo = 0x0040;
+            const uint noErrorUi = 0x0400;
+            Marshal.ThrowExceptionForHR(operation.SetOperationFlags(allowUndo | noErrorUi));
+            Marshal.ThrowExceptionForHR(operation.RenameItem(item, name, 0));
+            Marshal.ThrowExceptionForHR(operation.PerformOperations());
+            Marshal.ThrowExceptionForHR(operation.GetAnyOperationsAborted(out var aborted));
+            if (results.Destinations.Count == 0 && results.Error < 0) Marshal.ThrowExceptionForHR(results.Error);
+            if (aborted && results.Destinations.Count == 0) throw new OperationCanceledException();
+            return results.Destinations.Count > 0 ? results.Destinations[0] : destination;
+        }
+        finally
+        {
+            if (cookie != 0) operation.Unadvise(cookie);
+            if (item != null) Marshal.ReleaseComObject(item);
+            Marshal.ReleaseComObject(operation);
+        }
     }
 
     public static string CreateDesktopItem(bool directory)
@@ -214,7 +347,8 @@ public static class DesktopShellActions
         public int StartOperations() => 0;
         public int FinishOperations(int result) => 0;
         public int PreRenameItem(uint flags, IDesktopShellItem source, string? name) => 0;
-        public int PostRenameItem(uint flags, IDesktopShellItem source, string? name, int result, IDesktopShellItem? created) => 0;
+        public int PostRenameItem(uint flags, IDesktopShellItem source, string? name, int result, IDesktopShellItem? created) =>
+            Record(source, result, created);
         public int PreMoveItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name) => 0;
         public int PostMoveItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name, int result, IDesktopShellItem? created) =>
             Record(source, result, created);
@@ -266,7 +400,7 @@ public static class DesktopShellActions
         [PreserveSig] int SetOwnerWindow(nint owner);
         void ApplyPropertiesToItem();
         void ApplyPropertiesToItems();
-        void RenameItem();
+        [PreserveSig] int RenameItem(IDesktopShellItem item, [MarshalAs(UnmanagedType.LPWStr)] string newName, nint sink);
         void RenameItems();
         [PreserveSig] int MoveItem(IDesktopShellItem item, IDesktopShellItem folder,
             [MarshalAs(UnmanagedType.LPWStr)] string? newName, nint sink);
@@ -301,6 +435,16 @@ public static class DesktopShellActions
         public nint Process;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int MessageBoxW(nint owner, string text, string caption, uint type);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShellFlagState
+    {
+        public uint Flags;
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern void SHGetSettings(out ShellFlagState lpsfs, uint dwMask);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ShellExecuteExW(ref ShellExecuteInfo info);
