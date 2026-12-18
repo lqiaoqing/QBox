@@ -23,8 +23,8 @@ public partial class MainWindow
     {
         foreach (var (type, title) in CategoryOrder)
         {
-            var count = new TextBlock { FontSize = 12, Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            count.SetResourceReference(ForegroundProperty, "WarmMuted");
+            // 计数前景由样式按所属标签的 IsChecked 切换，选中时与分类名称一起变白。
+            var count = new TextBlock { Style = (Style)FindResource("CategoryCount") };
             var label = new StackPanel { Orientation = Orientation.Horizontal };
             label.Children.Add(new TextBlock { Text = title });
             label.Children.Add(count);

@@ -34,6 +34,23 @@
   <SolidColorBrush x:Key="WarmDanger" Color="{Binding [Danger], Source={x:Static local:QBoxTheme.Current}}"/>
   <SolidColorBrush x:Key="WarmDangerSurface" Color="{Binding [DangerSurface], Source={x:Static local:QBoxTheme.Current}}"/>
   <SolidColorBrush x:Key="WarmSuccess" Color="{Binding [Success], Source={x:Static local:QBoxTheme.Current}}"/>
+  <!-- 朱砂白语义画刷：深色列映射原控件状态色，选中竖线与焦点外发光在深色下透明。 -->
+  <SolidColorBrush x:Key="WarmFocusBorder" Color="{Binding [FocusBorder], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmFocusGlow" Color="{Binding [FocusGlow], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmPrimaryBorder" Color="{Binding [PrimaryBorder], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmPrimaryHover" Color="{Binding [PrimaryHover], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmPrimaryPressed" Color="{Binding [PrimaryPressed], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmPrimaryPressedBorder" Color="{Binding [PrimaryPressedBorder], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmPrimaryPressedForeground" Color="{Binding [PrimaryPressedForeground], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmCategoryHover" Color="{Binding [CategoryHover], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmCategorySelectedBackground" Color="{Binding [CategorySelectedBackground], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmCategorySelectedForeground" Color="{Binding [CategorySelectedForeground], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmNavHoverBackground" Color="{Binding [NavHoverBackground], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmNavHoverBorder" Color="{Binding [NavHoverBorder], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmNavSelectedBackground" Color="{Binding [NavSelectedBackground], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmNavSelectedForeground" Color="{Binding [NavSelectedForeground], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmNavMarker" Color="{Binding [NavMarker], Source={x:Static local:QBoxTheme.Current}}"/>
+  <SolidColorBrush x:Key="WarmSelectionMarker" Color="{Binding [SelectionMarker], Source={x:Static local:QBoxTheme.Current}}"/>
   <!-- 范围仅限设置和翻译中不可编辑的下拉框，沿用 ComboBox 的选择和键盘逻辑。 -->
   <Style x:Key="WarmComboBox" TargetType="ComboBox">
     <Setter Property="Background" Value="{StaticResource WarmSurface}"/>
@@ -140,14 +157,47 @@
       </Setter.Value>
     </Setter>
   </Style>
-  <Style x:Key="WarmPrimaryButton" TargetType="Button" BasedOn="{StaticResource WarmButton}">
+  <!-- 主按钮独立绘制悬停和按下，避免普通按钮的悬停描边与按下底色覆盖红底白字。 -->
+  <Style x:Key="WarmPrimaryButton" TargetType="Button">
     <Setter Property="Foreground" Value="{StaticResource WarmOnAccent}"/>
     <Setter Property="Background" Value="{StaticResource WarmAccent}"/>
-    <Style.Triggers>
-      <Trigger Property="IsPressed" Value="True">
-        <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
-      </Trigger>
-    </Style.Triggers>
+    <Setter Property="Padding" Value="10,6"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="Surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                  BorderBrush="{StaticResource WarmPrimaryBorder}" BorderThickness="1" CornerRadius="8">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsMouseOver" Value="True"/>
+                <Condition Property="IsEnabled" Value="True"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmPrimaryHover}"/>
+              <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmPrimaryHover}"/>
+            </MultiTrigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsPressed" Value="True"/>
+                <Condition Property="IsEnabled" Value="True"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmPrimaryPressed}"/>
+              <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmPrimaryPressedBorder}"/>
+              <Setter Property="Foreground" Value="{StaticResource WarmPrimaryPressedForeground}"/>
+            </MultiTrigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmSelectedText}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.5"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
   <Style x:Key="WarmSettingsTab" TargetType="RadioButton">
     <Setter Property="Foreground" Value="{StaticResource WarmInk}"/>

@@ -205,7 +205,7 @@ public partial class MainWindow
         };
         foreach (var (mode, name) in new[]
                  {
-                     (QBoxTheme.FollowSystem, "跟随系统"), (QBoxTheme.Light, "暖白"), (QBoxTheme.Dark, "深色")
+                     (QBoxTheme.FollowSystem, "跟随系统"), (QBoxTheme.Light, "朱砂白"), (QBoxTheme.Dark, "深色")
                  })
         {
             var choice = new RadioButton

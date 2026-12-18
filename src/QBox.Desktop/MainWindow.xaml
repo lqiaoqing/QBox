@@ -17,11 +17,11 @@
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSurface}"/>
+                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmCategoryHover}"/>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmSelected}"/>
-                <Setter Property="Foreground" Value="{StaticResource WarmSelectedText}"/>
+                <Setter TargetName="Surface" Property="Background" Value="{StaticResource WarmCategorySelectedBackground}"/>
+                <Setter Property="Foreground" Value="{StaticResource WarmCategorySelectedForeground}"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
               </Trigger>
             </ControlTemplate.Triggers>
@@ -40,6 +40,26 @@
       <Setter Property="HorizontalAlignment" Value="Center"/>
       <Setter Property="IsHitTestVisible" Value="False"/>
     </Style>
+    <!-- 搜索框放大镜仅在输入框聚焦时使用砖红，失焦恢复辅助灰。 -->
+    <Style x:Key="SearchBarIcon" TargetType="Path" BasedOn="{StaticResource SearchIcon}">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=SearchBar}" Value="True">
+          <Setter Property="Stroke" Value="{StaticResource WarmAccent}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <!-- 分类计数跟随所属标签的选中状态切换前景，避免砖红底上出现灰色数字。 -->
+    <Style x:Key="CategoryCount" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Margin" Value="5,0,0,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Foreground" Value="{StaticResource WarmMuted}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=RadioButton}}" Value="True">
+          <Setter Property="Foreground" Value="{StaticResource WarmCategorySelectedForeground}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
     <!-- 导航用同一套线条图形，窄窗口只隐藏文字，保留图形和提示。 -->
     <Style x:Key="NavButton" TargetType="Button">
       <Setter Property="Focusable" Value="True"/>
@@ -50,24 +70,37 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8"
-                    Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="Transparent">
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Path x:Name="Icon" Width="18" Height="18" Stretch="Uniform"
-                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5"
-                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                <ContentPresenter x:Name="Label" Margin="9,0,0,0" VerticalAlignment="Center"/>
-              </StackPanel>
-            </Border>
+            <Grid>
+              <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8"
+                      Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="Transparent">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Path x:Name="Icon" Width="18" Height="18" Stretch="Uniform"
+                        Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                  <ContentPresenter x:Name="Label" Margin="9,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Border>
+              <!-- 选中竖线叠放在现有内边距内，不改变导航项布局占位。 -->
+              <Border x:Name="Marker" Width="3" Height="19" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Center"
+                      Background="{StaticResource WarmNavMarker}" Visibility="Collapsed" IsHitTestVisible="False"/>
+            </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="Content" Value="">
                 <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
               </Trigger>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
+                <Setter Property="Background" Value="{StaticResource WarmNavHoverBackground}"/>
+                <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmNavHoverBorder}"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
+              </Trigger>
+              <!-- 选中态由当前页面驱动，排在悬停之后以保证选中优先。 -->
+              <Trigger Property="local:NavItem.IsSelected" Value="True">
+                <Setter Property="Background" Value="{StaticResource WarmNavSelectedBackground}"/>
+                <Setter Property="Foreground" Value="{StaticResource WarmNavSelectedForeground}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter TargetName="Marker" Property="Visibility" Value="Visible"/>
               </Trigger>
               <Trigger Property="Tag" Value="Search">
                 <Setter TargetName="Icon" Property="Data" Value="M7.5,2 A5.5,5.5 0 1 0 7.5,13 A5.5,5.5 0 1 0 7.5,2 M11.5,11.5 L17,17"/>
@@ -221,6 +254,20 @@
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="44"/>
           </Grid.ColumnDefinitions>
+          <!-- 聚焦外发光叠在搜索框外沿，不改变搜索框尺寸与内边距。 -->
+          <Border Grid.ColumnSpan="4" CornerRadius="11" Margin="-2" BorderThickness="2"
+                  BorderBrush="{StaticResource WarmFocusGlow}" IsHitTestVisible="False">
+            <Border.Style>
+              <Style TargetType="Border">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=SearchBar}" Value="True">
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Border.Style>
+          </Border>
           <Border Grid.ColumnSpan="4" CornerRadius="9" BorderThickness="1"
                   Background="{StaticResource WarmSurface}" IsHitTestVisible="False">
             <Border.Style>
@@ -228,15 +275,15 @@
                 <Setter Property="BorderBrush" Value="{StaticResource WarmBorder}"/>
                 <Style.Triggers>
                   <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=SearchBar}" Value="True">
-                    <Setter Property="BorderBrush" Value="{StaticResource WarmAccent}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource WarmFocusBorder}"/>
                   </DataTrigger>
                 </Style.Triggers>
               </Style>
             </Border.Style>
           </Border>
-          <Path Style="{StaticResource SearchIcon}" Data="{StaticResource SearchGlyph}" Width="18" Height="18"/>
+          <Path Style="{StaticResource SearchBarIcon}" Data="{StaticResource SearchGlyph}" Width="18" Height="18"/>
           <TextBox x:Name="QueryBox" Grid.Column="1" BorderThickness="0" Background="Transparent" FontSize="17"
-                   Foreground="{StaticResource WarmInk}" Padding="0,6,8,6" VerticalContentAlignment="Center"
+                   Foreground="{StaticResource WarmInk}" CaretBrush="{StaticResource WarmAccent}" Padding="0,6,8,6" VerticalContentAlignment="Center"
                    TextChanged="OnQueryChanged" AutomationProperties.Name="搜索文件、文件夹和应用" SpellCheck.IsEnabled="False"/>
           <TextBlock Grid.Column="1" Text="搜索文件、文件夹和应用" FontSize="17" Foreground="{StaticResource WarmMuted}"
                      VerticalAlignment="Center" Margin="0,0,8,0" IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
@@ -337,12 +384,21 @@
                 <Setter Property="Template">
                   <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                      <Border x:Name="Row" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter/>
-                      </Border>
+                      <Grid>
+                        <Border x:Name="Row" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                          <ContentPresenter/>
+                        </Border>
+                        <!-- 选中竖线叠放在行内留白中，不挤压图标与文字。 -->
+                        <Border x:Name="Marker" Width="3" Height="26" CornerRadius="1.5" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                Background="{StaticResource WarmSelectionMarker}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                      </Grid>
                       <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{StaticResource WarmShell}"/></Trigger>
-                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{StaticResource WarmSelected}"/></Trigger>
+                        <!-- 选中触发器位于悬停之后，确保选中优先于悬停。 -->
+                        <Trigger Property="IsSelected" Value="True">
+                          <Setter TargetName="Row" Property="Background" Value="{StaticResource WarmSelected}"/>
+                          <Setter TargetName="Marker" Property="Visibility" Value="Visible"/>
+                        </Trigger>
                       </ControlTemplate.Triggers>
                     </ControlTemplate>
                   </Setter.Value>

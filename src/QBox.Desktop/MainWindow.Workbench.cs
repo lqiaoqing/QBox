@@ -156,9 +156,8 @@ public partial class MainWindow
         {
             var page = (string)button.Tag;
             button.Content = compact ? string.Empty : button.ToolTip;
-            button.Background = page == _page ? (Brush)FindResource("WarmSelected") : Brushes.Transparent;
-            button.Foreground = (Brush)FindResource(page == _page ? "WarmSelectedText" : "WarmInk");
-            button.FontWeight = page == _page ? FontWeights.SemiBold : FontWeights.Normal;
+            // 选中配色和左侧竖线由当前页面状态驱动模板触发器，不直接写入颜色。
+            NavItem.SetIsSelected(button, page == _page);
         }
     }
 
@@ -966,4 +965,14 @@ public partial class MainWindow
         try { Directory.CreateDirectory(_options.StateDirectory); using var p = Process.Start(new ProcessStartInfo(_options.StateDirectory) { UseShellExecute = true }); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception) { _store.Log(error); _notice = "数据目录无法打开：" + error.Message; RefreshStatus(); }
     }
+}
+
+/// <summary>导航项选中状态：由当前工作台页面驱动模板中的选中配色与左侧竖线。</summary>
+public static class NavItem
+{
+    public static readonly DependencyProperty IsSelectedProperty = DependencyProperty.RegisterAttached(
+        "IsSelected", typeof(bool), typeof(NavItem), new PropertyMetadata(false));
+
+    public static bool GetIsSelected(DependencyObject item) => (bool)item.GetValue(IsSelectedProperty);
+    public static void SetIsSelected(DependencyObject item, bool value) => item.SetValue(IsSelectedProperty, value);
 }
