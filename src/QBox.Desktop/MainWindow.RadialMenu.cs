@@ -135,9 +135,9 @@ public partial class MainWindow
     {
         if (_radialExecuting || _quitting) return;
         CloseRadialImmediately();
-        if (IsAnyControlDown())
+        if (IsRadialTriggerDown())
         {
-            // Ctrl 尚未松开时延后执行，松开后再核对前台窗口。
+            // 触发键或右键尚未松开时延后执行，松开后再核对前台窗口。
             _radialExecuting = true;
             _radialPendingId = id;
             _radialCtrlTimer ??= new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(20) };
@@ -162,7 +162,7 @@ public partial class MainWindow
             CancelPendingRadial();
             return;
         }
-        if (IsAnyControlDown()) return;
+        if (IsRadialTriggerDown()) return;
         var id = _radialPendingId;
         _radialPendingId = null;
         _radialCtrlTimer?.Stop();
@@ -344,8 +344,10 @@ public partial class MainWindow
         return 1.0;
     }
 
-    private static bool IsAnyControlDown() =>
-        (GetAsyncKeyState(0xa2) & 0x8000) != 0 || (GetAsyncKeyState(0xa3) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0;
+    private bool IsRadialTriggerDown() =>
+        RadialMenuItems.IsMouseControl(_settings.RadialMenuControlKey)
+            ? (GetAsyncKeyState(0x02) & 0x8000) != 0
+            : (GetAsyncKeyState(0xa2) & 0x8000) != 0 || (GetAsyncKeyState(0xa3) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint { public int X, Y; }

@@ -48,7 +48,8 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly Action<bool>? _onSidebarCollapsedChanged;
     private readonly ColumnDefinition _sidebarColumn;
     private readonly Border _sidebarBorder;
-    private readonly Button _sidebarToggleButton;
+    private readonly Button _sidebarCollapseButton;
+    private readonly Button _sidebarExpandButton;
     private readonly Border _filterBanner;
     private readonly TextBlock _filterBannerText;
     private bool _sidebarCollapsed;
@@ -121,7 +122,26 @@ internal sealed class NotesWorkbenchView : UserControl
 
         var leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var leftStack = new StackPanel();
-        leftStack.Children.Add(CreateSectionHeading("视图"));
+        // 折叠按钮与「视图」标题同一行，位于侧栏右侧。
+        var viewHeader = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 6) };
+        _sidebarCollapseButton = NotesThemeHelpers.CreateIconButton(
+            NotesThemeHelpers.SidebarGlyph,
+            null,
+            "收起侧栏",
+            ToggleSidebar,
+            size: 22,
+            focusable: false,
+            glyphSize: 13,
+            glyphThickness: 1.45);
+        _sidebarCollapseButton.Margin = new Thickness(0);
+        _sidebarCollapseButton.HorizontalAlignment = HorizontalAlignment.Right;
+        DockPanel.SetDock(_sidebarCollapseButton, Dock.Right);
+        viewHeader.Children.Add(_sidebarCollapseButton);
+        var viewHeading = CreateSectionHeading("视图");
+        viewHeading.Margin = new Thickness(9, 0, 0, 0);
+        viewHeading.VerticalAlignment = VerticalAlignment.Center;
+        viewHeader.Children.Add(viewHeading);
+        leftStack.Children.Add(viewHeader);
         _filterRail = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
         leftStack.Children.Add(_filterRail);
 
@@ -275,17 +295,19 @@ internal sealed class NotesWorkbenchView : UserControl
         DockPanel.SetDock(rightTools, Dock.Right);
         topDock.Children.Add(rightTools);
 
-        _sidebarToggleButton = NotesThemeHelpers.CreateIconButton(
+        // 侧栏收起后原折叠按钮随侧栏隐藏，在搜索框左侧显示展开按钮。
+        _sidebarExpandButton = NotesThemeHelpers.CreateIconButton(
             NotesThemeHelpers.SidebarGlyph,
             null,
-            sidebarCollapsed ? "展开侧栏" : "收起侧栏",
+            "展开侧栏",
             ToggleSidebar,
             size: 28,
             focusable: false,
             glyphSize: 14,
             glyphThickness: 1.45);
-        _sidebarToggleButton.Margin = new Thickness(0, 0, 8, 0);
-        topDock.Children.Add(_sidebarToggleButton);
+        _sidebarExpandButton.Margin = new Thickness(0, 0, 8, 0);
+        _sidebarExpandButton.Visibility = sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        topDock.Children.Add(_sidebarExpandButton);
 
         var (searchBorder, searchInput) = NotesThemeHelpers.CreateSearchBox("搜索笔记、#标签或拼音... (Ctrl+F)", _ =>
         {
@@ -708,7 +730,9 @@ internal sealed class NotesWorkbenchView : UserControl
     {
         _sidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 200);
         _sidebarBorder.Visibility = _sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        _sidebarToggleButton.ToolTip = _sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+        _sidebarExpandButton.Visibility = _sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        _sidebarCollapseButton.ToolTip = "收起侧栏";
+        _sidebarExpandButton.ToolTip = "展开侧栏";
         UpdateFilterBanner();
     }
 

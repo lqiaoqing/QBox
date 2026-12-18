@@ -293,10 +293,11 @@ public partial class MainWindow
             SaveSettings();
             ApplyRadialMenuSettings();
         };
-        AddSettingsRow(group, "启用快捷轮盘", enabled, "单独按住指定 Ctrl 达到设定时长，在当前屏幕中央弹出轮盘");
+        AddSettingsRow(group, "启用快捷轮盘", enabled, "单独按住指定按键或右键达到设定时长，在当前屏幕中央弹出轮盘");
 
         var keyChoices = new[]
         {
+            new KeyValuePair<string, string>(RadialMenuItems.ControlRightMouse, "长按右键"),
             new KeyValuePair<string, string>(RadialMenuItems.ControlBoth, "左右 Ctrl"),
             new KeyValuePair<string, string>(RadialMenuItems.ControlLeft, "仅左 Ctrl"),
             new KeyValuePair<string, string>(RadialMenuItems.ControlRight, "仅右 Ctrl")
@@ -317,13 +318,13 @@ public partial class MainWindow
             SaveSettings();
             ApplyRadialMenuSettings();
         };
-        AddSettingsRow(group, "触发按键", keyCombo, "两侧 Ctrl 同时按下按组合键处理，不会触发轮盘");
+        AddSettingsRow(group, "触发方式", keyCombo, "长按右键不改变普通右键单击、拖动与菜单；Ctrl 两侧同时按下不触发");
 
         var holdChoices = new[]
         {
-            new KeyValuePair<int, string>(500, "0.5 秒"),
+            new KeyValuePair<int, string>(500, "0.5 秒（默认）"),
             new KeyValuePair<int, string>(800, "0.8 秒"),
-            new KeyValuePair<int, string>(1000, "1 秒（默认）"),
+            new KeyValuePair<int, string>(1000, "1 秒"),
             new KeyValuePair<int, string>(1500, "1.5 秒"),
             new KeyValuePair<int, string>(2000, "2 秒")
         };
@@ -343,7 +344,7 @@ public partial class MainWindow
             SaveSettings();
             ApplyRadialMenuSettings();
         };
-        AddSettingsRow(group, "长按时间", holdCombo, "按住 Ctrl 满设定时长后弹出，松开 Ctrl 保留轮盘");
+        AddSettingsRow(group, "长按时间", holdCombo, "按住触发键或右键满设定时长后弹出，松开后保留轮盘");
 
         var animation = SettingsSwitch(_settings.RadialMenuAnimationEnabled);
         animation.Click += (_, _) =>

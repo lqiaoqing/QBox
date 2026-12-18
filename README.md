@@ -10,9 +10,9 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.49**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **1.3.50**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
-1.3.49 修复快捷轮盘窗口未保存引用导致点击扇区不执行、点击外部与按 Esc 不收起的问题，并让轮盘外框透明角落的点击按外部取消处理。1.3.48 新增快捷轮盘、速记卡片导出 Markdown 与侧栏折叠。
+1.3.50 快捷轮盘新增“长按右键”唤起方式并设为默认（0.5 秒），仍可选择左右/仅左/仅右 Ctrl 并调整长按时间；速记侧栏折叠按钮移至“视图”标题同一行右侧，收起后在搜索框左侧显示展开按钮。
 
 1.3.44 恢复原版截图主工具栏和左侧栏的图标轮廓、尺寸与线宽，保留 1.3.43 的原生双 DIB 画布、工具栏布局、配色、阴影和选区控制点。设置 `QBOX_NATIVE_CAPTURE=0` 可回退到 WPF。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 

@@ -75,12 +75,13 @@ public sealed record DesktopSettings(
     string DialogJumpHotkey = DesktopDefaults.DialogJumpHotkey,
     string DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.ActionFill,
     bool RadialMenuEnabled = true,
-    string RadialMenuControlKey = RadialMenuItems.ControlBoth,
+    string RadialMenuControlKey = RadialMenuItems.ControlRightMouse,
     int RadialMenuHoldMilliseconds = RadialMenuItems.DefaultHoldMilliseconds,
     bool RadialMenuAnimationEnabled = true,
     string[]? RadialMenuOrder = null,
     string[]? RadialMenuHidden = null,
-    bool NotesSidebarCollapsed = false);
+    bool NotesSidebarCollapsed = false,
+    bool RadialMenuDefaultsMigrated = false);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -158,6 +159,11 @@ internal sealed class DesktopStore(string stateDirectory)
     {
         // 轮盘顺序去重、忽略未知 ID、补齐缺项，全隐藏时恢复默认顺序与全部显示。
         var radial = RadialMenuItems.Normalize(settings.RadialMenuOrder, settings.RadialMenuHidden);
+        // 旧版默认“左右 Ctrl / 1 秒”首次升级时迁移为新默认“长按右键 / 0.5 秒”。
+        var controlKey = settings.RadialMenuControlKey;
+        var holdMilliseconds = settings.RadialMenuHoldMilliseconds;
+        if (!settings.RadialMenuDefaultsMigrated)
+            (controlKey, holdMilliseconds) = RadialMenuItems.MigrateLegacyDefaults(controlKey, holdMilliseconds);
         return settings with
         {
             ClipboardHotkey = settings.ClipboardHotkey ?? DesktopDefaults.ClipboardHotkey,
@@ -184,10 +190,11 @@ internal sealed class DesktopStore(string stateDirectory)
             NotesDraft = settings.NotesDraft ?? "",
             DialogJumpHotkey = settings.DialogJumpHotkey ?? DesktopDefaults.DialogJumpHotkey,
             DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(settings.DialogJumpFileAction),
-            RadialMenuControlKey = RadialMenuItems.NormalizeControlKey(settings.RadialMenuControlKey),
-            RadialMenuHoldMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(settings.RadialMenuHoldMilliseconds),
+            RadialMenuControlKey = RadialMenuItems.NormalizeControlKey(controlKey),
+            RadialMenuHoldMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(holdMilliseconds),
             RadialMenuOrder = radial.Order,
-            RadialMenuHidden = radial.Hidden
+            RadialMenuHidden = radial.Hidden,
+            RadialMenuDefaultsMigrated = true
         };
     }
 

@@ -17,7 +17,8 @@ public static class RadialMenuItems
     public const string ControlBoth = "Both";
     public const string ControlLeft = "Left";
     public const string ControlRight = "Right";
-    public const int DefaultHoldMilliseconds = 1000;
+    public const string ControlRightMouse = "RightMouse";
+    public const int DefaultHoldMilliseconds = 500;
 
     // 从正上方开始顺时针排列。
     public static readonly string[] DefaultOrder = [Search, Clipboard, Capture, Pin, Translate, Notes, Desktop, Settings];
@@ -29,11 +30,25 @@ public static class RadialMenuItems
     {
         "left" => ControlLeft,
         "right" => ControlRight,
-        _ => ControlBoth
+        "both" => ControlBoth,
+        _ => ControlRightMouse
     };
+
+    public static bool IsMouseControl(string? key) => NormalizeControlKey(key) == ControlRightMouse;
 
     public static int NormalizeHoldMilliseconds(int milliseconds) =>
         Array.IndexOf(HoldMillisecondsChoices, milliseconds) >= 0 ? milliseconds : DefaultHoldMilliseconds;
+
+    /// <summary>旧版未迁移配置：旧默认“左右 Ctrl / 1 秒”迁移为新默认“长按右键 / 0.5 秒”，其余显式值保持不变。</summary>
+    public static (string ControlKey, int HoldMilliseconds) MigrateLegacyDefaults(string? controlKey, int holdMilliseconds)
+    {
+        var normalizedKey = NormalizeControlKey(controlKey);
+        if (string.IsNullOrWhiteSpace(controlKey) || normalizedKey == ControlBoth) normalizedKey = ControlRightMouse;
+        var normalizedHold = holdMilliseconds <= 0 || holdMilliseconds == 1000
+            ? DefaultHoldMilliseconds
+            : NormalizeHoldMilliseconds(holdMilliseconds);
+        return (normalizedKey, normalizedHold);
+    }
 
     public static string[] NormalizeOrder(IEnumerable<string>? order)
     {
@@ -112,6 +127,65 @@ public static class RadialMenuLayout
         var step = 360.0 / visibleCount;
         var index = (int)Math.Floor((angle + step / 2.0) % 360.0 / step);
         return Math.Clamp(index, 0, visibleCount - 1);
+    }
+}
+
+/// <summary>单独按住右键的候选检测；普通右键单击与拖动在超时前取消，不产生候选。</summary>
+public sealed class RightButtonHoldDetector
+{
+    private int _holdMilliseconds = RadialMenuItems.DefaultHoldMilliseconds;
+    private bool _candidate;
+    private bool _suppressed;
+    private uint _candidateStart;
+
+    public RightButtonHoldDetector(int holdMilliseconds = RadialMenuItems.DefaultHoldMilliseconds)
+    {
+        Configure(holdMilliseconds);
+    }
+
+    public bool CandidateActive => _candidate;
+    public uint CandidateStart => _candidateStart;
+    public int HoldMilliseconds => _holdMilliseconds;
+    public bool Suppressed
+    {
+        get => _suppressed;
+        set
+        {
+            _suppressed = value;
+            if (value) Cancel();
+        }
+    }
+
+    public void Configure(int holdMilliseconds)
+    {
+        _holdMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(holdMilliseconds);
+        Reset();
+    }
+
+    public void Reset() => _candidate = false;
+
+    public void OnButtonDown(uint time)
+    {
+        if (_suppressed || _candidate) return;
+        _candidate = true;
+        _candidateStart = time;
+    }
+
+    public void OnButtonUp() => _candidate = false;
+
+    public void Cancel() => _candidate = false;
+
+    public bool TryComplete(uint time, bool buttonStillDown, bool modifiersClear, bool sameForeground, bool unlocked)
+    {
+        if (!_candidate) return false;
+        if (!buttonStillDown || !modifiersClear || !sameForeground || !unlocked ||
+            unchecked(time - _candidateStart) < (uint)_holdMilliseconds)
+        {
+            _candidate = false;
+            return false;
+        }
+        _candidate = false;
+        return true;
     }
 }
 

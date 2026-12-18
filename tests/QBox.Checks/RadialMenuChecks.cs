@@ -29,13 +29,74 @@ internal static class RadialMenuChecks
             Equal(string.Join(",", RadialMenuItems.DefaultOrder), string.Join(",", order));
         });
 
-        checks.Run("轮盘配置：触发键与长按时间归一化", () =>
+        checks.Run("轮盘配置：触发方式与长按时间归一化，默认长按右键 0.5 秒", () =>
         {
             Equal(RadialMenuItems.ControlLeft, RadialMenuItems.NormalizeControlKey("left"));
             Equal(RadialMenuItems.ControlRight, RadialMenuItems.NormalizeControlKey("RIGHT"));
-            Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey("weird"));
+            Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey("both"));
+            Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey("rightmouse"));
+            Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey(null));
+            Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey("weird"));
+            True(RadialMenuItems.IsMouseControl(RadialMenuItems.ControlRightMouse));
+            True(!RadialMenuItems.IsMouseControl(RadialMenuItems.ControlBoth));
             Equal(800, RadialMenuItems.NormalizeHoldMilliseconds(800));
-            Equal(1000, RadialMenuItems.NormalizeHoldMilliseconds(1234));
+            Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(1234));
+            Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(0));
+        });
+
+        checks.Run("轮盘配置：旧版默认左右 Ctrl/1 秒迁移为长按右键/0.5 秒", () =>
+        {
+            var migrated = RadialMenuItems.MigrateLegacyDefaults("Both", 1000);
+            Equal(RadialMenuItems.ControlRightMouse, migrated.ControlKey);
+            Equal(500, migrated.HoldMilliseconds);
+
+            var keptLeft = RadialMenuItems.MigrateLegacyDefaults("Left", 1500);
+            Equal(RadialMenuItems.ControlLeft, keptLeft.ControlKey);
+            Equal(1500, keptLeft.HoldMilliseconds);
+
+            var keptHold = RadialMenuItems.MigrateLegacyDefaults("Both", 800);
+            Equal(RadialMenuItems.ControlRightMouse, keptHold.ControlKey);
+            Equal(800, keptHold.HoldMilliseconds);
+
+            var missing = RadialMenuItems.MigrateLegacyDefaults(null, 0);
+            Equal(RadialMenuItems.ControlRightMouse, missing.ControlKey);
+            Equal(500, missing.HoldMilliseconds);
+        });
+
+        checks.Run("右键长按检测：满阈值成功，短按/取消/修饰键/前台变化不触发", () =>
+        {
+            var detector = new RightButtonHoldDetector(500);
+            detector.OnButtonDown(100);
+            True(detector.CandidateActive);
+            True(!detector.TryComplete(499, true, true, true, true));
+            True(!detector.CandidateActive);
+
+            detector.OnButtonDown(600);
+            True(detector.TryComplete(1100, true, true, true, true));
+            True(!detector.CandidateActive);
+
+            detector.OnButtonDown(1200);
+            detector.OnButtonUp();
+            True(!detector.CandidateActive);
+            True(!detector.TryComplete(1800, true, true, true, true));
+
+            detector.OnButtonDown(2000);
+            True(!detector.TryComplete(2500, false, true, true, true));
+            detector.OnButtonDown(2600);
+            True(!detector.TryComplete(3100, true, false, true, true));
+            detector.OnButtonDown(3200);
+            True(!detector.TryComplete(3700, true, true, false, true));
+            detector.OnButtonDown(3800);
+            True(!detector.TryComplete(4300, true, true, true, false));
+
+            detector.Suppressed = true;
+            detector.OnButtonDown(4400);
+            True(!detector.CandidateActive);
+            detector.Suppressed = false;
+            detector.OnButtonDown(4500);
+            True(detector.CandidateActive);
+            detector.Cancel();
+            True(!detector.CandidateActive);
         });
 
         checks.Run("轮盘布局：八个扇区顺时针命中、圆心与外部判定", () =>
