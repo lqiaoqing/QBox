@@ -16,8 +16,24 @@ public sealed class DoubleControlDetector(uint interval = 450, uint maximumPress
         if (_controls == 0) _chord = false;
     }
 
-    /// <summary>长按轮盘成功后清除待确认的单击候选，避免随后松开 Ctrl 被当作双击。</summary>
+    /// <summary>长按轮盘成功或组合取消后清除待确认的单击候选，避免随后松开 Ctrl 被当作双击。</summary>
     public void ClearPending() => _pending = false;
+
+    /// <summary>把当前按住的 Ctrl 标记为组合或已取消，松开时不计入双击候选。</summary>
+    public void MarkCurrentChord()
+    {
+        if (_controls != 0) _chord = true;
+        _pending = false;
+    }
+
+    /// <summary>锁屏解锁、钩子重挂后清空全部按压与候选状态。</summary>
+    public void Reset()
+    {
+        _controls = 0;
+        _modifiers = 0;
+        _chord = false;
+        _pending = false;
+    }
 
     public bool OnKey(uint virtualKey, bool down, uint time)
     {

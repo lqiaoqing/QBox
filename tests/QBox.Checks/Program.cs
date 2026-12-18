@@ -37,6 +37,8 @@ NtfsParserChecks.Run(checks);
 NtfsIndexChecks.Run(checks);
 ControlGestureChecks.Run(checks);
 RadialMenuChecks.Run(checks);
+RadialInputChecks.Run(checks);
+RadialWin32Checks.Run(checks);
 NoteExportChecks.Run(checks);
 ClipboardChecks.Run(checks);
 NotesChecks.Run(checks);

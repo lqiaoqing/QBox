@@ -39,15 +39,19 @@ public static class RadialMenuItems
     public static int NormalizeHoldMilliseconds(int milliseconds) =>
         Array.IndexOf(HoldMillisecondsChoices, milliseconds) >= 0 ? milliseconds : DefaultHoldMilliseconds;
 
-    /// <summary>旧版未迁移配置：旧默认“左右 Ctrl / 1 秒”迁移为新默认“长按右键 / 0.5 秒”，其余显式值保持不变。</summary>
+    /// <summary>
+    /// 1.3.50 之前配置的首次迁移：仅缺失值或未迁移的完整旧默认“左右 Ctrl / 1 秒”改为“长按右键 / 0.5 秒”，
+    /// Both/800、Left/1000、Right/1500 等显式组合原样保留，避免改写用户自定义值。
+    /// </summary>
     public static (string ControlKey, int HoldMilliseconds) MigrateLegacyDefaults(string? controlKey, int holdMilliseconds)
     {
+        var missingKey = string.IsNullOrWhiteSpace(controlKey);
+        var missingHold = holdMilliseconds <= 0;
         var normalizedKey = NormalizeControlKey(controlKey);
-        if (string.IsNullOrWhiteSpace(controlKey) || normalizedKey == ControlBoth) normalizedKey = ControlRightMouse;
-        var normalizedHold = holdMilliseconds <= 0 || holdMilliseconds == 1000
-            ? DefaultHoldMilliseconds
-            : NormalizeHoldMilliseconds(holdMilliseconds);
-        return (normalizedKey, normalizedHold);
+        var normalizedHold = NormalizeHoldMilliseconds(holdMilliseconds);
+        if (!missingKey && !missingHold && normalizedKey == ControlBoth && holdMilliseconds == 1000)
+            return (ControlRightMouse, DefaultHoldMilliseconds);
+        return (missingKey ? ControlRightMouse : normalizedKey, missingHold ? DefaultHoldMilliseconds : normalizedHold);
     }
 
     public static string[] NormalizeOrder(IEnumerable<string>? order)
@@ -130,77 +134,24 @@ public static class RadialMenuLayout
     }
 }
 
-/// <summary>单独按住右键的候选检测；普通右键单击与拖动在超时前取消，不产生候选。</summary>
-public sealed class RightButtonHoldDetector
-{
-    private int _holdMilliseconds = RadialMenuItems.DefaultHoldMilliseconds;
-    private bool _candidate;
-    private bool _suppressed;
-    private uint _candidateStart;
-
-    public RightButtonHoldDetector(int holdMilliseconds = RadialMenuItems.DefaultHoldMilliseconds)
-    {
-        Configure(holdMilliseconds);
-    }
-
-    public bool CandidateActive => _candidate;
-    public uint CandidateStart => _candidateStart;
-    public int HoldMilliseconds => _holdMilliseconds;
-    public bool Suppressed
-    {
-        get => _suppressed;
-        set
-        {
-            _suppressed = value;
-            if (value) Cancel();
-        }
-    }
-
-    public void Configure(int holdMilliseconds)
-    {
-        _holdMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(holdMilliseconds);
-        Reset();
-    }
-
-    public void Reset() => _candidate = false;
-
-    public void OnButtonDown(uint time)
-    {
-        if (_suppressed || _candidate) return;
-        _candidate = true;
-        _candidateStart = time;
-    }
-
-    public void OnButtonUp() => _candidate = false;
-
-    public void Cancel() => _candidate = false;
-
-    public bool TryComplete(uint time, bool buttonStillDown, bool modifiersClear, bool sameForeground, bool unlocked)
-    {
-        if (!_candidate) return false;
-        if (!buttonStillDown || !modifiersClear || !sameForeground || !unlocked ||
-            unchecked(time - _candidateStart) < (uint)_holdMilliseconds)
-        {
-            _candidate = false;
-            return false;
-        }
-        _candidate = false;
-        return true;
-    }
-}
-
 /// <summary>
-/// 单独按住指定 Ctrl 的候选检测；取消后需等全部 Ctrl 抬起才能重新开始。
+/// 单独按住指定一侧 Ctrl 的长按候选检测。
+/// 只用 VK_LCONTROL / VK_RCONTROL 区分左右，通用 VK_CONTROL 仅结合扩展键标志识别侧别；
+/// 其他键、Shift/Alt/Win、另一侧 Ctrl 都会取消候选，取消或成功后需等全部 Ctrl 抬起才能重新开始。
 /// </summary>
 public sealed class ControlHoldDetector
 {
-    private int _allowed = 3;
+    public const int LeftControl = 1;
+    public const int RightControl = 2;
+
+    private int _allowed = LeftControl | RightControl;
     private int _holdMilliseconds = RadialMenuItems.DefaultHoldMilliseconds;
     private int _controls;
     private int _modifiers;
     private bool _candidate;
     private bool _blocked;
-    private uint _candidateStart;
+    private bool _suppressed;
+    private long _candidateStart;
     private int _candidateControl;
 
     public ControlHoldDetector(int holdMilliseconds = RadialMenuItems.DefaultHoldMilliseconds,
@@ -211,18 +162,37 @@ public sealed class ControlHoldDetector
 
     public bool CandidateActive => _candidate;
     public int CandidateControl => _candidateControl;
-    public uint CandidateStart => _candidateStart;
+    public long CandidateStart => _candidateStart;
     public int HoldMilliseconds => _holdMilliseconds;
-    public bool Suppressed { get; set; }
+    public bool Blocked => _blocked;
+    public bool Suppressed
+    {
+        get => _suppressed;
+        set
+        {
+            if (_suppressed == value) return;
+            _suppressed = value;
+            if (value) Cancel();
+        }
+    }
+
+    /// <summary>解析按键对应的 Ctrl 侧别：1 左、2 右、0 非 Ctrl；通用 0x11 依据扩展键标志判断。</summary>
+    public static int ResolveControlSide(uint virtualKey, bool extended) => virtualKey switch
+    {
+        0xa2 => LeftControl,
+        0xa3 => RightControl,
+        0x11 => extended ? RightControl : LeftControl,
+        _ => 0
+    };
 
     public void Configure(int holdMilliseconds, string? controlKey)
     {
         _holdMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(holdMilliseconds);
         _allowed = RadialMenuItems.NormalizeControlKey(controlKey) switch
         {
-            RadialMenuItems.ControlLeft => 1,
-            RadialMenuItems.ControlRight => 2,
-            _ => 3
+            RadialMenuItems.ControlLeft => LeftControl,
+            RadialMenuItems.ControlRight => RightControl,
+            _ => LeftControl | RightControl
         };
         Reset();
     }
@@ -241,27 +211,27 @@ public sealed class ControlHoldDetector
     {
         _controls &= pressedControls;
         _modifiers &= pressedModifiers;
-        if (_controls == 0)
+        if (_candidate && (_controls & _candidateControl) == 0)
         {
-            _blocked = false;
-            if (_candidate)
-            {
-                _candidate = false;
-                _candidateControl = 0;
-            }
+            _candidate = false;
+            _candidateControl = 0;
         }
+        if (_controls == 0) _blocked = false;
     }
 
-    public void OnKey(uint virtualKey, bool down, uint time)
+    /// <summary>处理一次键盘事件；不记录任何普通键的键码或文本内容。</summary>
+    public void OnKey(uint virtualKey, bool extended, bool down, long time)
     {
-        var control = virtualKey switch { 0x11 or 0xa2 => 1, 0xa3 => 2, _ => 0 };
+        var control = ResolveControlSide(virtualKey, extended);
         if (control == 0)
         {
-            var modifier = virtualKey switch
+            var modifier = ModifierBit(virtualKey);
+            if (modifier == 0)
             {
-                0xa0 => 1, 0xa1 => 2, 0xa4 => 4, 0xa5 => 8,
-                0x5b => 16, 0x5c => 32, 0x10 => 64, 0x12 => 128, _ => 0
-            };
+                // 其他普通键在候选期间按下即撤销候选，避免把组合键当成单独长按。
+                if (down && _candidate) Cancel();
+                return;
+            }
             if (down)
             {
                 _modifiers |= modifier;
@@ -273,14 +243,14 @@ public sealed class ControlHoldDetector
 
         if (down)
         {
-            if ((_controls & control) != 0) return; // 自动重复
-            if (_blocked || Suppressed || _candidate)
+            if ((_controls & control) != 0) return; // 自动重复不重新计时，也不取消候选
+            _controls |= control;
+            if (_blocked || _suppressed || _candidate)
             {
-                _controls |= control;
-                if (_candidate && (control != _candidateControl || (_allowed & control) == 0)) Cancel();
+                if (_candidate) Cancel();
                 return;
             }
-            _controls |= control;
+            // 按下时即要求指定侧独占且无 Shift/Alt/Win，计时中与到期沿用同一规则。
             if ((_allowed & control) == 0 || _modifiers != 0 || _controls != control) return;
             _candidate = true;
             _candidateStart = time;
@@ -300,23 +270,13 @@ public sealed class ControlHoldDetector
         if (_controls == 0) _blocked = false;
     }
 
-    /// <summary>取消当前候选；Ctrl 尚未全部抬起前禁止开始新的候选。</summary>
-    public void Cancel()
-    {
-        if (!_candidate && !_blocked) return;
-        _candidate = false;
-        _candidateControl = 0;
-        _blocked = _controls != 0;
-    }
-
-    /// <summary>
-    /// 长按超时复核：按键仍按下、无其他修饰键、前台未变且未锁屏时才算成功。
-    /// </summary>
-    public bool TryComplete(uint time, bool controlStillDown, bool modifiersClear, bool sameForeground, bool unlocked)
+    /// <summary>到期复核：仍只按住候选侧 Ctrl、无修饰键、前台未变且未锁屏时才算成功。</summary>
+    public bool TryComplete(long time, bool noShiftAltWin, bool sameForeground, bool unlocked)
     {
         if (!_candidate) return false;
-        if (!controlStillDown || !modifiersClear || !sameForeground || !unlocked ||
-            unchecked(time - _candidateStart) < (uint)_holdMilliseconds)
+        if (!noShiftAltWin || !sameForeground || !unlocked ||
+            _controls != _candidateControl || _modifiers != 0 ||
+            time - _candidateStart < _holdMilliseconds)
         {
             Cancel();
             return false;
@@ -326,4 +286,19 @@ public sealed class ControlHoldDetector
         _blocked = _controls != 0;
         return true;
     }
+
+    /// <summary>取消当前候选；Ctrl 尚未全部抬起前禁止开始新的候选。</summary>
+    public void Cancel()
+    {
+        if (!_candidate && !_blocked) return;
+        _candidate = false;
+        _candidateControl = 0;
+        _blocked = _controls != 0;
+    }
+
+    private static int ModifierBit(uint virtualKey) => virtualKey switch
+    {
+        0xa0 => 1, 0xa1 => 2, 0xa4 => 4, 0xa5 => 8,
+        0x5b => 16, 0x5c => 32, 0x10 => 64, 0x12 => 128, _ => 0
+    };
 }

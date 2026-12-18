@@ -286,6 +286,16 @@ public partial class MainWindow
     private void AddRadialMenuSettings(Panel page)
     {
         var group = AddSettingsGroup(page, "快捷轮盘");
+        // 右键接管因钩子异常或丢失抬起而暂停时，在此分组持续提示本次运行的降级状态。
+        _radialPauseNote = new TextBlock
+        {
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(14, 0, 14, 8)
+        };
+        _radialPauseNote.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
+        group.Children.Add(_radialPauseNote);
+        UpdateRadialPauseNote();
         var enabled = SettingsSwitch(_settings.RadialMenuEnabled);
         enabled.Click += (_, _) =>
         {

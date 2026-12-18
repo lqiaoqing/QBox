@@ -39,6 +39,8 @@ internal sealed partial class CaptureService : IDisposable
     public event Action? HistoryChanged;
     public event Action? CaptureRendered;
     public event Action? CaptureSessionEnded;
+    /// <summary>原生或 WPF 截图覆盖层出现/关闭时触发，用于同步轮盘暂停原因。</summary>
+    public event Action? OverlayStateChanged;
 
     public CaptureService(
         ClipboardService? clipboard,
@@ -109,13 +111,16 @@ internal sealed partial class CaptureService : IDisposable
             overlay.Closed += (_, _) =>
             {
                 if (ReferenceEquals(_activeOverlay, overlay)) _activeOverlay = null;
+                OverlayStateChanged?.Invoke();
                 ScheduleReclaimLargeCaptureBuffers();
             };
             overlay.Show();
+            OverlayStateChanged?.Invoke();
         }
         catch (Exception error)
         {
             _activeOverlay = null;
+            OverlayStateChanged?.Invoke();
             _log(error);
         }
     }

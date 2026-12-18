@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using QBox.Core.Input;
 using QBox.Core.Organization;
@@ -8,19 +9,14 @@ namespace QBox.Desktop;
 
 public partial class MainWindow
 {
-    private const int WhMouseLl = 14;
-    private const int WmMouseActivate = 0x0021;
     private const uint MonitorDefaultToNearest = 2;
 
     private RadialMenuWindow? _radialWindow;
     private List<RadialMenuEntry> _radialEntries = [];
     private nint _radialTargetWindow;
-    private bool _radialPreviewMode, _radialClosing, _radialExecuting;
-    private DispatcherTimer? _radialForegroundTimer;
-    private DispatcherTimer? _radialCtrlTimer;
-    private nint _radialMouseHook;
-    private readonly MouseHookCallback _radialMouseCallback;
-    private string? _radialPendingId;
+    private long _radialSessionId;
+    private bool _radialPreviewMode, _radialClosing;
+    private TextBlock? _radialPauseNote;
 
     private void ApplyRadialMenuSettings()
     {
@@ -31,37 +27,73 @@ public partial class MainWindow
             _settings = _settings with { RadialMenuOrder = order, RadialMenuHidden = hidden };
         }
         _hotkey?.SetRadialMenu(_settings.RadialMenuEnabled, _settings.RadialMenuControlKey,
-            _settings.RadialMenuHoldMilliseconds, ToggleRadialMenu);
-        if (!_settings.RadialMenuEnabled && _radialWindow?.IsVisible == true) CancelRadialMenu(animate: false);
-    }
-
-    private void ToggleRadialMenu()
-    {
-        if (_quitting || _radialExecuting) return;
-        if (_radialWindow?.IsVisible == true)
+            _settings.RadialMenuHoldMilliseconds);
+        if (!_settings.RadialMenuEnabled && _radialWindow?.IsVisible == true)
         {
-            CancelRadialMenu(animate: true);
-            return;
+            if (_radialPreviewMode) _hotkey?.SetRadialPreviewVisible(false);
+            CancelRadialMenu(animate: false);
         }
-        ShowRadialMenu(preview: false);
     }
 
-    internal void ShowRadialMenuPreview() => ShowRadialMenu(preview: true);
-
-    private void ShowRadialMenu(bool preview)
+    /// <summary>协调器输入线程投递效果的统一入口：切换到 UI 线程处理，保持效果顺序且不阻塞输入线程。</summary>
+    private void DispatchRadialEffect(RadialEffect effect)
     {
-        if (_quitting || _radialExecuting) return;
+        if (_quitting) return;
+        var dispatcher = Dispatcher;
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished) return;
+        dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => OnRadialEffect(effect)));
+    }
+
+    private void OnRadialEffect(RadialEffect effect)
+    {
+        if (_quitting) return;
+        switch (effect.Kind)
+        {
+            case RadialEffectKind.ShowPanel:
+                ShowRadialPanel(effect.SequenceId, effect.TargetWindow);
+                break;
+            case RadialEffectKind.ClosePanel:
+                if (effect.SequenceId == 0)
+                {
+                    if (_radialPreviewMode) CancelRadialMenu(animate: true);
+                }
+                else if (_radialSessionId == effect.SequenceId)
+                {
+                    CancelRadialMenu(animate: true);
+                }
+                break;
+            case RadialEffectKind.ExecuteAction:
+                RunRadialAction(effect);
+                break;
+            case RadialEffectKind.CancelPending:
+                // 等待释放被取消：面板已隐藏，无需保留任何待执行状态。
+                break;
+            case RadialEffectKind.ToggleSearch:
+                ToggleSearch();
+                break;
+            case RadialEffectKind.StopRightTakeover:
+                UpdateRadialPauseNote();
+                _tray?.ShowBalloonTip(6000, "QBox 快捷轮盘",
+                    "本次运行中右键轮盘已暂停：" + (effect.Text ?? "无法确认右键状态") + "。右键已恢复原生行为，重启 QBox 后可重新启用。",
+                    System.Windows.Forms.ToolTipIcon.Warning);
+                break;
+        }
+    }
+
+    internal void ShowRadialMenuPreview()
+    {
+        if (_quitting) return;
         if (_radialWindow?.IsVisible == true)
         {
-            CancelRadialMenu(animate: true);
+            if (_radialPreviewMode) CloseRadialPreview();
             return;
         }
         var entries = BuildRadialEntries();
         if (entries.Count == 0) return;
         _radialEntries = entries;
-        _radialPreviewMode = preview;
+        _radialPreviewMode = true;
         _radialClosing = false;
-        // 显示前记录目标窗口，执行动作与延迟执行都以该窗口未变更为前提。
+        _radialSessionId = 0;
         _radialTargetWindow = GetForegroundWindow();
         _radialWindow ??= CreateRadialWindow();
         var window = _radialWindow;
@@ -71,14 +103,46 @@ public partial class MainWindow
         var hwnd = window.ShowAt(placement.LeftPx, placement.TopPx, placement.SizeDip, placement.FitScale, placement.DpiScale, animate);
         RadialMenuTracker.Attach(hwnd);
         QBoxTheme.Current.PropertyChanged += OnRadialThemeChanged;
-        InstallRadialHooks();
+        _hotkey?.SetRadialPreviewVisible(true);
+    }
+
+    private void ShowRadialPanel(long sequenceId, nint targetWindow)
+    {
+        if (_quitting) return;
+        // 过期显示请求（目标已变或会话已取消）直接丢弃，避免弹出旧轮盘。
+        if (_hotkey?.IsRadialPanelActive(sequenceId) != true) return;
+        if (GetForegroundWindow() != targetWindow)
+        {
+            _hotkey?.CancelRadialPanel(sequenceId, "foreground-changed");
+            return;
+        }
+        if (_radialWindow?.IsVisible == true)
+        {
+            if (!_radialClosing) return;
+            FinishRadialClose();
+        }
+        var entries = BuildRadialEntries();
+        if (entries.Count == 0) return;
+        _radialEntries = entries;
+        _radialSessionId = sequenceId;
+        _radialPreviewMode = false;
+        _radialClosing = false;
+        _radialTargetWindow = targetWindow;
+        _radialWindow ??= CreateRadialWindow();
+        var window = _radialWindow;
+        window.View.SetItems(entries);
+        var placement = ComputeRadialPlacement();
+        var animate = _settings.RadialMenuAnimationEnabled && SystemParameters.ClientAreaAnimation;
+        var hwnd = window.ShowAt(placement.LeftPx, placement.TopPx, placement.SizeDip, placement.FitScale, placement.DpiScale, animate);
+        RadialMenuTracker.Attach(hwnd);
+        QBoxTheme.Current.PropertyChanged += OnRadialThemeChanged;
     }
 
     private RadialMenuWindow CreateRadialWindow()
     {
         var window = new RadialMenuWindow();
         window.View.RegionClicked += OnRadialRegionClicked;
-        window.View.CancelRequested += () => CancelRadialMenu(animate: true);
+        window.View.CancelRequested += OnRadialCancelRequested;
         return window;
     }
 
@@ -111,12 +175,13 @@ public partial class MainWindow
     {
         if (_radialPreviewMode)
         {
-            CancelRadialMenu(animate: true);
+            // 预览只展示，不执行任何真实命令。
+            CloseRadialPreview();
             return;
         }
         if (region == RadialMenuLayout.Outside)
         {
-            CancelRadialMenu(animate: true);
+            _hotkey?.CancelRadialPanel(_radialSessionId, "outside");
             return;
         }
         string? id;
@@ -128,63 +193,41 @@ public partial class MainWindow
             if (!entry.Enabled) return;
             id = entry.Id;
         }
-        ExecuteRadialItem(id);
-    }
-
-    private void ExecuteRadialItem(string id)
-    {
-        if (_radialExecuting || _quitting) return;
+        var sessionId = _radialSessionId;
+        // 左键在同一区域按下并抬起确认后立即隐藏面板，再交由协调器决定立即执行或等待触发键释放。
         CloseRadialImmediately();
-        if (IsRadialTriggerDown())
-        {
-            // 触发键或右键尚未松开时延后执行，松开后再核对前台窗口。
-            _radialExecuting = true;
-            _radialPendingId = id;
-            _radialCtrlTimer ??= new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(20) };
-            _radialCtrlTimer.Tick -= OnRadialCtrlWaitTick;
-            _radialCtrlTimer.Tick += OnRadialCtrlWaitTick;
-            _radialCtrlTimer.Start();
-            return;
-        }
-        RunRadialItemIfAllowed(id);
+        _hotkey?.SelectRadialItem(sessionId, id);
     }
 
-    private void OnRadialCtrlWaitTick(object? sender, EventArgs e)
+    private void OnRadialCancelRequested()
     {
-        if (_radialPendingId == null)
+        if (_radialPreviewMode)
         {
-            _radialCtrlTimer?.Stop();
-            _radialExecuting = false;
+            CloseRadialPreview();
             return;
         }
-        if (GetForegroundWindow() != _radialTargetWindow)
-        {
-            CancelPendingRadial();
-            return;
-        }
-        if (IsRadialTriggerDown()) return;
-        var id = _radialPendingId;
-        _radialPendingId = null;
-        _radialCtrlTimer?.Stop();
-        _radialExecuting = false;
-        RunRadialItemIfAllowed(id);
+        _hotkey?.CancelRadialPanel(_radialSessionId, "cancel-requested");
     }
 
-    private void CancelPendingRadial()
+    private void CloseRadialPreview()
     {
-        _radialPendingId = null;
-        _radialCtrlTimer?.Stop();
-        _radialExecuting = false;
+        _hotkey?.SetRadialPreviewVisible(false);
+        CancelRadialMenu(animate: true);
     }
 
-    private void RunRadialItemIfAllowed(string id)
+    private void RunRadialAction(RadialEffect effect)
     {
-        if (_quitting) return;
-        // 前台窗口发生变化时取消执行，避免把回贴内容投给新前台。
-        if (GetForegroundWindow() != _radialTargetWindow) return;
+        var id = effect.Text;
+        if (_quitting || id == null) return;
+        // 执行令牌在锁屏、禁用、切换触发方式或退出后失效。
+        if (_hotkey?.IsRadialExecutionAllowed(effect.Generation) != true) return;
+        // 等待释放产生的执行受 2 秒硬截止约束，UI 阻塞恢复后仍需再次检查截止时间。
+        if (RadialClock.MonotonicNowMs >= effect.DeadlineMs) return;
+        // 前台窗口发生变化时取消执行，避免把动作投给新前台。
+        if (GetForegroundWindow() != effect.TargetWindow) return;
         if (id == RadialMenuItems.Capture)
         {
-            _ = RunRadialCaptureAsync();
+            _ = RunRadialCaptureAsync(effect);
             return;
         }
         switch (id)
@@ -200,7 +243,7 @@ public partial class MainWindow
         }
     }
 
-    private async Task RunRadialCaptureAsync()
+    private async Task RunRadialCaptureAsync(RadialEffect effect)
     {
         if (_quitting) return;
         // 等待合成器刷新，确保轮盘与投影已从屏幕移除后再进入截图。
@@ -208,7 +251,11 @@ public partial class MainWindow
         await Task.Run(() => DwmFlush());
         await Task.Delay(30);
         await Task.Run(() => DwmFlush());
-        if (!_quitting) StartCapture();
+        if (_quitting) return;
+        // 异步等待后再次核验会话令牌与前台目标，避免切前台或锁屏后误启动截图。
+        if (_hotkey?.IsRadialExecutionAllowed(effect.Generation) != true) return;
+        if (GetForegroundWindow() != effect.TargetWindow) return;
+        StartCapture();
     }
 
     internal void ShowSettingsPage()
@@ -222,7 +269,6 @@ public partial class MainWindow
         var window = _radialWindow;
         if (window == null || !window.IsVisible || _radialClosing) return;
         _radialClosing = true;
-        UninstallRadialHooks();
         if (!animate || !_settings.RadialMenuAnimationEnabled || !SystemParameters.ClientAreaAnimation)
         {
             FinishRadialClose();
@@ -233,70 +279,24 @@ public partial class MainWindow
 
     private void FinishRadialClose()
     {
+        // 迟到的取消动画回调不得隐藏已重新显示的新面板。
+        if (!_radialClosing) return;
         _radialWindow?.HideImmediately();
         RadialMenuTracker.Detach();
         _radialClosing = false;
         _radialPreviewMode = false;
+        _radialSessionId = 0;
         QBoxTheme.Current.PropertyChanged -= OnRadialThemeChanged;
-        _hotkey?.SetEscapeHook(false, null);
     }
 
     private void CloseRadialImmediately()
     {
-        UninstallRadialHooks();
         _radialWindow?.HideImmediately();
         RadialMenuTracker.Detach();
         _radialClosing = false;
         _radialPreviewMode = false;
+        _radialSessionId = 0;
         QBoxTheme.Current.PropertyChanged -= OnRadialThemeChanged;
-        _hotkey?.SetEscapeHook(false, null);
-    }
-
-    private void InstallRadialHooks()
-    {
-        UninstallRadialHooks();
-        _radialMouseHook = SetWindowsHookExW(WhMouseLl, _radialMouseCallback, GetModuleHandleW(null), 0);
-        _radialForegroundTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(80) };
-        _radialForegroundTimer.Tick += OnRadialForegroundTick;
-        _radialForegroundTimer.Start();
-        _hotkey?.SetEscapeHook(true, () => CancelRadialMenu(animate: true));
-    }
-
-    private void UninstallRadialHooks()
-    {
-        if (_radialMouseHook != 0)
-        {
-            UnhookWindowsHookEx(_radialMouseHook);
-            _radialMouseHook = 0;
-        }
-        if (_radialForegroundTimer != null)
-        {
-            _radialForegroundTimer.Stop();
-            _radialForegroundTimer.Tick -= OnRadialForegroundTick;
-            _radialForegroundTimer = null;
-        }
-    }
-
-    private nint OnRadialMouseHook(int code, nint message, nint data)
-    {
-        if (code >= 0 && (message == 0x0201 || message == 0x0204 || message == 0x0207) &&
-            _radialWindow?.IsVisible == true && !_radialClosing)
-        {
-            var x = Marshal.ReadInt32(data, 0);
-            var y = Marshal.ReadInt32(data, 4);
-            if (!RadialMenuTracker.ContainsScreenPoint(x, y))
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (_radialWindow?.IsVisible == true && !_radialClosing) CancelRadialMenu(animate: true);
-                });
-        }
-        return CallNextHookEx(_radialMouseHook, code, message, data);
-    }
-
-    private void OnRadialForegroundTick(object? sender, EventArgs e)
-    {
-        if (_radialWindow?.IsVisible != true || _radialClosing) return;
-        if (GetForegroundWindow() != _radialTargetWindow) CancelRadialMenu(animate: true);
     }
 
     private void OnRadialThemeChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) =>
@@ -304,11 +304,26 @@ public partial class MainWindow
 
     private void ShutdownRadialMenu()
     {
-        CancelPendingRadial();
-        UninstallRadialHooks();
         _radialWindow?.Close();
         _radialWindow = null;
         RadialMenuTracker.Detach();
+        _radialClosing = false;
+        _radialPreviewMode = false;
+        _radialSessionId = 0;
+        QBoxTheme.Current.PropertyChanged -= OnRadialThemeChanged;
+    }
+
+    /// <summary>更新设置页「快捷轮盘」分组中本次运行右键暂停提示。</summary>
+    private void UpdateRadialPauseNote()
+    {
+        var note = _radialPauseNote;
+        if (note == null) return;
+        var paused = _hotkey?.RightTakeoverPaused == true;
+        var reason = _hotkey?.RightPauseNotice;
+        note.Text = paused
+            ? "本次运行中右键轮盘已暂停：" + (reason ?? "无法确认右键状态") + "。右键已恢复原生行为，重启 QBox 后可重新启用。"
+            : "";
+        note.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private readonly record struct RadialPlacement(double LeftPx, double TopPx, double SizeDip, double FitScale, double DpiScale);
@@ -344,16 +359,9 @@ public partial class MainWindow
         return 1.0;
     }
 
-    private bool IsRadialTriggerDown() =>
-        RadialMenuItems.IsMouseControl(_settings.RadialMenuControlKey)
-            ? (GetAsyncKeyState(0x02) & 0x8000) != 0
-            : (GetAsyncKeyState(0xa2) & 0x8000) != 0 || (GetAsyncKeyState(0xa3) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint { public int X, Y; }
 
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int virtualKey);
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
     [DllImport("user32.dll")]

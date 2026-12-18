@@ -33,9 +33,11 @@ internal sealed partial class CaptureService
             {
                 if (_native != window) return;
                 _native = null;
+                OverlayStateChanged?.Invoke();
                 ScheduleReclaimLargeCaptureBuffers();
             };
             window.Show();
+            OverlayStateChanged?.Invoke();
             window.FocusCapture();
             window.Update();
             CaptureRendered?.Invoke();
@@ -45,6 +47,7 @@ internal sealed partial class CaptureService
         {
             _native = null;
             window?.Dispose();
+            OverlayStateChanged?.Invoke();
             _log(error);
             return false;
         }

@@ -44,59 +44,35 @@ internal static class RadialMenuChecks
             Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(0));
         });
 
-        checks.Run("轮盘配置：旧版默认左右 Ctrl/1 秒迁移为长按右键/0.5 秒", () =>
+        checks.Run("轮盘配置：旧默认 Both/1000 与缺失值迁移为右键/0.5 秒，自定义组合保留", () =>
         {
             var migrated = RadialMenuItems.MigrateLegacyDefaults("Both", 1000);
             Equal(RadialMenuItems.ControlRightMouse, migrated.ControlKey);
             Equal(500, migrated.HoldMilliseconds);
 
-            var keptLeft = RadialMenuItems.MigrateLegacyDefaults("Left", 1500);
-            Equal(RadialMenuItems.ControlLeft, keptLeft.ControlKey);
-            Equal(1500, keptLeft.HoldMilliseconds);
+            var keptBoth800 = RadialMenuItems.MigrateLegacyDefaults("Both", 800);
+            Equal(RadialMenuItems.ControlBoth, keptBoth800.ControlKey);
+            Equal(800, keptBoth800.HoldMilliseconds);
 
-            var keptHold = RadialMenuItems.MigrateLegacyDefaults("Both", 800);
-            Equal(RadialMenuItems.ControlRightMouse, keptHold.ControlKey);
-            Equal(800, keptHold.HoldMilliseconds);
+            var keptLeft1000 = RadialMenuItems.MigrateLegacyDefaults("Left", 1000);
+            Equal(RadialMenuItems.ControlLeft, keptLeft1000.ControlKey);
+            Equal(1000, keptLeft1000.HoldMilliseconds);
+
+            var keptRight1500 = RadialMenuItems.MigrateLegacyDefaults("Right", 1500);
+            Equal(RadialMenuItems.ControlRight, keptRight1500.ControlKey);
+            Equal(1500, keptRight1500.HoldMilliseconds);
 
             var missing = RadialMenuItems.MigrateLegacyDefaults(null, 0);
             Equal(RadialMenuItems.ControlRightMouse, missing.ControlKey);
             Equal(500, missing.HoldMilliseconds);
-        });
 
-        checks.Run("右键长按检测：满阈值成功，短按/取消/修饰键/前台变化不触发", () =>
-        {
-            var detector = new RightButtonHoldDetector(500);
-            detector.OnButtonDown(100);
-            True(detector.CandidateActive);
-            True(!detector.TryComplete(499, true, true, true, true));
-            True(!detector.CandidateActive);
+            var missingKey = RadialMenuItems.MigrateLegacyDefaults(null, 800);
+            Equal(RadialMenuItems.ControlRightMouse, missingKey.ControlKey);
+            Equal(800, missingKey.HoldMilliseconds);
 
-            detector.OnButtonDown(600);
-            True(detector.TryComplete(1100, true, true, true, true));
-            True(!detector.CandidateActive);
-
-            detector.OnButtonDown(1200);
-            detector.OnButtonUp();
-            True(!detector.CandidateActive);
-            True(!detector.TryComplete(1800, true, true, true, true));
-
-            detector.OnButtonDown(2000);
-            True(!detector.TryComplete(2500, false, true, true, true));
-            detector.OnButtonDown(2600);
-            True(!detector.TryComplete(3100, true, false, true, true));
-            detector.OnButtonDown(3200);
-            True(!detector.TryComplete(3700, true, true, false, true));
-            detector.OnButtonDown(3800);
-            True(!detector.TryComplete(4300, true, true, true, false));
-
-            detector.Suppressed = true;
-            detector.OnButtonDown(4400);
-            True(!detector.CandidateActive);
-            detector.Suppressed = false;
-            detector.OnButtonDown(4500);
-            True(detector.CandidateActive);
-            detector.Cancel();
-            True(!detector.CandidateActive);
+            var missingHold = RadialMenuItems.MigrateLegacyDefaults("Both", 0);
+            Equal(RadialMenuItems.ControlBoth, missingHold.ControlKey);
+            Equal(500, missingHold.HoldMilliseconds);
         });
 
         checks.Run("轮盘布局：八个扇区顺时针命中、圆心与外部判定", () =>
@@ -124,115 +100,112 @@ internal static class RadialMenuChecks
             Equal(2, RadialMenuLayout.HitTest(-104, 60, 3));
         });
 
-        checks.Run("Ctrl 长按检测：满阈值复核成功，成功后需松开才能再次开始", () =>
+        checks.Run("Ctrl 长按检测：左右侧码与扩展标志识别，Both 任选一侧", () =>
         {
-            var detector = new ControlHoldDetector(1000, RadialMenuItems.ControlBoth);
-            detector.OnKey(0xa2, true, 100);
-            True(detector.CandidateActive);
-            True(!detector.TryComplete(1099, true, true, true, true));
-            True(!detector.CandidateActive);
+            Equal(ControlHoldDetector.LeftControl, ControlHoldDetector.ResolveControlSide(0xa2, false));
+            Equal(ControlHoldDetector.RightControl, ControlHoldDetector.ResolveControlSide(0xa3, false));
+            Equal(ControlHoldDetector.LeftControl, ControlHoldDetector.ResolveControlSide(0x11, false));
+            Equal(ControlHoldDetector.RightControl, ControlHoldDetector.ResolveControlSide(0x11, true));
+            Equal(0, ControlHoldDetector.ResolveControlSide(0x43, false));
 
-            detector.OnKey(0xa2, false, 1200);
-            detector.OnKey(0xa2, true, 1300);
-            True(detector.CandidateActive);
-            True(detector.TryComplete(2300, true, true, true, true));
-            True(!detector.CandidateActive);
-            // 尚未松开 Ctrl，保持阻塞。
-            detector.OnKey(0xa2, true, 2310);
-            True(!detector.CandidateActive);
-            detector.OnKey(0xa2, false, 2400);
-            detector.OnKey(0xa2, true, 2500);
-            True(detector.CandidateActive);
+            var both = new ControlHoldDetector(500, RadialMenuItems.ControlBoth);
+            both.OnKey(0xa2, false, true, 100);
+            True(both.CandidateActive);
+            Equal(ControlHoldDetector.LeftControl, both.CandidateControl);
+            True(both.TryComplete(600, true, true, true));
+            True(!both.CandidateActive);
+            True(!both.TryComplete(700, true, true, true));
+
+            // 成功后尚未松开 Ctrl，保持阻塞，自动重复也不能再次开始。
+            both.OnKey(0xa2, false, true, 610);
+            True(!both.CandidateActive);
+            both.OnKey(0xa2, false, false, 650);
+            both.OnKey(0xa3, false, true, 700);
+            True(both.CandidateActive);
+            Equal(ControlHoldDetector.RightControl, both.CandidateControl);
+            True(both.TryComplete(1200, true, true, true));
+            both.OnKey(0x11, true, false, 1210);
+            both.OnKey(0x11, false, true, 1300);
+            True(both.CandidateActive);
+            Equal(ControlHoldDetector.LeftControl, both.CandidateControl);
         });
 
-        checks.Run("Ctrl 长按检测：提前松开、其他键、另一侧 Ctrl 取消并等待全部抬起", () =>
+        checks.Run("Ctrl 长按检测：指定侧独占，另一侧不误触，Shift/Alt/Win 与其他键取消", () =>
         {
-            var detector = new ControlHoldDetector(1000, RadialMenuItems.ControlBoth);
-            detector.OnKey(0xa2, true, 0);
-            detector.OnKey(0xa2, false, 400);
-            True(!detector.CandidateActive);
-            detector.OnKey(0xa2, true, 500);
-            True(detector.CandidateActive);
-
-            detector.OnKey(0x43, true, 600);
-            True(!detector.CandidateActive);
-            detector.OnKey(0x43, false, 610);
-            // Ctrl 未抬起前不能重新开始。
-            detector.OnKey(0xa2, true, 620);
-            True(!detector.CandidateActive);
-            detector.OnKey(0xa2, false, 700);
-            detector.OnKey(0xa2, true, 800);
-            True(detector.CandidateActive);
-
-            detector.OnKey(0xa3, true, 900);
-            True(!detector.CandidateActive);
-            detector.OnKey(0xa2, false, 910);
-            detector.OnKey(0xa3, false, 920);
-            detector.OnKey(0xa2, true, 1000);
-            True(detector.CandidateActive);
-        });
-
-        checks.Run("Ctrl 长按检测：左右侧配置、修饰键与自动重复", () =>
-        {
-            var leftOnly = new ControlHoldDetector(1000, RadialMenuItems.ControlLeft);
-            leftOnly.OnKey(0xa3, true, 0);
+            var leftOnly = new ControlHoldDetector(500, RadialMenuItems.ControlLeft);
+            leftOnly.OnKey(0xa3, false, true, 0);
             True(!leftOnly.CandidateActive);
-            leftOnly.OnKey(0xa3, false, 10);
-            leftOnly.OnKey(0xa2, true, 20);
-            True(leftOnly.CandidateActive);
-            leftOnly.OnKey(0xa2, true, 30);
+            leftOnly.OnKey(0xa3, false, false, 10);
+            leftOnly.OnKey(0xa2, false, true, 20);
             True(leftOnly.CandidateActive);
 
-            var rightOnly = new ControlHoldDetector(1000, RadialMenuItems.ControlRight);
-            rightOnly.OnKey(0xa2, true, 0);
+            var rightOnly = new ControlHoldDetector(500, RadialMenuItems.ControlRight);
+            rightOnly.OnKey(0xa2, false, true, 0);
             True(!rightOnly.CandidateActive);
-            rightOnly.OnKey(0xa2, false, 10);
-            rightOnly.OnKey(0xa3, true, 20);
+            rightOnly.OnKey(0xa2, false, false, 10);
+            rightOnly.OnKey(0xa3, false, true, 20);
             True(rightOnly.CandidateActive);
 
-            var modified = new ControlHoldDetector(1000, RadialMenuItems.ControlBoth);
-            modified.OnKey(0xa0, true, 0);
-            modified.OnKey(0xa2, true, 10);
+            var modified = new ControlHoldDetector(500, RadialMenuItems.ControlBoth);
+            modified.OnKey(0xa0, false, true, 0);
+            modified.OnKey(0xa2, false, true, 10);
             True(!modified.CandidateActive);
-            modified.OnKey(0xa2, false, 20);
-            modified.OnKey(0xa0, false, 30);
-            modified.OnKey(0xa2, true, 40);
+            modified.OnKey(0xa2, false, false, 20);
+            modified.OnKey(0xa0, false, false, 30);
+            modified.OnKey(0xa2, false, true, 40);
+            True(modified.CandidateActive);
+            // 计时中按下其他键立即取消，并且 Ctrl 未抬起前保持阻塞。
+            modified.OnKey(0x43, false, true, 50);
+            True(!modified.CandidateActive);
+            modified.OnKey(0x43, false, false, 60);
+            modified.OnKey(0xa2, false, true, 70);
+            True(!modified.CandidateActive);
+            modified.OnKey(0xa2, false, false, 80);
+            modified.OnKey(0xa2, false, true, 90);
+            True(modified.CandidateActive);
+            // 另一侧 Ctrl 按下属于组合键。
+            modified.OnKey(0xa3, false, true, 100);
+            True(!modified.CandidateActive);
+            modified.OnKey(0xa2, false, false, 110);
+            modified.OnKey(0xa3, false, false, 120);
+            modified.OnKey(0xa2, false, true, 130);
             True(modified.CandidateActive);
         });
 
-        checks.Run("Ctrl 长按检测：超时复核失败取消，状态同步清理残留", () =>
+        checks.Run("Ctrl 长按检测：超时复核失败取消，状态同步清理残留，暂停取消候选", () =>
         {
-            var detector = new ControlHoldDetector(1000, RadialMenuItems.ControlBoth);
-            detector.OnKey(0xa2, true, 0);
-            True(!detector.TryComplete(1000, false, true, true, true));
+            var detector = new ControlHoldDetector(500, RadialMenuItems.ControlBoth);
+            detector.OnKey(0xa2, false, true, 0);
+            True(!detector.TryComplete(499, true, true, true));
             True(!detector.CandidateActive);
+            detector.OnKey(0xa2, false, false, 10);
 
-            detector.OnKey(0xa2, false, 10);
-            detector.OnKey(0xa2, true, 20);
-            True(!detector.TryComplete(1020, true, false, true, true));
-            detector.OnKey(0xa2, false, 30);
-            detector.OnKey(0xa2, true, 40);
-            True(!detector.TryComplete(1040, true, true, false, true));
-            detector.OnKey(0xa2, false, 50);
-            detector.OnKey(0xa2, true, 60);
-            True(!detector.TryComplete(1060, true, true, true, false));
-            detector.OnKey(0xa2, false, 70);
+            detector.OnKey(0xa2, false, true, 20);
+            True(!detector.TryComplete(520, false, true, true));
+            detector.OnKey(0xa2, false, false, 30);
+            detector.OnKey(0xa2, false, true, 40);
+            True(!detector.TryComplete(540, true, false, true));
+            detector.OnKey(0xa2, false, false, 50);
+            detector.OnKey(0xa2, false, true, 60);
+            True(!detector.TryComplete(560, true, true, false));
+            detector.OnKey(0xa2, false, false, 70);
 
-            detector.OnKey(0xa2, true, 80);
+            detector.OnKey(0xa2, false, true, 80);
             True(detector.CandidateActive);
             detector.SyncState(0, 0);
             True(!detector.CandidateActive);
 
+            detector.OnKey(0xa2, false, true, 90);
+            True(detector.CandidateActive);
             detector.Suppressed = true;
-            detector.OnKey(0xa2, true, 90);
             True(!detector.CandidateActive);
             detector.Suppressed = false;
-            detector.OnKey(0xa2, false, 100);
-            detector.OnKey(0xa2, true, 110);
+            detector.OnKey(0xa2, false, false, 100);
+            detector.OnKey(0xa2, false, true, 110);
             True(detector.CandidateActive);
         });
 
-        checks.Run("双击 Ctrl 检测：长按成功清除待确认候选", () =>
+        checks.Run("双击 Ctrl 检测：长按成功清除待确认候选，重置清空残留", () =>
         {
             var detector = new DoubleControlDetector();
             True(!detector.OnKey(0xa2, true, 10));
@@ -242,6 +215,11 @@ internal static class RadialMenuChecks
             True(!detector.OnKey(0xa2, false, 120));
             True(!detector.OnKey(0xa2, true, 200));
             True(detector.OnKey(0xa2, false, 220));
+            detector.Reset();
+            True(!detector.OnKey(0xa2, true, 230));
+            True(!detector.OnKey(0xa2, false, 240));
+            True(!detector.OnKey(0xa2, true, 250));
+            True(detector.OnKey(0xa2, false, 260));
         });
     }
 }

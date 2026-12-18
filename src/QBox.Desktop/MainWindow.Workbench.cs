@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using QBox.Core.Clipboard;
+using QBox.Core.Input;
 using QBox.Core.Organization;
 using QBox.Desktop.Capture;
 using QBox.Desktop.Organization;
@@ -121,17 +122,32 @@ public partial class MainWindow
     internal void StartCapture()
     {
         if (_quitting || _capture == null) return;
-        _hotkey?.CancelRadialCandidate();
+        // 截图启动前先暂停轮盘识别，整个截图会话期间保留截图自己的右键取消。
+        _hotkey?.SetRadialPause(RadialPauseReason.Screenshot, true);
         _capture.StartCapture();
+        if (!_capture.HasActiveOverlay) _hotkey?.SetRadialPause(RadialPauseReason.Screenshot, false);
     }
 
     private async void StartCaptureFromWorkbench(string? historyId = null)
     {
         if (_quitting || _capture == null) return;
-        _hotkey?.CancelRadialCandidate();
+        _hotkey?.SetRadialPause(RadialPauseReason.Screenshot, true);
         Hide();
         await Task.Delay(180);
-        if (!_quitting) _capture.StartCapture(historyId);
+        if (_quitting)
+        {
+            _hotkey?.SetRadialPause(RadialPauseReason.Screenshot, false);
+            return;
+        }
+        _capture.StartCapture(historyId);
+        if (!_capture.HasActiveOverlay) _hotkey?.SetRadialPause(RadialPauseReason.Screenshot, false);
+    }
+
+    /// <summary>截图覆盖层（原生或 WPF）显示状态变化时同步截图暂停原因，结束、失败与取消均解除。</summary>
+    private void OnCaptureOverlayStateChanged()
+    {
+        if (_quitting || _capture == null || _hotkey == null) return;
+        _hotkey.SetRadialPause(RadialPauseReason.Screenshot, _capture.HasActiveOverlay);
     }
 
     private void OpenTranslateWithText(string text)
@@ -872,7 +888,7 @@ public partial class MainWindow
         {
             if (!capturing) return;
             capturing = false;
-            _hotkey?.SetRadialSuspended(false);
+            _hotkey?.SetRadialPause(RadialPauseReason.HotkeyCapture, false);
             _hotkeyCaptureHandler = null;
             _registeredHotkeyCapture = null;
             _cancelActiveHotkeyCapture = null;
@@ -891,9 +907,8 @@ public partial class MainWindow
         {
             if (capturing) { StopCapture(cancelled: true); return; }
             _cancelActiveHotkeyCapture?.Invoke();
-            // 录入快捷键期间暂停轮盘长按候选，避免按住 Ctrl 触发轮盘。
-            _hotkey?.CancelRadialCandidate();
-            _hotkey?.SetRadialSuspended(true);
+            // 录入快捷键期间以独立原因暂停轮盘识别，避免按住 Ctrl 触发轮盘。
+            _hotkey?.SetRadialPause(RadialPauseReason.HotkeyCapture, true);
             _cancelActiveHotkeyCapture = () => StopCapture(cancelled: true);
             _hotkeyCaptureHandler = OnWindowCapturedKey;
             _registeredHotkeyCapture = ApplyCapturedHotkey;

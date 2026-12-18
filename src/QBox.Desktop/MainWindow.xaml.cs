@@ -99,7 +99,6 @@ public partial class MainWindow : Window
         _store = store;
         _settings = settings;
         _outsideMouseCallback = OnGlobalMouse;
-        _radialMouseCallback = OnRadialMouseHook;
         _indexDirectory = store.ResolveIndexDirectory(options, settings);
         try { _history = new(new FileHistoryPersistence(Path.Combine(options.StateDirectory, "history.json"))); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -171,8 +170,9 @@ public partial class MainWindow : Window
                 _idleReclaim.Start();
             }
         });
-        _hotkey = new(this, ToggleSearch, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
+        _hotkey = new(this, ToggleSearch, DispatchRadialEffect, ToggleClipboard, StartCapture, PinFromClipboard, ToggleTranslation,
             () => DesktopOrganization.ToggleArrangement(), ToggleNotes, CaptureRegisteredHotkey);
+        _capture.OverlayStateChanged += OnCaptureOverlayStateChanged;
         if (!_hotkey.Set(_settings.Hotkey) && !_hotkey.Set("Ctrl+Alt+Space") && !_hotkey.Set("Ctrl+Shift+Space"))
         {
             _startupWarning ??= "快捷键暂不可用，可从托盘或双击程序打开。";
