@@ -36,6 +36,8 @@ await CoreChecks.Run(checks);
 NtfsParserChecks.Run(checks);
 NtfsIndexChecks.Run(checks);
 ControlGestureChecks.Run(checks);
+RadialMenuChecks.Run(checks);
+NoteExportChecks.Run(checks);
 ClipboardChecks.Run(checks);
 NotesChecks.Run(checks);
 DialogJumpChecks.Run(checks);

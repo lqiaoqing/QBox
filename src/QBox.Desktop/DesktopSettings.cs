@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using QBox.Core.Capture;
 using QBox.Core.Clipboard;
+using QBox.Core.Input;
 using QBox.Core.Organization;
 using QBox.Core.Translation;
 
@@ -72,7 +73,14 @@ public sealed record DesktopSettings(
     bool DialogJumpEnabled = true,
     bool DialogJumpShowBar = true,
     string DialogJumpHotkey = DesktopDefaults.DialogJumpHotkey,
-    string DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.ActionFill);
+    string DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.ActionFill,
+    bool RadialMenuEnabled = true,
+    string RadialMenuControlKey = RadialMenuItems.ControlBoth,
+    int RadialMenuHoldMilliseconds = RadialMenuItems.DefaultHoldMilliseconds,
+    bool RadialMenuAnimationEnabled = true,
+    string[]? RadialMenuOrder = null,
+    string[]? RadialMenuHidden = null,
+    bool NotesSidebarCollapsed = false);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -130,37 +138,11 @@ internal sealed class DesktopStore(string stateDirectory)
             var settings = JsonSerializer.Deserialize<DesktopSettings>(bytes, Json);
             if (settings == null || settings.Version != 1) throw new InvalidDataException("设置文件版本无效");
             // 兼容旧版 settings.json 缺省字段：null 视为未配置回退默认，"" 视为显式禁用。
-            return settings with
-            {
-                ClipboardHotkey = settings.ClipboardHotkey ?? DesktopDefaults.ClipboardHotkey,
-                ClipboardMaxEntries = settings.ClipboardMaxEntries <= 0 ? ClipboardLimits.DefaultMaxEntries : Math.Clamp(settings.ClipboardMaxEntries, 10, 5000),
-                ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650),
-                CaptureHotkey = settings.CaptureHotkey ?? DesktopDefaults.CaptureHotkey,
-                PinClipboardHotkey = settings.PinClipboardHotkey ?? DesktopDefaults.PinClipboardHotkey,
-                CaptureHistoryMaxEntries = settings.CaptureHistoryMaxEntries > 0
-                    ? settings.CaptureHistoryMaxEntries : CaptureHistoryStore.DefaultMaxEntries,
-                TranslateHotkey = HotkeyRegistration.IsValidTranslateSetting(settings.TranslateHotkey)
-                    ? settings.TranslateHotkey : DesktopDefaults.TranslateHotkey,
-                TranslatePrimaryEngine = NormalizeTranslationEngine(settings.TranslatePrimaryEngine, TranslationEngineIds.OfflineHyMt),
-                TranslateCompareEngine = settings.TranslateCompareEngine == ""
-                    ? "" : NormalizeTranslationEngine(settings.TranslateCompareEngine, TranslationEngineIds.OnlineBing),
-                TranslateIdleMinutes = settings.TranslateIdleMinutes <= 0 ? 3 : Math.Clamp(settings.TranslateIdleMinutes, 1, 60),
-                TranslateOfflineBackend = settings.TranslateOfflineBackend is "auto" or "cpu" or "vulkan"
-                    ? settings.TranslateOfflineBackend : "auto",
-                TranslateDeepLApiKey = ReadTranslationKey(settings.TranslateDeepLApiKey),
-                TranslateOpenAiApiKey = ReadTranslationKey(settings.TranslateOpenAiApiKey),
-                TranslateOpenAiBaseUrl = settings.TranslateOpenAiBaseUrl ?? DesktopDefaults.TranslateOpenAiBaseUrl,
-                TranslateOpenAiModel = settings.TranslateOpenAiModel ?? "deepseek-chat",
-                TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? "",
-                NotesHotkey = settings.NotesHotkey ?? DesktopDefaults.NotesHotkey,
-                NotesDraft = settings.NotesDraft ?? "",
-                DialogJumpHotkey = settings.DialogJumpHotkey ?? DesktopDefaults.DialogJumpHotkey,
-                DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(settings.DialogJumpFileAction)
-            };
+            return Normalize(settings);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new();
+            return Normalize(new());
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -168,8 +150,45 @@ internal sealed class DesktopStore(string stateDirectory)
             SettingsUnavailable = true;
             LoadError = "设置无法读取，已保留原文件并暂停自动清理历史。请恢复设置文件后重启。";
             Log(error);
-            return new();
+            return Normalize(new());
         }
+    }
+
+    private DesktopSettings Normalize(DesktopSettings settings)
+    {
+        // 轮盘顺序去重、忽略未知 ID、补齐缺项，全隐藏时恢复默认顺序与全部显示。
+        var radial = RadialMenuItems.Normalize(settings.RadialMenuOrder, settings.RadialMenuHidden);
+        return settings with
+        {
+            ClipboardHotkey = settings.ClipboardHotkey ?? DesktopDefaults.ClipboardHotkey,
+            ClipboardMaxEntries = settings.ClipboardMaxEntries <= 0 ? ClipboardLimits.DefaultMaxEntries : Math.Clamp(settings.ClipboardMaxEntries, 10, 5000),
+            ClipboardRetentionDays = settings.ClipboardRetentionDays <= 0 ? ClipboardLimits.DefaultRetentionDays : Math.Clamp(settings.ClipboardRetentionDays, 1, 3650),
+            CaptureHotkey = settings.CaptureHotkey ?? DesktopDefaults.CaptureHotkey,
+            PinClipboardHotkey = settings.PinClipboardHotkey ?? DesktopDefaults.PinClipboardHotkey,
+            CaptureHistoryMaxEntries = settings.CaptureHistoryMaxEntries > 0
+                ? settings.CaptureHistoryMaxEntries : CaptureHistoryStore.DefaultMaxEntries,
+            TranslateHotkey = HotkeyRegistration.IsValidTranslateSetting(settings.TranslateHotkey)
+                ? settings.TranslateHotkey : DesktopDefaults.TranslateHotkey,
+            TranslatePrimaryEngine = NormalizeTranslationEngine(settings.TranslatePrimaryEngine, TranslationEngineIds.OfflineHyMt),
+            TranslateCompareEngine = settings.TranslateCompareEngine == ""
+                ? "" : NormalizeTranslationEngine(settings.TranslateCompareEngine, TranslationEngineIds.OnlineBing),
+            TranslateIdleMinutes = settings.TranslateIdleMinutes <= 0 ? 3 : Math.Clamp(settings.TranslateIdleMinutes, 1, 60),
+            TranslateOfflineBackend = settings.TranslateOfflineBackend is "auto" or "cpu" or "vulkan"
+                ? settings.TranslateOfflineBackend : "auto",
+            TranslateDeepLApiKey = ReadTranslationKey(settings.TranslateDeepLApiKey),
+            TranslateOpenAiApiKey = ReadTranslationKey(settings.TranslateOpenAiApiKey),
+            TranslateOpenAiBaseUrl = settings.TranslateOpenAiBaseUrl ?? DesktopDefaults.TranslateOpenAiBaseUrl,
+            TranslateOpenAiModel = settings.TranslateOpenAiModel ?? "deepseek-chat",
+            TranslateOpenAiPrompt = settings.TranslateOpenAiPrompt ?? "",
+            NotesHotkey = settings.NotesHotkey ?? DesktopDefaults.NotesHotkey,
+            NotesDraft = settings.NotesDraft ?? "",
+            DialogJumpHotkey = settings.DialogJumpHotkey ?? DesktopDefaults.DialogJumpHotkey,
+            DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.NormalizeFileActionSetting(settings.DialogJumpFileAction),
+            RadialMenuControlKey = RadialMenuItems.NormalizeControlKey(settings.RadialMenuControlKey),
+            RadialMenuHoldMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(settings.RadialMenuHoldMilliseconds),
+            RadialMenuOrder = radial.Order,
+            RadialMenuHidden = radial.Hidden
+        };
     }
 
     private static string NormalizeTranslationEngine(string? engine, string fallback) => engine switch

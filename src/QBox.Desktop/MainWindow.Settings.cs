@@ -12,6 +12,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using QBox.Core.Input;
 
 namespace QBox.Desktop;
 
@@ -224,6 +225,8 @@ public partial class MainWindow
         }
         AddSettingsRow(appearance, "主题", choices, "切换后立即生效");
 
+        AddRadialMenuSettings(page);
+
         var p = AddSettingsGroup(page, "通用与数据");
         var startup = SettingsSwitch(DesktopOrganization.StartsWithWindows);
         var startupStatus = SettingsValue("");
@@ -278,6 +281,233 @@ public partial class MainWindow
             OpenProductLink("https://github.com/lqiaoqing/QBox/issues")));
         AddSettingsRow(about, "帮助与反馈", help);
         AddProductUpdateRow(about);
+    }
+
+    private void AddRadialMenuSettings(Panel page)
+    {
+        var group = AddSettingsGroup(page, "快捷轮盘");
+        var enabled = SettingsSwitch(_settings.RadialMenuEnabled);
+        enabled.Click += (_, _) =>
+        {
+            _settings = _settings with { RadialMenuEnabled = enabled.IsChecked == true };
+            SaveSettings();
+            ApplyRadialMenuSettings();
+        };
+        AddSettingsRow(group, "启用快捷轮盘", enabled, "单独按住指定 Ctrl 达到设定时长，在当前屏幕中央弹出轮盘");
+
+        var keyChoices = new[]
+        {
+            new KeyValuePair<string, string>(RadialMenuItems.ControlBoth, "左右 Ctrl"),
+            new KeyValuePair<string, string>(RadialMenuItems.ControlLeft, "仅左 Ctrl"),
+            new KeyValuePair<string, string>(RadialMenuItems.ControlRight, "仅右 Ctrl")
+        };
+        var keyCombo = new ComboBox
+        {
+            Width = 130,
+            ItemsSource = keyChoices,
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = RadialMenuItems.NormalizeControlKey(_settings.RadialMenuControlKey),
+            Style = (Style)FindResource("WarmComboBox")
+        };
+        keyCombo.SelectionChanged += (_, _) =>
+        {
+            if (keyCombo.SelectedValue is not string key) return;
+            _settings = _settings with { RadialMenuControlKey = key };
+            SaveSettings();
+            ApplyRadialMenuSettings();
+        };
+        AddSettingsRow(group, "触发按键", keyCombo, "两侧 Ctrl 同时按下按组合键处理，不会触发轮盘");
+
+        var holdChoices = new[]
+        {
+            new KeyValuePair<int, string>(500, "0.5 秒"),
+            new KeyValuePair<int, string>(800, "0.8 秒"),
+            new KeyValuePair<int, string>(1000, "1 秒（默认）"),
+            new KeyValuePair<int, string>(1500, "1.5 秒"),
+            new KeyValuePair<int, string>(2000, "2 秒")
+        };
+        var holdCombo = new ComboBox
+        {
+            Width = 130,
+            ItemsSource = holdChoices,
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = RadialMenuItems.NormalizeHoldMilliseconds(_settings.RadialMenuHoldMilliseconds),
+            Style = (Style)FindResource("WarmComboBox")
+        };
+        holdCombo.SelectionChanged += (_, _) =>
+        {
+            if (holdCombo.SelectedValue is not int hold) return;
+            _settings = _settings with { RadialMenuHoldMilliseconds = hold };
+            SaveSettings();
+            ApplyRadialMenuSettings();
+        };
+        AddSettingsRow(group, "长按时间", holdCombo, "按住 Ctrl 满设定时长后弹出，松开 Ctrl 保留轮盘");
+
+        var animation = SettingsSwitch(_settings.RadialMenuAnimationEnabled);
+        animation.Click += (_, _) =>
+        {
+            _settings = _settings with { RadialMenuAnimationEnabled = animation.IsChecked == true };
+            SaveSettings();
+        };
+        AddSettingsRow(group, "弹出与取消动画", animation, "系统关闭动画效果时自动跳过");
+
+        AddSettingsRow(group, "预览", Button("预览轮盘", (_, _) => ShowRadialMenuPreview()),
+            "仅展示当前入口顺序与名称，不执行功能");
+
+        var order = RadialMenuItems.NormalizeOrder(_settings.RadialMenuOrder).ToList();
+        var hidden = RadialMenuItems.NormalizeHidden(_settings.RadialMenuHidden).ToList();
+        var listPanel = new StackPanel();
+        var listHost = new StackPanel();
+        var header = new DockPanel { LastChildFill = true, Margin = new Thickness(14, 8, 14, 6) };
+        var resetBtn = Button("恢复默认", (_, _) =>
+        {
+            order = [.. RadialMenuItems.DefaultOrder];
+            hidden.Clear();
+            SaveRadialEntries();
+            RebuildRadialRows();
+        });
+        resetBtn.FontSize = 12;
+        resetBtn.Padding = new Thickness(8, 3, 8, 3);
+        DockPanel.SetDock(resetBtn, Dock.Right);
+        header.Children.Add(resetBtn);
+        var listTitle = new TextBlock
+        {
+            Text = "入口与顺序（从正上方顺时针排列）",
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        listTitle.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        header.Children.Add(listTitle);
+        listHost.Children.Add(header);
+        listHost.Children.Add(listPanel);
+        var hint = new TextBlock
+        {
+            Text = "至少保留一个外圈入口；隐藏项保留排序位置。圆心固定打开工作台。",
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(14, 4, 14, 10)
+        };
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        listHost.Children.Add(hint);
+        group.Children.Add(new Border
+        {
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = listHost
+        });
+
+        void SaveRadialEntries()
+        {
+            _settings = _settings with { RadialMenuOrder = [.. order], RadialMenuHidden = [.. hidden] };
+            SaveSettings();
+            ApplyRadialMenuSettings();
+        }
+
+        void RebuildRadialRows()
+        {
+            listPanel.Children.Clear();
+            var visibleCount = order.Count(id => !hidden.Contains(id));
+            for (var i = 0; i < order.Count; i++)
+            {
+                var index = i;
+                var id = order[i];
+                var (name, icon) = RadialMenuVisuals.Describe(id);
+                var row = new Grid { MinHeight = 34, Margin = new Thickness(14, 2, 14, 2) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var glyph = new System.Windows.Shapes.Path
+                {
+                    Data = icon,
+                    Width = 17,
+                    Height = 17,
+                    Stretch = Stretch.Uniform,
+                    StrokeThickness = 1.45,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Left
+                };
+                glyph.SetResourceReference(System.Windows.Shapes.Path.StrokeProperty, "WarmInk");
+                row.Children.Add(glyph);
+                var label = new TextBlock { Text = name, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+                Grid.SetColumn(label, 1);
+                row.Children.Add(label);
+                var shown = !hidden.Contains(id);
+                var isLastVisible = shown && visibleCount <= 1;
+                var check = new CheckBox
+                {
+                    IsChecked = shown,
+                    IsEnabled = !isLastVisible,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0),
+                    ToolTip = isLastVisible ? "至少保留一个外圈入口" : "在轮盘中显示"
+                };
+                AutomationProperties.SetName(check, $"显示 {name}");
+                check.Click += (_, _) =>
+                {
+                    if (check.IsChecked == true)
+                    {
+                        hidden.Remove(id);
+                    }
+                    else if (!hidden.Contains(id))
+                    {
+                        hidden.Add(id);
+                    }
+                    SaveRadialEntries();
+                    RebuildRadialRows();
+                };
+                Grid.SetColumn(check, 2);
+                row.Children.Add(check);
+                var up = SmallRadialOrderButton("↑", "向前移动", index > 0, () =>
+                {
+                    (order[index - 1], order[index]) = (order[index], order[index - 1]);
+                    SaveRadialEntries();
+                    RebuildRadialRows();
+                });
+                Grid.SetColumn(up, 3);
+                row.Children.Add(up);
+                var down = SmallRadialOrderButton("↓", "向后移动", index < order.Count - 1, () =>
+                {
+                    (order[index + 1], order[index]) = (order[index], order[index + 1]);
+                    SaveRadialEntries();
+                    RebuildRadialRows();
+                });
+                Grid.SetColumn(down, 4);
+                row.Children.Add(down);
+                listPanel.Children.Add(new Border
+                {
+                    BorderBrush = (Brush)FindResource("WarmBorder"),
+                    BorderThickness = new Thickness(0, 1, 0, 0),
+                    Child = row
+                });
+            }
+        }
+        RebuildRadialRows();
+    }
+
+    private Button SmallRadialOrderButton(string glyph, string name, bool enabled, Action click)
+    {
+        var button = new Button
+        {
+            Content = glyph,
+            Width = 26,
+            Height = 24,
+            Padding = new Thickness(0),
+            Margin = new Thickness(2, 0, 0, 0),
+            FontSize = 12,
+            IsEnabled = enabled,
+            ToolTip = name
+        };
+        AutomationProperties.SetName(button, name);
+        button.Click += (_, _) => click();
+        return button;
     }
 
     private bool OpenProductLink(string url)

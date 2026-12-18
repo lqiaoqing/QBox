@@ -16,6 +16,9 @@ public sealed class DoubleControlDetector(uint interval = 450, uint maximumPress
         if (_controls == 0) _chord = false;
     }
 
+    /// <summary>长按轮盘成功后清除待确认的单击候选，避免随后松开 Ctrl 被当作双击。</summary>
+    public void ClearPending() => _pending = false;
+
     public bool OnKey(uint virtualKey, bool down, uint time)
     {
         var control = virtualKey switch { 0x11 or 0xa2 => 1, 0xa3 => 2, _ => 0 };

@@ -142,6 +142,14 @@ public sealed class NotesStore
         return Path.Combine(_cardsDirectory, $"{datePrefix}-{card.Id}.md");
     }
 
+    /// <summary>判断目标路径是否为任一卡片的内部存储文件，导出时禁止覆盖原始卡片。</summary>
+    public bool IsCardStoragePath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        lock (_gate)
+            return _cards.Any(card => string.Equals(Path.GetFullPath(ResolveMarkdownPath(card)), full, StringComparison.OrdinalIgnoreCase));
+    }
+
     public NoteCard Create(string content, string? sourceTitle = null, IReadOnlyList<string>? attachments = null, bool isPinned = false)
     {
         var normalized = NoteMarkdownParser.NormalizeLineEndings(content ?? "").TrimEnd();

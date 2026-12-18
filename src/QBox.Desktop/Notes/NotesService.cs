@@ -366,6 +366,12 @@ internal sealed class NotesService
 
     public bool CopyCardMarkdown(NoteCard card) => CopyTextToClipboard(card.Content);
 
+    public string SuggestExportFileName(NoteCard card) =>
+        NoteMarkdownExporter.BuildDefaultFileName(card, DateTimeOffset.Now);
+
+    public NoteExportResult ExportCardMarkdown(NoteCard card, string targetPath) =>
+        NoteMarkdownExporter.Export(_store, card, targetPath);
+
     public void PasteCardToTarget(NoteCard card, nint targetWindow)
     {
         if (!CopyCardPlainText(card)) return;

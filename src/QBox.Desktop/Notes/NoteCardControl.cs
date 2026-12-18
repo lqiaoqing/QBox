@@ -328,6 +328,10 @@ internal sealed class NoteCardControl : Border
             {
                 onNotify?.Invoke(service.CopyCardPlainText(card) ? "已复制纯文本" : "剪贴板正被占用，请重试");
             }));
+            entries.Add(new("导出 Markdown…", NotesThemeHelpers.ExportGlyph, () =>
+            {
+                NotesExportDialog.Export(Window.GetWindow(anchor), service, card);
+            }));
             entries.Add(new(card.IsPinned ? "取消置顶" : "置顶卡片", NotesThemeHelpers.PinGlyph, () => service.TogglePin(card.Id)));
             entries.Add(new(card.IsArchived ? "取消归档" : "归档", NotesThemeHelpers.ArchiveGlyph, () => service.ToggleArchive(card.Id)));
             entries.Add(new(null, null, null, IsSeparator: true));

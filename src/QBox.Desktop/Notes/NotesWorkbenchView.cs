@@ -45,6 +45,13 @@ internal sealed class NotesWorkbenchView : UserControl
 
     private readonly NotesService _service;
     private readonly Action _openQuickWindow;
+    private readonly Action<bool>? _onSidebarCollapsedChanged;
+    private readonly ColumnDefinition _sidebarColumn;
+    private readonly Border _sidebarBorder;
+    private readonly Button _sidebarToggleButton;
+    private readonly Border _filterBanner;
+    private readonly TextBlock _filterBannerText;
+    private bool _sidebarCollapsed;
     private readonly StackPanel _filterRail;
     private readonly StackPanel _tagRail;
     private readonly TextBlock _tagCountText;
@@ -84,17 +91,22 @@ internal sealed class NotesWorkbenchView : UserControl
     private bool _batchMode;
     private bool _updatingTagCombo;
 
-    public NotesWorkbenchView(NotesService service, string hotkeyDisplay, Action openQuickWindow)
+    public NotesWorkbenchView(NotesService service, string hotkeyDisplay, Action openQuickWindow,
+        bool sidebarCollapsed = false, Action<bool>? onSidebarCollapsedChanged = null)
     {
         _service = service;
         _openQuickWindow = openQuickWindow;
+        _sidebarCollapsed = sidebarCollapsed;
+        _onSidebarCollapsedChanged = onSidebarCollapsedChanged;
 
         var root = new Grid();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+        _sidebarColumn = new ColumnDefinition { Width = new GridLength(sidebarCollapsed ? 0 : 200) };
+        root.ColumnDefinitions.Add(_sidebarColumn);
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         // 左侧视图与标签栏（严格左对齐）
-        var leftBorder = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(12, 14, 10, 12) };
+        var leftBorder = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(12, 14, 10, 12), Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible };
+        _sidebarBorder = leftBorder;
         leftBorder.SetResourceReference(Border.BackgroundProperty, "WarmCanvas");
         leftBorder.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
 
@@ -263,6 +275,18 @@ internal sealed class NotesWorkbenchView : UserControl
         DockPanel.SetDock(rightTools, Dock.Right);
         topDock.Children.Add(rightTools);
 
+        _sidebarToggleButton = NotesThemeHelpers.CreateIconButton(
+            NotesThemeHelpers.SidebarGlyph,
+            null,
+            sidebarCollapsed ? "展开侧栏" : "收起侧栏",
+            ToggleSidebar,
+            size: 28,
+            focusable: false,
+            glyphSize: 14,
+            glyphThickness: 1.45);
+        _sidebarToggleButton.Margin = new Thickness(0, 0, 8, 0);
+        topDock.Children.Add(_sidebarToggleButton);
+
         var (searchBorder, searchInput) = NotesThemeHelpers.CreateSearchBox("搜索笔记、#标签或拼音... (Ctrl+F)", _ =>
         {
             _visibleLimit = 50;
@@ -277,6 +301,24 @@ internal sealed class NotesWorkbenchView : UserControl
         topBar.Child = topDock;
         DockPanel.SetDock(topBar, Dock.Top);
         rightDock.Children.Add(topBar);
+
+        // 侧栏收起且处于非默认筛选时，在顶部显示筛选名称与清除入口。
+        _filterBanner = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 6, 18, 6), Visibility = Visibility.Collapsed };
+        _filterBanner.SetResourceReference(Border.BackgroundProperty, "WarmResult");
+        _filterBanner.SetResourceReference(Border.BorderBrushProperty, "WarmBorder");
+        var filterBannerDock = new DockPanel { LastChildFill = true };
+        var clearFilterBtn = NotesThemeHelpers.CreatePillButton("清除筛选", ClearNonDefaultFilter, cornerRadius: 6);
+        clearFilterBtn.FontSize = 11.5;
+        clearFilterBtn.Padding = new Thickness(8, 2.5, 8, 2.5);
+        clearFilterBtn.Margin = new Thickness(0);
+        DockPanel.SetDock(clearFilterBtn, Dock.Right);
+        filterBannerDock.Children.Add(clearFilterBtn);
+        _filterBannerText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        _filterBannerText.SetResourceReference(TextBlock.ForegroundProperty, "WarmSelectedText");
+        filterBannerDock.Children.Add(_filterBannerText);
+        _filterBanner.Child = filterBannerDock;
+        DockPanel.SetDock(_filterBanner, Dock.Top);
+        rightDock.Children.Add(_filterBanner);
 
         // 批量管理操作条
         _batchBar = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 7, 18, 7), Visibility = Visibility.Collapsed };
@@ -655,6 +697,51 @@ internal sealed class NotesWorkbenchView : UserControl
         RefreshCardsOnly();
     }
 
+    private void ToggleSidebar()
+    {
+        _sidebarCollapsed = !_sidebarCollapsed;
+        ApplySidebarState();
+        _onSidebarCollapsedChanged?.Invoke(_sidebarCollapsed);
+    }
+
+    private void ApplySidebarState()
+    {
+        _sidebarColumn.Width = new GridLength(_sidebarCollapsed ? 0 : 200);
+        _sidebarBorder.Visibility = _sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        _sidebarToggleButton.ToolTip = _sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+        UpdateFilterBanner();
+    }
+
+    private void ClearNonDefaultFilter()
+    {
+        _filter = NoteFilterKind.All;
+        _selectedTag = null;
+        _editingCardId = null;
+        _visibleLimit = 50;
+        RefreshAll();
+        EnsureCardScroll()?.ScrollToTop();
+    }
+
+    private void UpdateFilterBanner()
+    {
+        var active = _sidebarCollapsed && (_selectedTag != null || _filter != NoteFilterKind.All);
+        _filterBanner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        if (!active) return;
+        _filterBannerText.Text = _selectedTag != null ? $"当前筛选：#{_selectedTag}" : $"当前筛选：{FilterLabel(_filter)}";
+    }
+
+    private static string FilterLabel(NoteFilterKind filter) => filter switch
+    {
+        NoteFilterKind.Untagged => "无标签",
+        NoteFilterKind.Pinned => "已置顶",
+        NoteFilterKind.Todo => "未完成待办",
+        NoteFilterKind.Image => "含图片",
+        NoteFilterKind.Code => "含代码块",
+        NoteFilterKind.Archived => "已归档",
+        NoteFilterKind.Trash => "回收站",
+        _ => "全部卡片"
+    };
+
     private void RebuildRails()
     {
         var stats = _service.GetStats();
@@ -921,6 +1008,7 @@ internal sealed class NotesWorkbenchView : UserControl
         }
 
         UpdateBatchButtons();
+        UpdateFilterBanner();
         if (preserveScroll && savedOffset > 0)
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => EnsureCardScroll()?.ScrollToVerticalOffset(savedOffset));
     }

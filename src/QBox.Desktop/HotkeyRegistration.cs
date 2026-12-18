@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using Microsoft.Win32;
 using QBox.Core.Input;
 
 namespace QBox.Desktop;
@@ -23,6 +24,15 @@ internal sealed class HotkeyRegistration : IDisposable
     private nint _keyboardHook;
     private DoubleControlDetector _doubleControl = new();
     private readonly KeyboardHookCallback _keyboardCallback;
+    // 快捷轮盘与双击搜索共用同一键盘钩子，但独立维护长按候选与取消状态。
+    private bool _radialEnabled, _radialSuppressed, _sessionLocked, _candidateActive;
+    private Action? _radialToggle;
+    private bool _escapeActive;
+    private Action? _escapeCancel;
+    private ControlHoldDetector _holdControl = new();
+    private nint _candidateMouseHook, _candidateForeground;
+    private System.Threading.Timer? _holdTimer;
+    private readonly MouseHookCallback _candidateMouseCallback;
     public string Display { get; private set; } = "未注册快捷键";
     public string Setting { get; private set; } = "";
     public string ClipboardDisplay { get; private set; } = "未启用";
@@ -61,19 +71,23 @@ internal sealed class HotkeyRegistration : IDisposable
         _notesToggle = notesToggle;
         _captureRegisteredHotkey = captureRegisteredHotkey;
         _keyboardCallback = OnKeyboard;
+        _candidateMouseCallback = OnCandidateMouse;
         _source.AddHook(Hook);
+        SystemEvents.SessionSwitch += OnSessionSwitch;
     }
 
     public bool Set(string setting)
     {
         if (setting == "DoubleCtrl")
         {
-            if (_keyboardHook != 0) return true;
-            var hook = SetWindowsHookExW(13, _keyboardCallback, GetModuleHandleW(null), 0);
-            if (hook == 0) { LastError = Marshal.GetLastPInvokeError(); return false; }
-            if (_id != 0) { UnregisterHotKey(_handle, _id); _id = 0; }
-            _keyboardHook = hook;
+            if (_keyboardHook == 0)
+            {
+                var hook = SetWindowsHookExW(13, _keyboardCallback, GetModuleHandleW(null), 0);
+                if (hook == 0) { LastError = Marshal.GetLastPInvokeError(); return false; }
+                _keyboardHook = hook;
+            }
             _doubleControl = new();
+            if (_id != 0) { UnregisterHotKey(_handle, _id); _id = 0; }
             Setting = setting;
             Display = "双击 Ctrl";
             LastError = 0;
@@ -95,23 +109,195 @@ internal sealed class HotkeyRegistration : IDisposable
         LastError = 0;
         // 新组合注册成功后再释放旧组合，注册失败时仍保留可用的唤起入口。
         if (_id != 0) UnregisterHotKey(_handle, _id);
-        if (_keyboardHook != 0) { UnhookWindowsHookEx(_keyboardHook); _keyboardHook = 0; }
         _id = id;
         Setting = setting;
         Display = display;
+        UpdateKeyboardHook();
         return true;
     }
 
     /// <summary>
-    /// 在系统瞬态卡顿导致低级键盘钩子被静默摘除后，按需重挂双击 Ctrl 钩子以自愈。
+    /// 在系统瞬态卡顿导致低级键盘钩子被静默摘除后，按需重挂双击 Ctrl 或轮盘钩子以自愈。
     /// </summary>
     public void EnsureKeyboardHook()
     {
-        if (Setting != "DoubleCtrl") return;
+        if (!NeedsKeyboardHook) return;
         var next = SetWindowsHookExW(13, _keyboardCallback, GetModuleHandleW(null), 0);
         if (next == 0) return;
         if (_keyboardHook != 0) UnhookWindowsHookEx(_keyboardHook);
         _keyboardHook = next;
+        // 重挂后清理残留的计时与按键状态，避免旧候选误触发。
+        _doubleControl = new();
+        CancelRadialCandidate();
+        _holdControl.Reset();
+    }
+
+    /// <summary>配置快捷轮盘长按检测；任一功能需要时保留共享键盘钩子。</summary>
+    public void SetRadialMenu(bool enabled, string? controlKey, int holdMilliseconds, Action toggle)
+    {
+        _radialEnabled = enabled;
+        _radialToggle = toggle;
+        _holdControl.Configure(holdMilliseconds, controlKey);
+        CancelRadialCandidate();
+        UpdateKeyboardHook();
+    }
+
+    /// <summary>轮盘或预览显示期间捕获 Esc 关闭，不依赖轮盘是否启用。</summary>
+    public void SetEscapeHook(bool active, Action? cancel)
+    {
+        _escapeActive = active;
+        _escapeCancel = cancel;
+        UpdateKeyboardHook();
+    }
+
+    /// <summary>录入快捷键或截图期间暂停轮盘候选。</summary>
+    public void SetRadialSuspended(bool suspended)
+    {
+        _radialSuppressed = suspended;
+        _holdControl.Suppressed = suspended;
+        if (suspended) CancelRadialCandidate();
+    }
+
+    public void CancelRadialCandidate()
+    {
+        _holdControl.Cancel();
+        StopRadialCandidateResources();
+        _candidateActive = false;
+    }
+
+    private bool NeedsKeyboardHook => Setting == "DoubleCtrl" || _radialEnabled || _escapeActive;
+
+    private void UpdateKeyboardHook()
+    {
+        if (NeedsKeyboardHook)
+        {
+            if (_keyboardHook == 0)
+            {
+                var hook = SetWindowsHookExW(13, _keyboardCallback, GetModuleHandleW(null), 0);
+                if (hook != 0) _keyboardHook = hook;
+            }
+        }
+        else if (_keyboardHook != 0)
+        {
+            UnhookWindowsHookEx(_keyboardHook);
+            _keyboardHook = 0;
+            _doubleControl = new();
+            CancelRadialCandidate();
+            _holdControl.Reset();
+        }
+    }
+
+    private void StopRadialCandidateResources()
+    {
+        _holdTimer?.Dispose();
+        _holdTimer = null;
+        if (_candidateMouseHook != 0)
+        {
+            UnhookWindowsHookEx(_candidateMouseHook);
+            _candidateMouseHook = 0;
+        }
+    }
+
+    private void UpdateRadialCandidate()
+    {
+        var active = _radialEnabled && !_radialSuppressed && _holdControl.CandidateActive;
+        if (active && !_candidateActive)
+        {
+            _candidateActive = true;
+            _candidateForeground = GetForegroundWindow();
+            StopRadialCandidateResources();
+            var hold = Math.Max(50, _holdControl.HoldMilliseconds);
+            _holdTimer = new System.Threading.Timer(_ => DispatchRadialCompletion(), null, hold, System.Threading.Timeout.Infinite);
+            // 仅候选期间监听鼠标按键、拖拽与滚轮，用来取消长按候选。
+            _candidateMouseHook = SetWindowsHookExWMouse(14, _candidateMouseCallback, GetModuleHandleW(null), 0);
+        }
+        else if (!active && _candidateActive)
+        {
+            _candidateActive = false;
+            StopRadialCandidateResources();
+        }
+    }
+
+    private void DispatchRadialCompletion()
+    {
+        if (_source.Dispatcher.HasShutdownStarted) return;
+        _source.Dispatcher.BeginInvoke(CompleteRadialHold);
+    }
+
+    private void CompleteRadialHold()
+    {
+        if (!_radialEnabled || _radialSuppressed || !_holdControl.CandidateActive) return;
+        var now = unchecked((uint)Environment.TickCount);
+        var elapsed = unchecked(now - _holdControl.CandidateStart);
+        if (elapsed < (uint)_holdControl.HoldMilliseconds)
+        {
+            _holdTimer?.Change((int)((uint)_holdControl.HoldMilliseconds - elapsed) + 5, System.Threading.Timeout.Infinite);
+            return;
+        }
+        var control = _holdControl.CandidateControl;
+        var controlDown = control switch
+        {
+            1 => IsKeyPressed(0xa2) || IsKeyPressed(0x11),
+            2 => IsKeyPressed(0xa3),
+            _ => false
+        };
+        // 两侧 Ctrl 同时按下属于组合键，不算单独长按。
+        if (control == 1 && IsKeyPressed(0xa3)) controlDown = false;
+        if (control == 2 && (IsKeyPressed(0xa2) || IsKeyPressed(0x11))) controlDown = false;
+        var modifiersClear = !IsKeyPressed(0xa0) && !IsKeyPressed(0xa1) && !IsKeyPressed(0xa4) && !IsKeyPressed(0xa5) &&
+            !IsKeyPressed(0x5b) && !IsKeyPressed(0x5c) && !IsKeyPressed(0x10) && !IsKeyPressed(0x12);
+        var sameForeground = _candidateForeground == GetForegroundWindow();
+        if (!_holdControl.TryComplete(now, controlDown, modifiersClear, sameForeground, !_sessionLocked))
+        {
+            UpdateRadialCandidate();
+            return;
+        }
+        _candidateActive = false;
+        StopRadialCandidateResources();
+        // 长按成功后清除双击候选，避免随后松开 Ctrl 被当成双击搜索。
+        _doubleControl.ClearPending();
+        if (!_source.Dispatcher.HasShutdownStarted) _radialToggle?.Invoke();
+    }
+
+    private nint OnCandidateMouse(int code, nint message, nint data)
+    {
+        if (code >= 0 && _candidateActive)
+        {
+            var cancel = message switch
+            {
+                0x0201 or 0x0202 or 0x0204 or 0x0205 or 0x0207 or 0x0208 or 0x020A or 0x020E or 0x020B or 0x020C => true,
+                0x0200 => AnyMouseButtonDown(),
+                _ => false
+            };
+            if (cancel && !_source.Dispatcher.HasShutdownStarted)
+                _source.Dispatcher.BeginInvoke(CancelRadialCandidate);
+        }
+        return CallNextHookEx(_candidateMouseHook, code, message, data);
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
+            or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+        {
+            _sessionLocked = true;
+            if (!_source.Dispatcher.HasShutdownStarted)
+                _source.Dispatcher.BeginInvoke(CancelRadialCandidate);
+        }
+        else if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.SessionLogon
+            or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
+        {
+            _sessionLocked = false;
+            if (!_source.Dispatcher.HasShutdownStarted)
+            {
+                _source.Dispatcher.BeginInvoke(() =>
+                {
+                    CancelRadialCandidate();
+                    _holdControl.Reset();
+                    _doubleControl = new();
+                });
+            }
+        }
     }
 
     public bool SetClipboard(string setting) =>
@@ -332,15 +518,27 @@ internal sealed class HotkeyRegistration : IDisposable
             var key = unchecked((uint)Marshal.ReadInt32(data));
             var down = message == 0x100 || message == 0x104;
             var time = unchecked((uint)Marshal.ReadInt32(data, 12));
-            SyncDoubleControlState(key, down);
-            if (_doubleControl.OnKey(key, down, time) && !_source.Dispatcher.HasShutdownStarted)
+            // 轮盘显示期间 Esc 仅关闭轮盘，不再传给前台窗口。
+            if (down && key == 0x1B && _escapeActive)
+            {
+                if (!_source.Dispatcher.HasShutdownStarted)
+                    _source.Dispatcher.BeginInvoke(_escapeCancel ?? (() => { }));
+                return 1;
+            }
+            SyncControlState(key, down);
+            if (Setting == "DoubleCtrl" && _doubleControl.OnKey(key, down, time) && !_source.Dispatcher.HasShutdownStarted)
                 _source.Dispatcher.BeginInvoke(_toggle);
+            if (_radialEnabled)
+            {
+                _holdControl.OnKey(key, down, time);
+                UpdateRadialCandidate();
+            }
         }
         // 不拦截或保存用户按键，界面切换排到消息队列，保持全局钩子回调短小。
         return CallNextHookEx(_keyboardHook, code, message, data);
     }
 
-    private void SyncDoubleControlState(uint currentKey, bool down)
+    private void SyncControlState(uint currentKey, bool down)
     {
         var currentControl = currentKey switch { 0x11 or 0xa2 => 1, 0xa3 => 2, _ => 0 };
         if (currentControl == 0) return;
@@ -352,10 +550,16 @@ internal sealed class HotkeyRegistration : IDisposable
             (IsKeyPressed(0xa4) ? 4 : 0) | (IsKeyPressed(0xa5) ? 8 : 0) |
             (IsKeyPressed(0x5b) ? 16 : 0) | (IsKeyPressed(0x5c) ? 32 : 0) |
             (IsKeyPressed(0x10) ? 64 : 0) | (IsKeyPressed(0x12) ? 128 : 0);
-        _doubleControl.SyncState(pressedControls, pressedModifiers);
+        if (Setting == "DoubleCtrl") _doubleControl.SyncState(pressedControls, pressedModifiers);
+        if (_radialEnabled) _holdControl.SyncState(pressedControls, pressedModifiers);
     }
 
     private static bool IsKeyPressed(int virtualKey) => (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+
+    private static bool AnyMouseButtonDown() =>
+        (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 ||
+        (GetAsyncKeyState(0x04) & 0x8000) != 0 || (GetAsyncKeyState(0x05) & 0x8000) != 0 ||
+        (GetAsyncKeyState(0x06) & 0x8000) != 0;
 
     private nint Hook(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
@@ -380,6 +584,9 @@ internal sealed class HotkeyRegistration : IDisposable
 
     public void Dispose()
     {
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        StopRadialCandidateResources();
+        _holdControl.Reset();
         if (_id != 0) { UnregisterHotKey(_handle, _id); _id = 0; }
         if (_clipboardId != 0) { UnregisterHotKey(_handle, _clipboardId); _clipboardId = 0; }
         if (_captureId != 0) { UnregisterHotKey(_handle, _captureId); _captureId = 0; }
@@ -398,8 +605,13 @@ internal sealed class HotkeyRegistration : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnregisterHotKey(nint handle, int id);
     private delegate nint KeyboardHookCallback(int code, nint message, nint data);
+    private delegate nint MouseHookCallback(int code, nint message, nint data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern nint SetWindowsHookExW(int kind, KeyboardHookCallback callback, nint module, uint thread);
+    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint SetWindowsHookExWMouse(int kind, MouseHookCallback callback, nint module, uint thread);
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnhookWindowsHookEx(nint hook);

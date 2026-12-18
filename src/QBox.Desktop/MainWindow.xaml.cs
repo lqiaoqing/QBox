@@ -99,6 +99,7 @@ public partial class MainWindow : Window
         _store = store;
         _settings = settings;
         _outsideMouseCallback = OnGlobalMouse;
+        _radialMouseCallback = OnRadialMouseHook;
         _indexDirectory = store.ResolveIndexDirectory(options, settings);
         try { _history = new(new FileHistoryPersistence(Path.Combine(options.StateDirectory, "history.json"))); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -187,6 +188,7 @@ public partial class MainWindow : Window
             _store.Log(new Win32Exception(_hotkey.LastError, "翻译快捷键注册失败"));
         if (!_hotkey.SetNotes(_settings.NotesHotkey))
             _store.Log(new Win32Exception(_hotkey.LastError, "速记快捷键注册失败"));
+        ApplyRadialMenuSettings();
         HotkeyText.Text = "Enter 打开 · " + _hotkey.Display;
         SetupTray();
         _ = MonitorProductUpdatesAsync(_lifetime.Token);
@@ -610,7 +612,8 @@ public partial class MainWindow : Window
             {
                 var x = System.Runtime.InteropServices.Marshal.ReadInt32(data, 0);
                 var y = System.Runtime.InteropServices.Marshal.ReadInt32(data, 4);
-                if (x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom)
+                if ((x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) &&
+                    !RadialMenuTracker.ContainsScreenPoint(x, y))
                 {
                     Dispatcher.BeginInvoke(() =>
                     {
@@ -1733,6 +1736,7 @@ public partial class MainWindow : Window
         _idleReclaim.Stop();
         _indexReclaim.Stop();
         UninstallOutsideMouseHook();
+        ShutdownRadialMenu();
         _autoFillTimer.Stop();
         _searchWarmup.Cancel();
         _lifetime.Cancel();

@@ -117,7 +117,8 @@ public partial class ClipboardQuickWindow : Window
             {
                 var x = Marshal.ReadInt32(data, 0);
                 var y = Marshal.ReadInt32(data, 4);
-                if (x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom)
+                if ((x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) &&
+                    !RadialMenuTracker.ContainsScreenPoint(x, y))
                     Dispatcher.BeginInvoke(HideIfAllowed);
             }
         }

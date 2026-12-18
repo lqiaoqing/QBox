@@ -121,12 +121,14 @@ public partial class MainWindow
     internal void StartCapture()
     {
         if (_quitting || _capture == null) return;
+        _hotkey?.CancelRadialCandidate();
         _capture.StartCapture();
     }
 
     private async void StartCaptureFromWorkbench(string? historyId = null)
     {
         if (_quitting || _capture == null) return;
+        _hotkey?.CancelRadialCandidate();
         Hide();
         await Task.Delay(180);
         if (!_quitting) _capture.StartCapture(historyId);
@@ -199,7 +201,13 @@ public partial class MainWindow
             return new QBox.Desktop.Notes.NotesWorkbenchView(
                 _notes,
                 HotkeyRegistration.FormatClipboardDisplay(_settings.NotesHotkey),
-                ToggleNotes);
+                ToggleNotes,
+                _settings.NotesSidebarCollapsed,
+                collapsed =>
+                {
+                    _settings = _settings with { NotesSidebarCollapsed = collapsed };
+                    SaveSettings();
+                });
         }
         if (page == "Capture" && _capture != null)
             return BuildRealCapturePage();
@@ -864,6 +872,7 @@ public partial class MainWindow
         {
             if (!capturing) return;
             capturing = false;
+            _hotkey?.SetRadialSuspended(false);
             _hotkeyCaptureHandler = null;
             _registeredHotkeyCapture = null;
             _cancelActiveHotkeyCapture = null;
@@ -882,6 +891,9 @@ public partial class MainWindow
         {
             if (capturing) { StopCapture(cancelled: true); return; }
             _cancelActiveHotkeyCapture?.Invoke();
+            // 录入快捷键期间暂停轮盘长按候选，避免按住 Ctrl 触发轮盘。
+            _hotkey?.CancelRadialCandidate();
+            _hotkey?.SetRadialSuspended(true);
             _cancelActiveHotkeyCapture = () => StopCapture(cancelled: true);
             _hotkeyCaptureHandler = OnWindowCapturedKey;
             _registeredHotkeyCapture = ApplyCapturedHotkey;
