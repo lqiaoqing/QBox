@@ -168,7 +168,10 @@ internal sealed class RadialMenuView : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
-        if (_items.Count == 0 || ActualWidth <= 0 || ActualHeight <= 0) return;
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
+        // 透明分层窗口按像素透明度命中：给整个窗口铺一层 1/255 透明底，让角落点击留在窗口内按外部取消，不穿透到底层窗口。
+        dc.DrawRectangle(new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), null, new Rect(0, 0, ActualWidth, ActualHeight));
+        if (_items.Count == 0) return;
         var theme = QBoxTheme.Current;
         var surface = theme["Surface"];
         var ink = theme["Ink"];

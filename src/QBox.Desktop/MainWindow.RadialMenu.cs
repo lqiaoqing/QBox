@@ -63,7 +63,8 @@ public partial class MainWindow
         _radialClosing = false;
         // 显示前记录目标窗口，执行动作与延迟执行都以该窗口未变更为前提。
         _radialTargetWindow = GetForegroundWindow();
-        var window = _radialWindow ?? CreateRadialWindow();
+        _radialWindow ??= CreateRadialWindow();
+        var window = _radialWindow;
         window.View.SetItems(entries);
         var placement = ComputeRadialPlacement();
         var animate = _settings.RadialMenuAnimationEnabled && SystemParameters.ClientAreaAnimation;
