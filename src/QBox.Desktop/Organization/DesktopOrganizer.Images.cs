@@ -39,7 +39,7 @@ internal sealed partial class DesktopOrganizer
         }
     }
 
-    private void LoadMissingImages(bool refresh = false)
+    private void LoadMissingImages(bool refresh = false, bool resizing = false)
     {
         if (refresh)
         {
@@ -48,8 +48,10 @@ internal sealed partial class DesktopOrganizer
             _imageRevision++;
         }
         var wanted = ImageRequests().ToArray();
-        var live = wanted.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var target in _imageSizes.Keys.Where(target => !live.Contains(target)).ToArray())
+        var live = new Dictionary<string, int>(wanted.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var request in wanted) live[request.Target] = request.PixelSize;
+        if (resizing) _icons.CancelObsoleteSizes(live);
+        foreach (var target in _imageSizes.Keys.Where(target => !live.ContainsKey(target)).ToArray())
         {
             _imageSizes.Remove(target);
             _images.Remove(target);

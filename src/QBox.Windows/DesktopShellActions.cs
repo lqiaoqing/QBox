@@ -216,7 +216,8 @@ public static class DesktopShellActions
         throw new IOException("桌面中同名项目过多。");
     }
 
-    public static void Recycle(nint owner, IEnumerable<string> paths) => Operate(owner, paths, null, false);
+    public static string[] Recycle(nint owner, IEnumerable<string> paths) =>
+        Operate(owner, paths, null, false, captureTransfers: true);
 
     public static string[] Paste(nint owner, IEnumerable<string> paths, bool cut, Action<string> completed) =>
         Operate(owner, paths, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), cut,
@@ -370,6 +371,9 @@ public static class DesktopShellActions
         [PreserveSig] int GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string name);
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFileAttributesW(string path);
+
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
     private sealed class TransferProgress(IEnumerable<string> sources) : ITransferProgress
     {
@@ -401,7 +405,16 @@ public static class DesktopShellActions
         public int PostCopyItem(uint flags, IDesktopShellItem source, IDesktopShellItem folder, string? name, int result, IDesktopShellItem? created) =>
             Record(source, result, created);
         public int PreDeleteItem(uint flags, IDesktopShellItem source) => 0;
-        public int PostDeleteItem(uint flags, IDesktopShellItem source, int result, IDesktopShellItem? created) => 0;
+        public int PostDeleteItem(uint flags, IDesktopShellItem source, int result, IDesktopShellItem? created)
+        {
+            // 回收站移动可返回非零成功码。跳过同样可能是非负状态，需确认原路径确实消失。
+            if (result >= 0 && source.GetDisplayName(0x80058000, out var path) >= 0 && _sources.Remove(path))
+            {
+                if (GetFileAttributesW(path) == uint.MaxValue && Marshal.GetLastWin32Error() is 2 or 3)
+                    Completed[path] = path;
+            }
+            return 0;
+        }
         public int PreNewItem(uint flags, IDesktopShellItem folder, string? name) => 0;
         internal string? NewPath { get; private set; }
         public int PostNewItem(uint flags, IDesktopShellItem folder, string? name, string? template, uint attributes, int result, IDesktopShellItem? created)

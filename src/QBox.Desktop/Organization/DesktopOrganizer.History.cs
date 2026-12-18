@@ -23,11 +23,16 @@ internal sealed partial class DesktopOrganizer
     private bool _externalTransfer;
     private void ApplyHistory(Window window, bool redo)
     {
-        if (_snapshot == null || _transferring || _busy) return;
+        // 只读目录枚举不应吞掉紧跟撤销的重做；切换布局和文件传输仍互斥。
+        if (_snapshot == null || _transferring || (_busy && !_readingCatalog)) return;
         var result = _history.Apply(redo, _state, Save,
             () => DesktopFileContextMenu.SystemHistory(_source?.Handle ?? new WindowInteropHelper(window).Handle, redo, true));
         if (result == DesktopHistoryResult.Layout) _ = ApplyDesktopPresentationAsync();
-        else if (result == DesktopHistoryResult.Shell) QueueIconUpdate();
+        else if (result == DesktopHistoryResult.Shell)
+        {
+            if (_readingCatalog) _catalogOutdated = true;
+            QueueIconUpdate();
+        }
         else Report(redo ? "当前没有可重做的操作。" : "当前没有可撤销的操作。");
     }
 

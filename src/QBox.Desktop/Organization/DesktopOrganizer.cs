@@ -48,6 +48,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private string? _loadFailure;
     private string _status = "";
     private bool _hidden, _busy, _queued, _disposed, _transferring;
+    private bool _readingCatalog, _catalogOutdated;
     private bool _hostInterrupted, _replaceHost;
     private int _hostRetries;
     private (DesktopAction Action, bool RestoreOnly)? _queuedAction;
@@ -63,7 +64,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
         _setHotkey = setHotkey;
         _fileCommands = new(Open, RenameDesktopIcon, QueueIconUpdate, Report, PlaceCutIcons)
         {
-            NewFolder = CreateFolder, History = ApplyHistory, FilesChanged = _history.FileOperation, Zoom = ZoomDesktop
+            NewFolder = CreateFolder, History = ApplyHistory, FilesChanged = _history.FileOperation, Zoom = ZoomDesktop,
+            Recycled = paths => PresentFileChange(null, paths)
         };
         _zoomTimer = new(DispatcherPriority.Background, owner.Dispatcher) { Interval = TimeSpan.FromMilliseconds(40) };
         _zoomTimer.Tick += (_, _) => FlushZoom();
@@ -291,6 +293,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 _pendingAutoRenameTarget = path;
                 _pendingAutoRenameExpiresAt = Environment.TickCount64 + 10_000;
             }
+            PresentFileChange(path, []);
         }
         QueueIconUpdate();
     }
@@ -616,6 +619,59 @@ internal sealed partial class DesktopOrganizer : IDisposable
         foreach (var canvas in _canvases.Values) canvas.NotifyRenamed(before, after);
         foreach (var window in _windows.Values) window.NotifyRenamed(before, after);
         QueueIconUpdate();
+        // 先让原位编辑退出。批量改名继续由目录刷新一次合并，避免每个文件都重排。
+        if (_renames.Count == 1)
+            _owner.Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>
+            {
+                if (_renames.Count == 1 && _renames[0] == (before, after))
+                    PresentFileChange(after, [before]);
+            });
+    }
+
+    private void PresentFileChange(string? path, string[] previous)
+    {
+        if (_disposed || _snapshot is not { } snapshot || _canvases.Count == 0 || _hidden || _transferring ||
+            (_busy && !_readingCatalog)) return;
+        try
+        {
+            // 只合并本次 Shell 已确认的变更。外部写入、重名冲突和目录重建仍由原刷新链路处理。
+            var removed = previous.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var icons = snapshot.Icons.Where(icon => !removed.Contains(icon.Target)).ToList();
+            if (icons.Count + removed.Count != snapshot.Icons.Length) return;
+            var next = _state;
+            if (path != null)
+            {
+                if (icons.Any(icon => icon.Target.Equals(path, StringComparison.OrdinalIgnoreCase)) ||
+                    (!File.Exists(path) && !Directory.Exists(path))) return;
+                icons.Add(DesktopIconCatalog.ReadPendingIcon(path, snapshot.Metrics));
+                if (previous.Length == 1) next = DesktopItemOrganizer.RenameTarget(next, previous[0], path);
+            }
+            else
+            {
+                next = next.Assign(removed, null) with
+                {
+                    LooseLayout = next.LooseLayout.Where(p => !removed.Contains(p.Target)).ToArray()
+                };
+            }
+            var updated = snapshot with { Icons = [.. icons] };
+            if (path != null && previous.Length == 0 && _newIconLocations.TryGetValue(path, out var point))
+            {
+                var covered = _windows.Values.Where(w => w.IsVisible).Select(w => DesktopDisplay.Bounds(w.Handle))
+                    .Concat(_widgetWindows.Values.Where(w => w.IsVisible).Select(w => DesktopDisplay.Bounds(w.Handle))).ToArray();
+                next = next with { LooseLayout = CompleteLooseLayout(next, updated,
+                    new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase) { [path] = point }, covered) };
+            }
+            if (!ReferenceEquals(next, _state) && !Save(next)) return;
+            if (path != null) _newIconLocations.Remove(path);
+            _snapshot = updated;
+            LoadMissingImages();
+            Present();
+            TryStartPendingAutoRename();
+        }
+        catch (Exception error) when (IsFileError(error) || error is COMException or InvalidOperationException)
+        {
+            _log(error);
+        }
     }
 
     private void TryStartPendingAutoRename()
@@ -676,7 +732,11 @@ internal sealed partial class DesktopOrganizer : IDisposable
             }
             if (manual)
                 foreach (var canvas in _canvases.Values) canvas.FlashRefresh();
+            _catalogOutdated = false;
+            _readingCatalog = !manual;
             var current = await ReadSettledIconCatalogAsync(priorSnapshot, DesktopIconCatalog.ReadWithPendingFiles, _lifetime.Token);
+            _readingCatalog = false;
+            if (_catalogOutdated) { QueueIconUpdate(); return; }
             if (_disposed || _snapshot == null) return;
             if (current.NativeView != priorSnapshot.NativeView) { ScheduleHostRefresh(replace: true); return; }
             if (!ReferenceEquals(priorSnapshot, _snapshot)) { QueueIconUpdate(); return; }
@@ -702,7 +762,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (identical && !manual)
             {
                 _removed.ExceptWith(pendingRemovals);
-                if (_canvases.Count == 0 && _state.NeedsDesktopCanvas(_hidden)) _ = ApplyDesktopPresentationAsync();
+                if ((_canvases.Count != 0) != _state.NeedsDesktopCanvas(_hidden)) _ = ApplyDesktopPresentationAsync();
                 return;
             }
 
@@ -730,7 +790,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (!_disposed && _snapshot == priorSnapshot && ++_refreshRetries <= 3) _desktopDebounce.Start();
             else _log(error);
         }
-        finally { FinishActivity(); }
+        finally { _readingCatalog = false; FinishActivity(); }
     }
 
     private static async Task<DesktopIconSnapshot> ReadSettledIconCatalogAsync(DesktopIconSnapshot? prior,

@@ -33,6 +33,7 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
     internal Func<bool, string> CreateItem { get; init; } = DesktopShellActions.CreateDesktopItem;
     internal Action<Window>? NewFolder { get; init; }
     internal Action<Window, bool>? History { get; init; }
+    internal Action<string[]>? Recycled { get; init; }
     internal Action? FilesChanged { get; init; }
     internal Action<int>? Zoom { get; init; }
     internal event Action? CutChanged;
@@ -458,10 +459,12 @@ internal sealed class DesktopItemCommands(Action<DesktopIcon> open, Action<strin
 
     internal void Recycle(Window window, IReadOnlyList<DesktopIcon> selection)
     {
-        if (selection.Count != 0 && Try(() => DesktopShellActions.Recycle(new WindowInteropHelper(window).Handle,
+        string[] deleted = [];
+        if (selection.Count != 0 && Try(() => deleted = DesktopShellActions.Recycle(new WindowInteropHelper(window).Handle,
             selection.Where(icon => !icon.IsShellItem).Select(icon => icon.Target))))
         {
             FilesChanged?.Invoke();
+            if (deleted.Length != 0) Recycled?.Invoke(deleted);
             refresh();
         }
     }

@@ -15,15 +15,28 @@ public static class DesktopPlacement
         var area = monitor.WorkArea;
         originX = Math.Clamp(originX, area.Left, Math.Max(area.Left, area.Right - iconSize));
         originY = Math.Clamp(originY, area.Top, Math.Max(area.Top, area.Bottom - cellHeight));
-        var used = occupied.Where(item => item.Monitor.Equals(monitor.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
         var columns = Math.Max(0, (area.Right - originX - iconSize + cellWidth) / cellWidth);
         var rows = Math.Max(0, (area.Bottom - originY) / cellHeight);
-        var slots = from column in Enumerable.Range(0, columns)
-                    from row in Enumerable.Range(0, rows)
-                    let x = originX + column * cellWidth
-                    let y = originY + row * cellHeight
-                    where !used.Any(item => Overlaps(item.X, item.Y, x, y, cellWidth, cellHeight))
-                    select new DesktopGridSlot(column, row, x, y);
+        // 一个未对齐的图标最多覆盖四格。按原有严格相交条件标记，避免逐格扫描全部图标。
+        var blocked = new bool[columns * rows];
+        foreach (var item in occupied)
+        {
+            if (!item.Monitor.Equals(monitor.Name, StringComparison.OrdinalIgnoreCase)) continue;
+            var left = (int)Math.Floor((item.X - originX) / (double)cellWidth);
+            var top = (int)Math.Floor((item.Y - originY) / (double)cellHeight);
+            for (var col = Math.Max(0, left); col <= left + 1 && col < columns; col++)
+                for (var row = Math.Max(0, top); row <= top + 1 && row < rows; row++)
+                    if (Overlaps(item.X, item.Y, originX + col * cellWidth, originY + row * cellHeight, cellWidth, cellHeight))
+                        blocked[col * rows + row] = true;
+        }
+        IEnumerable<DesktopGridSlot> Available()
+        {
+            for (var col = 0; col < columns; col++)
+                for (var row = 0; row < rows; row++)
+                    if (!blocked[col * rows + row])
+                        yield return new(col, row, originX + col * cellWidth, originY + row * cellHeight);
+        }
+        var slots = Available();
         // 先按桌面逐列生成，离鼠标同样近的空格仍保持固定顺序。
         return near is not { } point ? slots : slots.OrderBy(slot =>
             Math.Pow(point.X - (slot.X + iconSize / 2.0), 2) + Math.Pow(point.Y - (slot.Y + iconSize / 2.0), 2));

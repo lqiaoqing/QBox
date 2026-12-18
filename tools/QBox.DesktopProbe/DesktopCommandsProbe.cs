@@ -122,6 +122,36 @@ internal static class DesktopCommandsProbe
             state = state with { Fences = [] };
             Check(Apply(false) == DesktopHistoryResult.Shell && calls == 3, "历史边界");
             Check(Apply(false) == DesktopHistoryResult.None && calls == 3, "失效布局不能改写状态");
+            // 使用私有目录模拟 Shell 执行端，绝不触发用户的全局撤销栈。
+            var before = PathOf("history-a.txt");
+            var after = PathOf("history-b.txt");
+            File.WriteAllText(before, "history");
+            var isolated = new DesktopLayoutHistory();
+            var keys = new DesktopItemCommands(_ => { }, (_, _) => { }, () => { },
+                message => throw new InvalidDataException(message), (_, _) => false)
+            {
+                History = (_, redo) => Check(isolated.Apply(redo, state, _ => false, () =>
+                {
+                    var item = new DesktopShellMenuItem(redo ? "恢复 重命名(&R)\tCtrl+Y" : "撤消 重命名(&U)\tCtrl+Z");
+                    if (DesktopBackgroundMenu.Classify(item) != (redo ? DesktopMenuSlot.Redo : DesktopMenuSlot.Undo)) return false;
+                    File.Move(redo ? before : after, redo ? after : before);
+                    return true;
+                }) == DesktopHistoryResult.Shell, "历史命令分发")
+            };
+            var host = new Window();
+            for (var round = 0; round < 30; round++)
+            {
+                File.Move(before, after);
+                isolated.FileOperation();
+                if (!keys.HandleKey(host, Key.Z, ModifierKeys.Control, [], () => { }, host) ||
+                    !File.Exists(before) || File.Exists(after) ||
+                    !keys.HandleKey(host, Key.Y, ModifierKeys.Control, [], () => { }, host) ||
+                    !File.Exists(after) || File.Exists(before) || File.ReadAllText(after) != "history")
+                    throw new InvalidDataException($"第 {round + 1} 轮历史文件校验失败");
+                File.Move(after, before);
+            }
+            host.Close();
+            Check(File.Exists(before), "隔离文件撤销与重做 30 轮（模拟 Shell 命令）");
             Check(DesktopOrganizer.WheelSize(48, 3) == 60 && DesktopOrganizer.WheelSize(60, -3) == 48 &&
                 DesktopOrganizer.WheelSize(16, -1) == 16 && DesktopOrganizer.WheelSize(256, 1) == 256, "滚轮缩放和边界");
             Console.WriteLine("Desktop commands probe passed");

@@ -43,9 +43,8 @@ internal sealed partial class DesktopOrganizer
         return (originX, originY, metrics);
     }
 
-    private static bool IsOnGrid(Screen screen, DesktopIconSnapshot snapshot, int? iconSize, int x, int y)
+    private static bool IsOnGrid(int originX, int originY, DesktopIconMetrics metrics, int x, int y)
     {
-        var (originX, originY, metrics) = GridGeometry(screen, snapshot, iconSize);
         return x >= originX && y >= originY &&
             (x - originX) % metrics.CellWidth == 0 &&
             (y - originY) % metrics.CellHeight == 0;
@@ -71,6 +70,8 @@ internal sealed partial class DesktopOrganizer
         var saved = state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var screens = Screen.AllScreens;
         var monitors = screens.Select(DesktopDisplay.Geometry).ToArray();
+        // 同一轮布局的 DPI、原生网格锚点和工作区一致，下一轮重新读取以支持热插拔。
+        var geometry = screens.ToDictionary(s => s.DeviceName, s => GridGeometry(s, snapshot, state.LooseIconSize));
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
         var accepted = new List<DesktopLoosePosition>(loose.Length);
         var ordered = loose.OrderBy(icon => newLocations?.ContainsKey(icon.Target) == true)
@@ -91,11 +92,11 @@ internal sealed partial class DesktopOrganizer
             }
             var native = icon.Position;
             var fallback = icon.HasNativePosition ? Screen.FromPoint(new(native.X, native.Y)) : Screen.PrimaryScreen!;
-            var monitor = DesktopDisplay.Geometry(fallback);
             var known = saved.TryGetValue(icon.Target, out var prior);
             var screen = screens.FirstOrDefault(item => item.DeviceName == (prior?.Anchor?.Monitor ?? prior?.Monitor)) ?? fallback;
-            var targetMonitor = DesktopDisplay.Geometry(screen);
-            var (originX, originY, metrics) = GridGeometry(screen, snapshot, state.LooseIconSize);
+            var targetMonitor = monitors.FirstOrDefault(item => item.Name == screen.DeviceName) ?? DesktopDisplay.Geometry(screen);
+            var (originX, originY, metrics) = geometry.TryGetValue(screen.DeviceName, out var grid)
+                ? grid : GridGeometry(screen, snapshot, state.LooseIconSize);
             DesktopLoosePosition candidate;
             if (known)
             {
@@ -104,11 +105,11 @@ internal sealed partial class DesktopOrganizer
             }
             else
             {
-                candidate = DesktopPlacement.Capture(icon.Target, monitor, 0, 0, native.X, native.Y);
+                candidate = DesktopPlacement.Capture(icon.Target, targetMonitor, 0, 0, native.X, native.Y);
                 var area = screen.WorkingArea;
                 // 确保所有新散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
                 if (!icon.HasNativePosition || !area.Contains(candidate.X, candidate.Y) ||
-                    !IsOnGrid(screen, snapshot, state.LooseIconSize, candidate.X, candidate.Y) ||
+                    !IsOnGrid(originX, originY, metrics, candidate.X, candidate.Y) ||
                     accepted.Any(item => item.Monitor == candidate.Monitor &&
                         DesktopPlacement.Overlaps(item.X, item.Y, candidate.X, candidate.Y, metrics.CellWidth, metrics.CellHeight)))
                 {
@@ -163,6 +164,7 @@ internal sealed partial class DesktopOrganizer
             !_state.Assignments.Any(assignment => assignment.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase))).ToList();
         var screen = Screen.FromPoint(new((int)point.X, (int)point.Y));
         var monitor = DesktopDisplay.Geometry(screen);
+        var (originX, originY, metrics) = GridGeometry(screen, _snapshot, _state.LooseIconSize);
         var prior = _state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var anchor = prior.GetValueOrDefault(targets[0]);
         var planned = new List<DesktopGridSlot>(targets.Length);
@@ -173,9 +175,11 @@ internal sealed partial class DesktopOrganizer
             if (anchor != null && prior.TryGetValue(target, out var entry) &&
                 entry.Monitor.Equals(anchor.Monitor, StringComparison.OrdinalIgnoreCase))
                 preferred = new Point(point.X + (entry.X - anchor.X), point.Y + (entry.Y - anchor.Y));
-            var slot = FindLooseSlots(screen, _snapshot, _state.LooseIconSize, occupied, preferred).Cast<DesktopGridSlot?>().FirstOrDefault()
-                ?? FindLooseSlots(screen, _snapshot, _state.LooseIconSize, occupied, point).Cast<DesktopGridSlot?>().FirstOrDefault();
-            if (slot is not { } picked) return [];
+            // 首选点只影响距离排序，不影响空格集合；同屏多选共用网格。
+            var picked = DesktopPlacement.FreeSlots(monitor, originX, originY, metrics.CellWidth, metrics.CellHeight,
+                metrics.IconSize, occupied, (preferred.X - metrics.IconOffsetX, preferred.Y - metrics.IconOffsetY))
+                .FirstOrDefault(new DesktopGridSlot(-1, -1, 0, 0));
+            if (picked.Column < 0) return [];
             planned.Add(picked);
             occupied.Add(DesktopPlacement.Capture(target, monitor, picked.Column, picked.Row, picked.X, picked.Y));
         }
@@ -194,8 +198,17 @@ internal sealed partial class DesktopOrganizer
         var layout = _state.LooseLayout.Where(item => !changed.Contains(item.Target));
         var added = accepted.Zip(placements, (target, slot) =>
             DesktopPlacement.Capture(target, monitor, slot.Column, slot.Row, slot.X, slot.Y));
+        var looseOnly = !_externalTransfer && _canvases.ContainsKey(screen.DeviceName) &&
+            !_state.Assignments.Any(item => changed.Contains(item.Target)) &&
+            !_state.Fences.Any(fence => fence.PinnedTargets?.Any(changed.Contains) == true);
         if (!SaveMovement(_state.Assign(accepted, null) with { LooseSortMode = null, LooseLayout = [.. layout, .. added] })) return false;
-        _ = ApplyDesktopPresentationAsync();
+        // 散放图标换位置不改变格子、挂件或宿主；跨屏后仍需按目标 DPI 请求位图。
+        if (looseOnly)
+        {
+            LoadMissingImages();
+            PresentCanvases();
+        }
+        else _ = ApplyDesktopPresentationAsync();
         return true;
     }
 
@@ -305,11 +318,7 @@ internal sealed partial class DesktopOrganizer
             }
         }
         if (!Save(next with { LooseLayout = CompleteLooseLayout(next, _snapshot) })) return;
-        // 滚轮连续输入时撤销上一个尺寸的排队任务，当前位图保留到新结果可用。
-        _icons.CancelPending();
-        _imageRevision++;
-        _imageSizes.Clear();
-        LoadMissingImages();
+        LoadMissingImages(resizing: true);
         PresentCanvases();
     }
 

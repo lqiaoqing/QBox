@@ -52,6 +52,18 @@ internal sealed class ShellIconLoader : IDisposable
         catch (TimeoutException) { }
     }
 
+    internal void CancelObsoleteSizes(IReadOnlyDictionary<string, int> sizes)
+    {
+        lock (_gate)
+        {
+            // 只筛掉旧尺寸，保留同一加载器中格子的排队请求。已取走的任务由回调核验尺寸。
+            var count = _pending.Count;
+            for (var i = 0; i < count && _pending.TryTake(out var request); i++)
+                if (!sizes.TryGetValue(request.Key.Path, out var size) || request.Key.Size == size)
+                    _pending.Add(request);
+        }
+    }
+
     public void CancelPending()
     {
         lock (_gate)

@@ -37,6 +37,9 @@ public sealed record DesktopBackgroundMenu(IReadOnlyDictionary<DesktopMenuSlot, 
             "open in terminal" or "open in windows terminal" or "在终端中打开" or "在 windows 终端中打开" => DesktopMenuSlot.Terminal,
             "display settings" or "显示设置" => DesktopMenuSlot.Display,
             "personalize" or "个性化" => DesktopMenuSlot.Personalize,
+            // 简体中文 Shell 使用“恢复 重命名(&R)”，仅识别带系统助记键的恢复命令，避免匹配恢复工具。
+            _ when (label == "恢复" || label.StartsWith("恢复 ", StringComparison.Ordinal)) &&
+                item.Label.Contains("(&R)", StringComparison.OrdinalIgnoreCase) => DesktopMenuSlot.Redo,
             _ when label == "redo" || label.StartsWith("redo ", StringComparison.Ordinal) ||
                 label.StartsWith("重做", StringComparison.Ordinal) || label.StartsWith("恢复操作", StringComparison.Ordinal) => DesktopMenuSlot.Redo,
             _ when label == "undo" || label.StartsWith("undo ", StringComparison.Ordinal) ||

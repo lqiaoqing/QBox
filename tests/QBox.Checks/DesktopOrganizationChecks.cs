@@ -88,6 +88,13 @@ internal static class DesktopOrganizationChecks
                 var slots = DesktopPlacement.FreeSlots(monitor, -1920, -300, cell, cell, iconSize,
                     [occupied, otherScreen], (x, y)).Take(5).ToArray();
                 Equal(5, slots.Length);
+                // 对比原逐格相交算法，覆盖负坐标、非对齐占位、跨屏和等距排序。
+                var mixed = new[] { occupied with { X = x + 1, Y = y - 1 },
+                    occupied with { X = -1921, Y = -301 }, otherScreen };
+                var expected = DesktopPlacement.FreeSlots(monitor, -1920, -300, cell, cell, iconSize, [], (x, y))
+                    .Where(slot => !mixed.Any(p => p.Monitor == monitor.Name &&
+                        DesktopPlacement.Overlaps(slot.X, slot.Y, p.X, p.Y, cell, cell)));
+                True(expected.SequenceEqual(DesktopPlacement.FreeSlots(monitor, -1920, -300, cell, cell, iconSize, mixed, (x, y))));
                 True(slots.SequenceEqual(DesktopPlacement.FreeSlots(monitor, -1920, -300, cell, cell, iconSize,
                     [occupied, otherScreen], (x, y)).Take(5)));
                 for (var index = 0; index < slots.Length; index++)
@@ -401,6 +408,10 @@ internal static class DesktopOrganizationChecks
             var plan = DesktopBackgroundMenu.Plan(items);
             Equal(5, plan.Primary[DesktopMenuSlot.Paste]);
             Equal(6, plan.Primary[DesktopMenuSlot.Undo]);
+            Equal(DesktopMenuSlot.Redo, DesktopBackgroundMenu.Classify(new("恢复 重命名(&R)\tCtrl+Y")));
+            Equal(DesktopMenuSlot.Redo, DesktopBackgroundMenu.Classify(new("恢复(&R)")));
+            Equal(DesktopMenuSlot.Extension, DesktopBackgroundMenu.Classify(new("恢复以前的版本(&V)")));
+            Equal(DesktopMenuSlot.Extension, DesktopBackgroundMenu.Classify(new("恢复 数据备份")));
             Equal(7, plan.Primary[DesktopMenuSlot.New]);
             Equal(11, plan.Primary[DesktopMenuSlot.Terminal]);
             Equal(13, plan.Primary[DesktopMenuSlot.Display]);
