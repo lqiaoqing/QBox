@@ -82,7 +82,9 @@ public sealed record DesktopSettings(
     string[]? RadialMenuHidden = null,
     bool NotesSidebarCollapsed = false,
     bool RadialMenuCtrlDefaultMigrated = false,
-    string? LastPromptedUpdateVersion = null);
+    string? LastPromptedUpdateVersion = null,
+    bool NotesSyncEnabled = false,
+    string NotesSyncDeviceAlias = "电脑 A");
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)

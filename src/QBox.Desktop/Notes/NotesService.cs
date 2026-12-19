@@ -10,12 +10,14 @@ using System.Windows;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using QBox.Core.Notes;
+using QBox.Core.Notes.Sync;
 using QBox.Windows.Clipboard;
+using QBox.Windows.Notes;
 
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 速记桌面服务：协调 NotesStore 持久化、400ms 防抖草稿（文本+附件）、原图贴图展示、纯文本回贴与变更通知。
+/// 速记桌面服务：协调 NotesStore 持久化、400ms 防抖草稿（文本+附件）、原图贴图展示、纯文本回贴、坚果云同步接入与变更通知。
 /// </summary>
 internal sealed class NotesService
 {
@@ -26,13 +28,16 @@ internal sealed class NotesService
     private readonly Func<nint, Task<string?>> _grabSelectionAsync;
     private readonly DispatcherTimer _draftTimer;
     private NotesStore _store;
+    private SyncCoordinator? _sync;
+    private StoreWriteLock? _writeLock;
+    private string _syncBackupDirectory = "";
     private readonly Dictionary<(string Path, int Width, DateTime Stamp), WeakReference<BitmapImage>> _thumbnails = new();
     // 两个窗口可同时修改同一张卡片，按目录和入口隔离未提交的内容。
-    internal sealed record EditDraft(NoteCard Original, NoteDraft Draft);
+    internal sealed record EditDraft(NoteCard Original, NoteDraft Draft, string[]? BaseTipRevisionIds = null);
     private readonly Dictionary<(string Directory, bool Compact, string Id), EditDraft> _edits = new();
     public EditDraft? GetEdit(bool compact, string id) => _edits.GetValueOrDefault((StorageDirectory, compact, id));
     public void RememberEdit(bool compact, NoteCard original, NoteDraft draft) =>
-        _edits[(StorageDirectory, compact, original.Id)] = new(original, draft);
+        _edits[(StorageDirectory, compact, original.Id)] = new(original, draft, _sync?.GetCurrentTipIds(original.Id));
     public void ForgetEdit(bool compact, string id) => _edits.Remove((StorageDirectory, compact, id));
 
     private NoteDraft _draft = NoteDraft.Empty;
@@ -61,10 +66,43 @@ internal sealed class NotesService
 
     public event Action? Changed;
     public event Action<object?>? DraftChanged;
+    public event Action<SyncStatusSnapshot>? SyncStatusChanged;
 
     public string StorageDirectory => _store.DirectoryPath;
     public string? LoadWarning => _loadWarning;
     public NoteDraft CurrentDraft => _draft;
+    public SyncCoordinator? SyncCoordinator => _sync;
+    public bool IsSyncEnabled => _sync?.IsEnabled == true;
+    public SyncStatusSnapshot SyncStatus => _sync?.Status ?? SyncStatusSnapshot.Disabled;
+
+    public void ConfigureSync(string backupRootDirectory, ICloudNoteStore? cloudClient = null)
+    {
+        _syncBackupDirectory = Path.GetFullPath(backupRootDirectory);
+        _writeLock?.Dispose();
+        _writeLock = StoreWriteLock.TryAcquire(_store.DirectoryPath, out _);
+        _sync = new SyncCoordinator(_store, _syncBackupDirectory);
+        _sync.StatusChanged += OnSyncStatusChanged;
+        if (cloudClient != null) _sync.AttachCloudClient(cloudClient);
+        SyncStatusChanged?.Invoke(_sync.Status);
+    }
+
+    public void ShutdownSync()
+    {
+        if (_sync != null)
+        {
+            _sync.StatusChanged -= OnSyncStatusChanged;
+            _sync.BumpSessionEpoch();
+        }
+        _writeLock?.Dispose();
+        _writeLock = null;
+    }
+
+    private void OnSyncStatusChanged(SyncStatusSnapshot snapshot)
+    {
+        if (_dispatcher.HasShutdownStarted) return;
+        if (_dispatcher.CheckAccess()) SyncStatusChanged?.Invoke(snapshot);
+        else _dispatcher.BeginInvoke(() => SyncStatusChanged?.Invoke(snapshot));
+    }
 
     /// <summary>
     /// 防抖保存未发送草稿（正文 + 待发送图片附件）至独立的 notes/draft.json，避免每次按键重写 settings.json。
@@ -109,9 +147,25 @@ internal sealed class NotesService
         FlushDraft();
         var full = Path.GetFullPath(nextDirectory);
         if (string.Equals(full, _store.DirectoryPath, StringComparison.OrdinalIgnoreCase)) return;
+        // 切换目录前递增会话代次并停发旧同步任务，确保旧回调不能写入新目录。
+        if (_sync != null)
+        {
+            _sync.StatusChanged -= OnSyncStatusChanged;
+            _sync.BumpSessionEpoch();
+            _sync.Disconnect();
+        }
+        _writeLock?.Dispose();
+        _writeLock = null;
         _store = new NotesStore(full);
         _thumbnails.Clear();
         LoadStore(null);
+        if (!string.IsNullOrEmpty(_syncBackupDirectory))
+        {
+            _writeLock = StoreWriteLock.TryAcquire(_store.DirectoryPath, out _);
+            _sync = new SyncCoordinator(_store, _syncBackupDirectory);
+            _sync.StatusChanged += OnSyncStatusChanged;
+            SyncStatusChanged?.Invoke(_sync.Status);
+        }
         NotifyChanged();
         DraftChanged?.Invoke(null);
     }
@@ -126,13 +180,16 @@ internal sealed class NotesService
     public NoteCard Create(string content, string? sourceTitle = null, IReadOnlyList<string>? attachments = null, bool isPinned = false)
     {
         var card = _store.Create(content, sourceTitle, attachments, isPinned);
+        _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put);
         NotifyChanged();
         return card;
     }
 
-    public NoteCard? Update(string id, string content, IReadOnlyList<string>? attachments = null, Action? beforeNotify = null)
+    public NoteCard? Update(string id, string content, IReadOnlyList<string>? attachments = null, Action? beforeNotify = null, string[]? baseTipRevisionIds = null)
     {
+        var tips = baseTipRevisionIds ?? _sync?.GetCurrentTipIds(id);
         var card = _store.Update(id, content, attachments);
+        if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put, tips);
         if (card != null) beforeNotify?.Invoke();
         if (card != null) NotifyChanged();
         return card;
@@ -140,48 +197,79 @@ internal sealed class NotesService
 
     public NoteCard? ToggleTodo(string id, int lineIndex)
     {
+        var tips = _sync?.GetCurrentTipIds(id);
         var card = _store.ToggleTodo(id, lineIndex);
+        if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put, tips);
         if (card != null) NotifyChanged();
         return card;
     }
 
     public NoteCard? TogglePin(string id)
     {
+        var tips = _sync?.GetCurrentTipIds(id);
         var card = _store.TogglePin(id);
+        if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put, tips);
         if (card != null) NotifyChanged();
         return card;
     }
 
     public NoteCard? ToggleArchive(string id)
     {
+        var tips = _sync?.GetCurrentTipIds(id);
         var card = _store.ToggleArchive(id);
+        if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put, tips);
         if (card != null) NotifyChanged();
         return card;
     }
 
     public NoteCard? MoveToTrash(string id)
     {
+        var tips = _sync?.GetCurrentTipIds(id);
         var card = _store.MoveToTrash(id);
+        if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Trash, tips);
         if (card != null) NotifyChanged();
         return card;
     }
 
     public int MoveManyToTrash(IReadOnlyList<string> cardIds)
     {
+        var opId = Guid.NewGuid().ToString("N");
         var moved = _store.MoveManyToTrash(cardIds);
+        if (moved > 0 && _sync != null)
+        {
+            foreach (var id in cardIds)
+            {
+                var card = _store.GetById(id);
+                if (card is { IsDeleted: true })
+                    _sync.RecordLocalCardChange(card, SyncRevisionKind.Trash, operationId: opId);
+            }
+        }
         if (moved > 0) NotifyChanged();
         return moved;
     }
 
     public NoteCard? RestoreFromTrash(string id)
     {
+        var tips = _sync?.GetCurrentTipIds(id);
         var card = _store.RestoreFromTrash(id);
+        if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Restore, tips);
         if (card != null) NotifyChanged();
         return card;
     }
 
     public bool DeletePermanently(string id)
     {
+        if (IsSyncEnabled)
+        {
+            // 同步库中改为追加删除标记，保留历史与图片以便恢复。
+            var existing = _store.GetById(id);
+            if (existing == null) return false;
+            var tips = _sync?.GetCurrentTipIds(id);
+            _store.RemoveCardMarkerFromSync(id);
+            _sync?.RecordLocalCardChange(existing with { IsDeleted = true }, SyncRevisionKind.Remove, tips);
+            NotifyChanged();
+            return true;
+        }
         var ok = _store.DeletePermanently(id);
         if (ok) NotifyChanged();
         return ok;
@@ -189,6 +277,20 @@ internal sealed class NotesService
 
     public int EmptyTrash()
     {
+        if (IsSyncEnabled)
+        {
+            var trashed = _store.Query(new NoteQuery(Filter: NoteFilterKind.Trash));
+            if (trashed.Length == 0) return 0;
+            var opId = Guid.NewGuid().ToString("N");
+            foreach (var card in trashed)
+            {
+                var tips = _sync?.GetCurrentTipIds(card.Id);
+                _store.RemoveCardMarkerFromSync(card.Id);
+                _sync?.RecordLocalCardChange(card with { IsDeleted = true }, SyncRevisionKind.Remove, tips, opId);
+            }
+            NotifyChanged();
+            return trashed.Length;
+        }
         var count = _store.EmptyTrash();
         if (count > 0) NotifyChanged();
         return count;
@@ -197,6 +299,7 @@ internal sealed class NotesService
     public bool TogglePinTag(string tag)
     {
         var pinned = _store.TogglePinTag(tag);
+        _sync?.RecordLocalPinTagChange(tag, pinned);
         NotifyChanged();
         return pinned;
     }
@@ -204,13 +307,33 @@ internal sealed class NotesService
     public TagRenameResult RenameTag(string oldTag, string newTag)
     {
         var result = _store.RenameTag(oldTag, newTag);
-        if (result.Status == TagRenameStatus.Success) NotifyChanged();
+        if (result.Status == TagRenameStatus.Success)
+        {
+            if (_sync != null)
+            {
+                var opId = Guid.NewGuid().ToString("N");
+                foreach (var card in _store.Query(new NoteQuery(Tag: newTag)))
+                    _sync.RecordLocalCardChange(card, SyncRevisionKind.Put, operationId: opId);
+            }
+            NotifyChanged();
+        }
         return result;
     }
 
     public int DeleteTag(string tag, bool moveCardsToTrash)
     {
+        var affectedCards = _sync != null ? _store.Query(new NoteQuery(Tag: tag)) : [];
         var affected = _store.DeleteTag(tag, moveCardsToTrash);
+        if (affected > 0 && _sync != null)
+        {
+            var opId = Guid.NewGuid().ToString("N");
+            foreach (var card in affectedCards)
+            {
+                var latest = _store.GetById(card.Id);
+                if (latest != null)
+                    _sync.RecordLocalCardChange(latest, moveCardsToTrash ? SyncRevisionKind.Trash : SyncRevisionKind.Put, operationId: opId);
+            }
+        }
         NotifyChanged();
         return affected;
     }
@@ -218,6 +341,19 @@ internal sealed class NotesService
     public NoteCard MergeCards(IReadOnlyList<string> cardIds, bool archiveOriginals = true)
     {
         var merged = _store.MergeCards(cardIds, archiveOriginals);
+        if (_sync != null)
+        {
+            var opId = Guid.NewGuid().ToString("N");
+            _sync.RecordLocalCardChange(merged, SyncRevisionKind.Put, [], opId);
+            if (archiveOriginals)
+            {
+                foreach (var id in cardIds)
+                {
+                    var orig = _store.GetById(id);
+                    if (orig != null) _sync.RecordLocalCardChange(orig, SyncRevisionKind.Put, operationId: opId);
+                }
+            }
+        }
         NotifyChanged();
         return merged;
     }
@@ -440,7 +576,7 @@ internal sealed class NotesService
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         {
             _log(error);
-            _loadWarning = "速记索引无法读取，已保留原文件；请恢复 index.json 后重启。";
+            _loadWarning = "速记索引无法读取或缺少 index.json，已保留原文件且禁用自动清理；请恢复后重启。";
         }
     }
 

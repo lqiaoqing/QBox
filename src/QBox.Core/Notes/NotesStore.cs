@@ -40,9 +40,111 @@ public sealed class NotesStore
     public string CardsDirectoryPath => _cardsDirectory;
     public string AssetsDirectoryPath => _assetsDirectory;
 
+    /// <summary>启用同步保护时禁止基于当前引用的孤儿附件清理，保护历史/冲突/队列/草稿资源。</summary>
+    public bool SyncProtectionEnabled { get; set; }
+
     public int Count
     {
         get { lock (_gate) return _cards.Count; }
+    }
+
+    /// <summary>
+    /// 在执行 Load 或任何清理之前做只读健康盘点，避免把缺索引或损坏库误判为空库。
+    /// </summary>
+    public Sync.StoreHealthReport InspectHealth()
+    {
+        var issues = new List<string>();
+        bool hasMissingIndexWithData = false, hasCorruptJson = false, hasDuplicateIds = false, hasMissingAssets = false;
+        int cardCount = 0, assetCount = 0;
+        long totalAssetBytes = 0;
+
+        var hasCardsDir = Directory.Exists(_cardsDirectory) && Directory.EnumerateFiles(_cardsDirectory, "*.md").Any();
+        var hasAssetsDir = Directory.Exists(_assetsDirectory) && Directory.EnumerateFiles(_assetsDirectory).Any();
+        var hasSyncDir = Directory.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName));
+        var indexExists = File.Exists(_indexPath);
+
+        if (hasAssetsDir)
+        {
+            foreach (var file in Directory.EnumerateFiles(_assetsDirectory))
+            {
+                assetCount++;
+                try { totalAssetBytes += new FileInfo(file).Length; } catch { }
+            }
+        }
+
+        if (!indexExists)
+        {
+            if (hasCardsDir || hasAssetsDir || hasSyncDir)
+            {
+                hasMissingIndexWithData = true;
+                issues.Add("检测到 cards/assets 或同步记录存在，但 index.json 缺失；已阻止当作空库加载与自动清理");
+            }
+            return new Sync.StoreHealthReport(
+                IsHealthy: !hasMissingIndexWithData,
+                IsEmpty: !hasCardsDir && !hasAssetsDir && !hasSyncDir,
+                HasMissingIndexWithData: hasMissingIndexWithData,
+                HasCorruptJson: false,
+                HasDuplicateIds: false,
+                HasMissingAssets: false,
+                HasExternalMarkdownDrift: false,
+                Issues: [.. issues],
+                CardCount: 0,
+                AssetCount: assetCount,
+                TotalAssetBytes: totalAssetBytes);
+        }
+
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<NotesIndexSnapshot>(File.ReadAllBytes(_indexPath), JsonOptions);
+            if (snapshot is not { Version: 1, Cards: not null } ||
+                snapshot.Cards.Any(card => card == null || string.IsNullOrWhiteSpace(card.Id) || card.Content == null || card.Tags == null || card.Attachments == null))
+            {
+                hasCorruptJson = true;
+                issues.Add("index.json 结构无效，已保留原文件并阻止写入");
+            }
+            else
+            {
+                cardCount = snapshot.Cards.Length;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var card in snapshot.Cards)
+                {
+                    if (!seen.Add(card.Id))
+                    {
+                        hasDuplicateIds = true;
+                        issues.Add($"发现重复卡片 ID：{card.Id}");
+                    }
+                    foreach (var rel in card.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(card.Content)))
+                    {
+                        try
+                        {
+                            var full = ResolveAttachmentPath(rel);
+                            if (!File.Exists(full)) hasMissingAssets = true;
+                        }
+                        catch { hasMissingAssets = true; }
+                    }
+                }
+                if (hasMissingAssets)
+                    issues.Add("部分卡片引用的图片附件缺失，已保留原记录并禁止自动清理");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            hasCorruptJson = true;
+            issues.Add($"index.json 无法解析：{error.Message}");
+        }
+
+        return new Sync.StoreHealthReport(
+            IsHealthy: !hasMissingIndexWithData && !hasCorruptJson && !hasDuplicateIds && !hasMissingAssets,
+            IsEmpty: cardCount == 0 && assetCount == 0 && !hasCardsDir,
+            HasMissingIndexWithData: hasMissingIndexWithData,
+            HasCorruptJson: hasCorruptJson,
+            HasDuplicateIds: hasDuplicateIds,
+            HasMissingAssets: hasMissingAssets,
+            HasExternalMarkdownDrift: false,
+            Issues: [.. issues],
+            CardCount: cardCount,
+            AssetCount: assetCount,
+            TotalAssetBytes: totalAssetBytes);
     }
 
     public void Load()
@@ -50,6 +152,13 @@ public sealed class NotesStore
         lock (_gate)
         {
             _loadBlocked = true;
+            // 启动加载前先执行只读盘点：缺索引但有数据文件或重复 ID 时绝不当成空库或执行清理。
+            var health = InspectHealth();
+            if (health.HasMissingIndexWithData)
+                throw new InvalidDataException("检测到速记数据或同步记录但缺少 index.json，已保留全部原件并停止自动清理。");
+            if (health.HasDuplicateIds)
+                throw new InvalidDataException("检测到重复卡片 ID，已保留原文件并阻止覆盖写入。");
+
             var (loaded, pinnedTags) = ReadIndex(allowMissing: true);
             _cards.Clear();
             _pinnedTags.Clear();
@@ -60,7 +169,22 @@ public sealed class NotesStore
             _loadBlocked = false;
             _draft = ReadDraftLocked();
             SortCardsLocked();
-            if (loaded.Length > 0) CleanupOrphanAssetsLocked();
+            if (loaded.Length > 0 && !SyncProtectionEnabled && !health.HasMissingAssets)
+                CleanupOrphanAssetsLocked();
+        }
+    }
+
+    /// <summary>供备份校验器在隔离目录只读试读，不触发任何清理或写入。</summary>
+    internal void LoadReadOnlyForVerification()
+    {
+        lock (_gate)
+        {
+            var (loaded, pinnedTags) = ReadIndex(allowMissing: false);
+            _cards.Clear();
+            _pinnedTags.Clear();
+            _cards.AddRange(loaded);
+            foreach (var tag in pinnedTags)
+                if (!string.IsNullOrWhiteSpace(tag)) _pinnedTags.Add(tag.Trim());
         }
     }
 
@@ -106,12 +230,23 @@ public sealed class NotesStore
         ArgumentNullException.ThrowIfNull(imageBytes);
         if (imageBytes.Length == 0) throw new ArgumentException("附件内容不能为空", nameof(imageBytes));
         var normalizedExt = string.IsNullOrWhiteSpace(extension) ? ".png" : (extension.StartsWith('.') ? extension.ToLowerInvariant() : "." + extension.ToLowerInvariant());
-        var hash = Convert.ToHexString(SHA256.HashData(imageBytes)).ToLowerInvariant()[..24];
+        var fullSha = Convert.ToHexString(SHA256.HashData(imageBytes)).ToLowerInvariant();
+        var hash = fullSha[..24];
         var relative = Path.Combine("assets", hash + normalizedExt);
         var fullPath = ResolveAttachmentPath(relative);
         lock (_gate)
         {
             Directory.CreateDirectory(_assetsDirectory);
+            if (File.Exists(fullPath))
+            {
+                // 前 24 位碰撞但字节不同时绝不覆盖已有文件，自动改用完整 64 位 SHA-256 命名。
+                var existingBytes = File.ReadAllBytes(fullPath);
+                if (!existingBytes.AsSpan().SequenceEqual(imageBytes))
+                {
+                    relative = Path.Combine("assets", fullSha + normalizedExt);
+                    fullPath = ResolveAttachmentPath(relative);
+                }
+            }
             if (!File.Exists(fullPath))
             {
                 var temp = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -849,9 +984,58 @@ public sealed class NotesStore
     // 编辑中的行内图尚未写入卡片，清理其他卡片时也需要保留。
     public Func<IEnumerable<NoteDraft>>? PendingDrafts { get; set; }
 
+    /// <summary>同步入站专用：按权威修订内容直接写入/更新卡片，不触发本地出站回环。</summary>
+    internal NoteCard UpsertCardFromSync(
+        string id,
+        string content,
+        string[] attachments,
+        string sourceTitle,
+        bool isPinned,
+        bool isArchived,
+        bool isDeleted,
+        DateTimeOffset? deletedAt,
+        DateTimeOffset createdAt,
+        DateTimeOffset updatedAt)
+    {
+        var card = BuildCard(id, content, NormalizeAttachments(attachments), sourceTitle, isPinned, isArchived, isDeleted, deletedAt, createdAt, updatedAt);
+        lock (_gate)
+        {
+            var index = _cards.FindIndex(item => string.Equals(item.Id, id, StringComparison.Ordinal));
+            if (index >= 0) _cards[index] = card;
+            else _cards.Add(card);
+            SortCardsLocked();
+            WriteMarkdownLocked(card);
+            SaveIndexLocked();
+        }
+        return card;
+    }
+
+    /// <summary>同步入站专用：仅从当前卡片视图移除（保留历史/图片资产以便恢复）。</summary>
+    public void RemoveCardMarkerFromSync(string id)
+    {
+        lock (_gate)
+        {
+            var removed = _cards.RemoveAll(item => string.Equals(item.Id, id, StringComparison.Ordinal));
+            if (removed > 0) SaveIndexLocked();
+        }
+    }
+
+    /// <summary>同步入站专用：直接应用置顶标签状态。</summary>
+    internal void SetPinTagDirectFromSync(string tag, bool isPinned)
+    {
+        var clean = CleanTagName(tag);
+        if (clean.Length == 0) return;
+        lock (_gate)
+        {
+            if (isPinned) _pinnedTags.Add(clean);
+            else _pinnedTags.Remove(clean);
+            SaveIndexLocked();
+        }
+    }
+
     private void CleanupOrphanAssetsLocked()
     {
-        if (_loadBlocked || !Directory.Exists(_assetsDirectory)) return;
+        if (_loadBlocked || SyncProtectionEnabled || !Directory.Exists(_assetsDirectory)) return;
         // 兼容旧版 card.Attachments 以及新版正文行内 ![](assets/...) 引用，同时保护草稿中的图片，避免孤儿清理误删。
         var referenced = _cards
             .SelectMany(card => card.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(card.Content)))

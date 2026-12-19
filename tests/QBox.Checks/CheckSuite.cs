@@ -27,10 +27,10 @@ internal sealed class CheckSuite
         }
     }
 
-    public static void Equal<T>(T expected, T actual)
+    public static void Equal<T>(T expected, T actual, string? message = null)
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual))
-            throw new InvalidOperationException($"expected={expected}, actual={actual}");
+            throw new InvalidOperationException(message == null ? $"expected={expected}, actual={actual}" : $"{message} (expected={expected}, actual={actual})");
     }
 
     public static void True(bool value, string message = "条件不成立")
