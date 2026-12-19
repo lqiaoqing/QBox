@@ -419,6 +419,9 @@ internal sealed class Win32RadialTargetProbe : IRadialTargetProbe
     public bool IsAnyOtherMouseButtonDown() =>
         Down(0x01) || Down(0x04) || Down(0x05) || Down(0x06);
 
+    public bool IsAnyMouseButtonDown() =>
+        Down(0x01) || Down(0x02) || Down(0x04) || Down(0x05) || Down(0x06);
+
     public bool IsShiftAltWinDown() =>
         Down(0x10) || Down(0x12) || Down(0xa0) || Down(0xa1) || Down(0xa4) || Down(0xa5) || Down(0x5b) || Down(0x5c);
 

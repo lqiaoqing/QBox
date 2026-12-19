@@ -282,7 +282,15 @@ internal static class RadialWin32Checks
                 Equal(1, receiver.LeftDownCount);
                 Equal(1, receiver.LeftUpCount);
                 True(!receiver.Captured);
-                session.CancelPanelRequested(show.SequenceId, "test");
+                // 正常长按松手 2 秒后仍可点选执行一次，不产生任何右键回放。
+                session.HandleTimer(now + 3600);
+                True(session.Machine.PanelVisible, "松手 2 秒后面板应保留");
+                session.SelectRadialItem(show.SequenceId, "notes", now + 3700);
+                Equal(1, effects.Count(effect => effect.Kind == RadialEffectKind.ExecuteAction && effect.Text == "notes"));
+                True(!session.Machine.PanelVisible);
+                receiver.Pump(40);
+                Equal(0, receiver.DownCount);
+                Equal(0, receiver.UpCount);
 
                 // 拖动：超过抖动容差立即补发 Down，后续真实 Up 放行，接收窗口 1/1 且捕获释放。
                 receiver.Reset();

@@ -16,6 +16,7 @@ internal static class RadialInputChecks
         public bool Swapped { get; set; }
         public bool ModifiersDown { get; set; }
         public bool OtherMouseDown { get; set; }
+        public bool RightMouseDown { get; set; }
         public bool ShiftAltWin { get; set; }
         public int ControlSides { get; set; }
         public bool MouseCapture { get; set; }
@@ -31,6 +32,7 @@ internal static class RadialInputChecks
         public bool IsRightButtonSwapped() => Swapped;
         public bool IsAnyModifierDown() => ModifiersDown;
         public bool IsAnyOtherMouseButtonDown() => OtherMouseDown;
+        public bool IsAnyMouseButtonDown() => OtherMouseDown || RightMouseDown;
         public bool IsShiftAltWinDown() => ShiftAltWin;
         public int GetPressedControlSides() => ControlSides;
         public bool HasMouseCapture() => MouseCapture;
@@ -386,33 +388,527 @@ internal static class RadialInputChecks
             True(destroyed.Up());
         });
 
-        checks.Run("轮盘输入：原始鼠标辅助校验恢复丢失抬起，并忽略与钩子同时到达的原始事件", () =>
+        checks.Run("轮盘输入：Raw Up 仅登记待复核，Hook Up 是正常释放唯一权威（两路顺序与时间差 0/1/10/29/30/31ms）", () =>
         {
-            var lost = new Harness();
-            lost.Raw(true, false);
-            lost.Now = 1000;
-            True(lost.Down());
-            lost.Now = 1500;
-            lost.Timer();
-            Equal(1L, ShowSequence(lost));
-            lost.Now = 1600;
-            lost.Raw(true, false);
-            Equal(1, lost.Count(RadialEffectKind.ClosePanel));
-            True(!lost.Machine.IsPanelSessionActive(1));
-            True(!lost.Machine.RightTakeoverPaused);
-            True(!lost.Machine.RightSequenceActive);
-            lost.Now = 1700;
-            True(lost.Down());
+            foreach (var delta in new[] { 0, 1, 10, 29, 30, 31 })
+            {
+                // Hook Up 先到：之后迟到的 Raw Up 必须被忽略，面板保留、不产生 ClosePanel。
+                var hookFirst = new Harness();
+                hookFirst.Now = 1000;
+                True(hookFirst.Down());
+                hookFirst.Raw(true, true);
+                hookFirst.Now = 1500;
+                hookFirst.Timer();
+                Equal(1L, ShowSequence(hookFirst));
+                hookFirst.Now = 1600;
+                True(hookFirst.Up());
+                hookFirst.Now = 1600 + delta;
+                hookFirst.Raw(true, false);
+                Equal(1, hookFirst.Count(RadialEffectKind.ShowPanel));
+                Equal(0, hookFirst.Count(RadialEffectKind.ClosePanel));
+                True(hookFirst.Machine.PanelVisible, $"hook-first delta={delta} 面板应保留");
+                True(!hookFirst.Machine.RightSequenceActive);
 
-            var race = new Harness();
-            race.Raw(true, false);
-            race.Now = 1000;
-            True(race.Down());
-            race.Now = 1010;
-            race.Raw(true, false);
-            race.Now = 1500;
-            race.Timer();
-            Equal(1, race.Count(RadialEffectKind.ShowPanel));
+                // Raw Up 先到：确认截止 30ms 前到达的 Hook Up 必须按真实事件时间正常释放。
+                var rawFirst = new Harness();
+                rawFirst.Now = 1000;
+                True(rawFirst.Down());
+                rawFirst.Raw(true, true);
+                rawFirst.Now = 1500;
+                rawFirst.Timer();
+                Equal(1L, ShowSequence(rawFirst));
+                rawFirst.Now = 1600;
+                rawFirst.Raw(true, false);
+                True(rawFirst.Machine.AuxReleasePending, "Raw Up 后应进入待复核");
+                Equal(1, rawFirst.Count(RadialEffectKind.ShowPanel));
+                Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+                if (delta < 30)
+                {
+                    rawFirst.Now = 1600 + delta;
+                    rawFirst.Timer(); // 截止前计时器不得提前确认漏收
+                    True(rawFirst.Machine.AuxReleasePending);
+                    Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+                    True(rawFirst.Up());
+                    True(rawFirst.Machine.PanelVisible);
+                    Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+                }
+                else if (delta == 30)
+                {
+                    // 恰好 30ms：计时器先处理时确认漏收；Held 仅清配对，面板保留，迟到 Hook Up 吞掉一次。
+                    rawFirst.Now = 1630;
+                    rawFirst.Timer();
+                    True(!rawFirst.Machine.AuxReleasePending);
+                    True(rawFirst.Machine.PanelVisible);
+                    Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+                    True(!rawFirst.Machine.RightSequenceActive);
+                    True(rawFirst.Up());
+                    True(rawFirst.Machine.PanelVisible);
+                    Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+
+                    // 同为 30ms，但 Hook Up 先处理：仍按正常释放，面板保留。
+                    var tieHookFirst = new Harness();
+                    tieHookFirst.Now = 1000;
+                    True(tieHookFirst.Down());
+                    tieHookFirst.Now = 1500;
+                    tieHookFirst.Timer();
+                    tieHookFirst.Now = 1600;
+                    tieHookFirst.Raw(true, false);
+                    tieHookFirst.Now = 1630;
+                    True(tieHookFirst.Up());
+                    tieHookFirst.Timer();
+                    Equal(0, tieHookFirst.Count(RadialEffectKind.ClosePanel));
+                    True(tieHookFirst.Machine.PanelVisible);
+                    True(!tieHookFirst.Machine.AuxReleasePending);
+                }
+                else
+                {
+                    rawFirst.Now = 1630;
+                    rawFirst.Timer();
+                    True(!rawFirst.Machine.AuxReleasePending);
+                    True(rawFirst.Machine.PanelVisible);
+                    Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+                    True(!rawFirst.Machine.RightSequenceActive);
+                    rawFirst.Now = 1600 + delta;
+                    True(rawFirst.Up());
+                    True(rawFirst.Machine.PanelVisible);
+                    Equal(0, rawFirst.Count(RadialEffectKind.ClosePanel));
+                }
+            }
+        });
+
+        checks.Run("轮盘输入：Raw 先到的短按、拖动与提前点选按时间差正常回放/执行，仅执行一次", () =>
+        {
+            // 短按：Raw Up 先到 1ms 后 Hook Up，仍立即回放 Down+Up。
+            var shortClick = new Harness();
+            shortClick.Now = 1000;
+            True(shortClick.Down());
+            shortClick.Raw(true, true);
+            shortClick.Now = 1100;
+            shortClick.Raw(true, false);
+            shortClick.Now = 1101;
+            True(shortClick.Up());
+            Equal(1, shortClick.Replays.Count);
+            Equal(RadialReplayKind.RightDownUp, shortClick.Replays[0]);
+            Equal(0, shortClick.Count(RadialEffectKind.ClosePanel));
+            True(!shortClick.Machine.AuxReleasePending);
+
+            // 短按：Raw Up 后 30ms 仍无 Hook Up 才确认漏收；Down 未交付，不补点，迟到 Hook Up 吞掉。
+            var shortLost = new Harness();
+            shortLost.Now = 1000;
+            True(shortLost.Down());
+            shortLost.Raw(true, true);
+            shortLost.Now = 1100;
+            shortLost.Raw(true, false);
+            shortLost.Now = 1130;
+            shortLost.Timer();
+            Equal(0, shortLost.Replays.Count);
+            Equal(0, shortLost.Effects.Count);
+            True(!shortLost.Machine.RightSequenceActive);
+            shortLost.Now = 1140;
+            True(shortLost.Up());
+            Equal(0, shortLost.Replays.Count);
+
+            // 拖动：Raw Up 先到 1ms 后 Hook Up，补发 Down 后真实 Up 放行（下游 1/1）。
+            var drag = new Harness();
+            drag.Now = 1000;
+            True(drag.Down());
+            drag.Raw(true, true);
+            drag.Now = 1020;
+            drag.Move(104, 100);
+            Equal(1, drag.Replays.Count);
+            Equal(RadialReplayKind.RightDownOnly, drag.Replays[0]);
+            drag.Now = 1600;
+            drag.Raw(true, false);
+            drag.Now = 1601;
+            True(!drag.Up());
+            Equal(0, drag.Count(RadialEffectKind.ClosePanel));
+            True(!drag.Machine.RightSequenceActive);
+
+            // 提前点选：等待释放期间 Raw 先到 1ms 后 Hook Up，仅执行一次；重复通知/迟到 Up/过期选择不再执行。
+            var early = new Harness();
+            early.Now = 1000;
+            True(early.Down());
+            early.Raw(true, true);
+            early.Now = 1500;
+            early.Timer();
+            var seq = ShowSequence(early);
+            early.Now = 1520;
+            early.Select(seq, "search");
+            Equal(0, early.Count(RadialEffectKind.ExecuteAction));
+            early.Now = 1600;
+            early.Raw(true, false);
+            early.Now = 1601;
+            True(early.Up());
+            Equal(1, early.Count(RadialEffectKind.ExecuteAction));
+            Equal(0, early.Count(RadialEffectKind.CancelPending));
+            early.Now = 1602;
+            early.Raw(true, false);
+            early.Now = 1610;
+            True(!early.Up());
+            early.Now = 1620;
+            early.Select(seq, "search");
+            Equal(1, early.Count(RadialEffectKind.ExecuteAction));
+
+            // 提前点选但 Hook Up 漏收：确认漏收后取消待执行，不猜测执行。
+            var earlyLost = new Harness();
+            earlyLost.Now = 1000;
+            True(earlyLost.Down());
+            earlyLost.Now = 1500;
+            earlyLost.Timer();
+            var lostSeq = ShowSequence(earlyLost);
+            earlyLost.Now = 1520;
+            earlyLost.Select(lostSeq, "search");
+            earlyLost.Now = 1600;
+            earlyLost.Raw(true, false);
+            earlyLost.Now = 1630;
+            earlyLost.Timer();
+            Equal(0, earlyLost.Count(RadialEffectKind.ExecuteAction));
+            Equal(1, earlyLost.Count(RadialEffectKind.CancelPending));
+            True(!earlyLost.Machine.IsPanelSessionActive(lostSeq));
+            earlyLost.Now = 1631;
+            True(earlyLost.Up());
+            Equal(0, earlyLost.Count(RadialEffectKind.ExecuteAction));
+        });
+
+        checks.Run("轮盘输入：待复核期间暂停候选转长按，Hook Up 按事件时间判定长按或短按", () =>
+        {
+            // Raw Up 在阈值前 1ms 到达，计时器 1500 不转长按；Hook Up 在 1501 到达按事件时间算长按。
+            var late = new Harness();
+            late.Now = 1000;
+            True(late.Down());
+            late.Now = 1499;
+            late.Raw(true, false);
+            late.Now = 1500;
+            late.Timer();
+            Equal(0, late.Count(RadialEffectKind.ShowPanel));
+            True(late.Machine.AuxReleasePending);
+            late.Now = 1501;
+            True(late.Up());
+            Equal(1, late.Count(RadialEffectKind.ShowPanel));
+            Equal(1L, ShowSequence(late));
+            Equal(0, late.Count(RadialEffectKind.ClosePanel));
+
+            // 同场景但 Hook Up 在确认截止前 1ms（1528）到达，仍按事件时间算长按。
+            var lateBeforeDeadline = new Harness();
+            lateBeforeDeadline.Now = 1000;
+            True(lateBeforeDeadline.Down());
+            lateBeforeDeadline.Now = 1499;
+            lateBeforeDeadline.Raw(true, false);
+            lateBeforeDeadline.Now = 1500;
+            lateBeforeDeadline.Timer();
+            Equal(0, lateBeforeDeadline.Count(RadialEffectKind.ShowPanel));
+            lateBeforeDeadline.Now = 1528;
+            lateBeforeDeadline.Timer();
+            Equal(0, lateBeforeDeadline.Count(RadialEffectKind.ShowPanel));
+            True(lateBeforeDeadline.Up());
+            Equal(1, lateBeforeDeadline.Count(RadialEffectKind.ShowPanel));
+
+            // 短按后迟到计时器不得再次弹出；Raw 待复核取消后迟到计时器无副作用。
+            var shortLateTimer = new Harness();
+            shortLateTimer.Now = 1000;
+            True(shortLateTimer.Down());
+            shortLateTimer.Now = 1100;
+            shortLateTimer.Raw(true, false);
+            shortLateTimer.Now = 1101;
+            True(shortLateTimer.Up());
+            Equal(1, shortLateTimer.Replays.Count);
+            shortLateTimer.Now = 1505;
+            shortLateTimer.Timer();
+            Equal(0, shortLateTimer.Count(RadialEffectKind.ShowPanel));
+        });
+
+        checks.Run("轮盘输入：重复 Raw 通知不延长截止，丢失 Hook Up 按阶段降级，迟到 Hook Up 与下一次 Down 正确处理", () =>
+        {
+            // 重复 Raw Up 不延长截止：首次 1600，截止仍为 1630。
+            var repeat = new Harness();
+            repeat.Now = 1000;
+            True(repeat.Down());
+            repeat.Now = 1500;
+            repeat.Timer();
+            Equal(1L, ShowSequence(repeat));
+            repeat.Now = 1600;
+            repeat.Raw(true, false);
+            repeat.Now = 1615;
+            repeat.Raw(true, false);
+            repeat.Now = 1629;
+            repeat.Timer();
+            True(repeat.Machine.AuxReleasePending);
+            repeat.Now = 1630;
+            repeat.Timer();
+            True(!repeat.Machine.AuxReleasePending);
+            True(!repeat.Machine.RightSequenceActive);
+
+            // 候选丢失 Hook Up：确认漏收后不显示面板、不补点；迟到 Hook Up 吞掉一次；下一次 Down 正常。
+            var candidateLost = new Harness();
+            candidateLost.Now = 1000;
+            True(candidateLost.Down());
+            candidateLost.Raw(true, true);
+            candidateLost.Now = 1600;
+            candidateLost.Raw(true, false);
+            candidateLost.Now = 1630;
+            candidateLost.Timer();
+            Equal(0, candidateLost.Count(RadialEffectKind.ShowPanel));
+            Equal(0, candidateLost.Replays.Count);
+            True(!candidateLost.Machine.RightSequenceActive);
+            candidateLost.Now = 1650;
+            True(candidateLost.Up()); // 迟到 Hook Up 吞掉
+            candidateLost.Now = 1700;
+            True(candidateLost.Down()); // 下一轮正常
+            candidateLost.Now = 2200;
+            candidateLost.Timer();
+            Equal(2L, ShowSequence(candidateLost));
+
+            // Held 面板可见时丢失 Hook Up：面板保留，下一次 Down 在外部取消面板且 Up 不再被吞。
+            var heldLost = new Harness();
+            heldLost.Probe.PanelHitTest = (x, _) => x >= 1000;
+            heldLost.Now = 1000;
+            True(heldLost.Down());
+            heldLost.Raw(true, true);
+            heldLost.Now = 1500;
+            heldLost.Timer();
+            Equal(1L, ShowSequence(heldLost));
+            heldLost.Now = 1600;
+            heldLost.Raw(true, false);
+            heldLost.Now = 1630;
+            heldLost.Timer();
+            True(heldLost.Machine.PanelVisible);
+            Equal(0, heldLost.Count(RadialEffectKind.ClosePanel));
+            True(!heldLost.Machine.RightSequenceActive);
+            heldLost.Now = 1700;
+            True(!heldLost.Down(10, 10)); // 外部右键取消面板并原生放行
+            Equal(1, heldLost.Count(RadialEffectKind.ClosePanel));
+            heldLost.Now = 1750;
+            True(!heldLost.Up(10, 10)); // 旧序列配对已结束，不得吞掉 Up
+
+            // 待复核尚未确认就出现新 Down：按阶段结束旧序列并确认释放后按新按下处理。
+            var newDown = new Harness();
+            newDown.Now = 1000;
+            True(newDown.Down());
+            newDown.Now = 1500;
+            newDown.Timer();
+            Equal(1L, ShowSequence(newDown));
+            newDown.Now = 1600;
+            newDown.Raw(true, false);
+            newDown.Now = 1610;
+            True(!newDown.Down()); // 面板仍可见，外部右键取消并放行
+            Equal(1, newDown.Count(RadialEffectKind.ClosePanel));
+            newDown.Now = 1650;
+            True(!newDown.Up());
+            True(!newDown.Machine.RightSequenceActive);
+        });
+
+        checks.Run("轮盘输入：Delivered 丢失 Hook Up 时单独检查下游捕获，不盲发 Up", () =>
+        {
+            var clean = new Harness();
+            clean.Now = 1000;
+            True(clean.Down());
+            clean.Raw(true, true);
+            clean.Now = 1020;
+            clean.Move(104, 100);
+            Equal(RadialReplayKind.RightDownOnly, clean.Replays[0]);
+            clean.Probe.MouseCapture = false;
+            clean.Now = 1600;
+            clean.Raw(true, false);
+            clean.Now = 1630;
+            clean.Timer();
+            Equal(0, clean.Count(RadialEffectKind.StopRightTakeover));
+            True(!clean.Machine.RightTakeoverPaused);
+            True(!clean.Machine.RightSequenceActive);
+            clean.Now = 1640;
+            True(!clean.Up()); // Delivered 必须放行真实 Up
+
+            var captured = new Harness();
+            captured.Now = 1000;
+            True(captured.Down());
+            captured.Raw(true, true);
+            captured.Now = 1020;
+            captured.Move(104, 100);
+            captured.Probe.MouseCapture = true;
+            captured.Now = 1600;
+            captured.Raw(true, false);
+            captured.Now = 1630;
+            captured.Timer();
+            Equal(1, captured.Count(RadialEffectKind.StopRightTakeover));
+            True(captured.Machine.RightTakeoverPaused);
+            Equal(1, captured.Replays.Count);
+            captured.Now = 1640;
+            True(!captured.Up()); // 真实 Up 仍放行，让下游自行释放捕获
+        });
+
+        checks.Run("轮盘输入：跨序列迟到 Raw Up 不串到下一轮，同轮辅助 Down 可确认有效", () =>
+        {
+            // 上一轮 Hook Up 正常释放后快速开始新序列，迟到的旧 Raw Up 必须被忽略。
+            var stale = new Harness();
+            stale.Probe.PanelHitTest = (x, _) => x >= 1000;
+            stale.Now = 1000;
+            True(stale.Down());
+            stale.Now = 1500;
+            True(stale.Up()); // Hook Up 先到，面板保留
+            True(stale.Key(0x1B, true)); // Esc 关闭面板
+            Equal(1, stale.Count(RadialEffectKind.ClosePanel));
+            stale.Now = 1505;
+            True(stale.Down()); // 新序列（紧邻上一轮释放）
+            stale.Now = 1510;
+            stale.Raw(true, false); // 上一轮释放的迟到 Raw Up（距 Hook Up 10ms）
+            True(!stale.Machine.AuxReleasePending, "跨序列迟到 Raw Up 不得登记到新序列");
+            stale.Now = 2005;
+            stale.Timer();
+            Equal(2L, ShowSequence(stale));
+            Equal(1, stale.Count(RadialEffectKind.ClosePanel));
+            stale.Now = 2010;
+            True(stale.Up());
+            Equal(1, stale.Count(RadialEffectKind.ClosePanel));
+
+            // 同轮辅助 Down 已匹配当前序列时，即使紧邻上一轮释放时间也视为有效通知。
+            var sameRound = new Harness();
+            sameRound.Probe.PanelHitTest = (x, _) => x >= 1000;
+            sameRound.Now = 1000;
+            True(sameRound.Down());
+            sameRound.Now = 1500;
+            True(sameRound.Up());
+            True(sameRound.Key(0x1B, true));
+            sameRound.Now = 1505;
+            True(sameRound.Down());
+            sameRound.Raw(true, true); // 新序列辅助 Down 先登记
+            sameRound.Now = 1510;
+            sameRound.Raw(true, false);
+            True(sameRound.Machine.AuxReleasePending, "同轮辅助 Down 匹配时应登记待复核");
+            sameRound.Now = 1511;
+            True(sameRound.Up()); // Hook Up 1ms 后到达正常短按释放
+            True(!sameRound.Machine.AuxReleasePending);
+            Equal(1, sameRound.Replays.Count);
+            Equal(RadialReplayKind.RightDownUp, sameRound.Replays[0]);
+            sameRound.Now = 1600;
+            sameRound.Timer();
+            Equal(1, sameRound.Count(RadialEffectKind.ShowPanel));
+
+            // 辅助 Down 早于钩子 Down 到达时，也应在时间窗口内关联到本轮序列。
+            var rawDownFirst = new Harness();
+            rawDownFirst.Now = 1000;
+            rawDownFirst.Raw(true, true);
+            rawDownFirst.Now = 1002;
+            True(rawDownFirst.Down());
+            rawDownFirst.Now = 1502;
+            rawDownFirst.Timer();
+            Equal(1L, ShowSequence(rawDownFirst));
+            rawDownFirst.Now = 1600;
+            rawDownFirst.Raw(true, false);
+            True(rawDownFirst.Machine.AuxReleasePending);
+            rawDownFirst.Now = 1601;
+            True(rawDownFirst.Up());
+            True(rawDownFirst.Machine.PanelVisible);
+            Equal(0, rawDownFirst.Count(RadialEffectKind.ClosePanel));
+        });
+
+        checks.Run("轮盘输入：正常长按松手 2 秒后仍可点选，重复 Up/Select 不重复执行", () =>
+        {
+            var h = new Harness();
+            h.Now = 1000;
+            True(h.Down());
+            h.Raw(true, true);
+            h.Now = 1500;
+            h.Timer();
+            var seq = ShowSequence(h);
+            h.Now = 1600;
+            True(h.Up());
+            True(h.Machine.PanelVisible);
+            h.Now = 3700; // 松手后 2.1 秒，面板仍有效
+            h.Timer();
+            True(h.Machine.PanelVisible);
+            True(h.Machine.IsPanelSessionActive(seq));
+            h.Select(seq, "notes");
+            Equal(1, h.Count(RadialEffectKind.ExecuteAction));
+            Equal(0, h.Count(RadialEffectKind.CancelPending));
+            h.Now = 3710;
+            True(!h.Up());
+            h.Select(seq, "notes");
+            Equal(1, h.Count(RadialEffectKind.ExecuteAction));
+        });
+
+        checks.Run("轮盘输入：Ctrl 模式右键取消 Ctrl 候选并清双击候选，先按右键再按 Ctrl 不误触", () =>
+        {
+            // Ctrl 模式：按住 Ctrl 时按右键，先取消 Ctrl 候选并清双击候选，再原生放行。
+            var ctrlMode = new Harness(key: RadialMenuItems.ControlBoth);
+            ctrlMode.Session.SetSearchDoubleCtrl(true);
+            ctrlMode.Now = 1000;
+            ctrlMode.Key(0xa2, true);
+            ctrlMode.Now = 1100;
+            True(!ctrlMode.Down());
+            ctrlMode.Now = 1150;
+            True(!ctrlMode.Up());
+            ctrlMode.Now = 1500;
+            ctrlMode.Timer();
+            Equal(0, ctrlMode.Count(RadialEffectKind.ShowPanel));
+            Equal(0, ctrlMode.Replays.Count);
+            ctrlMode.Key(0xa2, false);
+
+            // 单击 Ctrl 待双击后按右键：右键清双击候选，随后一次 Ctrl 单击不得触发搜索。
+            var doublePending = new Harness(key: RadialMenuItems.ControlBoth);
+            doublePending.Session.SetSearchDoubleCtrl(true);
+            doublePending.Now = 1000;
+            doublePending.Key(0xa2, true);
+            doublePending.Now = 1020;
+            doublePending.Key(0xa2, false);
+            doublePending.Now = 1060;
+            True(!doublePending.Down());
+            doublePending.Now = 1070;
+            True(!doublePending.Up());
+            doublePending.Now = 1100;
+            doublePending.Key(0xa2, true);
+            doublePending.Now = 1120;
+            doublePending.Key(0xa2, false);
+            Equal(0, doublePending.Count(RadialEffectKind.ToggleSearch));
+            doublePending.Now = 1200;
+            doublePending.Key(0xa2, true);
+            doublePending.Now = 1220;
+            doublePending.Key(0xa2, false);
+            Equal(1, doublePending.Count(RadialEffectKind.ToggleSearch));
+
+            // RightMouse 模式：先按右键再按 Ctrl，右键候选交还且不启动 Ctrl 候选。
+            var rightThenCtrl = new Harness();
+            rightThenCtrl.Now = 1000;
+            True(rightThenCtrl.Down());
+            rightThenCtrl.Now = 1100;
+            True(!rightThenCtrl.Key(0xa2, true));
+            Equal(1, rightThenCtrl.Replays.Count);
+            Equal(RadialReplayKind.RightDownOnly, rightThenCtrl.Replays[0]);
+            rightThenCtrl.Probe.ModifiersDown = true;
+            rightThenCtrl.Now = 1500;
+            rightThenCtrl.Timer();
+            Equal(0, rightThenCtrl.Count(RadialEffectKind.ShowPanel));
+            rightThenCtrl.Now = 1600;
+            True(!rightThenCtrl.Up());
+            rightThenCtrl.Probe.ModifiersDown = false;
+            rightThenCtrl.Key(0xa2, false);
+
+            // Ctrl 模式：Ctrl 候选尚未到时时按右键，立即取消候选且后续计时不弹出。
+            var ctrlModeCancel = new Harness(key: RadialMenuItems.ControlLeft);
+            ctrlModeCancel.Now = 1000;
+            ctrlModeCancel.Key(0xa2, true);
+            ctrlModeCancel.Now = 1300;
+            True(!ctrlModeCancel.Down());
+            ctrlModeCancel.Now = 1310;
+            True(!ctrlModeCancel.Up());
+            ctrlModeCancel.Now = 1600;
+            ctrlModeCancel.Timer();
+            Equal(0, ctrlModeCancel.Count(RadialEffectKind.ShowPanel));
+            Equal(0, ctrlModeCancel.Replays.Count);
+            ctrlModeCancel.Key(0xa2, false);
+
+            // Ctrl 模式：先按右键再按 Ctrl，右键保持按住时 Ctrl 长按不得启动。
+            var ctrlModeRightFirst = new Harness(key: RadialMenuItems.ControlBoth);
+            ctrlModeRightFirst.Probe.RightMouseDown = true;
+            ctrlModeRightFirst.Now = 1000;
+            True(!ctrlModeRightFirst.Down());
+            ctrlModeRightFirst.Now = 1100;
+            ctrlModeRightFirst.Key(0xa2, true);
+            ctrlModeRightFirst.Now = 1600;
+            ctrlModeRightFirst.Timer();
+            Equal(0, ctrlModeRightFirst.Count(RadialEffectKind.ShowPanel));
+            ctrlModeRightFirst.Now = 1650;
+            True(!ctrlModeRightFirst.Up());
+            ctrlModeRightFirst.Probe.RightMouseDown = false;
+            ctrlModeRightFirst.Key(0xa2, false);
         });
 
         checks.Run("轮盘输入：已选动作等待触发键释放，1999/2000/2001 毫秒与点击起算硬截止", () =>
@@ -567,10 +1063,13 @@ internal static class RadialInputChecks
             right.Timer();
             Equal(1, right.Count(RadialEffectKind.ShowPanel));
             right.Now = 1600;
-            True(!right.Down(10, 10));
-            Equal(1, right.Count(RadialEffectKind.ClosePanel));
+            True(right.Up()); // 长按后正常松手，面板保留
+            Equal(0, right.Count(RadialEffectKind.ClosePanel));
             right.Now = 1650;
-            True(right.Up());
+            True(!right.Down(10, 10)); // 面板可见时外部右键取消并原生放行
+            Equal(1, right.Count(RadialEffectKind.ClosePanel));
+            right.Now = 1700;
+            True(!right.Up());
             True(!right.Machine.RightSequenceActive);
         });
 
@@ -1045,44 +1544,57 @@ internal static class RadialInputChecks
             }
 
             h.Now = 10_000;
+            h.Raw(true, false); // 启用辅助通道
             for (var round = 0; round < 100; round++)
             {
                 switch (round % 4)
                 {
                     case 0:
                         Measure(() => True(h.Down()));
+                        Measure(() => h.Raw(true, true));
                         h.Now += 100;
+                        Measure(() => h.Raw(true, false));
+                        h.Now += 1;
                         Measure(() => True(h.Up()));
-                        h.Now += 100;
+                        h.Now += 99;
                         break;
                     case 1:
                         Measure(() => True(h.Down()));
+                        Measure(() => h.Raw(true, true));
                         h.Now += 500;
                         Measure(h.Timer);
                         var seq = ShowSequence(h);
                         h.Now += 50;
                         Measure(() => h.Select(seq, "notes"));
-                        h.Now += 1999;
+                        h.Now += 1998;
+                        Measure(() => h.Raw(true, false));
+                        h.Now += 1;
                         Measure(() => True(h.Up()));
-                        h.Now += 20;
+                        h.Now += 21;
                         break;
                     case 2:
                         Measure(() => True(h.Down()));
+                        Measure(() => h.Raw(true, true));
                         h.Now += 50;
                         Measure(() => h.Move(103, 100));
                         h.Now += 30;
+                        Measure(() => h.Raw(true, false));
+                        h.Now += 1;
                         Measure(() => True(!h.Up()));
-                        h.Now += 20;
+                        h.Now += 19;
                         break;
                     default:
                         Measure(() => True(h.Down()));
+                        Measure(() => h.Raw(true, true));
                         h.Now += 100;
                         Measure(() => True(!h.Key(0x43, true)));
                         h.Now += 10;
                         Measure(() => True(!h.Key(0x43, false)));
-                        h.Now += 10;
+                        h.Now += 9;
+                        Measure(() => h.Raw(true, false));
+                        h.Now += 1;
                         Measure(() => True(!h.Up()));
-                        h.Now += 20;
+                        h.Now += 10;
                         break;
                 }
             }

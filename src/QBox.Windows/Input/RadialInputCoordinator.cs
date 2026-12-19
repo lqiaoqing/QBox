@@ -43,8 +43,11 @@ public sealed class RadialInputCoordinator : IDisposable
     private bool _rawRegistered;
     private nint _rawBuffer;
     private long _startedAtMs;
-    private StreamWriter? _traceWriter;
-    private bool _traceEnabled;
+    private RadialTraceWriter? _trace;
+    private string _traceLastPhase = "";
+    private long _traceLastSeq;
+    private bool _traceLastPanel;
+    private bool _traceLastAux;
 
     public RadialInputCoordinator(Action<RadialEffect> effectSink, Func<int, int, bool>? panelHitTest = null)
     {
@@ -270,8 +273,25 @@ public sealed class RadialInputCoordinator : IDisposable
         _probe!.Refresh(now);
         try { _session!.HandleTimer(now); }
         catch (Exception error) { Trace("timer-error " + error.GetType().Name); }
+        TraceTimerTransition(now);
         ScheduleTimer();
         RequestHookUpdateIfNeeded();
+    }
+
+    private void TraceTimerTransition(long now)
+    {
+        if (_trace == null || _session == null) return;
+        var machine = _session.Machine;
+        var phase = machine.PhaseName;
+        var sequenceId = machine.ActiveSequenceId;
+        var panel = machine.PanelVisible;
+        var auxPending = machine.AuxReleasePending;
+        if (phase == _traceLastPhase && sequenceId == _traceLastSeq && panel == _traceLastPanel && auxPending == _traceLastAux) return;
+        Trace($"timer evt={now} seq={sequenceId} phase={_traceLastPhase}->{phase} panel={_traceLastPanel}->{panel} auxPending={_traceLastAux}->{auxPending}");
+        _traceLastPhase = phase;
+        _traceLastSeq = sequenceId;
+        _traceLastPanel = panel;
+        _traceLastAux = auxPending;
     }
 
     private void OnForegroundEvent(nint hook, uint eventType, nint hwnd, int idObject, int idChild, uint thread, uint time) =>
@@ -360,7 +380,14 @@ public sealed class RadialInputCoordinator : IDisposable
     private nint KeyboardHookProc(int code, nint wParam, nint lParam)
     {
         if (code < 0) return Win32RadialNative.CallNextHookEx(_keyboardHook, code, wParam, lParam);
-        var traceStart = _traceEnabled ? Stopwatch.GetTimestamp() : 0;
+        var traceStart = _trace != null ? Stopwatch.GetTimestamp() : 0;
+        var trace = _trace != null && _session != null;
+        var beforePhase = trace ? _session!.Machine.PhaseName : "";
+        var beforeSeq = trace ? _session!.Machine.ActiveSequenceId : 0;
+        var beforePanel = trace && _session!.Machine.PanelVisible;
+        var beforeAux = trace && _session!.Machine.AuxReleasePending;
+        long eventMs = 0;
+        var swallow = false;
         try
         {
             var message = (uint)wParam;
@@ -372,8 +399,11 @@ public sealed class RadialInputCoordinator : IDisposable
                 var extended = (data.Flags & Win32RadialNative.LlkhfExtended) != 0;
                 var injected = (data.Flags & Win32RadialNative.LlkhfInjected) != 0;
                 var now = RadialClock.MonotonicNowMs;
-                var eventMs = RadialClock.ToMonotonic(now, unchecked((uint)Environment.TickCount), data.Time);
-                if (_session!.HandleKey(data.VirtualKey, extended, down, injected, eventMs))
+                eventMs = RadialClock.ToMonotonic(now, unchecked((uint)Environment.TickCount), data.Time);
+                swallow = _session!.HandleKey(data.VirtualKey, extended, down, injected, eventMs);
+                if (trace)
+                    TraceHookEvent(down ? "hook-key-down" : "hook-key-up", eventMs, swallow, beforePhase, beforeSeq, beforePanel, beforeAux);
+                if (swallow)
                 {
                     AfterHookEvent(traceStart, "key-swallow");
                     return 1;
@@ -392,27 +422,38 @@ public sealed class RadialInputCoordinator : IDisposable
     {
         if (code < 0) return Win32RadialNative.CallNextHookEx(_mouseHook, code, wParam, lParam);
         if (_inSendInput) return Win32RadialNative.CallNextHookEx(_mouseHook, code, wParam, lParam);
-        var traceStart = _traceEnabled ? Stopwatch.GetTimestamp() : 0;
+        var traceStart = _trace != null ? Stopwatch.GetTimestamp() : 0;
+        var trace = _trace != null && _session != null;
+        var beforePhase = trace ? _session!.Machine.PhaseName : "";
+        var beforeSeq = trace ? _session!.Machine.ActiveSequenceId : 0;
+        var beforePanel = trace && _session!.Machine.PanelVisible;
+        var beforeAux = trace && _session!.Machine.AuxReleasePending;
+        var traceCategory = "";
+        long eventMs = 0;
         try
         {
             var message = (uint)wParam;
             var data = Marshal.PtrToStructure<Win32RadialNative.MsllHookStruct>(lParam);
             var injected = (data.Flags & (Win32RadialNative.LlmhfInjected | Win32RadialNative.LlmhfLowerIlInjected)) != 0;
             var now = RadialClock.MonotonicNowMs;
-            var eventMs = RadialClock.ToMonotonic(now, unchecked((uint)Environment.TickCount), data.Time);
+            eventMs = RadialClock.ToMonotonic(now, unchecked((uint)Environment.TickCount), data.Time);
             var swallow = false;
             switch (message)
             {
                 case Win32RadialNative.WmRButtonDown:
+                    traceCategory = "hook-right-down";
                     swallow = _session!.HandleMouseButton(RadialMouseButton.Right, true, data.X, data.Y, injected, eventMs);
                     break;
                 case Win32RadialNative.WmRButtonUp:
+                    traceCategory = "hook-right-up";
                     swallow = _session!.HandleMouseButton(RadialMouseButton.Right, false, data.X, data.Y, injected, eventMs);
                     break;
                 case Win32RadialNative.WmLButtonDown:
+                    traceCategory = "hook-left-down";
                     swallow = _session!.HandleMouseButton(RadialMouseButton.Left, true, data.X, data.Y, injected, eventMs);
                     break;
                 case Win32RadialNative.WmLButtonUp:
+                    traceCategory = "hook-left-up";
                     swallow = _session!.HandleMouseButton(RadialMouseButton.Left, false, data.X, data.Y, injected, eventMs);
                     break;
                 case Win32RadialNative.WmMButtonDown:
@@ -433,9 +474,12 @@ public sealed class RadialInputCoordinator : IDisposable
                     break;
                 case Win32RadialNative.WmMouseWheel:
                 case Win32RadialNative.WmMouseHWheel:
+                    traceCategory = "hook-wheel";
                     _session!.HandleMouseWheel(injected, data.X, data.Y, eventMs);
                     break;
             }
+            if (trace && traceCategory.Length > 0)
+                TraceHookEvent(traceCategory, eventMs, swallow, beforePhase, beforeSeq, beforePanel, beforeAux);
             if (swallow)
             {
                 AfterHookEvent(traceStart, "mouse-swallow");
@@ -448,6 +492,20 @@ public sealed class RadialInputCoordinator : IDisposable
         }
         AfterHookEvent(traceStart, "mouse");
         return Win32RadialNative.CallNextHookEx(_mouseHook, code, wParam, lParam);
+    }
+
+    private void TraceHookEvent(string category, long eventMs, bool swallow, string beforePhase, long beforeSeq,
+        bool beforePanel, bool beforeAux)
+    {
+        if (_trace == null || _session == null) return;
+        var machine = _session.Machine;
+        Trace($"{category} evt={eventMs} swallow={swallow} seq={machine.ActiveSequenceId} " +
+              $"phase={beforePhase}->{machine.PhaseName} panel={beforePanel}->{machine.PanelVisible} " +
+              $"auxPending={beforeAux}->{machine.AuxReleasePending}");
+        _traceLastPhase = machine.PhaseName;
+        _traceLastSeq = machine.ActiveSequenceId;
+        _traceLastPanel = machine.PanelVisible;
+        _traceLastAux = machine.AuxReleasePending;
     }
 
     private void AfterHookEvent(long traceStart, string source)
@@ -481,9 +539,31 @@ public sealed class RadialInputCoordinator : IDisposable
         var buttonFlags = (ushort)Marshal.ReadInt16(_rawBuffer, (int)headerSize + 4);
         var now = RadialClock.MonotonicNowMs;
         if ((buttonFlags & Win32RadialNative.RiMouseRightButtonDown) != 0)
-            _session!.HandleRawRightState(_auxAvailable, true, now);
+            HandleRawRightButton(true, now);
         if ((buttonFlags & Win32RadialNative.RiMouseRightButtonUp) != 0)
-            _session!.HandleRawRightState(_auxAvailable, false, now);
+            HandleRawRightButton(false, now);
+    }
+
+    private void HandleRawRightButton(bool down, long now)
+    {
+        if (_trace != null && _session != null)
+        {
+            var machine = _session.Machine;
+            var beforePhase = machine.PhaseName;
+            var beforeSeq = machine.ActiveSequenceId;
+            var beforePanel = machine.PanelVisible;
+            var beforeAux = machine.AuxReleasePending;
+            _session.HandleRawRightState(_auxAvailable, down, now);
+            Trace($"{(down ? "raw-right-down" : "raw-right-up")} evt={now} seq={machine.ActiveSequenceId} " +
+                  $"phase={beforePhase}->{machine.PhaseName} panel={beforePanel}->{machine.PanelVisible} " +
+                  $"auxPending={beforeAux}->{machine.AuxReleasePending}");
+            _traceLastPhase = machine.PhaseName;
+            _traceLastSeq = machine.ActiveSequenceId;
+            _traceLastPanel = machine.PanelVisible;
+            _traceLastAux = machine.AuxReleasePending;
+            return;
+        }
+        _session!.HandleRawRightState(_auxAvailable, down, now);
     }
 
     private int Replay(RadialReplayKind kind)
@@ -495,38 +575,36 @@ public sealed class RadialInputCoordinator : IDisposable
 
     private void DispatchEffect(RadialEffect effect)
     {
-        Trace($"effect={effect.Kind} seq={effect.SequenceId} text={effect.Text}");
+        Trace($"effect={effect.Kind} seq={effect.SequenceId} text={effect.Text} deadline={effect.DeadlineMs}");
         try { _effectSink(effect); }
         catch { /* 界面已退出时忽略投递失败 */ }
     }
 
     private void InitTrace()
     {
-        _traceEnabled = Environment.GetEnvironmentVariable("QBOX_RADIAL_TRACE") == "1";
-        if (!_traceEnabled) return;
+        if (Environment.GetEnvironmentVariable("QBOX_RADIAL_TRACE") != "1") return;
         try
         {
             var path = Environment.GetEnvironmentVariable("QBOX_RADIAL_TRACE_FILE");
             if (string.IsNullOrWhiteSpace(path))
                 path = Path.Combine(Path.GetTempPath(), "QBox-radial-trace.log");
-            _traceWriter = new StreamWriter(path, append: true) { AutoFlush = true };
+            _trace = new RadialTraceWriter(path);
         }
         catch
         {
-            _traceEnabled = false;
+            _trace = null;
         }
     }
 
     private void Trace(string message)
     {
-        if (!_traceEnabled || _traceWriter == null) return;
-        try { _traceWriter.WriteLine($"{RadialClock.MonotonicNowMs - _startedAtMs}ms {message}"); }
-        catch { /* 调试日志失败不影响输入处理 */ }
+        // 仅入队，不在钩子回调或输入线程同步写盘。
+        _trace?.Write($"{RadialClock.MonotonicNowMs - _startedAtMs}ms {message}");
     }
 
     private void TraceHook(string source, long traceStart)
     {
-        if (!_traceEnabled || traceStart == 0) return;
+        if (_trace == null || traceStart == 0) return;
         var elapsedUs = (Stopwatch.GetTimestamp() - traceStart) * 1_000_000L / Stopwatch.Frequency;
         Trace($"hook {source} {elapsedUs}us");
     }
@@ -555,7 +633,7 @@ public sealed class RadialInputCoordinator : IDisposable
             _rawRegistered = false;
         }
         if (_rawBuffer != 0) { Marshal.FreeHGlobal(_rawBuffer); _rawBuffer = 0; }
-        _traceWriter?.Dispose();
-        _traceWriter = null;
+        _trace?.Dispose();
+        _trace = null;
     }
 }

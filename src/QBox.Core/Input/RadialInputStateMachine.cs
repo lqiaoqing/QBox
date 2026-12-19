@@ -53,6 +53,8 @@ public interface IRadialTargetProbe
     bool IsRightButtonSwapped();
     bool IsAnyModifierDown();
     bool IsAnyOtherMouseButtonDown();
+    /// <summary>任意鼠标键（含右键）是否按下；用于 Ctrl 长按候选的拖动/右键组合判定。</summary>
+    bool IsAnyMouseButtonDown();
     bool IsShiftAltWinDown();
     int GetPressedControlSides();
     bool HasMouseCapture();
@@ -87,7 +89,12 @@ public sealed class RadialInputStateMachine
 {
     private const int PendingActionDeadlineMs = 2000;
     private const int PollIntervalMs = 50;
-    private const int AuxiliaryRaceGuardMs = 30;
+    /// <summary>Raw Up 后等待 Hook Up 配对的确认截止；首轮沿用 30ms，不能用最后按下时间推断漏收。</summary>
+    private const int AuxiliaryReleaseConfirmMs = 30;
+    /// <summary>Hook Up 先到后，忽略上一轮迟到 Raw Up 的时间窗口。</summary>
+    private const int AuxiliaryStaleWindowMs = 30;
+    /// <summary>确认漏收后等待可能迟到的同一 Hook Up 的吞掉窗口。</summary>
+    private const int LateHookUpWindowMs = 500;
 
     private enum RightPhase
     {
@@ -118,11 +125,18 @@ public sealed class RadialInputStateMachine
     private nint _rightForeground, _rightHitWindow;
     private RadialReplayKind _pendingReplayKind = RadialReplayKind.None;
     private bool _rightRetriedUp;
-    private long _lastRightHookEventMs = long.MinValue / 4;
 
-    // 原始鼠标辅助校验
+    // 原始鼠标辅助校验：Hook Up 是正常释放的唯一权威，Raw Up 只登记同序列待复核信号
     private bool _auxAvailable;
     private bool _auxRightDown;
+    private long _auxDownSequence;
+    private long _auxDownTimeMs;
+    private bool _auxReleasePending;
+    private long _auxReleaseDeadline;
+    private long _auxReleaseSequence;
+    private long _lastHookUpTimeMs = long.MinValue / 4;
+    private bool _lateUpExpected;
+    private long _lateUpExpireMs;
 
     // 面板/预览会话
     private long _sessionId;
@@ -158,6 +172,10 @@ public sealed class RadialInputStateMachine
     public bool RightSequenceActive => _phase != RightPhase.Idle;
     public long CurrentGeneration => Volatile.Read(ref _epoch);
     public bool IsPaused => _pauseReasons != RadialPauseReason.None;
+    // 以下调试状态仅由输入线程读写，供隔离追踪记录序列号、阶段与待复核状态。
+    public long ActiveSequenceId => _activeSeqId;
+    public string PhaseName => _phase.ToString();
+    public bool AuxReleasePending => _auxReleasePending;
 
     /// <summary>仅当序列号与当前活动会话一致时返回 true，供 UI 丢弃过期显示/执行请求。</summary>
     public bool IsPanelSessionActive(long sequenceId) =>
@@ -245,6 +263,7 @@ public sealed class RadialInputStateMachine
             CancelPreview("lock", effects);
             _phase = RightPhase.Idle;
             _pendingReplayKind = RadialReplayKind.None;
+            ResetAuxiliaryReleaseState();
             _ctrlHold.Reset();
             _doubleCtrl.Reset();
             _ctrlHeldSides = 0;
@@ -256,6 +275,7 @@ public sealed class RadialInputStateMachine
             _pauseReasons &= ~RadialPauseReason.Lock;
             _phase = RightPhase.Idle;
             _pendingReplayKind = RadialReplayKind.None;
+            ResetAuxiliaryReleaseState();
             _ctrlHold.Reset();
             _doubleCtrl.Reset();
             _ctrlHeldSides = _probe.GetPressedControlSides();
@@ -274,6 +294,7 @@ public sealed class RadialInputStateMachine
         _ctrlHeldSides = 0;
         _phase = RightPhase.Idle;
         _pendingReplayKind = RadialReplayKind.None;
+        ResetAuxiliaryReleaseState();
         Interlocked.Increment(ref _epoch);
         PauseRightForSession(reason, effects);
     }
@@ -385,9 +406,9 @@ public sealed class RadialInputStateMachine
             // 候选建立时记录原前台，到期复核与显示都使用该快照。
             if (!wasCandidate && _ctrlHold.CandidateActive) _ctrlForeground = _probe.GetForegroundWindow();
             if (_ctrlHold.CandidateActive &&
-                (_panelVisible || _previewVisible || _phase != RightPhase.Idle || _probe.IsAnyOtherMouseButtonDown()))
+                (_panelVisible || _previewVisible || _phase != RightPhase.Idle || _probe.IsAnyMouseButtonDown()))
             {
-                // 轮盘已显示、右键序列占用或正在拖动鼠标时不启动第二次触发。
+                // 轮盘已显示、右键序列占用或任意鼠标键按下时不启动第二次触发。
                 _ctrlHold.Cancel();
                 _doubleCtrl.MarkCurrentChord();
             }
@@ -410,6 +431,8 @@ public sealed class RadialInputStateMachine
     {
         // 注入事件（含自有回放）全程放行且不重新识别，避免递归与重复触发。
         if (injected) return false;
+        // 鼠标点击打断双击 Ctrl 的待确认短按，避免把点击前后两次 Ctrl 误判为双击。
+        if (down) _doubleCtrl.ClearPending();
 
         if (button == RadialMouseButton.Right)
             return down ? HandleRightDown(x, y, timeMs, effects) : HandleRightUp(x, y, timeMs, effects);
@@ -436,8 +459,10 @@ public sealed class RadialInputStateMachine
     public void OnMouseMove(int x, int y, bool injected, long timeMs, List<RadialEffect> effects)
     {
         if (injected) return;
-        // Ctrl 候选期间拖动鼠标（其他键按住）属于组合操作，立即取消候选。
-        if (_ctrlHold.CandidateActive && _probe.IsAnyOtherMouseButtonDown())
+        // 拖拽（任意鼠标键按住）取消双击 Ctrl 待确认短按。
+        if (_probe.IsAnyMouseButtonDown()) _doubleCtrl.ClearPending();
+        // Ctrl 候选期间拖动鼠标（任意鼠标键按住）属于组合操作，立即取消候选。
+        if (_ctrlHold.CandidateActive && _probe.IsAnyMouseButtonDown())
         {
             CancelCtrlCandidateByInterference(effects);
             return;
@@ -465,6 +490,7 @@ public sealed class RadialInputStateMachine
     public void OnMouseWheel(bool injected, int x, int y, long timeMs, List<RadialEffect> effects)
     {
         if (injected) return;
+        _doubleCtrl.ClearPending();
         if (_phase == RightPhase.Candidate)
         {
             CancelRightCandidateByCombo(x, y, effects);
@@ -473,30 +499,40 @@ public sealed class RadialInputStateMachine
         if (_ctrlHold.CandidateActive) CancelCtrlCandidateByInterference(effects);
     }
 
-    /// <summary>原始鼠标输入辅助校验：钩子漏收抬起时取消会话并使旧令牌失效；确认已释放后重新允许候选。</summary>
+    /// <summary>
+    /// 原始鼠标辅助校验：Hook Up 是正常释放的唯一权威，Raw Up 只登记同序列待复核信号，
+    /// 不立即清空阶段、关闭面板、执行动作或取消待执行；收到后 30ms 无 Hook Up 才按阶段降级。
+    /// </summary>
     public void OnAuxiliaryRightState(bool available, bool down, long timeMs, List<RadialEffect> effects)
     {
         _auxAvailable = available;
         if (!available)
         {
             _auxRightDown = false;
+            _auxDownSequence = 0;
+            _auxReleasePending = false;
+            _auxReleaseDeadline = 0;
             return;
         }
         if (down)
         {
             _auxRightDown = true;
+            _auxDownTimeMs = timeMs;
+            // 记录同轮辅助 Down 关联的序列，用于判别迟到的跨序列通知；钩子 Down 尚未到达时先登记时间。
+            _auxDownSequence = _phase != RightPhase.Idle ? _activeSeqId : 0;
             return;
         }
         _auxRightDown = false;
-        // 忽略与钩子抬起几乎同时到达的原始事件，避免与正常 Up 处理竞态。
-        if (timeMs - _lastRightHookEventMs < AuxiliaryRaceGuardMs) return;
         if (_phase == RightPhase.Idle) return;
-        CancelPanelState("aux-release", effects, closePanel: _panelVisible);
-        CancelPreview("aux-release", effects);
-        _phase = RightPhase.Idle;
-        _pendingReplayKind = RadialReplayKind.None;
-        _pendingWaitingRelease = false;
-        _pendingDeadline = 0;
+        // Hook Up 先到时忽略上一轮释放后迟到的 Raw Up，避免串到新序列；同轮辅助 Down 匹配时视为有效。
+        var sameRoundAuxDown = _auxDownSequence == _activeSeqId;
+        if (!sameRoundAuxDown && _rightDownTime >= _lastHookUpTimeMs &&
+            timeMs - _lastHookUpTimeMs <= AuxiliaryStaleWindowMs)
+            return;
+        if (_auxReleasePending && _auxReleaseSequence == _activeSeqId) return; // 重复通知不延长确认截止
+        _auxReleasePending = true;
+        _auxReleaseDeadline = timeMs + AuxiliaryReleaseConfirmMs;
+        _auxReleaseSequence = _activeSeqId;
     }
 
     /// <summary>回放结果必须由协调器在 SendInput 后回传实际插入数量，不能把请求当作成功。</summary>
@@ -548,8 +584,17 @@ public sealed class RadialInputStateMachine
 
     public void OnTimer(long timeMs, List<RadialEffect> effects)
     {
-        // 1. 右键候选到期转为长按；目标或焦点已变则丢弃暂存 Down。
-        if (_phase == RightPhase.Candidate && timeMs >= _rightDownTime + _rightHoldMs)
+        // 0. Raw Up 待复核：确认截止前等待 Hook Up 配对；到期仍无 Hook Up 才按阶段降级。
+        if (_auxReleasePending && timeMs >= _auxReleaseDeadline)
+        {
+            var sequenceId = _auxReleaseSequence;
+            _auxReleasePending = false;
+            _auxReleaseDeadline = 0;
+            if (sequenceId == _activeSeqId && _phase != RightPhase.Idle) ConfirmLostHookUp(timeMs, effects);
+        }
+
+        // 1. 右键候选到期转为长按；待复核期间暂停转长按，等待 Hook Up 按真实事件时间判定。
+        if (_phase == RightPhase.Candidate && !_auxReleasePending && timeMs >= _rightDownTime + _rightHoldMs)
         {
             var cursor = _probe.GetCursorPosition();
             if (IsRightTargetReliable(cursor.X, cursor.Y))
@@ -581,7 +626,7 @@ public sealed class RadialInputStateMachine
             {
                 var sameForeground = _probe.IsWindow(fg) && _probe.IsTargetEligible(fg);
                 var candidateControl = _ctrlHold.CandidateControl;
-                if (!IsPaused && !_probe.IsShiftAltWinDown() && !_probe.IsAnyOtherMouseButtonDown() &&
+                if (!IsPaused && !_probe.IsShiftAltWinDown() && !_probe.IsAnyMouseButtonDown() &&
                     _ctrlHeldSides == candidateControl &&
                     _ctrlHold.TryComplete(timeMs, true, sameForeground, !IsPaused))
                 {
@@ -604,10 +649,10 @@ public sealed class RadialInputStateMachine
 
         if (_sessionActive)
         {
-            if (!SessionMatchesConfig() || IsPaused || !IsSessionTargetValid())
-            {
-                CancelPanelState("session-invalid", effects, closePanel: _panelVisible);
-            }
+            // 细分关闭原因，便于现场追踪区分配置/暂停/前台或目标失效。
+            if (!SessionMatchesConfig()) CancelPanelState("session-config", effects, closePanel: _panelVisible);
+            else if (IsPaused) CancelPanelState("session-paused", effects, closePanel: _panelVisible);
+            else if (!IsSessionTargetValid()) CancelPanelState("session-target", effects, closePanel: _panelVisible);
             else if (_pendingWaitingRelease && _pendingDeadline > 0 && timeMs >= _pendingDeadline)
             {
                 // 2 秒硬截止到期：使令牌失效并取消待执行，绝不超时自动执行。
@@ -634,6 +679,12 @@ public sealed class RadialInputStateMachine
             Consider(_ctrlHold.CandidateStart + _ctrlHold.HoldMilliseconds);
             Consider(nowMs + PollIntervalMs);
         }
+        if (_auxReleasePending)
+        {
+            // Raw Up 待复核截止必须纳入计时，确认截止前等待 Hook Up 配对。
+            Consider(_auxReleaseDeadline);
+            Consider(nowMs + PollIntervalMs);
+        }
         if (_pendingWaitingRelease && _pendingDeadline > 0)
         {
             Consider(_pendingDeadline);
@@ -649,30 +700,37 @@ public sealed class RadialInputStateMachine
 
     private bool HandleRightDown(int x, int y, long timeMs, List<RadialEffect> effects)
     {
-        _lastRightHookEventMs = timeMs;
-        // 轮盘或预览显示期间，右键按外部取消规则处理，不启动第二次候选。
-        if (_panelVisible || _previewVisible)
-        {
-            if (!_probe.IsPointInsideRadialPanel(x, y)) CancelPanelOrPreview("outside-right-click", effects);
-            return false;
-        }
+        // 新的物理右键按下说明上一轮迟到的 Hook Up 不再可能到达，清除迟到吞掉期待。
+        _lateUpExpected = false;
+        // 任何非注入右键按下都中断 Ctrl 长按候选并清除双击候选；Ctrl 模式下右键按原生路径放行。
+        if (_ctrlHold.CandidateActive) CancelCtrlCandidateByInterference(effects);
+        else _doubleCtrl.ClearPending();
+
         if (_phase != RightPhase.Idle)
         {
-            // 上一轮未收到抬起（丢失 Up 或重复 Down）：先取消旧会话并使旧令牌失效。
-            var releaseConfirmed = _auxAvailable && !_auxRightDown;
-            CancelPanelState("duplicate-down", effects, closePanel: _panelVisible);
-            _phase = RightPhase.Idle;
-            _pendingReplayKind = RadialReplayKind.None;
+            // 上一轮未收到 Hook Up 就出现新按下：先按阶段结束旧序列并降级，禁止残留吞 Up 标记。
+            var releaseConfirmed = (_auxAvailable && !_auxRightDown) || _auxReleasePending;
+            if (!EndPreviousRightSequenceForNewDown(effects))
+            {
+                // 旧序列 Down 已交付且下游仍持有捕获：不盲发 Up，停止本次运行右键接管并原生直通。
+                PauseRightForSession("右键抬起丢失且下游仍持有鼠标捕获", effects);
+                return false;
+            }
             if (!releaseConfirmed)
             {
                 // 状态无法确认：不接管本次按下，进入原生直通并提示。
                 PauseRightForSession("右键抬起事件丢失", effects);
                 return false;
             }
-            // 已确认上一轮释放：按全新按下继续处理，不受上一轮残留状态污染。
+            // 已确认上一轮释放且旧序列安全结束：继续按全新按下处理，不受残留状态污染。
+        }
+        // 轮盘或预览显示期间，右键按外部取消规则处理，不启动第二次候选。
+        if (_panelVisible || _previewVisible)
+        {
+            if (!_probe.IsPointInsideRadialPanel(x, y)) CancelPanelOrPreview("outside-right-click", effects);
+            return false;
         }
         if (!CanStartRightCandidate(x, y, out var foreground, out var hitWindow)) return false;
-        if (_ctrlHold.CandidateActive) CancelCtrlCandidateByInterference(effects);
 
         _activeSeqId = ++_sequence;
         _rightDownTime = timeMs;
@@ -683,13 +741,36 @@ public sealed class RadialInputStateMachine
         _rightHitWindow = hitWindow;
         _pendingReplayKind = RadialReplayKind.None;
         _rightRetriedUp = false;
+        _auxReleasePending = false;
+        _auxReleaseDeadline = 0;
+        // 辅助 Down 早于钩子 Down 到达时，按时间窗口关联到本轮新序列。
+        _auxDownSequence = _auxRightDown && timeMs - _auxDownTimeMs <= 100 ? _activeSeqId : 0;
+        _lateUpExpected = false;
         _phase = RightPhase.Candidate;
         return true;
     }
 
     private bool HandleRightUp(int x, int y, long timeMs, List<RadialEffect> effects)
     {
-        _lastRightHookEventMs = timeMs;
+        // Hook Up 是正常释放的唯一权威：取消同序列待复核信号，防止迟到 Raw Up 继续生效。
+        _auxReleasePending = false;
+        _auxReleaseDeadline = 0;
+        if (_phase == RightPhase.Idle)
+        {
+            if (_lateUpExpected)
+            {
+                _lateUpExpected = false;
+                if (timeMs <= _lateUpExpireMs)
+                {
+                    // 已降级序列的迟到 Hook Up：吞掉一次，避免向下游发送无配对抬起。
+                    _lastHookUpTimeMs = timeMs;
+                    return true;
+                }
+            }
+            return false;
+        }
+        _lateUpExpected = false;
+        _lastHookUpTimeMs = timeMs;
         switch (_phase)
         {
             case RightPhase.Candidate:
@@ -728,9 +809,94 @@ public sealed class RadialInputStateMachine
             case RightPhase.DiscardUntilUp:
                 _phase = RightPhase.Idle;
                 return true; // 未交付 Down，吞掉对应 Up
+            case RightPhase.HandbackPending:
+                _phase = RightPhase.Idle;
+                _pendingReplayKind = RadialReplayKind.None;
+                return false;
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// 新右键按下打断旧序列时按阶段降级：不猜测放行或盲补点击。
+    /// 返回 false 表示旧序列 Down 已交付且下游仍持有捕获，需要停止本次运行右键接管。
+    /// </summary>
+    private bool EndPreviousRightSequenceForNewDown(List<RadialEffect> effects)
+    {
+        var previous = _phase;
+        _auxReleasePending = false;
+        _auxReleaseDeadline = 0;
+        _lateUpExpected = false;
+        _pendingReplayKind = RadialReplayKind.None;
+        _phase = RightPhase.Idle;
+        switch (previous)
+        {
+            case RightPhase.Held:
+                // 结束配对责任；已显示面板保留，等待释放的待执行动作取消不执行。
+                if (_pendingWaitingRelease && _sessionActive)
+                    CancelPanelState("new-down-lost-up", effects, closePanel: _panelVisible);
+                return true;
+            case RightPhase.Delivered:
+            case RightPhase.HandbackPending:
+                // Down 已交付：单独检查下游捕获，仍捕获则不能只清状态。
+                return !_probe.HasMouseCapture();
+            default:
+                return true;
+        }
+    }
+
+    /// <summary>Raw Up 后 30ms 内仍无 Hook Up：确认漏收，按阶段降级，禁止猜测放行或盲补点击。</summary>
+    private void ConfirmLostHookUp(long timeMs, List<RadialEffect> effects)
+    {
+        switch (_phase)
+        {
+            case RightPhase.Candidate:
+            case RightPhase.DiscardUntilUp:
+                // Down 未交付：丢弃暂存不补点；等待吞掉可能迟到的同一 Hook Up。
+                _phase = RightPhase.Idle;
+                _pendingReplayKind = RadialReplayKind.None;
+                ExpectLateHookUp(timeMs);
+                break;
+            case RightPhase.Held:
+                // 已消费 Down/Up 对：仅清配对责任，已显示面板保留；待执行动作取消，不猜测执行。
+                _phase = RightPhase.Idle;
+                ExpectLateHookUp(timeMs);
+                if (_pendingWaitingRelease && _sessionActive && _sessionSource == RadialTriggerSource.RightMouse)
+                    CancelPanelState("aux-release-lost", effects, closePanel: _panelVisible);
+                break;
+            case RightPhase.Delivered:
+            case RightPhase.HandbackPending:
+                // Down 已交付：放行真实 Up（不吞），单独检查下游捕获；仍捕获则停止接管并提示。
+                _phase = RightPhase.Idle;
+                _pendingReplayKind = RadialReplayKind.None;
+                _lastHookUpTimeMs = timeMs;
+                if (_probe.HasMouseCapture())
+                    PauseRightForSession("右键抬起丢失且下游仍持有鼠标捕获", effects);
+                break;
+            default:
+                _phase = RightPhase.Idle;
+                _pendingReplayKind = RadialReplayKind.None;
+                break;
+        }
+    }
+
+    private void ExpectLateHookUp(long timeMs)
+    {
+        _lateUpExpected = true;
+        _lateUpExpireMs = timeMs + LateHookUpWindowMs;
+    }
+
+    private void ResetAuxiliaryReleaseState()
+    {
+        _auxRightDown = false;
+        _auxDownSequence = 0;
+        _auxDownTimeMs = 0;
+        _auxReleasePending = false;
+        _auxReleaseDeadline = 0;
+        _auxReleaseSequence = 0;
+        _lateUpExpected = false;
+        _lateUpExpireMs = 0;
     }
 
     private bool CanStartRightCandidate(int x, int y, out nint foreground, out nint hitWindow)
@@ -916,6 +1082,9 @@ public sealed class RadialInputStateMachine
 
     private void PauseRightForSession(string reason, List<RadialEffect> effects)
     {
+        _auxReleasePending = false;
+        _auxReleaseDeadline = 0;
+        _lateUpExpected = false;
         if (_panelVisible || _sessionActive) CancelPanelState(reason, effects, closePanel: _panelVisible);
         if (_rightPausedForSession) return;
         _rightPausedForSession = true;
