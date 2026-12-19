@@ -10,9 +10,9 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.55**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **2.0.0**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
-1.3.55 将桌面助手升级为 3×3 九宫格并新增「速记」入口，旧默认尺寸（320×298）自动调整为 320×354 DIP，自定义尺寸、位置、透明度、锁定与折叠状态保持不变；快捷轮盘新增「Ctrl 或右键」双触发模式，单独长按任意 Ctrl 或鼠标右键均可打开轮盘，组合操作保持原生行为，鼠标钩子异常时仅暂停右键触发；新增版本更新说明弹窗，每个更高正式版本自动提醒一次，支持查看主要更新、完整 Release 链接与一键下载安装，并在锁屏、全屏、截图、轮盘、录键和模态操作期间延迟提醒。
+QBox 2.0 正式发布：全新快捷轮盘支持左右 Ctrl、单侧 Ctrl、鼠标右键及「Ctrl 或右键」双触发模式；卡片流速记支持所见即所得与 Markdown 源码切换、标签搜索、图片附件和导出；文件对话框支持快速目录跳转；原生截图画布、桌面整理与桌面助手九宫格持续升级；采用全新朱砂白主题与深色主题；新增版本更新说明弹窗，支持主要更新摘要、完整 Release 链接与一键下载安装。详见 [QBox 2.0.0 发布说明](docs/releases/2.0.0/RELEASE.md)。
 
 1.3.44 恢复原版截图主工具栏和左侧栏的图标轮廓、尺寸与线宽，保留 1.3.43 的原生双 DIB 画布、工具栏布局、配色、阴影和选区控制点。设置 `QBOX_NATIVE_CAPTURE=0` 可回退到 WPF。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 
