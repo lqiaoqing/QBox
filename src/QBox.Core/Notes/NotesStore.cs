@@ -60,7 +60,10 @@ public sealed class NotesStore
 
         var hasCardsDir = Directory.Exists(_cardsDirectory) && Directory.EnumerateFiles(_cardsDirectory, "*.md").Any();
         var hasAssetsDir = Directory.Exists(_assetsDirectory) && Directory.EnumerateFiles(_assetsDirectory).Any();
-        var hasSyncDir = Directory.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName));
+        var syncDir = Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName);
+        // 仅当存在同步绑定/状态或事务日志时才视作已有同步记录（忽略空机只读预览写入的 budget.json）。
+        var hasSyncDir = File.Exists(Path.Combine(syncDir, "state.json")) ||
+                         File.Exists(Path.Combine(syncDir, Sync.SyncProtocolConstants.JournalFileName));
         var indexExists = File.Exists(_indexPath);
 
         if (hasAssetsDir)

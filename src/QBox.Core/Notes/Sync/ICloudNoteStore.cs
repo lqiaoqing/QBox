@@ -11,6 +11,10 @@ public interface ICloudNoteStore
     /// <summary>只读检查根路径访问权限与存在状态。</summary>
     Task<CloudGetResult> ProbeRootAsync(CancellationToken cancellationToken);
 
+    /// <summary>只读探测固定白名单中的祖先集合是否存在且为目录（Depth 0，禁止越界）。</summary>
+    Task<CloudCollectionProbeResult> ProbeCollectionAsync(string remoteRelativePath, CancellationToken cancellationToken) =>
+        Task.FromResult(new CloudCollectionProbeResult(CloudCollectionProbeStatus.ExistsCollection, 207));
+
     /// <summary>确保远端前缀目录存在（仅在用户确认启用后调用）。</summary>
     Task<CloudPutResult> EnsureCollectionAsync(string remoteRelativePath, CancellationToken cancellationToken);
 

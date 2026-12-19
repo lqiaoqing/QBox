@@ -22,6 +22,7 @@ public sealed class InMemoryCloudNoteStore : ICloudNoteStore
     public Func<string, string, byte[]?, CloudPutResult?>? OnPutFault { get; set; }
     public Func<string, CloudGetResult?>? OnGetFault { get; set; }
     public Func<string, CloudListResult?>? OnListFault { get; set; }
+    public Func<string, CloudCollectionProbeResult?>? OnProbeCollectionFault { get; set; }
 
     /// <summary>模拟“服务端已写入成功但客户端收到超时/断网”的窗口。</summary>
     public Func<string, bool>? LoseResponseAfterPut { get; set; }
@@ -70,6 +71,26 @@ public sealed class InMemoryCloudNoteStore : ICloudNoteStore
             return Task.FromResult(_collections.Contains(Normalize(SyncProtocolConstants.RemoteRootPrefix)) || _objects.Keys.Any(k => k.StartsWith(SyncProtocolConstants.RemoteRootPrefix, StringComparison.Ordinal))
                 ? new CloudGetResult(CloudGetStatus.Found, 207, [])
                 : new CloudGetResult(CloudGetStatus.NotFound, 404));
+        }
+    }
+
+    public Task<CloudCollectionProbeResult> ProbeCollectionAsync(string remoteRelativePath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var key = Normalize(remoteRelativePath);
+        if (key.Length > 0 && !key.EndsWith('/')) key += "/";
+        lock (_gate) TotalRequests++;
+        var fault = OnProbeCollectionFault?.Invoke(key);
+        if (fault != null) return Task.FromResult(fault);
+
+        lock (_gate)
+        {
+            if (key.Length == 0)
+                return Task.FromResult(new CloudCollectionProbeResult(CloudCollectionProbeStatus.ExistsCollection, 207));
+            var exists = _collections.Contains(key) || _objects.Keys.Any(k => k.StartsWith(key, StringComparison.Ordinal));
+            return Task.FromResult(exists
+                ? new CloudCollectionProbeResult(CloudCollectionProbeStatus.ExistsCollection, 207)
+                : new CloudCollectionProbeResult(CloudCollectionProbeStatus.NotFound, 404));
         }
     }
 

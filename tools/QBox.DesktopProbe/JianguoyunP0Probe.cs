@@ -31,6 +31,23 @@ internal static class JianguoyunP0Probe
 
         Console.WriteLine($"开始 P0 探针，账号={SyncCanonical.MaskAccount(account)}，隔离前缀={probePrefix}");
 
+        // 0. 冷启动只读探测固定祖先集合（先不建任何目录，直接记录各层级真实返回码以排查 HTTP 409）。
+        var ancestorChecks = new List<object>();
+        foreach (var level in new[] { "", "QBox/", "QBox/NotesSync/", SyncProtocolConstants.RemoteRootPrefix })
+        {
+            var probeRes = await clientA.ProbeCollectionAsync(level, CancellationToken.None);
+            ancestorChecks.Add(new
+            {
+                stage = "cold_start_ancestor_probe",
+                method = "PROPFIND Depth 0",
+                pathLevel = string.IsNullOrEmpty(level) ? "/dav/" : level,
+                status = probeRes.Status.ToString(),
+                code = probeRes.HttpStatusCode,
+                davError = probeRes.DavError ?? ""
+            });
+        }
+        report.Add(new { step = "cold_start_ancestors", checks = ancestorChecks });
+
         // 1. 探测根路径与创建测试集合。
         var ensure = await clientA.EnsureCollectionAsync(probePrefix, CancellationToken.None);
         report.Add(new { step = "ensure_collection", status = ensure.Status.ToString(), code = ensure.HttpStatusCode });

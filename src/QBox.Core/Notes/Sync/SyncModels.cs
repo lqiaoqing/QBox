@@ -280,7 +280,9 @@ public sealed record SyncPreviewReport(
     string[] Warnings,
     long CapturedLocalSeq,
     long CapturedRemoteSeq,
-    string CapturedRemoteLastHash);
+    string CapturedRemoteLastHash,
+    string CapturedAccountFingerprint = "",
+    bool RemoteStateUnknown = false);
 
 /// <summary>
 /// 冲突分支摘要。
@@ -403,3 +405,24 @@ public sealed record CloudListResult(
     bool PossiblyTruncated,
     DateTimeOffset? RetryAfter = null,
     string? ErrorMessage = null);
+
+/// <summary>
+/// 固定白名单祖先目录只读探测状态。
+/// </summary>
+public enum CloudCollectionProbeStatus
+{
+    ExistsCollection,
+    ExistsNonCollection,
+    NotFound,
+    AuthError,
+    RateLimited,
+    NetworkError,
+    ConflictOrError
+}
+
+public sealed record CloudCollectionProbeResult(
+    CloudCollectionProbeStatus Status,
+    int HttpStatusCode,
+    DateTimeOffset? RetryAfter = null,
+    string? ErrorMessage = null,
+    string? DavError = null);

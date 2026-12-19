@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace QBox.Core.Notes.Sync;
 
 /// <summary>
-/// 同步协调器持久化状态（保存于 &lt;notesDir&gt;/.qbox-sync/state.json，不含凭据）。
+/// 同步协调器持久化状态（保存于 &lt;notesDir&gt;/.qbox-sync/state.json 或按账号指纹隔离的 state.&lt;fp&gt;.json，不含凭据）。
 /// </summary>
 internal sealed record SyncCoordinatorState(
     int Schema,
@@ -18,10 +18,18 @@ internal sealed record SyncCoordinatorState(
 /// <summary>
 /// 坚果云速记同步核心协调器：
 /// 单飞执行、绑定 localStoreId + accountFingerprint + vaultId + sessionEpoch、
-/// 任何网络异常/限流/缺号/哈希不符均停写并保留本地与远端历史。
+/// 任何网络异常/限流/缺号/哈希不符/跨账号不匹配均停写并保留本地与远端历史。
 /// </summary>
 public sealed class SyncCoordinator
 {
+    private static readonly string[] FixedAncestorWhitelist =
+    [
+        "",
+        "QBox/",
+        "QBox/NotesSync/",
+        SyncProtocolConstants.RemoteRootPrefix
+    ];
+
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _singleFlight = new(1, 1);
     private readonly NotesStore _store;
@@ -79,9 +87,13 @@ public sealed class SyncCoordinator
         lock (_gate)
         {
             _cloud = cloud;
-            if (_binding != null)
+            if (_binding != null && cloud != null)
             {
                 _store.SyncProtectionEnabled = true;
+                UpdateStatusLocked(ComputeIdleStatusLocked());
+            }
+            else if (_binding != null)
+            {
                 UpdateStatusLocked(ComputeIdleStatusLocked());
             }
             else
@@ -106,7 +118,7 @@ public sealed class SyncCoordinator
     }
 
     /// <summary>
-    /// 只读连接并预览：不创建远端目录，不上传任何卡片内容。
+    /// 只读连接并预览：先通过固定白名单逐级探测祖先集合，再核验 v1 目录与 vault.json，不创建远端目录，不上传任何卡片内容。
     /// </summary>
     public async Task<SyncPreviewReport> PreviewAsync(
         ICloudNoteStore cloud,
@@ -115,6 +127,7 @@ public sealed class SyncCoordinator
     {
         ArgumentNullException.ThrowIfNull(cloud);
         var masked = SyncCanonical.MaskAccount(account);
+        var accountFp = SyncCanonical.ComputeAccountFingerprint(account);
         var blockers = new List<string>();
         var warnings = new List<string>();
 
@@ -122,43 +135,67 @@ public sealed class SyncCoordinator
         if (!health.IsHealthy)
             blockers.AddRange(health.Issues);
 
-        var localCards = _store.Query(new NoteQuery(Filter: NoteFilterKind.All))
-            .Concat(_store.Query(new NoteQuery(Filter: NoteFilterKind.Archived)))
-            .Concat(_store.Query(new NoteQuery(Filter: NoteFilterKind.Trash)))
-            .DistinctBy(c => c.Id)
-            .ToArray();
+        var localCards = CollectAllLocalCards();
         var localActive = localCards.Count(c => !c.IsDeleted);
         var localTrash = localCards.Count(c => c.IsDeleted);
         var localSeq = Interlocked.Read(ref _localMutationSeq);
 
+        // 预先检查是否存在单张卡片自身超过单包 4 MiB 上限的情况。
+        foreach (var lc in localCards)
+        {
+            var estBytes = System.Text.Encoding.UTF8.GetByteCount(lc.Content ?? "");
+            if (estBytes > SyncProtocolConstants.MaxPackBytes - 4096)
+                blockers.Add($"本地存在超长卡片（{lc.Id}，正文约 {estBytes / 1024} KiB），超过单包 4 MiB 上限，暂不可开启同步");
+        }
+
         if (!_budget.TryConsume(out var retryAt))
         {
             blockers.Add($"坚果云请求已达当前预算上限，预计 {retryAt?.ToLocalTime():HH:mm} 后重试");
-            return new SyncPreviewReport(false, false, null, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, 0, "");
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
         }
 
-        // 只读检查 vault.json 是否存在。
-        var vaultPath = SyncProtocolConstants.RemoteRootPrefix + SyncProtocolConstants.VaultManifestFileName;
-        var vaultRes = await cloud.GetAsync(vaultPath, cancellationToken).ConfigureAwait(false);
-        if (vaultRes.Status == CloudGetStatus.AuthError)
+        // 先按固定白名单逐级只读探测祖先集合（避免直接 GET 深层不存在文件触发 HTTP 409）。
+        var v1Exists = false;
+        foreach (var ancestor in FixedAncestorWhitelist)
         {
-            blockers.Add("账号或应用密码无效，请检查是否误填了坚果云登录密码");
-            return new SyncPreviewReport(false, false, null, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, 0, "");
-        }
-        if (vaultRes.Status is CloudGetStatus.RateLimited or CloudGetStatus.NetworkError or CloudGetStatus.ServerError or CloudGetStatus.InvalidResponse)
-        {
-            blockers.Add(vaultRes.ErrorMessage ?? "无法完整读取远端同步库信息，已禁用确认");
-            return new SyncPreviewReport(false, false, null, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, 0, "");
-        }
-
-        if (vaultRes.Status == CloudGetStatus.NotFound)
-        {
-            // 若根路径不存在或为空，说明是全新云库。若已有未知非空目录则阻断建库。
-            var rootList = await cloud.ListDirectoryAsync(SyncProtocolConstants.RemoteRootPrefix, cancellationToken).ConfigureAwait(false);
-            if (rootList.Success && rootList.RelativeNames.Length > 0)
+            var probe = await cloud.ProbeCollectionAsync(ancestor, cancellationToken).ConfigureAwait(false);
+            if (probe.Status == CloudCollectionProbeStatus.ExistsCollection)
             {
-                blockers.Add("云端同步目录已存在文件但缺少 vault.json 标识，为防止覆盖已暂停建库");
-                return new SyncPreviewReport(false, false, null, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, 0, "");
+                if (string.Equals(ancestor, SyncProtocolConstants.RemoteRootPrefix, StringComparison.Ordinal))
+                    v1Exists = true;
+                continue;
+            }
+            if (probe.Status == CloudCollectionProbeStatus.NotFound)
+            {
+                // 若已有同账号绑定却发现祖先目录缺失，禁止当作新空库！
+                if (HasExistingBindingForAccount(accountFp))
+                {
+                    blockers.Add("已绑定的云端同步目录消失，已阻止当作新库初始化，请打开诊断检查");
+                    return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+                }
+                v1Exists = false;
+                break;
+            }
+            if (probe.Status == CloudCollectionProbeStatus.ExistsNonCollection)
+            {
+                blockers.Add($"云端路径 {ancestor} 已被同名非目录文件占用，请勿覆盖");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+            }
+            if (probe.Status == CloudCollectionProbeStatus.AuthError)
+            {
+                blockers.Add("账号或应用密码无效，请检查是否误填了坚果云登录密码");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+            }
+            blockers.Add(probe.ErrorMessage ?? $"无法确认云端目录状态（HTTP {probe.HttpStatusCode}）");
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+        }
+
+        if (!v1Exists)
+        {
+            if (HasExistingBindingForAccount(accountFp))
+            {
+                blockers.Add("已绑定的云端同步库目录不存在，已阻止重建");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
             }
             return new SyncPreviewReport(
                 IsComplete: blockers.Count == 0,
@@ -181,7 +218,73 @@ public sealed class SyncCoordinator
                 Warnings: [.. warnings],
                 CapturedLocalSeq: localSeq,
                 CapturedRemoteSeq: 0,
-                CapturedRemoteLastHash: "");
+                CapturedRemoteLastHash: "",
+                CapturedAccountFingerprint: accountFp,
+                RemoteStateUnknown: false);
+        }
+
+        // v1 已存在且确认为目录：只读检查 vault.json。
+        var vaultPath = SyncProtocolConstants.RemoteRootPrefix + SyncProtocolConstants.VaultManifestFileName;
+        var vaultRes = await cloud.GetAsync(vaultPath, cancellationToken).ConfigureAwait(false);
+        if (vaultRes.Status == CloudGetStatus.AuthError)
+        {
+            blockers.Add("账号或应用密码无效，请检查是否误填了坚果云登录密码");
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+        }
+        if (vaultRes.Status is CloudGetStatus.RateLimited or CloudGetStatus.NetworkError or CloudGetStatus.ServerError or CloudGetStatus.InvalidResponse)
+        {
+            blockers.Add(vaultRes.ErrorMessage ?? "无法完整读取远端同步库信息，已禁用确认");
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+        }
+
+        if (vaultRes.Status == CloudGetStatus.NotFound)
+        {
+            if (HasExistingBindingForAccount(accountFp))
+            {
+                blockers.Add("已绑定的云端 vault.json 标识缺失，已阻止当作新库");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+            }
+            // 仅在直接父目录可读、完整未截断且完全为空时才允许新库预览。
+            var rootList = await cloud.ListDirectoryAsync(SyncProtocolConstants.RemoteRootPrefix, cancellationToken).ConfigureAwait(false);
+            if (!rootList.Success)
+            {
+                blockers.Add(rootList.ErrorMessage ?? $"无法确认云端同步目录内容（HTTP {rootList.HttpStatusCode}），已禁止建库");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+            }
+            if (rootList.PossiblyTruncated)
+            {
+                blockers.Add("云端同步目录枚举可能被截断，无法证明为空库，已禁止建库");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+            }
+            if (rootList.RelativeNames.Length > 0)
+            {
+                blockers.Add("云端同步目录已存在文件但缺少 vault.json 标识，为防止覆盖已暂停建库");
+                return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
+            }
+            return new SyncPreviewReport(
+                IsComplete: blockers.Count == 0,
+                RemoteVaultExists: false,
+                RemoteVaultId: null,
+                MaskedAccount: masked,
+                LocalActiveCount: localActive,
+                LocalTrashCount: localTrash,
+                LocalImageBytes: health.TotalAssetBytes,
+                RemoteActiveCount: 0,
+                RemoteTrashCount: 0,
+                RemoteImageBytes: 0,
+                EstimatedUploadCount: localCards.Length,
+                EstimatedDownloadCount: 0,
+                IdenticalCount: 0,
+                PossibleConflictCount: 0,
+                VersionsToKeep: 0,
+                TriggersMassDeleteGuard: false,
+                Blockers: [.. blockers],
+                Warnings: [.. warnings],
+                CapturedLocalSeq: localSeq,
+                CapturedRemoteSeq: 0,
+                CapturedRemoteLastHash: "",
+                CapturedAccountFingerprint: accountFp,
+                RemoteStateUnknown: false);
         }
 
         // 解析已有云库。
@@ -193,16 +296,16 @@ public sealed class SyncCoordinator
         catch (JsonException)
         {
             blockers.Add("云端 vault.json 损坏或不可解析");
-            return new SyncPreviewReport(false, true, null, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, 0, "");
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
         }
 
         if (manifest == null || manifest.Schema != SyncProtocolConstants.SchemaVersion || !SyncCanonical.IsValidId(manifest.VaultId))
         {
             blockers.Add("云端同步库协议版本不兼容（未知协议版本），已进入只读保护");
-            return new SyncPreviewReport(false, true, manifest?.VaultId, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, 0, "");
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings);
         }
 
-        // 使用独立只读引擎读取远端提交并估算差异。
+        // 使用独立只读引擎读取远端提交并严格检查是否存在缺号。
         var previewEngine = new SyncMergeEngine(manifest.VaultId);
         var (remoteOk, remoteSeq, remoteLastHash, remoteErr) = await PullCommitsIntoEngineAsync(
             cloud,
@@ -216,7 +319,7 @@ public sealed class SyncCoordinator
         if (!remoteOk)
         {
             blockers.Add(remoteErr ?? "远端提交链校验未通过，无法完成预览");
-            return new SyncPreviewReport(false, true, manifest.VaultId, masked, localActive, localTrash, health.TotalAssetBytes, 0, 0, 0, 0, 0, 0, 0, 0, false, [.. blockers], [.. warnings], localSeq, remoteSeq, remoteLastHash);
+            return UnknownPreview(masked, accountFp, localActive, localTrash, health.TotalAssetBytes, localSeq, blockers, warnings, remoteVaultExists: true, remoteVaultId: manifest.VaultId);
         }
 
         var remoteCards = previewEngine.EnumerateEntities()
@@ -278,12 +381,14 @@ public sealed class SyncCoordinator
             Warnings: [.. warnings],
             CapturedLocalSeq: localSeq,
             CapturedRemoteSeq: remoteSeq,
-            CapturedRemoteLastHash: remoteLastHash);
+            CapturedRemoteLastHash: remoteLastHash,
+            CapturedAccountFingerprint: accountFp,
+            RemoteStateUnknown: false);
     }
 
     /// <summary>
-    /// 用户确认预览后执行：一致性备份 -> 原子创建/绑定 vault -> 导入存量修订 -> 首轮同步。
-    /// 若等待确认期间本地或远端变化，拒绝继续并要求重新预览。
+    /// 用户确认预览后执行：一致性备份 -> 复核账号/本地/远端未发生变化 -> 原子创建/绑定 vault -> 导入存量修订 -> 首轮同步。
+    /// 初始化失败时自动回滚内存启用状态，确保 IsEnabled 为 false。
     /// </summary>
     public async Task<(bool Success, string Message, BackupResult? Backup)> EnableAndInitialSyncAsync(
         ICloudNoteStore cloud,
@@ -295,11 +400,35 @@ public sealed class SyncCoordinator
         ArgumentNullException.ThrowIfNull(cloud);
         ArgumentNullException.ThrowIfNull(confirmedPreview);
 
-        if (!confirmedPreview.IsComplete)
-            return (false, "预览不完整或存在阻断项，已禁止开启同步", null);
+        var accountFp = SyncCanonical.ComputeAccountFingerprint(account);
+        if (!confirmedPreview.IsComplete || confirmedPreview.RemoteStateUnknown)
+            return (false, "预览不完整或云端状态未知，已禁止开启同步", null);
+
+        if (!string.IsNullOrEmpty(confirmedPreview.CapturedAccountFingerprint) &&
+            !string.Equals(confirmedPreview.CapturedAccountFingerprint, accountFp, StringComparison.Ordinal))
+        {
+            return (false, "确认时账号与预览账号不一致，请重新点击“连接并预览”", null);
+        }
 
         if (Interlocked.Read(ref _localMutationSeq) != confirmedPreview.CapturedLocalSeq)
             return (false, "预览后本地速记已发生修改，请重新点击“连接并预览”确认", null);
+
+        // 确认前再次只读复核远端水位与哈希，防止预览期间另一端写入被静默绕过。
+        if (confirmedPreview.RemoteVaultExists && !string.IsNullOrEmpty(confirmedPreview.RemoteVaultId))
+        {
+            var recheck = await PreviewAsync(cloud, account, cancellationToken).ConfigureAwait(false);
+            if (!recheck.IsComplete ||
+                !recheck.RemoteVaultExists ||
+                !string.Equals(recheck.RemoteVaultId, confirmedPreview.RemoteVaultId, StringComparison.Ordinal) ||
+                recheck.CapturedRemoteSeq != confirmedPreview.CapturedRemoteSeq ||
+                !string.Equals(recheck.CapturedRemoteLastHash, confirmedPreview.CapturedRemoteLastHash, StringComparison.OrdinalIgnoreCase))
+            {
+                var detail = !recheck.IsComplete
+                    ? string.Join("；", recheck.Blockers)
+                    : $"seq {confirmedPreview.CapturedRemoteSeq}->{recheck.CapturedRemoteSeq}";
+                return (false, $"预览后云端内容已发生变化，请重新查看预览并确认后再启用同步（{detail}）", null);
+            }
+        }
 
         UpdateStatus(new SyncStatusSnapshot(SyncStateKind.BackingUp, "正在创建本地备份…", "开启同步前先验证本地一致性备份", confirmedPreview.MaskedAccount));
         var backup = BackupVerifier.CreateAndVerifyBackup(_store.DirectoryPath, _backupRootDirectory, "pre-sync", isProtected: true, _time);
@@ -309,12 +438,17 @@ public sealed class SyncCoordinator
             return (false, backup.ErrorMessage ?? "备份失败，已停止启用同步", backup);
         }
 
-        // 确保根前缀目录存在。
-        await cloud.EnsureCollectionAsync(SyncProtocolConstants.RemoteRootPrefix, cancellationToken).ConfigureAwait(false);
+        // 确保根前缀目录存在，并严格检查返回值。
+        var ensureRoot = await cloud.EnsureCollectionAsync(SyncProtocolConstants.RemoteRootPrefix, cancellationToken).ConfigureAwait(false);
+        if (ensureRoot.Status is not (CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch))
+        {
+            UpdateStatus(new SyncStatusSnapshot(SyncStateKind.Error, "无法创建云端同步目录", ensureRoot.ErrorMessage ?? "请检查坚果云权限或网络", confirmedPreview.MaskedAccount));
+            return (false, ensureRoot.ErrorMessage ?? "无法创建云端同步目录", backup);
+        }
 
         string vaultId;
         string vaultHash;
-        SyncCreateMode createMode = cloud.CreateMode == SyncCreateMode.Unknown ? SyncCreateMode.IfNoneMatchStar : cloud.CreateMode;
+        var createMode = cloud.CreateMode == SyncCreateMode.Unknown ? SyncCreateMode.IfNoneMatchStar : cloud.CreateMode;
 
         if (!confirmedPreview.RemoteVaultExists)
         {
@@ -324,15 +458,18 @@ public sealed class SyncCoordinator
             var vaultPath = SyncProtocolConstants.RemoteRootPrefix + SyncProtocolConstants.VaultManifestFileName;
             var putVault = await cloud.PutImmutableAsync(vaultPath, manifestBytes, "application/json", cancellationToken).ConfigureAwait(false);
             if (putVault.Status == CloudPutStatus.ConflictDifferent)
-            {
-                // 两台设备同时抢建：失败方绝不上传到自己的废弃库，要求重新读取赢家并预览。
                 return (false, "检测到另一台设备刚刚创建了同步库，请重新点击“连接并预览”以加入同一云库", backup);
-            }
             if (putVault.Status is not (CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch))
-            {
                 return (false, putVault.ErrorMessage ?? "创建远端同步库标识失败", backup);
+
+            // 回读核实 vault.json。
+            var readVault = await cloud.GetAsync(vaultPath, cancellationToken).ConfigureAwait(false);
+            if (readVault.Status != CloudGetStatus.Found || readVault.Content == null ||
+                !SyncCanonical.VerifySha256(readVault.Content, SyncCanonical.ComputeSha256Hex(manifestBytes)))
+            {
+                return (false, "新建云端 vault.json 回读校验失败", backup);
             }
-            vaultHash = SyncCanonical.ComputeSha256Hex(manifestBytes);
+            vaultHash = SyncCanonical.ComputeSha256Hex(readVault.Content);
         }
         else
         {
@@ -343,12 +480,13 @@ public sealed class SyncCoordinator
             vaultHash = SyncCanonical.ComputeSha256Hex(vaultRes.Content);
         }
 
+        // 切换为新账号/新云库绑定时严格隔离旧账号的内存队列与状态。
         var deviceId = Guid.NewGuid().ToString("N")[..12];
         var localStoreId = SyncCanonical.ComputeSha256Hex($"store:{_store.DirectoryPath.ToLowerInvariant()}:{Guid.NewGuid():N}")[..16];
         var binding = new SyncLocalBinding(
             SyncProtocolConstants.SchemaVersion,
             localStoreId,
-            SyncCanonical.ComputeAccountFingerprint(account),
+            accountFp,
             SyncCanonical.MaskAccount(account),
             vaultId,
             createMode,
@@ -363,6 +501,19 @@ public sealed class SyncCoordinator
 
         lock (_gate)
         {
+            // 若原绑定属于不同账号或不同库，先封存原状态并清空内存队列，严禁把旧队列或旧 vaultId 带入新账号！
+            if (_binding != null &&
+                (!string.Equals(_binding.AccountFingerprint, accountFp, StringComparison.Ordinal) ||
+                 !string.Equals(_binding.VaultId, vaultId, StringComparison.Ordinal)))
+            {
+                SaveAccountScopedStateLocked(_binding.AccountFingerprint);
+            }
+            _pendingRevisions.Clear();
+            _processedRevisionIds.Clear();
+            _stagedInboundAssets.Clear();
+            _pendingMassDeleteCommit = null;
+            _pendingMassDeleteRevisions = null;
+
             _cloud = cloud;
             _binding = binding;
             _mergeEngine = new SyncMergeEngine(vaultId);
@@ -371,11 +522,7 @@ public sealed class SyncCoordinator
         }
 
         // 导入现有本地卡片为初始待发修订（不上传整份本机备份或草稿）。
-        var localCards = _store.Query(new NoteQuery(Filter: NoteFilterKind.All))
-            .Concat(_store.Query(new NoteQuery(Filter: NoteFilterKind.Archived)))
-            .Concat(_store.Query(new NoteQuery(Filter: NoteFilterKind.Trash)))
-            .DistinctBy(c => c.Id)
-            .ToArray();
+        var localCards = CollectAllLocalCards();
 
         if (!confirmedPreview.RemoteVaultExists)
         {
@@ -386,10 +533,12 @@ public sealed class SyncCoordinator
         }
         else
         {
-            // 已存在云库时先拉取远端基线，再对比每张本地卡片：相同复用基线，差异并列保留。
             var pullOk = await SyncOnceAsync(cancellationToken).ConfigureAwait(false);
             if (!pullOk.Success)
+            {
+                RollbackFailedEnable();
                 return (false, pullOk.Message, backup);
+            }
 
             var opId = Guid.NewGuid().ToString("N");
             foreach (var card in localCards)
@@ -400,8 +549,7 @@ public sealed class SyncCoordinator
                     var localHash = ComputeLocalCardBusinessHash(card);
                     var remoteHash = SyncCanonical.ComputeCardBusinessHash(remoteState.SelectedRevision.Card);
                     if (string.Equals(localHash, remoteHash, StringComparison.Ordinal))
-                        continue; // 完全相同，直接复用远端基线。
-                    // 无共同基线且字段不同：不填父修订，形成并发冲突保留两份。
+                        continue;
                     EnqueueCardRevisionInternal(card, card.IsDeleted ? SyncRevisionKind.Trash : SyncRevisionKind.Put, opId, []);
                 }
                 else
@@ -413,7 +561,29 @@ public sealed class SyncCoordinator
         }
 
         var finalSync = await SyncOnceAsync(cancellationToken).ConfigureAwait(false);
-        return (finalSync.Success, finalSync.Message, backup);
+        if (!finalSync.Success)
+        {
+            RollbackFailedEnable();
+            return (false, finalSync.Message, backup);
+        }
+        return (true, finalSync.Message, backup);
+    }
+
+    private void RollbackFailedEnable()
+    {
+        lock (_gate)
+        {
+            _cloud = null;
+            if (_binding != null)
+                _binding = _binding with { IsPaused = true };
+            SaveStateLocked();
+            UpdateStatusLocked(new SyncStatusSnapshot(
+                SyncStateKind.Error,
+                "初始化未完成，已暂停同步",
+                _pendingRevisions.Count > 0 ? $"本地已保留，待同步 {_pendingRevisions.Count} 条" : "请检查问题后重试",
+                _binding?.MaskedAccount ?? "",
+                _pendingRevisions.Count));
+        }
     }
 
     /// <summary>
@@ -489,6 +659,18 @@ public sealed class SyncCoordinator
             return _mergeEngine?.GetAllConflicts(ResolveDeviceAlias) ?? [];
     }
 
+    public SyncRevision[] GetAllKnownCardRevisions()
+    {
+        lock (_gate)
+        {
+            if (_mergeEngine == null) return [];
+            return _mergeEngine.AllRevisions
+                .Where(r => r.EntityType == SyncEntityType.Card)
+                .OrderByDescending(r => r.CreatedAt)
+                .ToArray();
+        }
+    }
+
     public SyncRevision[] GetCardHistory(string cardId)
     {
         lock (_gate)
@@ -496,6 +678,24 @@ public sealed class SyncCoordinator
             var state = _mergeEngine?.ComputeEntityState(SyncEntityType.Card, cardId);
             return state?.AllRevisions.OrderByDescending(r => r.CreatedAt).ToArray() ?? [];
         }
+    }
+
+    /// <summary>
+    /// 从历史修订恢复为一张新卡片（默认安全恢复方式，校验附件存在并生成新修订）。
+    /// </summary>
+    public (bool Success, string Message, NoteCard? Card) RestoreRevisionAsNewCard(SyncRevision revision)
+    {
+        ArgumentNullException.ThrowIfNull(revision);
+        if (revision.EntityType != SyncEntityType.Card || revision.Card == null)
+            return (false, "该修订不包含可恢复的卡片正文", null);
+
+        var card = _store.Create(
+            revision.Card.Content,
+            $"{revision.Card.SourceTitle}（历史恢复）",
+            revision.Card.Attachments,
+            isPinned: false);
+        RecordLocalCardChange(card, SyncRevisionKind.Put, []);
+        return (true, "已从历史版本恢复为新卡片", card);
     }
 
     /// <summary>
@@ -536,7 +736,7 @@ public sealed class SyncCoordinator
     }
 
     /// <summary>
-    /// 执行单飞同步循环（拉取 -> 校验 -> 暂存 -> 应用 -> 打包上传 -> 回读确认 -> 再拉至稳定水位）。
+    /// 执行单飞同步循环（拉取 -> 校验 -> 暂存 -> 应用 -> 拆包上传并回读确认 -> 再拉至稳定水位）。
     /// </summary>
     public async Task<(bool Success, string Message)> SyncOnceAsync(CancellationToken cancellationToken)
     {
@@ -564,7 +764,6 @@ public sealed class SyncCoordinator
 
             UpdateStatus(new SyncStatusSnapshot(SyncStateKind.Checking, "正在检查云端变更…", "", binding.MaskedAccount, PendingCount, LastSuccessAt: binding.LastSuccessfulSyncAt));
 
-            // 第 1 步：核实远端 vault.json 身份与协议版本。
             if (!_budget.TryConsume(out var retryAt))
             {
                 UpdateStatus(new SyncStatusSnapshot(SyncStateKind.RateLimited, $"坚果云暂时限制请求，预计 {retryAt?.ToLocalTime():HH:mm} 后重试", $"待传 {PendingCount} 条，本地已保存", binding.MaskedAccount, PendingCount, RetryAt: retryAt));
@@ -599,19 +798,16 @@ public sealed class SyncCoordinator
                 return (false, "远端 vaultId 或协议不匹配");
             }
 
-            // 第 2 步：拉取连续提交。
             var pull = await PullNewCommitsAsync(cloud, binding, epoch, cancellationToken).ConfigureAwait(false);
             if (!pull.Success)
                 return (pull.Success, pull.Message);
             if (pull.PausedForMassDelete)
                 return (false, "检测到大量删除，已暂存待确认");
 
-            // 第 3 步：上传本地待发队列（先图片 -> 再包 -> 最后提交槽位）。
             var push = await PushPendingRevisionsAsync(cloud, binding, epoch, cancellationToken).ConfigureAwait(false);
             if (!push.Success)
                 return push;
 
-            // 第 4 步：最后再拉一次至稳定水位。
             var finalPull = await PullNewCommitsAsync(cloud, binding, epoch, cancellationToken).ConfigureAwait(false);
             if (!finalPull.Success)
                 return (finalPull.Success, finalPull.Message);
@@ -655,7 +851,7 @@ public sealed class SyncCoordinator
     }
 
     /// <summary>
-    /// 断开连接：仅停止此电脑同步并清空内存客户端引用，保留本地数据、待发队列与绑定记录。
+    /// 断开连接：仅停止此电脑同步，按账号指纹封存原队列与绑定记录，清空当前活动会话防止串号。
     /// </summary>
     public void Disconnect()
     {
@@ -664,8 +860,11 @@ public sealed class SyncCoordinator
             _sessionEpoch++;
             _cloud = null;
             if (_binding != null)
+            {
                 _binding = _binding with { IsPaused = true, SessionEpoch = _sessionEpoch };
-            SaveStateLocked();
+                SaveAccountScopedStateLocked(_binding.AccountFingerprint);
+                SaveStateLocked();
+            }
             UpdateStatusLocked(new SyncStatusSnapshot(
                 SyncStateKind.Disabled,
                 "已断开同步",
@@ -681,7 +880,12 @@ public sealed class SyncCoordinator
         {
             if (_binding == null || _pendingMassDeleteCommit == null || _pendingMassDeleteRevisions == null || _mergeEngine == null)
                 return false;
-            BackupVerifier.CreateAndVerifyBackup(_store.DirectoryPath, _backupRootDirectory, "pre-mass-delete-apply", isProtected: true, _time);
+            var backup = BackupVerifier.CreateAndVerifyBackup(_store.DirectoryPath, _backupRootDirectory, "pre-mass-delete-apply", isProtected: true, _time);
+            if (!backup.Success)
+            {
+                UpdateStatusLocked(new SyncStatusSnapshot(SyncStateKind.Error, "批量删除前备份失败，已停止应用", backup.ErrorMessage ?? "未执行删除", _binding.MaskedAccount, _pendingRevisions.Count));
+                return false;
+            }
             foreach (var rev in _pendingMassDeleteRevisions)
             {
                 if (_mergeEngine.TryAddRevision(rev, out _))
@@ -769,7 +973,13 @@ public sealed class SyncCoordinator
             var res = await cloud.GetAsync(commitPath, cancellationToken).ConfigureAwait(false);
             if (res.Status == CloudGetStatus.NotFound)
             {
-                // 确认没有跳号异常：检查同桶目录若存在更高序号则停写。
+                // 核实没有中间缺号：检查同桶目录是否存在更高序号提交。
+                var gapErr = await CheckCommitGapAsync(cloud, binding.VaultId, nextSeq, cancellationToken).ConfigureAwait(false);
+                if (gapErr != null)
+                {
+                    UpdateStatus(new SyncStatusSnapshot(SyncStateKind.IntegrityError, "检测到云端提交缺号", gapErr, binding.MaskedAccount, PendingCount));
+                    return (false, false, gapErr);
+                }
                 break;
             }
             if (res.Status != CloudGetStatus.Found || res.Content == null)
@@ -790,7 +1000,6 @@ public sealed class SyncCoordinator
                 return (false, false, $"提交 #{nextSeq} 校验失败");
             }
 
-            // 下载并校验所有修订包与缺失图片（依赖不全绝不推进游标）。
             var revs = new List<SyncRevision>();
             foreach (var packRef in commit.Packs)
             {
@@ -817,7 +1026,7 @@ public sealed class SyncCoordinator
                 revs.AddRange(pack.Revisions);
             }
 
-            // 下载缺失附件到内存/暂存校验完整 SHA-256。
+            // 下载或核验缺失附件：已有同名文件必须校验长度与完整 SHA-256，不符则阻断。
             foreach (var rev in revs)
             {
                 if (rev.Card?.AssetRefs == null) continue;
@@ -826,7 +1035,14 @@ public sealed class SyncCoordinator
                     if (asset.ByteLength > SyncProtocolConstants.MaxAssetBytes)
                         return (false, false, "远端附件超过安全大小上限");
                     var localPath = SyncCanonical.ResolveSafeChildPath(_store.DirectoryPath, SyncCanonical.ValidateSafeRelativeAssetPath(asset.RelativePath));
-                    if (File.Exists(localPath)) continue;
+                    if (File.Exists(localPath))
+                    {
+                        var existingBytes = await File.ReadAllBytesAsync(localPath, cancellationToken).ConfigureAwait(false);
+                        if (existingBytes.Length == asset.ByteLength && SyncCanonical.VerifySha256(existingBytes, asset.Sha256))
+                            continue;
+                        UpdateStatus(new SyncStatusSnapshot(SyncStateKind.IntegrityError, "本地同名图片内容不匹配", "已停止覆盖并保留原文件", binding.MaskedAccount, PendingCount));
+                        return (false, false, $"本地同名附件校验不符：{asset.RelativePath}");
+                    }
 
                     var assetRemote = SyncCanonical.BuildAssetRemotePath(binding.VaultId, asset.Sha256);
                     var assetRes = await cloud.GetAsync(assetRemote, cancellationToken).ConfigureAwait(false);
@@ -841,7 +1057,6 @@ public sealed class SyncCoordinator
                 }
             }
 
-            // 检查大量删除保护。
             var removeCount = revs.Count(r => r.Kind is SyncRevisionKind.Remove or SyncRevisionKind.Trash);
             var assessment = SyncMergeEngine.EvaluateMassDelete(removeCount, Math.Max(1, _store.Count), containsEmptyTrash: false);
             if (assessment.RequiresConfirmation && revs.Any(r => !_processedRevisionIds.Contains(r.RevisionId)))
@@ -860,7 +1075,6 @@ public sealed class SyncCoordinator
             nextSeq++;
         }
 
-        // 在同一恢复事务内串行应用所有完整校验后的批次。
         if (collected.Count > 0)
         {
             lock (_gate)
@@ -883,7 +1097,6 @@ public sealed class SyncCoordinator
                         SyncCanonical.ComputeSha256Hex(rawBytes),
                         null));
 
-                    // 先落地已校验附件。
                     foreach (var (rel, bytes) in _stagedInboundAssets)
                     {
                         var full = SyncCanonical.ResolveSafeChildPath(_store.DirectoryPath, SyncCanonical.ValidateSafeRelativeAssetPath(rel));
@@ -904,7 +1117,6 @@ public sealed class SyncCoordinator
                         _pendingRevisions.RemoveAll(p => string.Equals(p.RevisionId, rev.RevisionId, StringComparison.Ordinal));
                     }
 
-                    // 依据合并图计算每张受影响实体的最新可见状态并物化到 NotesStore。
                     var touchedEntities = revs.Select(r => (r.EntityType, r.EntityId)).Distinct().ToArray();
                     foreach (var (type, entityId) in touchedEntities)
                     {
@@ -927,6 +1139,27 @@ public sealed class SyncCoordinator
         return (true, false, "拉取完成");
     }
 
+    /// <summary>
+    /// 当指定提交序号返回 404 时，检查同桶目录中是否存在更高序号的提交（用于捕获缺号/回滚）。
+    /// </summary>
+    private static async Task<string?> CheckCommitGapAsync(ICloudNoteStore cloud, string vaultId, long missingSeq, CancellationToken cancellationToken)
+    {
+        var bucket = (missingSeq - 1) / SyncProtocolConstants.CommitsPerBucket;
+        var bucketDir = $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/commits/{bucket:D6}/";
+        var list = await cloud.ListDirectoryAsync(bucketDir, cancellationToken).ConfigureAwait(false);
+        if (list.Success)
+        {
+            foreach (var name in list.RelativeNames)
+            {
+                if (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+                var stem = Path.GetFileNameWithoutExtension(name);
+                if (long.TryParse(stem, out var foundSeq) && foundSeq >= missingSeq)
+                    return $"远端存在提交 #{foundSeq}，但缺少前序提交 #{missingSeq}，已停写以防漏数据";
+            }
+        }
+        return null;
+    }
+
     private async Task<(bool Success, string Message)> PushPendingRevisionsAsync(
         ICloudNoteStore cloud,
         SyncLocalBinding binding,
@@ -937,10 +1170,16 @@ public sealed class SyncCoordinator
         lock (_gate)
         {
             if (_pendingRevisions.Count == 0) return (true, "无待发修改");
+            // 严格核对每条待发修订均属于当前目标库，严禁跨账号/跨库串发！
+            foreach (var r in _pendingRevisions)
+            {
+                if (!string.Equals(r.VaultId, binding.VaultId, StringComparison.Ordinal))
+                    return (false, "检测到待发队列中存在非当前云库的修订，已紧急阻止上传");
+            }
             toSend = [.. _pendingRevisions];
         }
 
-        // 1. 上传缺失图片资源并校验。
+        // 1. 上传缺失图片资源并完整回读校验。
         foreach (var rev in toSend)
         {
             if (rev.Card?.AssetRefs == null) continue;
@@ -950,7 +1189,7 @@ public sealed class SyncCoordinator
                 if (!File.Exists(localPath))
                     return (false, $"待上传图片丢失：{asset.RelativePath}");
                 var bytes = await File.ReadAllBytesAsync(localPath, cancellationToken).ConfigureAwait(false);
-                if (!SyncCanonical.VerifySha256(bytes, asset.Sha256))
+                if (bytes.Length != asset.ByteLength || !SyncCanonical.VerifySha256(bytes, asset.Sha256))
                     return (false, $"图片校验失败：{asset.RelativePath}");
 
                 var remoteAsset = SyncCanonical.BuildAssetRemotePath(binding.VaultId, asset.Sha256);
@@ -960,30 +1199,81 @@ public sealed class SyncCoordinator
                 var putAsset = await cloud.PutImmutableAsync(remoteAsset, bytes, "application/octet-stream", cancellationToken).ConfigureAwait(false);
                 if (putAsset.Status is not (CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch))
                     return (false, putAsset.ErrorMessage ?? "图片上传失败");
+
+                // 回读确认字节与完整 SHA-256。
+                var verifyAsset = await cloud.GetAsync(remoteAsset, cancellationToken).ConfigureAwait(false);
+                if (verifyAsset.Status != CloudGetStatus.Found || verifyAsset.Content == null ||
+                    verifyAsset.Content.Length != bytes.Length ||
+                    !SyncCanonical.VerifySha256(verifyAsset.Content, asset.Sha256))
+                {
+                    return (false, "图片上传后回读校验失败，未发布提交");
+                }
             }
         }
 
-        // 2. 打包为修订包（按 4 MiB 上限拆包）。
+        // 2. 按实际序列化字节长度自动拆分为多个 <= 4 MiB 的修订包。
         var batchId = Guid.NewGuid().ToString("N");
-        var pack = new SyncPack(SyncProtocolConstants.SchemaVersion, binding.VaultId, batchId, toSend);
-        var packBytes = JsonSerializer.SerializeToUtf8Bytes(pack, SyncCanonical.JsonOptions);
-        if (packBytes.Length > SyncProtocolConstants.MaxPackBytes)
-            return (false, "当前待上传批次超过单包 4 MiB 上限");
+        var packChunks = new List<byte[]>();
+        var packRefs = new List<SyncPackRef>();
+        var currentChunk = new List<SyncRevision>();
 
-        var packHash = SyncCanonical.ComputeSha256Hex(packBytes);
-        var remotePack = SyncCanonical.BuildPackRemotePath(binding.VaultId, packHash);
-        if (!_budget.TryConsume(out var packRetry))
-            return (false, $"请求预算已满，预计 {packRetry?.ToLocalTime():HH:mm} 重试");
+        foreach (var rev in toSend)
+        {
+            var singlePackBytes = JsonSerializer.SerializeToUtf8Bytes(
+                new SyncPack(SyncProtocolConstants.SchemaVersion, binding.VaultId, batchId, [rev]),
+                SyncCanonical.JsonOptions);
+            if (singlePackBytes.Length > SyncProtocolConstants.MaxPackBytes)
+                return (false, $"单条修订（{rev.EntityId}）超过单包 4 MiB 上限，已保留在本地待发队列");
 
-        UpdateStatus(new SyncStatusSnapshot(SyncStateKind.Uploading, $"本机已保存 · 正在上传 {toSend.Length}/{toSend.Length}", "", binding.MaskedAccount, toSend.Length, 0, toSend.Length));
-        var putPack = await cloud.PutImmutableAsync(remotePack, packBytes, "application/json", cancellationToken).ConfigureAwait(false);
-        if (putPack.Status is not (CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch))
-            return (false, putPack.ErrorMessage ?? "修订包上传失败");
+            var candidate = currentChunk.Concat([rev]).ToArray();
+            var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(
+                new SyncPack(SyncProtocolConstants.SchemaVersion, binding.VaultId, batchId, candidate),
+                SyncCanonical.JsonOptions);
+            if (currentChunk.Count > 0 && candidateBytes.Length > SyncProtocolConstants.MaxPackBytes)
+            {
+                var flushBytes = JsonSerializer.SerializeToUtf8Bytes(
+                    new SyncPack(SyncProtocolConstants.SchemaVersion, binding.VaultId, batchId, [.. currentChunk]),
+                    SyncCanonical.JsonOptions);
+                packChunks.Add(flushBytes);
+                packRefs.Add(new SyncPackRef(SyncCanonical.ComputeSha256Hex(flushBytes), flushBytes.Length, currentChunk.Count));
+                currentChunk.Clear();
+            }
+            currentChunk.Add(rev);
+        }
+        if (currentChunk.Count > 0)
+        {
+            var flushBytes = JsonSerializer.SerializeToUtf8Bytes(
+                new SyncPack(SyncProtocolConstants.SchemaVersion, binding.VaultId, batchId, [.. currentChunk]),
+                SyncCanonical.JsonOptions);
+            packChunks.Add(flushBytes);
+            packRefs.Add(new SyncPackRef(SyncCanonical.ComputeSha256Hex(flushBytes), flushBytes.Length, currentChunk.Count));
+        }
 
-        // 3. 原子竞争下一提交序号（遇竞争则拉取胜者后重试，最多 5 次）。
-        var packRef = new SyncPackRef(packHash, packBytes.Length, toSend.Length);
-        var batchDigest = SyncCanonical.ComputeBatchDigest([packRef]);
+        // 上传全部修订包并逐个回读校验。
+        for (var i = 0; i < packChunks.Count; i++)
+        {
+            var packBytes = packChunks[i];
+            var packRef = packRefs[i];
+            var remotePack = SyncCanonical.BuildPackRemotePath(binding.VaultId, packRef.Sha256);
+            if (!_budget.TryConsume(out var packRetry))
+                return (false, $"请求预算已满，预计 {packRetry?.ToLocalTime():HH:mm} 重试");
 
+            UpdateStatus(new SyncStatusSnapshot(SyncStateKind.Uploading, $"本机已保存 · 正在上传包 {i + 1}/{packChunks.Count}", "", binding.MaskedAccount, toSend.Length, i, packChunks.Count));
+            var putPack = await cloud.PutImmutableAsync(remotePack, packBytes, "application/json", cancellationToken).ConfigureAwait(false);
+            if (putPack.Status is not (CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch))
+                return (false, putPack.ErrorMessage ?? "修订包上传失败");
+
+            var verifyPack = await cloud.GetAsync(remotePack, cancellationToken).ConfigureAwait(false);
+            if (verifyPack.Status != CloudGetStatus.Found || verifyPack.Content == null ||
+                verifyPack.Content.Length != packBytes.Length ||
+                !SyncCanonical.VerifySha256(verifyPack.Content, packRef.Sha256))
+            {
+                return (false, "修订包上传后回读校验失败，未发布提交");
+            }
+        }
+
+        // 3. 原子竞争下一提交序号。
+        var batchDigest = SyncCanonical.ComputeBatchDigest(packRefs);
         for (var attempt = 0; attempt < 5; attempt++)
         {
             if (!IsEpochCurrent(epoch)) return (false, "会话已切换");
@@ -997,46 +1287,30 @@ public sealed class SyncCoordinator
                 nextSeq,
                 currentBinding.VerifiedLastCommitHash,
                 batchId,
-                [packRef],
+                [.. packRefs],
                 batchDigest,
                 _time.GetUtcNow());
             var commitBytes = JsonSerializer.SerializeToUtf8Bytes(commit, SyncCanonical.JsonOptions);
-            var commitPath = SyncCanonical.BuildCommitRemotePath(binding.VaultId, nextSeq);
+            if (commitBytes.Length > SyncProtocolConstants.MaxCommitBytes)
+                return (false, "单次提交记录超过 512 KiB 上限");
 
+            var commitPath = SyncCanonical.BuildCommitRemotePath(binding.VaultId, nextSeq);
             if (!_budget.TryConsume(out var commitRetry))
                 return (false, $"请求预算已满，预计 {commitRetry?.ToLocalTime():HH:mm} 重试");
 
             var putCommit = await cloud.PutImmutableAsync(commitPath, commitBytes, "application/json", cancellationToken).ConfigureAwait(false);
             if (putCommit.Status is CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch)
             {
-                // 读回核实后再移除待发队列。
                 var verify = await cloud.GetAsync(commitPath, cancellationToken).ConfigureAwait(false);
                 if (verify.Status == CloudGetStatus.Found && verify.Content != null &&
                     SyncCanonical.VerifySha256(verify.Content, SyncCanonical.ComputeSha256Hex(commitBytes)))
                 {
-                    lock (_gate)
-                    {
-                        foreach (var rev in toSend)
-                        {
-                            _processedRevisionIds.Add(rev.RevisionId);
-                            _pendingRevisions.RemoveAll(p => string.Equals(p.RevisionId, rev.RevisionId, StringComparison.Ordinal));
-                        }
-                        if (_binding != null && _sessionEpoch == epoch)
-                        {
-                            _binding = _binding with
-                            {
-                                VerifiedCursorSeq = nextSeq,
-                                VerifiedLastCommitHash = SyncCanonical.ComputeSha256Hex(verify.Content)
-                            };
-                        }
-                        SaveStateLocked();
-                    }
+                    MarkSentCommitted(toSend, nextSeq, SyncCanonical.ComputeSha256Hex(verify.Content), epoch);
                     return (true, "上传成功");
                 }
             }
             else if (putCommit.Status == CloudPutStatus.ConflictDifferent)
             {
-                // 槽位竞争失败：拉取胜者并保留自己的原始分支重新竞争下一槽位。
                 var winnerPull = await PullNewCommitsAsync(cloud, currentBinding, epoch, cancellationToken).ConfigureAwait(false);
                 if (!winnerPull.Success) return (false, winnerPull.Message);
                 await Task.Delay(_jitter.Next(20, 120), cancellationToken).ConfigureAwait(false);
@@ -1044,28 +1318,11 @@ public sealed class SyncCoordinator
             }
             else if (putCommit.Status == CloudPutStatus.NetworkError)
             {
-                // 超时结果未知：先回查原槽位是否其实已写入成功，避免重复提交。
                 var probe = await cloud.GetAsync(commitPath, cancellationToken).ConfigureAwait(false);
                 if (probe.Status == CloudGetStatus.Found && probe.Content != null &&
                     probe.Content.AsSpan().SequenceEqual(commitBytes))
                 {
-                    lock (_gate)
-                    {
-                        foreach (var rev in toSend)
-                        {
-                            _processedRevisionIds.Add(rev.RevisionId);
-                            _pendingRevisions.RemoveAll(p => string.Equals(p.RevisionId, rev.RevisionId, StringComparison.Ordinal));
-                        }
-                        if (_binding != null && _sessionEpoch == epoch)
-                        {
-                            _binding = _binding with
-                            {
-                                VerifiedCursorSeq = nextSeq,
-                                VerifiedLastCommitHash = SyncCanonical.ComputeSha256Hex(probe.Content)
-                            };
-                        }
-                        SaveStateLocked();
-                    }
+                    MarkSentCommitted(toSend, nextSeq, SyncCanonical.ComputeSha256Hex(probe.Content), epoch);
                     return (true, "已核实原提交成功");
                 }
                 return (false, "网络异常，已保留待发队列等待下次重试");
@@ -1077,6 +1334,27 @@ public sealed class SyncCoordinator
         }
 
         return (false, "多设备并发竞争较激烈，待发内容已保留，稍后自动重试");
+    }
+
+    private void MarkSentCommitted(SyncRevision[] sent, long seq, string commitHash, long epoch)
+    {
+        lock (_gate)
+        {
+            foreach (var rev in sent)
+            {
+                _processedRevisionIds.Add(rev.RevisionId);
+                _pendingRevisions.RemoveAll(p => string.Equals(p.RevisionId, rev.RevisionId, StringComparison.Ordinal));
+            }
+            if (_binding != null && _sessionEpoch == epoch)
+            {
+                _binding = _binding with
+                {
+                    VerifiedCursorSeq = seq,
+                    VerifiedLastCommitHash = commitHash
+                };
+            }
+            SaveStateLocked();
+        }
     }
 
     private async Task<(bool Success, long LastSeq, string LastHash, string? Error)> PullCommitsIntoEngineAsync(
@@ -1094,7 +1372,13 @@ public sealed class SyncCoordinator
         {
             cancellationToken.ThrowIfCancellationRequested();
             var res = await cloud.GetAsync(SyncCanonical.BuildCommitRemotePath(vaultId, seq), cancellationToken).ConfigureAwait(false);
-            if (res.Status == CloudGetStatus.NotFound) break;
+            if (res.Status == CloudGetStatus.NotFound)
+            {
+                var gapErr = await CheckCommitGapAsync(cloud, vaultId, seq, cancellationToken).ConfigureAwait(false);
+                if (gapErr != null)
+                    return (false, seq - 1, prevHash, gapErr);
+                break;
+            }
             if (res.Status != CloudGetStatus.Found || res.Content == null)
                 return (false, seq - 1, prevHash, res.ErrorMessage ?? $"读取提交 #{seq} 失败");
 
@@ -1119,6 +1403,60 @@ public sealed class SyncCoordinator
             seq++;
         }
         return (true, seq - 1, prevHash, null);
+    }
+
+    private SyncPreviewReport UnknownPreview(
+        string masked,
+        string accountFp,
+        int localActive,
+        int localTrash,
+        long localImageBytes,
+        long localSeq,
+        List<string> blockers,
+        List<string> warnings,
+        bool remoteVaultExists = false,
+        string? remoteVaultId = null) =>
+        new(
+            IsComplete: false,
+            RemoteVaultExists: remoteVaultExists,
+            RemoteVaultId: remoteVaultId,
+            MaskedAccount: masked,
+            LocalActiveCount: localActive,
+            LocalTrashCount: localTrash,
+            LocalImageBytes: localImageBytes,
+            RemoteActiveCount: 0,
+            RemoteTrashCount: 0,
+            RemoteImageBytes: 0,
+            EstimatedUploadCount: 0,
+            EstimatedDownloadCount: 0,
+            IdenticalCount: 0,
+            PossibleConflictCount: 0,
+            VersionsToKeep: 0,
+            TriggersMassDeleteGuard: false,
+            Blockers: [.. blockers],
+            Warnings: [.. warnings],
+            CapturedLocalSeq: localSeq,
+            CapturedRemoteSeq: 0,
+            CapturedRemoteLastHash: "",
+            CapturedAccountFingerprint: accountFp,
+            RemoteStateUnknown: true);
+
+    private NoteCard[] CollectAllLocalCards() =>
+        _store.Query(new NoteQuery(Filter: NoteFilterKind.All))
+            .Concat(_store.Query(new NoteQuery(Filter: NoteFilterKind.Archived)))
+            .Concat(_store.Query(new NoteQuery(Filter: NoteFilterKind.Trash)))
+            .DistinctBy(c => c.Id)
+            .ToArray();
+
+    private bool HasExistingBindingForAccount(string accountFingerprint)
+    {
+        lock (_gate)
+        {
+            if (_binding != null && string.Equals(_binding.AccountFingerprint, accountFingerprint, StringComparison.Ordinal))
+                return true;
+            var scoped = Path.Combine(_syncDir, $"state.{accountFingerprint[..16]}.json");
+            return File.Exists(scoped);
+        }
     }
 
     private void EnqueueCardRevisionInternal(NoteCard card, SyncRevisionKind kind, string operationId, string[] parentIds)
@@ -1294,6 +1632,18 @@ public sealed class SyncCoordinator
 
     private void SaveStateLocked()
     {
+        WriteStateFileLocked(_statePath);
+    }
+
+    private void SaveAccountScopedStateLocked(string accountFingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(accountFingerprint) || accountFingerprint.Length < 16) return;
+        var scoped = Path.Combine(_syncDir, $"state.{accountFingerprint[..16]}.json");
+        WriteStateFileLocked(scoped);
+    }
+
+    private void WriteStateFileLocked(string path)
+    {
         Directory.CreateDirectory(_syncDir);
         var state = new SyncCoordinatorState(
             SyncProtocolConstants.SchemaVersion,
@@ -1304,11 +1654,11 @@ public sealed class SyncCoordinator
             [],
             _pendingMassDeleteCommit != null,
             _pendingMassDeleteCommit?.Seq);
-        var temp = _statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(state, SyncCanonical.JsonOptions));
-            File.Move(temp, _statePath, overwrite: true);
+            File.Move(temp, path, overwrite: true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

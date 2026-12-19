@@ -51,6 +51,63 @@ public sealed class JianguoyunClient : ICloudNoteStore, IDisposable
 
     public SyncCreateMode CreateMode { get; }
 
+    private static readonly HashSet<string> AllowedAncestorPaths = new(StringComparer.Ordinal)
+    {
+        "",
+        "QBox/",
+        "QBox/NotesSync/",
+        SyncProtocolConstants.RemoteRootPrefix
+    };
+
+    public async Task<CloudCollectionProbeResult> ProbeCollectionAsync(string remoteRelativePath, CancellationToken cancellationToken)
+    {
+        var normalized = (remoteRelativePath ?? "").Replace('\\', '/').TrimStart('/');
+        if (normalized.Length > 0 && !normalized.EndsWith('/')) normalized += "/";
+        if (!AllowedAncestorPaths.Contains(normalized))
+            throw new InvalidDataException($"禁止探测非白名单路径：{normalized}");
+
+        var uri = BuildSafeUri(normalized);
+        using var req = CreateRequest(PropfindMethod, uri);
+        req.Headers.TryAddWithoutValidation("Depth", "0");
+        req.Content = new StringContent(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>",
+            Encoding.UTF8,
+            "application/xml");
+
+        try
+        {
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            var code = (int)resp.StatusCode;
+            if (IsRedirectStatus(resp.StatusCode))
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.NetworkError, code, ErrorMessage: "拒绝非预期重定向");
+            if (code == 404)
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.NotFound, code);
+            if (code is 401 or 403)
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.AuthError, code, ErrorMessage: code == 401 ? "账号或应用密码无效" : "无权访问云端目录");
+            if (code is 423 or 429 or 503)
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.RateLimited, code, RetryAfter: ParseRetryAfter(resp), ErrorMessage: "坚果云暂时限制请求");
+            if (code == 409)
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.ConflictOrError, code, ErrorMessage: "云端返回 HTTP 409（冲突或父目录状态异常）");
+            if (code != 207 && code is < 200 or >= 300)
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.ConflictOrError, code, ErrorMessage: $"探测目录返回 HTTP {code}");
+
+            var xmlBytes = await resp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            if (LooksLikeHtmlLoginPage(resp.Content.Headers.ContentType?.MediaType, xmlBytes))
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.ConflictOrError, code, ErrorMessage: "服务器返回了异常 HTML 页面");
+
+            var isCollection = ParseIsCollectionFromPropfind(xmlBytes, out var parseErr);
+            if (parseErr != null)
+                return new CloudCollectionProbeResult(CloudCollectionProbeStatus.ConflictOrError, code, ErrorMessage: parseErr);
+            return new CloudCollectionProbeResult(
+                isCollection ? CloudCollectionProbeStatus.ExistsCollection : CloudCollectionProbeStatus.ExistsNonCollection,
+                code);
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+        {
+            return new CloudCollectionProbeResult(CloudCollectionProbeStatus.NetworkError, 0, ErrorMessage: "网络请求失败或超时");
+        }
+    }
+
     public async Task<CloudGetResult> ProbeRootAsync(CancellationToken cancellationToken)
     {
         return await SendPropfindAsync(SyncProtocolConstants.RemoteRootPrefix, depth: 0, cancellationToken).ConfigureAwait(false) switch
@@ -79,7 +136,18 @@ public sealed class JianguoyunClient : ICloudNoteStore, IDisposable
             {
                 using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 var code = (int)resp.StatusCode;
-                if (code is 201 or 200 or 204 or 405) continue; // 405 通常表示集合已存在。
+                if (code is 201 or 200 or 204) continue;
+                if (code == 405)
+                {
+                    // 405 必须复核目标确实为目录集合（而非同名普通文件）。
+                    if (AllowedAncestorPaths.Contains(current))
+                    {
+                        var verify = await ProbeCollectionAsync(current, cancellationToken).ConfigureAwait(false);
+                        if (verify.Status != CloudCollectionProbeStatus.ExistsCollection)
+                            return new CloudPutResult(CloudPutStatus.ConflictDifferent, code, ErrorMessage: $"路径 {current} 已存在但不是目录集合");
+                    }
+                    continue;
+                }
                 if (IsRedirectStatus(resp.StatusCode))
                     return new CloudPutResult(CloudPutStatus.NetworkError, code, ErrorMessage: "拒绝非预期重定向");
                 if (code == 401)
@@ -337,6 +405,42 @@ public sealed class JianguoyunClient : ICloudNoteStore, IDisposable
         req.Headers.Authorization = new AuthenticationHeaderValue("Basic", _authHeaderValue);
         req.Headers.UserAgent.ParseAdd("QBox-NotesSync/2.1.0");
         return req;
+    }
+
+    private static bool ParseIsCollectionFromPropfind(byte[] xmlBytes, out string? error)
+    {
+        try
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 1024 * 1024
+            };
+            using var ms = new MemoryStream(xmlBytes);
+            using var reader = XmlReader.Create(ms, settings);
+            var doc = XDocument.Load(reader, LoadOptions.None);
+            XNamespace dav = "DAV:";
+            var first = doc.Descendants(dav + "response").FirstOrDefault();
+            if (first == null)
+            {
+                error = "207 响应缺少 response 节点";
+                return false;
+            }
+            var statusText = first.Descendants(dav + "status").FirstOrDefault()?.Value ?? "";
+            if (statusText.Contains(" 4") || statusText.Contains(" 5"))
+            {
+                error = $"207 子项错误：{statusText}";
+                return false;
+            }
+            error = null;
+            return first.Descendants(dav + "collection").Any();
+        }
+        catch (XmlException)
+        {
+            error = "WebDAV XML 响应损坏或包含非法实体";
+            return false;
+        }
     }
 
     private Uri BuildSafeUri(string cleanRelativePath)

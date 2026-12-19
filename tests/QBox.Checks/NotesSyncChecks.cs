@@ -251,5 +251,112 @@ internal static class NotesSyncChecks
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });
+
+        await checks.RunAsync("sync-review-211-regressions-409-gap-stale-isolation-oversize", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-review-211-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var ct = CancellationToken.None;
+                var user = "test@example.invalid";
+                (NotesStore Store, SyncCoordinator Coord) Build(string name)
+                {
+                    var dir = Path.Combine(root, name);
+                    Directory.CreateDirectory(dir);
+                    var s = new NotesStore(dir);
+                    s.Load();
+                    return (s, new SyncCoordinator(s, Path.Combine(root, "bak-" + name)));
+                }
+
+                // 1) 409 / 401 / 404+403 均必须返回 RemoteStateUnknown 且禁用确认、不得显示上传预测。
+                var (sA, cA) = Build("a");
+                sA.Create("one");
+                sA.Create("two");
+                sA.MoveToTrash(sA.Create("three").Id);
+
+                var cloud409 = new InMemoryCloudNoteStore
+                {
+                    OnProbeCollectionFault = path => path == "QBox/NotesSync/v1/"
+                        ? new CloudCollectionProbeResult(CloudCollectionProbeStatus.ConflictOrError, 409, ErrorMessage: "HTTP 409")
+                        : new CloudCollectionProbeResult(CloudCollectionProbeStatus.ExistsCollection, 207)
+                };
+                var p409 = await cA.PreviewAsync(cloud409, user, ct);
+                if (p409.IsComplete || !p409.RemoteStateUnknown || p409.EstimatedUploadCount != 0)
+                    throw new InvalidOperationException("409 必须阻断预览、标记未知且上传预测为 0");
+
+                var cloud403 = new InMemoryCloudNoteStore
+                {
+                    OnProbeCollectionFault = path => new CloudCollectionProbeResult(CloudCollectionProbeStatus.ExistsCollection, 207),
+                    OnListFault = _ => new CloudListResult(false, 403, [], false, ErrorMessage: "403")
+                };
+                var p403 = await cA.PreviewAsync(cloud403, user, ct);
+                if (p403.IsComplete || !p403.RemoteStateUnknown)
+                    throw new InvalidOperationException("GET 404 后列目录 403 必须阻断新库预览");
+
+                // 2) 提交缺号（有 commit 2 缺 commit 1）必须阻断预览。
+                var cloud = new InMemoryCloudNoteStore();
+                var pre = await cA.PreviewAsync(cloud, user, ct);
+                var enA = await cA.EnableAndInitialSyncAsync(cloud, user, "A", pre, ct);
+                if (!enA.Success) throw new InvalidOperationException(enA.Message);
+                cA.RecordLocalCardChange(sA.Create("four"), SyncRevisionKind.Put);
+                await cA.SyncOnceAsync(ct);
+
+                var commits = cloud.AllObjectPaths().Where(x => x.Contains("commits/", StringComparison.Ordinal)).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                CheckSuite.Equal(2, commits.Length, "应生成 2 条提交");
+                var commit1Bytes = cloud.PeekObject(commits[0])!;
+                cloud.DeleteObjectForFaultTest(commits[0]);
+                var (_, cGap) = Build("gap");
+                var pGap = await cGap.PreviewAsync(cloud, user, ct);
+                if (pGap.IsComplete)
+                    throw new InvalidOperationException("远端存在 commit 2 但缺少 commit 1 时必须阻断预览");
+                cloud.SeedObject(commits[0], commit1Bytes);
+
+                // 3) 预览后远端变化必须拒绝旧预览确认。
+                var (sC, cC) = Build("c");
+                var pC = await cC.PreviewAsync(cloud, user, ct);
+                cA.RecordLocalCardChange(sA.Create("five"), SyncRevisionKind.Put);
+                await cA.SyncOnceAsync(ct);
+                var staleEnable = await cC.EnableAndInitialSyncAsync(cloud, user, "C", pC, ct);
+                if (staleEnable.Success)
+                    throw new InvalidOperationException("预览后远端发生新增时必须拒绝直接启用并要求重新预览");
+
+                // 4) 跨账号隔离：旧账号待发修订与旧 vaultId 绝不可泄漏到新账号 B。
+                var secret = sA.Create("PRIOR-ONLY-MARKER");
+                cA.RecordLocalCardChange(secret, SyncRevisionKind.Put);
+                cA.RecordLocalCardChange(sA.Update(secret.Id, "replaced")!, SyncRevisionKind.Put);
+                cA.Disconnect();
+
+                var otherCloud = new InMemoryCloudNoteStore();
+                var otherUser = "other@example.invalid";
+                var op = await cA.PreviewAsync(otherCloud, otherUser, ct);
+                var linked = await cA.EnableAndInitialSyncAsync(otherCloud, otherUser, "A", op, ct);
+                if (!linked.Success) throw new InvalidOperationException(linked.Message);
+
+                var oldVaultId = commits[0].Split('/')[3];
+                var packPaths = otherCloud.AllObjectPaths().Where(x => x.Contains("packs/", StringComparison.Ordinal)).ToArray();
+                var leakedVaultId = packPaths.Any(p => Encoding.UTF8.GetString(otherCloud.PeekObject(p)!).Contains(oldVaultId, StringComparison.Ordinal));
+                var leakedMarker = packPaths.Any(p => Encoding.UTF8.GetString(otherCloud.PeekObject(p)!).Contains("PRIOR-ONLY-MARKER", StringComparison.Ordinal));
+                if (leakedVaultId) throw new InvalidOperationException("新账号包中泄漏了旧账号的 vaultId");
+                if (leakedMarker) throw new InvalidOperationException("新账号包中泄漏了旧账号的 PRIOR-ONLY-MARKER");
+
+                // 5) 单卡超过 4 MiB 时预览阻断且失败后 IsEnabled == false。
+                var (sLarge, cLarge) = Build("large");
+                sLarge.Create(new string('a', 4_250_000));
+                var largeCloud = new InMemoryCloudNoteStore();
+                var lp = await cLarge.PreviewAsync(largeCloud, user, ct);
+                if (lp.IsComplete) throw new InvalidOperationException("单卡超过 4 MiB 必须在预览阶段阻断");
+                var le = await cLarge.EnableAndInitialSyncAsync(largeCloud, user, "D", lp, ct);
+                if (le.Success || cLarge.IsEnabled)
+                    throw new InvalidOperationException("超限初始化失败后 IsEnabled 必须为 false");
+
+                // 6) 历史恢复为新卡功能验证。
+                var rev = cA.GetAllKnownCardRevisions().FirstOrDefault(r => r.Card != null);
+                if (rev == null) throw new InvalidOperationException("应存在可恢复的历史修订");
+                var restored = cA.RestoreRevisionAsNewCard(rev);
+                if (!restored.Success || restored.Card == null)
+                    throw new InvalidOperationException("从历史修订恢复为新卡失败");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
     }
 }

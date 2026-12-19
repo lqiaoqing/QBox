@@ -30,6 +30,7 @@ internal sealed class NotesService
     private NotesStore _store;
     private SyncCoordinator? _sync;
     private StoreWriteLock? _writeLock;
+    private string? _writeLockError;
     private string _syncBackupDirectory = "";
     private readonly Dictionary<(string Path, int Width, DateTime Stamp), WeakReference<BitmapImage>> _thumbnails = new();
     // 两个窗口可同时修改同一张卡片，按目录和入口隔离未提交的内容。
@@ -73,13 +74,21 @@ internal sealed class NotesService
     public NoteDraft CurrentDraft => _draft;
     public SyncCoordinator? SyncCoordinator => _sync;
     public bool IsSyncEnabled => _sync?.IsEnabled == true;
+    public string? WriteLockError => _writeLockError;
     public SyncStatusSnapshot SyncStatus => _sync?.Status ?? SyncStatusSnapshot.Disabled;
 
     public void ConfigureSync(string backupRootDirectory, ICloudNoteStore? cloudClient = null)
     {
         _syncBackupDirectory = Path.GetFullPath(backupRootDirectory);
         _writeLock?.Dispose();
-        _writeLock = StoreWriteLock.TryAcquire(_store.DirectoryPath, out _);
+        _writeLock = StoreWriteLock.TryAcquire(_store.DirectoryPath, out _writeLockError);
+        if (_writeLock == null && !string.IsNullOrEmpty(_writeLockError))
+        {
+            _loadWarning = _writeLockError;
+            _sync = null;
+            SyncStatusChanged?.Invoke(new SyncStatusSnapshot(SyncStateKind.Error, "速记目录已被其他进程锁定", _writeLockError));
+            return;
+        }
         _sync = new SyncCoordinator(_store, _syncBackupDirectory);
         _sync.StatusChanged += OnSyncStatusChanged;
         if (cloudClient != null) _sync.AttachCloudClient(cloudClient);
