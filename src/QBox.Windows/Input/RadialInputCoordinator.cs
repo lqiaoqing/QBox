@@ -44,6 +44,7 @@ public sealed class RadialInputCoordinator : IDisposable
     private nint _rawBuffer;
     private long _startedAtMs;
     private RadialTraceWriter? _trace;
+    private readonly nint[] _traceDevices = new nint[8];
     private string _traceLastPhase = "";
     private long _traceLastSeq;
     private bool _traceLastPanel;
@@ -290,7 +291,9 @@ public sealed class RadialInputCoordinator : IDisposable
         var panel = machine.PanelVisible;
         var auxPending = machine.AuxReleasePending;
         if (phase == _traceLastPhase && sequenceId == _traceLastSeq && panel == _traceLastPanel && auxPending == _traceLastAux) return;
-        Trace($"timer evt={now} seq={sequenceId} phase={_traceLastPhase}->{phase} panel={_traceLastPanel}->{panel} auxPending={_traceLastAux}->{auxPending} reason={machine.RightDecision}");
+        Trace($"timer evt={now} seq={sequenceId} phase={_traceLastPhase}->{phase} panel={_traceLastPanel}->{panel} " +
+              $"auxPending={_traceLastAux}->{auxPending} trigger={machine.TriggerModeName} scenario={machine.ScenarioName} " +
+              $"move={machine.MoveDecision} maxMove={machine.MaxMoveDistance:0.0} reason={machine.RightDecision}");
         _traceLastPhase = phase;
         _traceLastSeq = sequenceId;
         _traceLastPanel = panel;
@@ -362,9 +365,9 @@ public sealed class RadialInputCoordinator : IDisposable
                 Win32RadialNative.GetModuleHandleW(null), 0);
             if (hook == 0)
             {
-                // 鼠标钩子不可用：无法保证配对，取消会话并使令牌失效，本次运行右键直通并提示。
+                // 鼠标钩子不可用：右键模式暂停接管并提示；Ctrl 模式仅取消当前候选，不误报右键暂停。
                 Trace("mouse-hook-failed");
-                _session.HandleHookFault("右键钩子安装失败");
+                _session.HandleMouseHookFault("鼠标钩子安装失败");
                 return;
             }
             _mouseHook = hook;
@@ -505,7 +508,9 @@ public sealed class RadialInputCoordinator : IDisposable
         var machine = _session.Machine;
         Trace($"{category} evt={eventMs} swallow={swallow} seq={machine.ActiveSequenceId} " +
               $"phase={beforePhase}->{machine.PhaseName} panel={beforePanel}->{machine.PanelVisible} " +
-              $"auxPending={beforeAux}->{machine.AuxReleasePending} reason={machine.RightDecision}");
+              $"auxPending={beforeAux}->{machine.AuxReleasePending} trigger={machine.TriggerModeName} " +
+              $"scenario={machine.ScenarioName} move={machine.MoveDecision} maxMove={machine.MaxMoveDistance:0.0} " +
+              $"reason={machine.RightDecision}");
         _traceLastPhase = machine.PhaseName;
         _traceLastSeq = machine.ActiveSequenceId;
         _traceLastPanel = machine.PanelVisible;
@@ -562,9 +567,10 @@ public sealed class RadialInputCoordinator : IDisposable
             var beforePanel = machine.PanelVisible;
             var beforeAux = machine.AuxReleasePending;
             _session.HandleRawRightState(_auxAvailable, down, now, device);
-            Trace($"{(down ? "raw-right-down" : "raw-right-up")} evt={now} seq={machine.ActiveSequenceId} " +
-                  $"phase={beforePhase}->{machine.PhaseName} panel={beforePanel}->{machine.PanelVisible} " +
-                  $"auxPending={beforeAux}->{machine.AuxReleasePending} reason={machine.RightDecision}");
+            Trace($"{(down ? "raw-right-down" : "raw-right-up")} evt={now} device={DeviceOrdinal(device)} " +
+                  $"seq={machine.ActiveSequenceId} phase={beforePhase}->{machine.PhaseName} " +
+                  $"panel={beforePanel}->{machine.PanelVisible} auxPending={beforeAux}->{machine.AuxReleasePending} " +
+                  $"trigger={machine.TriggerModeName} scenario={machine.ScenarioName} reason={machine.RightDecision}");
             _traceLastPhase = machine.PhaseName;
             _traceLastSeq = machine.ActiveSequenceId;
             _traceLastPanel = machine.PanelVisible;
@@ -572,6 +578,22 @@ public sealed class RadialInputCoordinator : IDisposable
             return;
         }
         _session!.HandleRawRightState(_auxAvailable, down, now, device);
+    }
+
+    private int DeviceOrdinal(nint device)
+    {
+        // 仅记录设备序号，不写入设备句柄或鼠标绝对位置。
+        if (device == 0) return 0;
+        for (var i = 0; i < _traceDevices.Length; i++)
+        {
+            if (_traceDevices[i] == device) return i + 1;
+            if (_traceDevices[i] == 0)
+            {
+                _traceDevices[i] = device;
+                return i + 1;
+            }
+        }
+        return _traceDevices.Length;
     }
 
     private int Replay(RadialReplayKind kind)

@@ -10,9 +10,9 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.53**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **1.3.54**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
-1.3.53 改进快捷轮盘连续唤起。右键仍默认长按 0.5 秒，轻微移动按系统拖动阈值判定。上一轮迟到的鼠标释放通知不会再仅凭到达时间取消本轮长按。轮盘收起后立即刷新鼠标下方的目标窗口。
+1.3.54 将快捷轮盘默认唤起方式调整为左右任意 Ctrl 长按 0.5 秒，原右键用户首次升级自动切换为 Ctrl 0.5 秒，仍可在设置中切换回长按右键；普通应用右键长按支持 24px 智能移动容差（8px 基础抖动保护、100ms 轨迹观察、350px/s 速度与 85% 方向一致性），桌面、资源管理器、QBox 桌面整理和浏览器沿用原有容差保护原生拖动与鼠标手势；Ctrl 模式空闲时释放鼠标钩子。
 
 1.3.44 恢复原版截图主工具栏和左侧栏的图标轮廓、尺寸与线宽，保留 1.3.43 的原生双 DIB 画布、工具栏布局、配色、阴影和选区控制点。设置 `QBOX_NATIVE_CAPTURE=0` 可回退到 WPF。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 

@@ -302,6 +302,36 @@ internal static class Win32RadialNative
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool UnhookWinEvent(nint hook);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryFullProcessImageNameW(nint process, uint flags, [Out] char[] buffer, ref uint size);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int GetClassNameW(nint hwnd, [Out] char[] buffer, int maxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetPropW(nint hwnd, string name, nint data);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern nint GetPropW(nint hwnd, string name);
+}
+
+/// <summary>
+/// QBox 桌面整理画布与格子窗口标记：由界面层在窗口创建后设置，输入线程快照读取标记，
+/// 命中这些窗口时沿用 1.3.53 原有移动容差以保护桌面整理拖动。
+/// </summary>
+public static class DesktopOrganizationWindowMarker
+{
+    private const string PropertyName = "QBox.DesktopOrganization";
+
+    public static void Mark(nint hwnd)
+    {
+        if (hwnd != 0) Win32RadialNative.SetPropW(hwnd, PropertyName, 1);
+    }
+
+    public static bool IsMarked(nint hwnd) => hwnd != 0 && Win32RadialNative.GetPropW(hwnd, PropertyName) != 0;
 }
 
 /// <summary>
@@ -310,11 +340,19 @@ internal static class Win32RadialNative
 /// </summary>
 internal sealed class Win32RadialTargetProbe : IRadialTargetProbe
 {
-    private readonly record struct Snapshot(bool Eligible, long AtMs);
+    private readonly record struct Snapshot(bool Eligible, RadialTargetCategory Category, long AtMs);
 
     /// <summary>快照最长有效期；超过视为过期，候选直接放行原生输入。</summary>
     public const long SnapshotMaxAgeMs = 1500;
     private const long SnapshotReuseMs = 400;
+
+    // 浏览器优先保留鼠标手势，命中这些进程时沿用原有容差。
+    private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe",
+        "chromium.exe", "iexplore.exe", "360se.exe", "360chrome.exe", "qqbrowser.exe",
+        "sogouexplorer.exe", "maxthon.exe", "ucbrowser.exe"
+    };
 
     private readonly Dictionary<nint, Snapshot> _snapshots = new();
     private readonly int _selfProcessId = Environment.ProcessId;
@@ -323,7 +361,7 @@ internal sealed class Win32RadialTargetProbe : IRadialTargetProbe
 
     public Win32RadialTargetProbe()
     {
-        _selfElevated = TryIsProcessElevated(_selfProcessId) == true;
+        _selfElevated = TryGetProcessInfo(_selfProcessId, out var elevated, out _) && elevated;
     }
 
     /// <summary>由界面层注入轮盘窗口命中判断，输入线程只读调用。</summary>
@@ -359,38 +397,64 @@ internal sealed class Win32RadialTargetProbe : IRadialTargetProbe
         var root = Win32RadialNative.GetAncestor(hwnd, Win32RadialNative.GaRoot);
         if (root == 0) return;
         if (_snapshots.TryGetValue(root, out var existing) && nowMs - existing.AtMs < SnapshotReuseMs) return;
-        _snapshots[root] = new Snapshot(Classify(root), nowMs);
+        _snapshots[root] = new Snapshot(Classify(root, out var category), category, nowMs);
     }
 
-    private bool Classify(nint root)
+    private bool Classify(nint root, out RadialTargetCategory category)
     {
+        category = RadialTargetCategory.Normal;
         if (!Win32RadialNative.IsWindow(root) || !Win32RadialNative.IsWindowVisible(root)) return false;
         Win32RadialNative.GetWindowThreadProcessId(root, out var processId);
         if (processId == 0) return false;
-        if (processId == _selfProcessId) return true;
-        var elevated = TryIsProcessElevated((int)processId);
+        if (processId == _selfProcessId)
+        {
+            // QBox 桌面整理画布和格子优先保护原有拖动；其他自身窗口按普通应用处理。
+            if (DesktopOrganizationWindowMarker.IsMarked(root)) category = RadialTargetCategory.QBoxDesktopOrganization;
+            return true;
+        }
+        if (!TryGetProcessInfo((int)processId, out var elevated, out var processName)) return false;
         // 权限未知或目标更高且当前进程未提升时不能可靠回放，按不允许接管处理。
-        if (elevated == null) return false;
-        if (elevated == true && !_selfElevated) return false;
+        if (elevated && !_selfElevated) return false;
+        if (string.Equals(processName, "explorer.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var className = GetWindowClassName(root);
+            category = className is "Progman" or "WorkerW" ? RadialTargetCategory.Desktop : RadialTargetCategory.Explorer;
+            return true;
+        }
+        if (BrowserProcessNames.Contains(processName)) category = RadialTargetCategory.Browser;
         return true;
     }
 
-    private static bool? TryIsProcessElevated(int processId)
+    private static string GetWindowClassName(nint hwnd)
     {
-        if (processId <= 0) return null;
+        var buffer = new char[128];
+        var length = Win32RadialNative.GetClassNameW(hwnd, buffer, buffer.Length);
+        return length > 0 ? new string(buffer, 0, length) : "";
+    }
+
+    private static bool TryGetProcessInfo(int processId, out bool elevated, out string processName)
+    {
+        elevated = false;
+        processName = "";
+        if (processId <= 0) return false;
         var process = Win32RadialNative.OpenProcess(Win32RadialNative.ProcessQueryLimitedInformation, false, (uint)processId);
-        if (process == 0) return null;
+        if (process == 0) return false;
         try
         {
-            if (!Win32RadialNative.OpenProcessToken(process, Win32RadialNative.TokenQuery, out var token)) return null;
+            if (!Win32RadialNative.OpenProcessToken(process, Win32RadialNative.TokenQuery, out var token)) return false;
             try
             {
                 var buffer = new byte[4];
                 if (!Win32RadialNative.GetTokenInformation(token, Win32RadialNative.TokenElevation, buffer, buffer.Length, out _))
-                    return null;
-                return BitConverter.ToInt32(buffer, 0) != 0;
+                    return false;
+                elevated = BitConverter.ToInt32(buffer, 0) != 0;
             }
             finally { Win32RadialNative.CloseHandle(token); }
+            var nameBuffer = new char[260];
+            var size = (uint)nameBuffer.Length;
+            if (!Win32RadialNative.QueryFullProcessImageNameW(process, 0, nameBuffer, ref size)) return false;
+            processName = Path.GetFileName(new string(nameBuffer, 0, (int)size));
+            return true;
         }
         finally { Win32RadialNative.CloseHandle(process); }
     }
@@ -446,6 +510,14 @@ internal sealed class Win32RadialTargetProbe : IRadialTargetProbe
     }
 
     public bool IsPointInsideRadialPanel(int x, int y) => _panelHitTest?.Invoke(x, y) ?? false;
+
+    public RadialTargetCategory GetTargetCategory(nint hwnd)
+    {
+        if (hwnd == 0) return RadialTargetCategory.Normal;
+        var root = Win32RadialNative.GetAncestor(hwnd, Win32RadialNative.GaRoot);
+        if (root == 0) return RadialTargetCategory.Normal;
+        return _snapshots.TryGetValue(root, out var snapshot) ? snapshot.Category : RadialTargetCategory.Normal;
+    }
 
     public (int X, int Y) GetCursorPosition() =>
         Win32RadialNative.GetCursorPos(out var point) ? (point.X, point.Y) : (0, 0);

@@ -33,7 +33,7 @@ internal sealed class RadialInputSession
         var x = dragThresholdX > 0 ? dragThresholdX : 4;
         var y = dragThresholdY > 0 ? dragThresholdY : 4;
         var work = Begin();
-        Machine.Configure(new RadialTriggerConfig(enabled, controlKey ?? RadialMenuItems.ControlRightMouse, holdMilliseconds),
+        Machine.Configure(new RadialTriggerConfig(enabled, controlKey ?? RadialMenuItems.DefaultControlKey, holdMilliseconds),
             x, y, jitterTolerance, work);
         Drain(work, RadialClock.MonotonicNowMs);
     }
@@ -121,6 +121,13 @@ internal sealed class RadialInputSession
     {
         var work = Begin();
         Machine.OnHookFault(reason, work);
+        Drain(work, RadialClock.MonotonicNowMs);
+    }
+
+    public void HandleMouseHookFault(string reason)
+    {
+        var work = Begin();
+        Machine.OnMouseHookFault(reason, work);
         Drain(work, RadialClock.MonotonicNowMs);
     }
 

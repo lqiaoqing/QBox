@@ -21,6 +21,8 @@ internal static class RadialInputChecks
         public int ControlSides { get; set; }
         public bool MouseCapture { get; set; }
         public bool Eligible { get; set; } = true;
+        public RadialTargetCategory Category { get; set; } = RadialTargetCategory.Normal;
+        public Dictionary<nint, RadialTargetCategory>? CategoryByWindow { get; set; }
         public HashSet<nint> IneligibleWindows { get; } = [];
         public HashSet<nint> DestroyedWindows { get; } = [];
         public Func<int, int, bool>? PanelHitTest { get; set; }
@@ -38,6 +40,8 @@ internal static class RadialInputChecks
         public bool HasMouseCapture() => MouseCapture;
         public bool IsPointInsideRadialPanel(int x, int y) => PanelHitTest?.Invoke(x, y) ?? false;
         public (int X, int Y) GetCursorPosition() => Cursor;
+        public RadialTargetCategory GetTargetCategory(nint hwnd) =>
+            CategoryByWindow != null && CategoryByWindow.TryGetValue(hwnd, out var category) ? category : Category;
     }
 
     private sealed class Harness
@@ -50,8 +54,9 @@ internal static class RadialInputChecks
         public long Now = 1000;
 
         public Harness(bool enabled = true, string key = RadialMenuItems.ControlRightMouse, int hold = 500,
-            int dragX = 4, int dragY = 4, int jitter = 8)
+            int dragX = 4, int dragY = 4, int jitter = 8, RadialTargetCategory category = RadialTargetCategory.Normal)
         {
+            Probe.Category = category;
             Session = new RadialInputSession(Probe, kind =>
             {
                 Replays.Add(kind);
@@ -72,7 +77,7 @@ internal static class RadialInputChecks
         public void Wheel(int x = 100, int y = 100) => Session.HandleMouseWheel(false, x, y, Now);
         public void Timer() => Session.HandleTimer(Now);
         public bool Key(uint vk, bool down, bool extended = false) => Session.HandleKey(vk, extended, down, false, Now);
-        public void Raw(bool available, bool down) => Session.HandleRawRightState(available, down, Now);
+        public void Raw(bool available, bool down, nint device = 0) => Session.HandleRawRightState(available, down, Now, device);
         public void Select(long sequenceId, string id) => Session.SelectRadialItem(sequenceId, id, Now);
         public RadialEffect? Last(RadialEffectKind kind) => Effects.LastOrDefault(effect => effect.Kind == kind);
         public int Count(RadialEffectKind kind) => Effects.Count(effect => effect.Kind == kind);
@@ -180,11 +185,11 @@ internal static class RadialInputChecks
             True(h.Down());
         });
 
-        checks.Run("轮盘输入：连续唤起时小幅回摆不丢候选，达到系统拖动阈值仍交还", () =>
+        checks.Run("轮盘输入：特殊场景沿用 1.3.53 容差，连续唤起小幅回摆不丢候选，达到系统拖动阈值仍交还", () =>
         {
             foreach (var threshold in new[] { 4, 6, 8 })
             {
-                var h = new Harness(dragX: threshold, dragY: threshold);
+                var h = new Harness(dragX: threshold, dragY: threshold, category: RadialTargetCategory.Desktop);
                 for (var i = 0; i < 100; i++)
                 {
                     True(h.Down());
@@ -260,9 +265,9 @@ internal static class RadialInputChecks
             True(h.Machine.PanelVisible);
         });
 
-        checks.Run("轮盘输入：显式限制抖动容差为 2 像素时，超过后立即补发 Down 交还拖动", () =>
+        checks.Run("轮盘输入：特殊场景显式限制抖动容差为 2 像素时，超过后立即补发 Down 交还拖动", () =>
         {
-            var h = new Harness(jitter: 2);
+            var h = new Harness(jitter: 2, category: RadialTargetCategory.Browser);
             h.Now = 1000;
             True(h.Down());
             h.Now = 1050;
@@ -282,7 +287,7 @@ internal static class RadialInputChecks
             Equal(0, h.Effects.Count);
 
             // 抖动容差受系统拖动阈值限制。
-            var tight = new Harness(dragX: 1, dragY: 1, jitter: 2);
+            var tight = new Harness(dragX: 1, dragY: 1, jitter: 2, category: RadialTargetCategory.Explorer);
             tight.Now = 1000;
             True(tight.Down());
             tight.Now = 1020;
@@ -298,7 +303,7 @@ internal static class RadialInputChecks
             h.Now = 1000;
             True(h.Down());
             h.Now = 1050;
-            h.Move(110, 100);
+            h.Move(130, 100); // 超过 24px 直接交还；目标已变为其他对象则丢弃不补点
             Equal(0, h.Replays.Count);
             h.Now = 1100;
             True(h.Up());
@@ -595,7 +600,7 @@ internal static class RadialInputChecks
             True(drag.Down());
             drag.Raw(true, true);
             drag.Now = 1020;
-            drag.Move(104, 100);
+            drag.Move(130, 100);
             Equal(1, drag.Replays.Count);
             Equal(RadialReplayKind.RightDownOnly, drag.Replays[0]);
             drag.Now = 1600;
@@ -791,7 +796,7 @@ internal static class RadialInputChecks
             True(clean.Down());
             clean.Raw(true, true);
             clean.Now = 1020;
-            clean.Move(104, 100);
+            clean.Move(130, 100);
             Equal(RadialReplayKind.RightDownOnly, clean.Replays[0]);
             clean.Probe.MouseCapture = false;
             clean.Now = 1600;
@@ -809,7 +814,7 @@ internal static class RadialInputChecks
             True(captured.Down());
             captured.Raw(true, true);
             captured.Now = 1020;
-            captured.Move(104, 100);
+            captured.Move(130, 100);
             captured.Probe.MouseCapture = true;
             captured.Now = 1600;
             captured.Raw(true, false);
@@ -1619,10 +1624,300 @@ internal static class RadialInputChecks
             Equal(990L, RadialClock.ToMonotonic(1000, 0, unchecked((uint)(-10))));
         });
 
-        checks.Run("轮盘输入：100 轮混合操作无卡死、错投、重复执行或状态残留，处理耗时 P99 低于 2 毫秒", () =>
+        checks.Run("轮盘输入：普通应用 24px 智能容差，缓慢移动 3/5/8/10/15/20/23/24px 保持候选且不重置计时", () =>
+        {
+            foreach (var distance in new[] { 3, 5, 8, 10, 15, 20, 23, 24 })
+            {
+                var h = new Harness();
+                h.Now = 1000;
+                True(h.Down());
+                for (var step = 1; step <= distance; step++)
+                {
+                    h.Now += 15;
+                    h.Move(100 + step, 100);
+                    Equal(0, h.Replays.Count);
+                    Equal(0, h.Count(RadialEffectKind.ShowPanel));
+                    True(h.Machine.RightSequenceActive, $"缓慢移动 {step}px 应保持候选");
+                }
+                // 移动不重置长按起始时间：仍在按下时刻 +500ms 弹出轮盘。
+                h.Now = 1500;
+                h.Timer();
+                Equal(1, h.Count(RadialEffectKind.ShowPanel));
+                True(h.Machine.PanelVisible);
+                True(h.Machine.MaxMoveDistance >= distance - 0.001);
+                True(h.Machine.MoveDecision == "keep");
+            }
+
+            // 24px 保持候选，超过 24px 直接交还拖动。
+            var over = new Harness();
+            over.Now = 1000;
+            True(over.Down());
+            for (var step = 1; step <= 24; step++)
+            {
+                over.Now += 15;
+                over.Move(100 + step, 100);
+            }
+            Equal(0, over.Replays.Count);
+            True(over.Machine.RightSequenceActive);
+            over.Now += 15;
+            over.Move(125, 100);
+            Equal(1, over.Replays.Count);
+            Equal(RadialReplayKind.RightDownOnly, over.Replays[0]);
+            True(over.Machine.MoveDecision == "exceeded");
+            True(!over.Up());
+        });
+
+        checks.Run("轮盘输入：快速定向移动提前交还，单次跳变需 3 个采样点，回摆与观察窗口衰减保持候选", () =>
+        {
+            // 快速定向：5px/10ms，第二个采样点满足速度、方向与采样点数要求。
+            var fast = new Harness();
+            fast.Now = 1000;
+            True(fast.Down());
+            fast.Now = 1010;
+            fast.Move(105, 100);
+            Equal(0, fast.Replays.Count);
+            fast.Now = 1020;
+            fast.Move(110, 100);
+            Equal(1, fast.Replays.Count);
+            Equal(RadialReplayKind.RightDownOnly, fast.Replays[0]);
+            True(fast.Machine.MoveDecision == "drag-intent");
+            True(!fast.Up());
+
+            // 单次跳变 20px 仅 2 个采样点：先保持候选，第三个采样点才判定拖动。
+            var jump = new Harness();
+            jump.Now = 1000;
+            True(jump.Down());
+            jump.Now = 1010;
+            jump.Move(120, 100);
+            Equal(0, jump.Replays.Count);
+            True(jump.Machine.RightSequenceActive);
+            jump.Now = 1020;
+            jump.Move(121, 100);
+            Equal(1, jump.Replays.Count);
+
+            // 8～24px 快速小幅回摆：方向一致性不足，保持候选且不重置计时。
+            var zigzag = new Harness();
+            zigzag.Now = 1000;
+            True(zigzag.Down());
+            for (var i = 0; i < 6; i++)
+            {
+                zigzag.Now += 10;
+                zigzag.Move(110, 100);
+                zigzag.Now += 10;
+                zigzag.Move(102, 100);
+            }
+            Equal(0, zigzag.Replays.Count);
+            True(zigzag.Machine.RightSequenceActive);
+            zigzag.Now = 1500;
+            zigzag.Timer();
+            Equal(1, zigzag.Count(RadialEffectKind.ShowPanel));
+
+            // 超过 100ms 观察窗口后，旧的高速采样不再参与拖动意图判定。
+            var decay = new Harness();
+            decay.Now = 1000;
+            True(decay.Down());
+            decay.Now = 1010;
+            decay.Move(106, 100);
+            decay.Now = 1020;
+            decay.Move(107, 100);
+            decay.Now = 1200;
+            decay.Move(110, 100);
+            Equal(0, decay.Replays.Count);
+            True(decay.Machine.RightSequenceActive);
+            decay.Now = 1210;
+            decay.Move(115, 100);
+            decay.Now = 1220;
+            decay.Move(120, 100);
+            Equal(1, decay.Replays.Count);
+        });
+
+        checks.Run("轮盘输入：桌面/资源管理器/浏览器/QBox 桌面整理沿用原有容差，策略按下时固定", () =>
+        {
+            foreach (var category in new[]
+                     {
+                         RadialTargetCategory.Desktop, RadialTargetCategory.Explorer,
+                         RadialTargetCategory.Browser, RadialTargetCategory.QBoxDesktopOrganization
+                     })
+            {
+                var h = new Harness(category: category);
+                h.Now = 1000;
+                True(h.Down());
+                h.Now = 1050;
+                h.Move(103, 100); // 默认系统拖动阈值 4：容差 3px 内保持
+                Equal(0, h.Replays.Count);
+                h.Now = 1100;
+                h.Move(104, 100); // 超过 3px 沿用原有逻辑立即交还
+                Equal(1, h.Replays.Count);
+                Equal(RadialReplayKind.RightDownOnly, h.Replays[0]);
+                True(h.Machine.MoveDecision == "legacy-drag");
+                True(!h.Up());
+            }
+
+            // 普通应用按下后中途切换场景不改变本轮 24px 策略。
+            var fixedNormal = new Harness(category: RadialTargetCategory.Normal);
+            fixedNormal.Now = 1000;
+            True(fixedNormal.Down());
+            fixedNormal.Probe.Category = RadialTargetCategory.Desktop;
+            fixedNormal.Now = 1050;
+            fixedNormal.Move(110, 100);
+            Equal(0, fixedNormal.Replays.Count);
+            True(fixedNormal.Machine.RightSequenceActive);
+            True(fixedNormal.Machine.ScenarioName == "Normal");
+
+            // 特殊场景按下后中途切回普通应用，仍沿用按下时确定的原有容差。
+            var fixedSpecial = new Harness(category: RadialTargetCategory.Explorer);
+            fixedSpecial.Now = 1000;
+            True(fixedSpecial.Down());
+            fixedSpecial.Probe.Category = RadialTargetCategory.Normal;
+            fixedSpecial.Now = 1050;
+            fixedSpecial.Move(104, 100);
+            Equal(1, fixedSpecial.Replays.Count);
+            True(fixedSpecial.Machine.ScenarioName == "Explorer");
+        });
+
+        checks.Run("轮盘输入：Ctrl 三模式 × 两侧 × 五档时长 × 两种键码共 60 组侧别与时长组合", () =>
+        {
+            var modes = new (string Mode, bool AllowLeft, bool AllowRight)[]
+            {
+                (RadialMenuItems.ControlBoth, true, true),
+                (RadialMenuItems.ControlLeft, true, false),
+                (RadialMenuItems.ControlRight, false, true)
+            };
+            var cases = 0;
+            foreach (var (mode, allowLeft, allowRight) in modes)
+            foreach (var hold in RadialMenuItems.HoldMillisecondsChoices)
+            foreach (var sideLeft in new[] { true, false })
+            foreach (var generic in new[] { false, true })
+            {
+                var h = new Harness(key: mode, hold: hold);
+                h.Now = 1000;
+                uint vk = generic ? 0x11u : sideLeft ? 0xa2u : 0xa3u;
+                var extended = generic && !sideLeft;
+                h.Key(vk, true, extended);
+                h.Now = 1000 + hold - 1;
+                h.Timer();
+                Equal(0, h.Count(RadialEffectKind.ShowPanel));
+                h.Now = 1000 + hold;
+                h.Timer();
+                var expected = sideLeft ? allowLeft : allowRight;
+                Equal(expected ? 1 : 0, h.Count(RadialEffectKind.ShowPanel));
+                if (expected)
+                {
+                    var source = sideLeft ? RadialTriggerSource.ControlLeft : RadialTriggerSource.ControlRight;
+                    Equal(source, h.Last(RadialEffectKind.ShowPanel)!.Value.Source);
+                }
+                h.Key(vk, false, extended);
+                cases++;
+            }
+            Equal(60, cases);
+        });
+
+        checks.Run("轮盘输入：Ctrl 三种模式各连续唤起 5 次并执行/取消", () =>
+        {
+            foreach (var (mode, vk) in new[]
+                     {
+                         (RadialMenuItems.ControlBoth, 0xa2u),
+                         (RadialMenuItems.ControlLeft, 0xa2u),
+                         (RadialMenuItems.ControlRight, 0xa3u)
+                     })
+            {
+                var h = new Harness(key: mode);
+                h.Now = 1000;
+                for (var i = 0; i < 5; i++)
+                {
+                    var downAt = h.Now;
+                    h.Key(vk, true);
+                    h.Now = downAt + 500;
+                    h.Timer();
+                    var show = h.Last(RadialEffectKind.ShowPanel);
+                    True(show.HasValue, $"{mode} 第 {i + 1} 次未唤起");
+                    var seq = show!.Value.SequenceId;
+                    h.Now += 50;
+                    if (i % 2 == 0)
+                    {
+                        var before = h.Count(RadialEffectKind.ExecuteAction);
+                        h.Select(seq, "notes");
+                        Equal(before, h.Count(RadialEffectKind.ExecuteAction));
+                        h.Now += 1999;
+                        h.Key(vk, false);
+                        Equal(before + 1, h.Count(RadialEffectKind.ExecuteAction));
+                    }
+                    else
+                    {
+                        h.Key(vk, false);
+                        h.Now += 10;
+                        True(h.Key(0x1B, true));
+                        h.Key(0x1B, false);
+                    }
+                    h.Now += 50;
+                }
+                Equal(5, h.Count(RadialEffectKind.ShowPanel));
+                Equal(3, h.Count(RadialEffectKind.ExecuteAction));
+            }
+        });
+
+        checks.Run("轮盘输入：Ctrl 模式空闲释放鼠标钩子，仅候选/面板/预览/配对期间需要监听", () =>
+        {
+            var ctrl = new Harness(key: RadialMenuItems.ControlBoth);
+            True(!ctrl.Machine.NeedsMouseHook);
+            True(ctrl.Machine.NeedsKeyboardHook);
+            ctrl.Now = 1000;
+            ctrl.Key(0xa2, true);
+            True(ctrl.Machine.NeedsMouseHook);
+            ctrl.Now = 1500;
+            ctrl.Timer();
+            True(ctrl.Machine.NeedsMouseHook);
+            ctrl.Key(0xa2, false);
+            ctrl.Now = 1600;
+            True(ctrl.Key(0x1B, true));
+            True(!ctrl.Machine.NeedsMouseHook);
+            True(ctrl.Machine.NeedsKeyboardHook);
+
+            var right = new Harness(key: RadialMenuItems.ControlRightMouse);
+            True(right.Machine.NeedsMouseHook);
+            right.Now = 1000;
+            True(right.Down());
+            True(right.Machine.NeedsMouseHook);
+            right.Now = 1100;
+            True(right.Up());
+            True(right.Machine.NeedsMouseHook);
+
+            var preview = new Harness(key: RadialMenuItems.ControlBoth);
+            preview.Session.SetPreviewVisible(true, 100);
+            True(preview.Machine.NeedsMouseHook);
+            preview.Session.SetPreviewVisible(false, 0);
+            True(!preview.Machine.NeedsMouseHook);
+        });
+
+        checks.Run("轮盘输入：鼠标钩子故障时右键模式暂停接管，Ctrl 模式仅取消当前候选不误报", () =>
+        {
+            var right = new Harness();
+            right.Now = 1000;
+            True(right.Down());
+            right.Now = 1500;
+            right.Timer();
+            var seq = ShowSequence(right);
+            right.Session.HandleMouseHookFault("鼠标钩子安装失败");
+            True(right.Machine.RightTakeoverPaused);
+            Equal(1, right.Count(RadialEffectKind.StopRightTakeover));
+            True(!right.Machine.IsPanelSessionActive(seq));
+
+            var ctrl = new Harness(key: RadialMenuItems.ControlBoth);
+            ctrl.Now = 1000;
+            ctrl.Key(0xa2, true);
+            ctrl.Session.HandleMouseHookFault("鼠标钩子安装失败");
+            True(!ctrl.Machine.RightTakeoverPaused);
+            Equal(0, ctrl.Count(RadialEffectKind.StopRightTakeover));
+            ctrl.Now = 1500;
+            ctrl.Timer();
+            Equal(0, ctrl.Count(RadialEffectKind.ShowPanel));
+            True(!ctrl.Machine.NeedsMouseHook);
+        });
+
+        checks.Run("轮盘输入：300 轮混合操作（不同设备）无卡死、错投、重复执行或状态残留，P99 低于 2 毫秒", () =>
         {
             var h = new Harness();
-            var samples = new List<double>(1024);
+            var samples = new List<double>(4096);
             void Measure(Action action)
             {
                 var start = Stopwatch.GetTimestamp();
@@ -1632,53 +1927,54 @@ internal static class RadialInputChecks
 
             h.Now = 10_000;
             h.Raw(true, false); // 启用辅助通道
-            for (var round = 0; round < 100; round++)
+            for (var round = 0; round < 300; round++)
             {
+                var device = (nint)(round % 2 + 1);
                 switch (round % 4)
                 {
                     case 0:
                         Measure(() => True(h.Down()));
-                        Measure(() => h.Raw(true, true));
+                        Measure(() => h.Raw(true, true, device));
                         h.Now += 100;
-                        Measure(() => h.Raw(true, false));
+                        Measure(() => h.Raw(true, false, device));
                         h.Now += 1;
                         Measure(() => True(h.Up()));
                         h.Now += 99;
                         break;
                     case 1:
                         Measure(() => True(h.Down()));
-                        Measure(() => h.Raw(true, true));
+                        Measure(() => h.Raw(true, true, device));
                         h.Now += 500;
                         Measure(h.Timer);
                         var seq = ShowSequence(h);
                         h.Now += 50;
                         Measure(() => h.Select(seq, "notes"));
                         h.Now += 1998;
-                        Measure(() => h.Raw(true, false));
+                        Measure(() => h.Raw(true, false, device));
                         h.Now += 1;
                         Measure(() => True(h.Up()));
                         h.Now += 21;
                         break;
                     case 2:
                         Measure(() => True(h.Down()));
-                        Measure(() => h.Raw(true, true));
+                        Measure(() => h.Raw(true, true, device));
                         h.Now += 50;
-                        Measure(() => h.Move(104, 100));
+                        Measure(() => h.Move(130, 100));
                         h.Now += 30;
-                        Measure(() => h.Raw(true, false));
+                        Measure(() => h.Raw(true, false, device));
                         h.Now += 1;
                         Measure(() => True(!h.Up()));
                         h.Now += 19;
                         break;
                     default:
                         Measure(() => True(h.Down()));
-                        Measure(() => h.Raw(true, true));
+                        Measure(() => h.Raw(true, true, device));
                         h.Now += 100;
                         Measure(() => True(!h.Key(0x43, true)));
                         h.Now += 10;
                         Measure(() => True(!h.Key(0x43, false)));
                         h.Now += 9;
-                        Measure(() => h.Raw(true, false));
+                        Measure(() => h.Raw(true, false, device));
                         h.Now += 1;
                         Measure(() => True(!h.Up()));
                         h.Now += 10;
@@ -1686,9 +1982,9 @@ internal static class RadialInputChecks
                 }
             }
 
-            Equal(75, h.Replays.Count);
-            Equal(25, h.Count(RadialEffectKind.ShowPanel));
-            Equal(25, h.Count(RadialEffectKind.ExecuteAction));
+            Equal(225, h.Replays.Count);
+            Equal(75, h.Count(RadialEffectKind.ShowPanel));
+            Equal(75, h.Count(RadialEffectKind.ExecuteAction));
             Equal(0, h.Count(RadialEffectKind.StopRightTakeover));
             Equal(0, h.Count(RadialEffectKind.CancelPending));
             True(!h.Machine.RightSequenceActive);
@@ -1697,6 +1993,89 @@ internal static class RadialInputChecks
             samples.Sort();
             var p99 = samples[(int)Math.Floor((samples.Count - 1) * 0.99)];
             True(p99 < 2.0, $"P99 处理耗时过高：{p99:F3} ms");
+        });
+
+        checks.Run("轮盘输入：300 轮跨轮次迟到释放、不同设备与丢失释放边界回归", () =>
+        {
+            // 100 轮跨轮次迟到释放：上一轮 Raw Up 在下一轮按下后迟到，不得影响新轮。
+            var stale = new Harness();
+            stale.Now = 10_000;
+            for (var i = 0; i < 100; i++)
+            {
+                True(stale.Down());
+                stale.Raw(true, true, 1);
+                stale.Now += 500;
+                stale.Timer();
+                True(stale.Up());
+                True(stale.Key(0x1B, true));
+                stale.Key(0x1B, false);
+                stale.Now += 1;
+                True(stale.Down());
+                stale.Raw(true, true, 1);
+                stale.Now += 1;
+                stale.Raw(true, false, 1);
+                stale.Now += 1;
+                True(stale.Up());
+                stale.Now += 20;
+            }
+            Equal(0, stale.Count(RadialEffectKind.StopRightTakeover));
+            Equal(0, stale.Count(RadialEffectKind.CancelPending));
+            True(!stale.Machine.RightSequenceActive);
+            True(!stale.Machine.RightTakeoverPaused);
+
+            // 100 轮不同设备：设备 2 的孤立释放不得结束设备 1 的候选。
+            var devices = new Harness();
+            devices.Now = 10_000;
+            for (var i = 0; i < 100; i++)
+            {
+                True(devices.Down());
+                devices.Raw(true, true, 1);
+                devices.Now += 10;
+                devices.Raw(true, false, 2);
+                True(!devices.Machine.AuxReleasePending);
+                devices.Now += 490;
+                devices.Timer();
+                True(devices.Machine.PanelVisible);
+                devices.Raw(true, false, 1);
+                True(devices.Machine.AuxReleasePending);
+                devices.Now += 1;
+                True(devices.Up());
+                True(devices.Machine.PanelVisible);
+                True(devices.Key(0x1B, true));
+                devices.Key(0x1B, false);
+                devices.Now += 20;
+            }
+            Equal(0, devices.Count(RadialEffectKind.StopRightTakeover));
+            True(!devices.Machine.RightSequenceActive);
+
+            // 100 轮丢失释放：Raw 确认后 30ms 无 Hook Up 按阶段降级，迟到 Hook Up 吞掉，下一轮正常。
+            var lost = new Harness();
+            lost.Now = 10_000;
+            for (var i = 0; i < 100; i++)
+            {
+                True(lost.Down());
+                lost.Raw(true, true, 1);
+                lost.Now += 50;
+                lost.Raw(true, false, 1);
+                lost.Now += 30;
+                lost.Timer();
+                True(!lost.Machine.RightSequenceActive);
+                lost.Now += 5;
+                True(lost.Up()); // 迟到 Hook Up 吞掉一次
+                True(lost.Down()); // 下一轮正常
+                lost.Raw(true, true, 1);
+                lost.Now += 500;
+                lost.Timer();
+                True(lost.Machine.PanelVisible);
+                lost.Raw(true, false, 1);
+                lost.Now += 1;
+                True(lost.Up());
+                True(lost.Key(0x1B, true));
+                lost.Key(0x1B, false);
+                lost.Now += 20;
+            }
+            Equal(0, lost.Count(RadialEffectKind.StopRightTakeover));
+            True(!lost.Machine.RightSequenceActive);
         });
     }
 }

@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using QBox.Core.Organization;
 using QBox.Windows;
+using QBox.Windows.Input;
 using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
@@ -93,6 +94,8 @@ internal sealed class DesktopCanvasWindow : Window, IDesktopRenameHost
         };
         SourceInitialized += (_, _) =>
         {
+            // 标记桌面整理画布窗口，右键移动策略在钩子外识别后沿用原有容差。
+            DesktopOrganizationWindowMarker.Mark(Handle);
             var source = HwndSource.FromHwnd(Handle)!;
             source.AddHook(WindowMessage);
             void ApplyMonitorScale()

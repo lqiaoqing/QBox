@@ -29,48 +29,58 @@ internal static class RadialMenuChecks
             Equal(string.Join(",", RadialMenuItems.DefaultOrder), string.Join(",", order));
         });
 
-        checks.Run("轮盘配置：触发方式与长按时间归一化，默认长按右键 0.5 秒", () =>
+        checks.Run("轮盘配置：默认左右 Ctrl 0.5 秒，选项顺序为左右/仅左/仅右/长按右键", () =>
         {
             Equal(RadialMenuItems.ControlLeft, RadialMenuItems.NormalizeControlKey("left"));
             Equal(RadialMenuItems.ControlRight, RadialMenuItems.NormalizeControlKey("RIGHT"));
             Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey("both"));
             Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey("rightmouse"));
-            Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey(null));
-            Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey("weird"));
+            Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey(null));
+            Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey("weird"));
+            Equal(RadialMenuItems.ControlBoth, RadialMenuItems.DefaultControlKey);
             True(RadialMenuItems.IsMouseControl(RadialMenuItems.ControlRightMouse));
             True(!RadialMenuItems.IsMouseControl(RadialMenuItems.ControlBoth));
             Equal(800, RadialMenuItems.NormalizeHoldMilliseconds(800));
             Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(1234));
             Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(0));
+            Equal(string.Join(",", new[]
+            {
+                RadialMenuItems.ControlBoth, RadialMenuItems.ControlLeft,
+                RadialMenuItems.ControlRight, RadialMenuItems.ControlRightMouse
+            }), string.Join(",", RadialMenuItems.ControlKeyChoices));
         });
 
-        checks.Run("轮盘配置：旧默认 Both/1000 与缺失值迁移为右键/0.5 秒，自定义组合保留", () =>
+        checks.Run("轮盘配置：1.3.54 迁移将右键用户切换为左右 Ctrl/0.5 秒，Ctrl 用户保留侧别与自定义时长", () =>
         {
-            var migrated = RadialMenuItems.MigrateLegacyDefaults("Both", 1000);
-            Equal(RadialMenuItems.ControlRightMouse, migrated.ControlKey);
+            var migrated = RadialMenuItems.MigrateRightMouseToCtrlDefault("RightMouse", 800);
+            Equal(RadialMenuItems.ControlBoth, migrated.ControlKey);
             Equal(500, migrated.HoldMilliseconds);
 
-            var keptBoth800 = RadialMenuItems.MigrateLegacyDefaults("Both", 800);
+            var migratedDefault = RadialMenuItems.MigrateRightMouseToCtrlDefault("RightMouse", 500);
+            Equal(RadialMenuItems.ControlBoth, migratedDefault.ControlKey);
+            Equal(500, migratedDefault.HoldMilliseconds);
+
+            var keptBoth800 = RadialMenuItems.MigrateRightMouseToCtrlDefault("Both", 800);
             Equal(RadialMenuItems.ControlBoth, keptBoth800.ControlKey);
             Equal(800, keptBoth800.HoldMilliseconds);
 
-            var keptLeft1000 = RadialMenuItems.MigrateLegacyDefaults("Left", 1000);
+            var keptLeft1000 = RadialMenuItems.MigrateRightMouseToCtrlDefault("Left", 1000);
             Equal(RadialMenuItems.ControlLeft, keptLeft1000.ControlKey);
             Equal(1000, keptLeft1000.HoldMilliseconds);
 
-            var keptRight1500 = RadialMenuItems.MigrateLegacyDefaults("Right", 1500);
+            var keptRight1500 = RadialMenuItems.MigrateRightMouseToCtrlDefault("Right", 1500);
             Equal(RadialMenuItems.ControlRight, keptRight1500.ControlKey);
             Equal(1500, keptRight1500.HoldMilliseconds);
 
-            var missing = RadialMenuItems.MigrateLegacyDefaults(null, 0);
-            Equal(RadialMenuItems.ControlRightMouse, missing.ControlKey);
+            var missing = RadialMenuItems.MigrateRightMouseToCtrlDefault(null, 0);
+            Equal(RadialMenuItems.ControlBoth, missing.ControlKey);
             Equal(500, missing.HoldMilliseconds);
 
-            var missingKey = RadialMenuItems.MigrateLegacyDefaults(null, 800);
-            Equal(RadialMenuItems.ControlRightMouse, missingKey.ControlKey);
+            var missingKey = RadialMenuItems.MigrateRightMouseToCtrlDefault(null, 800);
+            Equal(RadialMenuItems.ControlBoth, missingKey.ControlKey);
             Equal(800, missingKey.HoldMilliseconds);
 
-            var missingHold = RadialMenuItems.MigrateLegacyDefaults("Both", 0);
+            var missingHold = RadialMenuItems.MigrateRightMouseToCtrlDefault("Both", 0);
             Equal(RadialMenuItems.ControlBoth, missingHold.ControlKey);
             Equal(500, missingHold.HoldMilliseconds);
         });

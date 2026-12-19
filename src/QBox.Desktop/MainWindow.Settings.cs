@@ -296,6 +296,15 @@ public partial class MainWindow
         _radialPauseNote.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
         group.Children.Add(_radialPauseNote);
         UpdateRadialPauseNote();
+        var radialHint = new TextBlock
+        {
+            Text = "长按 Ctrl 可打开快捷轮盘，不影响原有双击 Ctrl 搜索。选择右键唤起时，允许一定范围内的自然移动。桌面、文件管理器和浏览器优先保留原有拖动与手势操作。",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(14, 0, 14, 8)
+        };
+        radialHint.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        group.Children.Add(radialHint);
         var enabled = SettingsSwitch(_settings.RadialMenuEnabled);
         enabled.Click += (_, _) =>
         {
@@ -303,14 +312,14 @@ public partial class MainWindow
             SaveSettings();
             ApplyRadialMenuSettings();
         };
-        AddSettingsRow(group, "启用快捷轮盘", enabled, "单独按住指定按键或右键达到设定时长，在当前屏幕中央弹出轮盘");
+        AddSettingsRow(group, "启用快捷轮盘", enabled, "长按 Ctrl 或右键达到设定时长，在当前屏幕中央弹出轮盘");
 
         var keyChoices = new[]
         {
-            new KeyValuePair<string, string>(RadialMenuItems.ControlRightMouse, "长按右键"),
-            new KeyValuePair<string, string>(RadialMenuItems.ControlBoth, "左右 Ctrl"),
+            new KeyValuePair<string, string>(RadialMenuItems.ControlBoth, "左右 Ctrl（默认）"),
             new KeyValuePair<string, string>(RadialMenuItems.ControlLeft, "仅左 Ctrl"),
-            new KeyValuePair<string, string>(RadialMenuItems.ControlRight, "仅右 Ctrl")
+            new KeyValuePair<string, string>(RadialMenuItems.ControlRight, "仅右 Ctrl"),
+            new KeyValuePair<string, string>(RadialMenuItems.ControlRightMouse, "长按右键")
         };
         var keyCombo = new ComboBox
         {
@@ -328,7 +337,7 @@ public partial class MainWindow
             SaveSettings();
             ApplyRadialMenuSettings();
         };
-        AddSettingsRow(group, "触发方式", keyCombo, "长按右键不改变普通右键单击、拖动与菜单；Ctrl 两侧同时按下不触发");
+        AddSettingsRow(group, "触发方式", keyCombo, "Ctrl 两侧同时按下不触发；长按右键不改变普通右键单击、拖动与菜单");
 
         var holdChoices = new[]
         {
@@ -354,7 +363,7 @@ public partial class MainWindow
             SaveSettings();
             ApplyRadialMenuSettings();
         };
-        AddSettingsRow(group, "长按时间", holdCombo, "按住触发键或右键满设定时长后弹出，松开后保留轮盘");
+        AddSettingsRow(group, "长按时间", holdCombo, "按住触发键满设定时长后弹出，松开后保留轮盘");
 
         var animation = SettingsSwitch(_settings.RadialMenuAnimationEnabled);
         animation.Click += (_, _) =>

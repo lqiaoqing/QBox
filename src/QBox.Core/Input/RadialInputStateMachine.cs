@@ -19,6 +19,9 @@ public enum RadialPauseReason
 
 public enum RadialReplayKind { None, RightDownUp, RightDownOnly, RightUpOnly }
 
+/// <summary>右键目标场景分类：普通应用使用 24px 智能容差，其余场景沿用 1.3.53 原有容差保护原生操作。</summary>
+public enum RadialTargetCategory { Normal, Desktop, Explorer, Browser, QBoxDesktopOrganization }
+
 public enum RadialEffectKind
 {
     None,
@@ -60,6 +63,8 @@ public interface IRadialTargetProbe
     bool HasMouseCapture();
     bool IsPointInsideRadialPanel(int x, int y);
     (int X, int Y) GetCursorPosition();
+    /// <summary>读取窗口快照中的场景分类；缺失或过期时回落普通应用。</summary>
+    RadialTargetCategory GetTargetCategory(nint hwnd);
 }
 
 /// <summary>单调毫秒时钟与事件时间映射；所有内部比较使用单调时间，不依赖系统时间调整。</summary>
@@ -107,8 +112,9 @@ public sealed class RadialInputStateMachine
     private readonly IRadialTargetProbe _probe;
     private readonly ControlHoldDetector _ctrlHold = new();
     private readonly DoubleControlDetector _doubleCtrl = new();
+    private readonly RightButtonMotionDetector _motion = new();
 
-    private RadialTriggerConfig _config = new(false, RadialMenuItems.ControlRightMouse, RadialMenuItems.DefaultHoldMilliseconds);
+    private RadialTriggerConfig _config = new(false, RadialMenuItems.DefaultControlKey, RadialMenuItems.DefaultHoldMilliseconds);
     private int _dragThresholdX = 4, _dragThresholdY = 4, _jitterTolerance = 8;
     private RadialPauseReason _pauseReasons;
     private bool _searchDoubleCtrl;
@@ -123,6 +129,9 @@ public sealed class RadialInputStateMachine
     private nint _rightForeground, _rightHitWindow;
     private RadialReplayKind _pendingReplayKind = RadialReplayKind.None;
     private bool _rightRetriedUp;
+    private bool _rightSmartMotion;
+    private string _rightScenario = "Normal";
+    private string _moveDecision = "none";
 
     // 原始鼠标辅助校验：Hook Up 是正常释放的唯一权威，Raw Up 只登记同序列待复核信号
     private bool _auxAvailable;
@@ -161,6 +170,7 @@ public sealed class RadialInputStateMachine
     public RadialInputStateMachine(IRadialTargetProbe probe)
     {
         _probe = probe;
+        _motion.Configure();
     }
 
     public bool RightTakeoverPaused => _rightPausedForSession;
@@ -175,6 +185,10 @@ public sealed class RadialInputStateMachine
     public string PhaseName => _phase.ToString();
     public bool AuxReleasePending => _auxReleasePending;
     public string RightDecision { get; private set; } = "idle";
+    public string TriggerModeName => _config.ControlKey;
+    public string ScenarioName => RadialMenuItems.IsMouseControl(_config.ControlKey) ? _rightScenario : "Ctrl";
+    public string MoveDecision => _moveDecision;
+    public double MaxMoveDistance => _motion.MaxDistance;
 
     /// <summary>仅当序列号与当前活动会话一致时返回 true，供 UI 丢弃过期显示/执行请求。</summary>
     public bool IsPanelSessionActive(long sequenceId) =>
@@ -186,8 +200,13 @@ public sealed class RadialInputStateMachine
     public bool NeedsKeyboardHook =>
         _searchDoubleCtrl || _config.Enabled || _previewVisible || _panelVisible || _sessionActive || _phase != RightPhase.Idle;
 
+    /// <summary>
+    /// Ctrl 模式空闲时不监听鼠标，仅在 Ctrl 长按候选、轮盘/预览显示或右键尚有配对责任时安装鼠标钩子；
+    /// 右键模式启用期间保持鼠标钩子用于候选识别。
+    /// </summary>
     public bool NeedsMouseHook =>
-        (_config.Enabled && !_rightPausedForSession) || _previewVisible || _panelVisible || _sessionActive || _phase != RightPhase.Idle;
+        (_config.Enabled && _config.ControlKey == RadialMenuItems.ControlRightMouse && !_rightPausedForSession) ||
+        _ctrlHold.CandidateActive || _previewVisible || _panelVisible || _phase != RightPhase.Idle;
 
     public void SetSearchDoubleCtrl(bool enabled)
     {
@@ -212,6 +231,7 @@ public sealed class RadialInputStateMachine
         var triggerChanged = previous.Enabled != _config.Enabled || previous.ControlKey != _config.ControlKey;
         if (triggerChanged)
         {
+            RightDecision = "config";
             Interlocked.Increment(ref _epoch);
             // 中途配置变化不得接管本轮右键：候选不补点并等待吞掉对应 Up，已显示的轮盘取消，Held 保留配对责任。
             if (_phase == RightPhase.Candidate) _phase = RightPhase.DiscardUntilUp;
@@ -257,6 +277,7 @@ public sealed class RadialInputStateMachine
         if (locked)
         {
             _pauseReasons |= RadialPauseReason.Lock;
+            RightDecision = "lock";
             var hadRightSequence = _phase != RightPhase.Idle;
             CancelPanelState("lock", effects, closePanel: _panelVisible);
             CancelPreview("lock", effects);
@@ -283,9 +304,31 @@ public sealed class RadialInputStateMachine
         _ctrlHold.Suppressed = IsPaused;
     }
 
+    /// <summary>
+    /// 鼠标钩子不可用：右键模式沿用暂停接管并提示；Ctrl 模式仅取消当前候选/面板，不误报右键暂停。
+    /// </summary>
+    public void OnMouseHookFault(string reason, List<RadialEffect> effects)
+    {
+        if (_config.Enabled && _config.ControlKey == RadialMenuItems.ControlRightMouse)
+        {
+            OnHookFault(reason, effects);
+            return;
+        }
+        RightDecision = "hook-fault";
+        _moveDecision = "none";
+        if (_ctrlHold.CandidateActive)
+        {
+            _ctrlHold.Cancel();
+            _doubleCtrl.MarkCurrentChord();
+        }
+        CancelPreview("hook-fault", effects);
+        if (_panelVisible || _sessionActive) CancelPanelState("hook-fault", effects, closePanel: _panelVisible);
+    }
+
     /// <summary>钩子安装失败或回调异常：取消会话并使旧令牌失效，本次运行右键改为原生直通并提示一次。</summary>
     public void OnHookFault(string reason, List<RadialEffect> effects)
     {
+        RightDecision = reason;
         CancelPanelState(reason, effects, closePanel: _panelVisible);
         CancelPreview(reason, effects);
         _ctrlHold.Reset();
@@ -403,17 +446,25 @@ public sealed class RadialInputStateMachine
             var wasCandidate = _ctrlHold.CandidateActive;
             _ctrlHold.OnKey(virtualKey, extended, down, timeMs);
             // 候选建立时记录原前台，到期复核与显示都使用该快照。
-            if (!wasCandidate && _ctrlHold.CandidateActive) _ctrlForeground = _probe.GetForegroundWindow();
+            if (!wasCandidate && _ctrlHold.CandidateActive)
+            {
+                _ctrlForeground = _probe.GetForegroundWindow();
+                RightDecision = "ctrl-candidate";
+            }
+            if (wasCandidate && !_ctrlHold.CandidateActive)
+                RightDecision = side != 0 && !down ? "ctrl-short" : "ctrl-combo";
             if (_ctrlHold.CandidateActive &&
                 (_panelVisible || _previewVisible || _phase != RightPhase.Idle || _probe.IsAnyMouseButtonDown()))
             {
                 // 轮盘已显示、右键序列占用或任意鼠标键按下时不启动第二次触发。
+                RightDecision = "ctrl-busy";
                 _ctrlHold.Cancel();
                 _doubleCtrl.MarkCurrentChord();
             }
         }
         else if (_ctrlHold.CandidateActive)
         {
+            RightDecision = "ctrl-disabled";
             _ctrlHold.Cancel();
             _doubleCtrl.MarkCurrentChord();
         }
@@ -467,15 +518,40 @@ public sealed class RadialInputStateMachine
             return;
         }
         if (_phase != RightPhase.Candidate) return;
+        if (_rightSmartMotion)
+        {
+            // 普通应用：24px 智能容差；移动不重置按下时间，轮盘弹出后不再进入本分支。
+            var decision = _motion.Evaluate(x, y, timeMs);
+            if (decision == RightMotionDecision.KeepCandidate)
+            {
+                _moveDecision = "keep";
+                return;
+            }
+            _moveDecision = decision == RightMotionDecision.Exceeded ? "exceeded" : "drag-intent";
+            RightDecision = _moveDecision;
+            HandbackOrDiscardOnMove(x, y, effects);
+            return;
+        }
+        // 特殊场景（桌面、资源管理器、QBox 桌面整理、浏览器）沿用 1.3.53 原有容差。
+        _motion.Evaluate(x, y, timeMs);
         var dx = Math.Abs(x - _rightDownX);
         var dy = Math.Abs(y - _rightDownY);
-        // 系统拖动边界以内允许手指轻微回摆；到达边界即交还，避免从其他对象开始拖动。
         var limitX = Math.Min(_jitterTolerance, _dragThresholdX - 1);
         var limitY = Math.Min(_jitterTolerance, _dragThresholdY - 1);
-        if (dx <= limitX && dy <= limitY) return;
+        if (dx <= limitX && dy <= limitY)
+        {
+            _moveDecision = "keep";
+            return;
+        }
+        _moveDecision = "legacy-drag";
+        RightDecision = "drag";
+        HandbackOrDiscardOnMove(x, y, effects);
+    }
+
+    private void HandbackOrDiscardOnMove(int x, int y, List<RadialEffect> effects)
+    {
         if (IsRightTargetReliable(x, y))
         {
-            RightDecision = "drag";
             // 原命中对象仍有效：只补发一次 Down，后续移动与真实 Up 放行。
             _phase = RightPhase.HandbackPending;
             RequestReplay(RadialReplayKind.RightDownOnly, effects);
@@ -600,6 +676,7 @@ public sealed class RadialInputStateMachine
             if (IsRightTargetReliable(cursor.X, cursor.Y))
             {
                 _phase = RightPhase.Held;
+                RightDecision = "long-press";
                 ShowPanelFromRight(effects);
             }
             else
@@ -619,6 +696,7 @@ public sealed class RadialInputStateMachine
             var fg = _probe.GetForegroundWindow();
             if (fg == 0 || fg != _ctrlForeground || !_probe.IsWindow(fg) || !_probe.IsTargetEligible(fg) || IsPaused)
             {
+                RightDecision = "ctrl-target-invalid";
                 _ctrlHold.Cancel();
                 _doubleCtrl.MarkCurrentChord();
             }
@@ -632,11 +710,13 @@ public sealed class RadialInputStateMachine
                 {
                     // 长按成功后清除双击候选，避免随后松开 Ctrl 被当作双击搜索。
                     _doubleCtrl.MarkCurrentChord();
+                    RightDecision = "long-press";
                     ShowPanelFromCtrl(candidateControl == ControlHoldDetector.LeftControl
                         ? RadialTriggerSource.ControlLeft : RadialTriggerSource.ControlRight, effects);
                 }
                 else
                 {
+                    RightDecision = "ctrl-cancel";
                     _ctrlHold.Cancel();
                     _doubleCtrl.MarkCurrentChord();
                 }
@@ -742,6 +822,12 @@ public sealed class RadialInputStateMachine
         _rightHitWindow = hitWindow;
         _pendingReplayKind = RadialReplayKind.None;
         _rightRetriedUp = false;
+        // 每次按下确定本轮移动策略与场景分类，中途不切换；特殊场景沿用 1.3.53 原有容差。
+        var category = ResolveScenario(foreground, hitWindow);
+        _rightSmartMotion = category == RadialTargetCategory.Normal;
+        _rightScenario = category.ToString();
+        _motion.Reset(x, y, timeMs);
+        _moveDecision = "none";
         _auxReleasePending = false;
         _auxReleaseDeadline = 0;
         // 辅助 Down 早于钩子 Down 到达时，按时间窗口关联到本轮新序列。
@@ -751,6 +837,13 @@ public sealed class RadialInputStateMachine
         _lateUpExpected = false;
         _phase = RightPhase.Candidate;
         return true;
+    }
+
+    private RadialTargetCategory ResolveScenario(nint foreground, nint hitWindow)
+    {
+        var hitCategory = _probe.GetTargetCategory(hitWindow);
+        if (hitCategory != RadialTargetCategory.Normal) return hitCategory;
+        return _probe.GetTargetCategory(foreground);
     }
 
     private bool HandleRightUp(int x, int y, long timeMs, List<RadialEffect> effects)
@@ -780,12 +873,17 @@ public sealed class RadialInputStateMachine
                 if (timeMs - _rightDownTime >= _rightHoldMs)
                 {
                     _phase = RightPhase.Idle;
-                    if (IsRightTargetReliable(x, y)) ShowPanelFromRight(effects);
+                    if (IsRightTargetReliable(x, y))
+                    {
+                        RightDecision = "long-press";
+                        ShowPanelFromRight(effects);
+                    }
                     return true;
                 }
                 if (IsRightTargetReliable(x, y))
                 {
                     // 短按：消费物理 Up，立即请求一次 Down+Up 批量回放，不等待长按时长。
+                    RightDecision = "short-click";
                     _phase = RightPhase.HandbackPending;
                     RequestReplay(RadialReplayKind.RightDownUp, effects);
                 }
@@ -800,15 +898,18 @@ public sealed class RadialInputStateMachine
             {
                 // 长按后的物理 Up 仅结束配对，面板保留；等待释放的待执行动作在此刻只执行一次。
                 _phase = RightPhase.Idle;
+                RightDecision = "release";
                 if (_pendingWaitingRelease && _sessionActive && _sessionSource == RadialTriggerSource.RightMouse)
                     CompletePendingOnRelease(timeMs, effects);
                 return true;
             }
             case RightPhase.Delivered:
                 _phase = RightPhase.Idle;
+                RightDecision = "release";
                 return false; // 补发 Down 已交付，真实 Up 必须放行
             case RightPhase.DiscardUntilUp:
                 _phase = RightPhase.Idle;
+                RightDecision = "release";
                 return true; // 未交付 Down，吞掉对应 Up
             case RightPhase.HandbackPending:
                 _phase = RightPhase.Idle;
@@ -826,6 +927,7 @@ public sealed class RadialInputStateMachine
     private bool EndPreviousRightSequenceForNewDown(List<RadialEffect> effects)
     {
         var previous = _phase;
+        RightDecision = "new-down";
         _auxReleasePending = false;
         _auxReleaseDeadline = 0;
         _lateUpExpected = false;
@@ -850,6 +952,7 @@ public sealed class RadialInputStateMachine
     /// <summary>Raw Up 后 30ms 内仍无 Hook Up：确认漏收，按阶段降级，禁止猜测放行或盲补点击。</summary>
     private void ConfirmLostHookUp(long timeMs, List<RadialEffect> effects)
     {
+        RightDecision = "aux-lost";
         switch (_phase)
         {
             case RightPhase.Candidate:
@@ -951,12 +1054,14 @@ public sealed class RadialInputStateMachine
 
     private void CancelCtrlCandidateByInterference(List<RadialEffect> effects)
     {
+        RightDecision = "ctrl-interference";
         if (_ctrlHold.CandidateActive) _ctrlHold.Cancel();
         _doubleCtrl.MarkCurrentChord();
     }
 
     private void CancelForInterference(List<RadialEffect> effects)
     {
+        RightDecision = "paused";
         // 右键候选：丢弃暂存 Down，不补点，等待吞掉对应 Up；Held 保留配对责任。
         if (_phase == RightPhase.Candidate) _phase = RightPhase.DiscardUntilUp;
         if (_ctrlHold.CandidateActive) _ctrlHold.Cancel();
@@ -1053,6 +1158,7 @@ public sealed class RadialInputStateMachine
 
     private void CancelPanelState(string reason, List<RadialEffect> effects, bool closePanel)
     {
+        RightDecision = reason;
         var hadPending = _pendingActionId != null || _pendingWaitingRelease;
         var sequenceId = _sessionId;
         var source = _sessionSource;
@@ -1073,6 +1179,7 @@ public sealed class RadialInputStateMachine
     private void CancelPreview(string reason, List<RadialEffect> effects)
     {
         if (!_previewVisible) return;
+        RightDecision = reason;
         _previewVisible = false;
         _previewTarget = 0;
         effects.Add(new RadialEffect(RadialEffectKind.ClosePanel, 0, Text: reason));
@@ -1091,6 +1198,7 @@ public sealed class RadialInputStateMachine
 
     private void PauseRightForSession(string reason, List<RadialEffect> effects)
     {
+        RightDecision = reason;
         _auxReleasePending = false;
         _auxReleaseDeadline = 0;
         _lateUpExpected = false;

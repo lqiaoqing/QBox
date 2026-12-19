@@ -75,13 +75,13 @@ public sealed record DesktopSettings(
     string DialogJumpHotkey = DesktopDefaults.DialogJumpHotkey,
     string DialogJumpFileAction = QBox.Core.DialogJump.DialogJumpRules.ActionFill,
     bool RadialMenuEnabled = true,
-    string RadialMenuControlKey = RadialMenuItems.ControlRightMouse,
+    string RadialMenuControlKey = RadialMenuItems.DefaultControlKey,
     int RadialMenuHoldMilliseconds = RadialMenuItems.DefaultHoldMilliseconds,
     bool RadialMenuAnimationEnabled = true,
     string[]? RadialMenuOrder = null,
     string[]? RadialMenuHidden = null,
     bool NotesSidebarCollapsed = false,
-    bool RadialMenuDefaultsMigrated = false);
+    bool RadialMenuCtrlDefaultMigrated = false);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -139,11 +139,14 @@ internal sealed class DesktopStore(string stateDirectory)
             var settings = JsonSerializer.Deserialize<DesktopSettings>(bytes, Json);
             if (settings == null || settings.Version != 1) throw new InvalidDataException("设置文件版本无效");
             // 兼容旧版 settings.json 缺省字段：null 视为未配置回退默认，"" 视为显式禁用。
-            return Normalize(settings);
+            var normalized = Normalize(settings, out var radialMigrated);
+            // 1.3.54 一次性迁移完成后立即写回标记，避免下次启动重复覆盖用户后续手动选择。
+            if (radialMigrated) TryPersistMigration(normalized);
+            return normalized;
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return Normalize(new());
+            return Normalize(new(), out _);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -151,19 +154,26 @@ internal sealed class DesktopStore(string stateDirectory)
             SettingsUnavailable = true;
             LoadError = "设置无法读取，已保留原文件并暂停自动清理历史。请恢复设置文件后重启。";
             Log(error);
-            return Normalize(new());
+            return Normalize(new(), out _);
         }
     }
 
-    private DesktopSettings Normalize(DesktopSettings settings)
+    private void TryPersistMigration(DesktopSettings settings)
+    {
+        try { Save(settings); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException) { Log(error); }
+    }
+
+    private DesktopSettings Normalize(DesktopSettings settings, out bool radialMigrated)
     {
         // 轮盘顺序去重、忽略未知 ID、补齐缺项，全隐藏时恢复默认顺序与全部显示。
         var radial = RadialMenuItems.Normalize(settings.RadialMenuOrder, settings.RadialMenuHidden);
-        // 旧版默认“左右 Ctrl / 1 秒”首次升级时迁移为新默认“长按右键 / 0.5 秒”。
+        // 1.3.54 首次升级：原右键用户切换为左右 Ctrl / 0.5 秒，Ctrl 用户保留侧别与自定义时长。
+        radialMigrated = !settings.RadialMenuCtrlDefaultMigrated;
         var controlKey = settings.RadialMenuControlKey;
         var holdMilliseconds = settings.RadialMenuHoldMilliseconds;
-        if (!settings.RadialMenuDefaultsMigrated)
-            (controlKey, holdMilliseconds) = RadialMenuItems.MigrateLegacyDefaults(controlKey, holdMilliseconds);
+        if (radialMigrated)
+            (controlKey, holdMilliseconds) = RadialMenuItems.MigrateRightMouseToCtrlDefault(controlKey, holdMilliseconds);
         return settings with
         {
             ClipboardHotkey = settings.ClipboardHotkey ?? DesktopDefaults.ClipboardHotkey,
@@ -194,7 +204,7 @@ internal sealed class DesktopStore(string stateDirectory)
             RadialMenuHoldMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(holdMilliseconds),
             RadialMenuOrder = radial.Order,
             RadialMenuHidden = radial.Hidden,
-            RadialMenuDefaultsMigrated = true
+            RadialMenuCtrlDefaultMigrated = true
         };
     }
 

@@ -158,6 +158,13 @@ internal static class RadialWin32Checks
                 True(target.IsTargetEligible(receiver.Handle), "同进程窗口应具备可用权限快照");
                 True(target.IsPointInsideRadialPanel(10, 10));
                 True(!target.IsPointInsideRadialPanel(-1, 10));
+                Equal(RadialTargetCategory.Normal, target.GetTargetCategory(receiver.Handle));
+                // 标记为 QBox 桌面整理窗口后，快照分类应切换为 QBoxDesktopOrganization。
+                DesktopOrganizationWindowMarker.Mark(receiver.Handle);
+                var marked = new Win32RadialTargetProbe();
+                marked.Refresh(RadialClock.MonotonicNowMs);
+                True(marked.IsTargetEligible(receiver.Handle));
+                Equal(RadialTargetCategory.QBoxDesktopOrganization, marked.GetTargetCategory(receiver.Handle));
                 Equal(Win32RadialNative.GetSystemMetrics(Win32RadialNative.SmSwapButton) != 0, target.IsRightButtonSwapped());
                 var sides = target.GetPressedControlSides();
                 True(sides is >= 0 and <= 3);
@@ -292,19 +299,22 @@ internal static class RadialWin32Checks
                 Equal(0, receiver.DownCount);
                 Equal(0, receiver.UpCount);
 
-                // 拖动：超过抖动容差立即补发 Down，后续真实 Up 放行，接收窗口 1/1 且捕获释放。
+                // 拖动：普通应用缓慢移动 24px 保持候选，超过 24px 直接交还，后续真实 Up 放行。
                 receiver.Reset();
                 effects.Clear();
                 True(session.HandleMouseButton(RadialMouseButton.Right, true, 220, 210, false, now + 2000));
-                session.HandleMouseMove(223, 210, false, now + 2010);
+                for (var step = 1; step <= 24; step++)
+                    session.HandleMouseMove(220 + step, 210, false, now + 2000 + step * 15);
                 True(session.Machine.RightSequenceActive);
-                session.HandleMouseMove(224, 210, false, now + 2020);
+                receiver.Pump(40);
+                Equal(0, receiver.DownCount);
+                session.HandleMouseMove(250, 210, false, now + 2000 + 25 * 15);
                 receiver.Pump(500, () => receiver.DownCount >= 1);
                 Equal(1, receiver.DownCount);
                 Equal(0, receiver.UpCount);
                 True(receiver.Captured);
                 // 真实系统中物理 Up 由操作系统送达；此处放行判定为 false 后补发同向 Up 模拟送达。
-                True(!session.HandleMouseButton(RadialMouseButton.Right, false, 224, 210, false, now + 2060));
+                True(!session.HandleMouseButton(RadialMouseButton.Right, false, 250, 210, false, now + 2000 + 26 * 15));
                 Win32RightButtonReplayer.Send(RadialReplayKind.RightUpOnly);
                 receiver.Pump(500, () => receiver.UpCount >= 1);
                 Equal(1, receiver.DownCount);
@@ -324,7 +334,7 @@ internal static class RadialWin32Checks
         {
             var effects = new List<RadialEffect>();
             using var coordinator = new RadialInputCoordinator(effect => { lock (effects) effects.Add(effect); });
-            coordinator.ConfigureRadial(false, RadialMenuItems.ControlRightMouse, 500);
+            coordinator.ConfigureRadial(false, RadialMenuItems.ControlBoth, 500);
             coordinator.SetPause(RadialPauseReason.Screenshot, true);
             coordinator.SetPause(RadialPauseReason.Screenshot, false);
             coordinator.EnsureHooks();

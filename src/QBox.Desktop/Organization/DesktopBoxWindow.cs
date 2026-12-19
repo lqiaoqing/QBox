@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using QBox.Core.Organization;
 using QBox.Windows;
+using QBox.Windows.Input;
 using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
@@ -258,6 +259,8 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
 
         SourceInitialized += (_, _) =>
         {
+            // 标记桌面整理格子窗口，右键移动策略在钩子外识别后沿用原有容差。
+            DesktopOrganizationWindowMarker.Mark(Handle);
             HwndSource.FromHwnd(Handle)?.AddHook(WindowMessage);
             if (attachToDesktop) DesktopDisplay.Attach(Handle);
             DesktopDisplay.UpdateFrame(Handle);
