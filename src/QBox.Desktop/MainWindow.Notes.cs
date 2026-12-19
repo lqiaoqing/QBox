@@ -179,9 +179,13 @@ public partial class MainWindow
             };
             if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
                 return;
+            if (_notes != null && !_notes.SwitchStorageDirectory(dialog.SelectedPath, out var switchErr))
+            {
+                MessageBox.Show(switchErr ?? "目标目录已被占用或不可用，未切换目录。", "更改笔记目录", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             _settings = _settings with { NotesStorageDirectory = dialog.SelectedPath };
             SaveSettings();
-            _notes?.SwitchStorageDirectory(dialog.SelectedPath);
             dirValue.Text = ResolveNotesDirectory();
         });
         pickBtn.Margin = new Thickness(0);
@@ -189,7 +193,7 @@ public partial class MainWindow
         dirButtons.Children.Add(pickBtn);
         AddSettingsRow(group, "本地笔记目录", dirButtons, "每张卡片均保存为标准 .md 文件，方便直接查阅与备份");
         AddSettingsRow(group, "当前路径", dirValue);
-        var syncGroup = AddSettingsGroup(page, "坚果云同步");
-        AddNotesSyncSettingsCard(syncGroup);
+        // 坚果云同步使用自定义单层卡片（带云图标与右侧状态），避免与 AddSettingsGroup 叠加双层边框和重复标题。
+        AddNotesSyncSettingsCard(page);
     }
 }

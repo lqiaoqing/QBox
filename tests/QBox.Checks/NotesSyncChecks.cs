@@ -432,5 +432,85 @@ internal static class NotesSyncChecks
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });
+
+        await checks.RunAsync("sync-evidence-213-b1-b2-b3-b4-regressions", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-ev-213-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var ct = CancellationToken.None;
+                var user = "test@example.invalid";
+                (NotesStore Store, SyncCoordinator Coord) Build(string name)
+                {
+                    var dir = Path.Combine(root, name);
+                    Directory.CreateDirectory(dir);
+                    var s = new NotesStore(dir);
+                    s.Load();
+                    return (s, new SyncCoordinator(s, Path.Combine(root, "bak-" + name)));
+                }
+
+                // B1: 切换新账号 B 并重启后，B 仍绝不能收到 A 的当前正文 replaced！
+                var (sA, cA) = Build("b1");
+                var cloudA = new InMemoryCloudNoteStore();
+                var cardA = sA.Create("first");
+                await cA.EnableAndInitialSyncAsync(cloudA, user, "A", await cA.PreviewAsync(cloudA, user, ct), ct);
+                cA.RecordLocalCardChange(sA.Update(cardA.Id, "replaced")!, SyncRevisionKind.Put);
+                await cA.SyncOnceAsync(ct);
+                cA.Disconnect();
+
+                var cloudB = new InMemoryCloudNoteStore();
+                var userB = "other@example.invalid";
+                await cA.EnableAndInitialSyncAsync(cloudB, userB, "A", await cA.PreviewAsync(cloudB, userB, ct), ct, allowMigrateLocalCards: false);
+                var (_, cBRestart) = Build("b1");
+                cBRestart.AttachCloudClient(cloudB);
+                await cBRestart.SyncOnceAsync(ct);
+                var bPacks = cloudB.AllObjectPaths().Where(p => p.Contains("packs/", StringComparison.Ordinal)).ToArray();
+                if (bPacks.Any(p => Encoding.UTF8.GetString(cloudB.PeekObject(p)!).Contains("replaced", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("B1 失败：重启后 B 的包中泄漏了 A 的当前正文 replaced");
+
+                // B2: 旧 index.json 回滚后重启同步，绝不能覆盖云端 latest！
+                var (la, lb) = Build("rollback");
+                var lc = new InMemoryCloudNoteStore();
+                var first = la.Create("old");
+                await lb.EnableAndInitialSyncAsync(lc, user, "L", await lb.PreviewAsync(lc, user, ct), ct);
+                var oldIndex = File.ReadAllBytes(Path.Combine(la.DirectoryPath, "index.json"));
+                lb.RecordLocalCardChange(la.Update(first.Id, "latest")!, SyncRevisionKind.Put);
+                await lb.SyncOnceAsync(ct);
+                File.WriteAllBytes(Path.Combine(la.DirectoryPath, "index.json"), oldIndex);
+                var (_, ld) = Build("rollback");
+                ld.AttachCloudClient(lc);
+                await ld.SyncOnceAsync(ct);
+                var (fresh, fr) = Build("readrollback");
+                await fr.EnableAndInitialSyncAsync(lc, user, "Z", await fr.PreviewAsync(lc, user, ct), ct);
+                CheckSuite.Equal("latest", fresh.GetById(first.Id)?.Content, "B2 失败：旧 index.json 静默回退了云端 latest");
+
+                // B3: 仅历史版本引用的图片在重开后必须仍存在且恢复成功！
+                var (im, ic) = Build("image");
+                var imageCloud = new InMemoryCloudNoteStore();
+                var asset = im.SaveAttachment(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="));
+                var ip = Path.Combine(im.DirectoryPath, asset);
+                var card0 = im.Create("picture", attachments: [asset]);
+                await ic.EnableAndInitialSyncAsync(imageCloud, user, "X", await ic.PreviewAsync(imageCloud, user, ct), ct);
+                ic.RecordLocalCardChange(im.Update(card0.Id, "edited", [])!, SyncRevisionKind.Put);
+                await ic.SyncOnceAsync(ct);
+                var (_, ic2) = Build("image");
+                if (!File.Exists(ip)) throw new InvalidOperationException("B3 失败：重开同步库后仅历史引用的图片被误删");
+                var history = ic2.GetCardHistory(card0.Id).First(r => r.Card?.Content == "picture");
+                var restored = ic2.RestoreRevisionAsNewCard(history);
+                if (!restored.Success) throw new InvalidOperationException($"B3 失败：历史带图恢复失败：{restored.Message}");
+
+                // B4: 尾提交存在但依赖包缺失 -> 必须失败并进入 IntegrityError，不可报已同步！
+                var (pa, pb) = Build("pack");
+                var pc = new InMemoryCloudNoteStore();
+                pa.Create("before");
+                await pb.EnableAndInitialSyncAsync(pc, user, "P", await pb.PreviewAsync(pc, user, ct), ct);
+                var packPath = pc.AllObjectPaths().Single(p => p.Contains("packs/", StringComparison.Ordinal));
+                pc.DeleteObjectForFaultTest(packPath);
+                var bad = await pb.SyncOnceAsync(ct);
+                if (bad.Success || pb.Status.State != SyncStateKind.IntegrityError)
+                    throw new InvalidOperationException($"B4 失败：依赖包缺失仍报成功或非异常状态：{bad.Success} / {pb.Status.State}");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
     }
 }

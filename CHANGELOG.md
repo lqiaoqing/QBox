@@ -1,5 +1,20 @@
 # 版本说明
 
+## 2.1.3（内部重构验收版）
+
+- **新增 `QBox.Notes.Storage` SQLite 事务存储层**：引入 `Microsoft.Data.Sqlite 10.0.16`（WAL + `synchronous=FULL` + `foreign_keys=ON`），建立独立 `SqliteNoteLibrary`（修订/父关系/投影/BLOB 图片外键保护/命令去重/Outbox/Inbound/Checkpoints/SyncEvents/IntegrityIssues 同事务提交）、`LibraryRegistry`（按账号与云库物理隔离 `NotesLibraries/<随机 localStoreId>/` 目录）和 `LegacyMigrator`（强制备份校验后非破坏性迁移，保留源目录）。
+- **彻底修复 2.1.2 复验 4 项阻断缺陷（B1–B4）**：
+  - **B1 跨重启账号隔离**：`SyncLocalBinding` 持久化 `SuppressAutoImport`，重启后切号会话绝不将 A 的 `replaced` 正文带入 B。
+  - **B2 旧 `index.json` 回滚防覆盖**：移除差异自动覆盖最新修订的逻辑；回滚 `index.json` 重启后不再覆盖云端 `latest`。
+  - **B3 历史图片保护与恢复防假成功**：`NotesStore.Load()` 检测到同步状态文件即禁用孤儿清理；`RestoreRevisionAsNewCard` 恢复前强制校验所有引用图片字节与 SHA-256，缺图/损坏绝不创建破图卡。
+  - **B4 尾提交依赖包校验**：`VerifyConfirmedTailCommitAsync` 同时核验末条提交引用的全部修订包存在与完整 SHA-256，缺包立即置为 `IntegrityError` 并冻结成功时间。
+- **严格还原 `design/preview-0.png` / `preview-1.png` 视觉合同**：
+  - 移除重复外框与重复标题，单层 12 DIP 圆角边框、21 DIP 朱砂云上传线图标 + 右侧同基线状态。
+  - 共享 `WarmResult` 底板 4 等分统计区（`本机速记`、`图片`、`回收站`、`待上传`），`< 560 DIP` 自动切换 2×2 布局。
+  - 3 条独立元信息行（账号 / 可编辑设备别名 1–24 字符 / 绝对同步时间）+ 右对齐「更多 …」菜单（同步记录、查看备份、导出诊断、断开连接）。
+  - 新增 `NotesSyncLogWindow`（脱敏同步记录 + `SaveFileDialog` 诊断导出）；修复断开后仍显示旧账号/继续同步按钮的问题。
+- **自动化验证**：新增 `SqliteNoteLibraryChecks` 与 `sync-evidence-213-b1-b2-b3-b4-regressions`；`evidence/core/Program.cs` 全部 39 行场景 100% 通过。
+
 ## 2.1.2（内部修复版）
 
 - **P0 修复异常退出漏传（G08）**：`SyncCoordinator` 新增 `ReconcileLocalStore()` 启动与同步前自动对账；将已落盘但未登记待发的新增/修改卡片自动补建为持久修订，防止两步间强退造成静默漏传（`06-基线复现` 接收端从 `1` 卡修复为 `2` 卡）。

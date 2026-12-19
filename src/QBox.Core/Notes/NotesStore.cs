@@ -172,6 +172,10 @@ public sealed class NotesStore
             _loadBlocked = false;
             _draft = ReadDraftLocked();
             SortCardsLocked();
+            // B3 修复：只要目录存在同步状态文件，即使上层尚未构建 SyncCoordinator 也必须禁用孤儿清理以保护历史图片！
+            var hasSyncState = File.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName, "state.json")) ||
+                               File.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName, Sync.SyncProtocolConstants.JournalFileName));
+            if (hasSyncState) SyncProtectionEnabled = true;
             if (loaded.Length > 0 && !SyncProtectionEnabled && !health.HasMissingAssets)
                 CleanupOrphanAssetsLocked();
         }

@@ -1,0 +1,18 @@
+{
+  "title": "QBox 2.1.3（内部重构验收版）：SQLite 事务存储与 UI 还原",
+  "publishedAt": "2026-12-20",
+  "highlights": [
+    {
+      "title": "独立 SQLite 事务存储与账号物理隔离",
+      "description": "新增 QBox.Notes.Storage（Microsoft.Data.Sqlite 10.0.16），修订、投影、BLOB 图片与待发队列同事务原子提交。"
+    },
+    {
+      "title": "彻底解决 B1–B4 四项阻断缺陷",
+      "description": "修复跨重启切号泄漏、旧 index.json 回滚覆盖 latest、历史图片误删与假成功恢复、尾提交缺包仍报成功。"
+    },
+    {
+      "title": "严格还原设计稿与补齐遗漏功能",
+      "description": "单层边框、朱砂云图标、共享底板统计、设备别名编辑、同步记录窗口与正确断开态。"
+    }
+  ]
+}

@@ -192,7 +192,8 @@ public sealed record SyncLocalBinding(
     string VerifiedLastCommitHash,
     DateTimeOffset? LastSuccessfulSyncAt,
     bool IsPaused,
-    long SessionEpoch);
+    long SessionEpoch,
+    bool SuppressAutoImport = false);
 
 /// <summary>
 /// 同步运行状态枚举。

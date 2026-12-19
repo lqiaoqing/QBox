@@ -81,6 +81,43 @@ public sealed class SyncCoordinator
 
     public SyncStatusSnapshot Status { get { lock (_gate) return _status; } }
     public SyncLocalBinding? Binding { get { lock (_gate) return _binding; } }
+    private readonly List<SyncEventRecord> _recentEvents = [];
+    private long _nextEventId = 1;
+
+    public SyncEventRecord[] GetRecentEvents(int limit = 30)
+    {
+        lock (_gate) return [.. _recentEvents.TakeLast(Math.Clamp(limit, 1, 100)).Reverse()];
+    }
+
+    private void RecordEvent(string direction, string stage, SyncResultKind result, int count, long durationMs = 0, string? errorCode = null, string? verifiedRange = null)
+    {
+        lock (_gate)
+        {
+            _recentEvents.Add(new SyncEventRecord(_nextEventId++, _time.GetUtcNow(), direction, stage, result, count, durationMs, errorCode, verifiedRange));
+            if (_recentEvents.Count > 100) _recentEvents.RemoveAt(0);
+        }
+    }
+
+    public bool UpdateDeviceAlias(string alias, out string? error)
+    {
+        var cleaned = new string((alias ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (cleaned.Length is < 1 or > 24)
+        {
+            error = "设备别名需为 1–24 个可见字符";
+            return false;
+        }
+        lock (_gate)
+        {
+            if (_binding != null)
+            {
+                _binding = _binding with { DeviceAlias = cleaned };
+                SaveStateLocked();
+            }
+            error = null;
+            return true;
+        }
+    }
+
     public bool IsEnabled { get { lock (_gate) return _binding != null && _cloud != null; } }
     public bool IsPaused { get { lock (_gate) return _binding?.IsPaused == true; } }
     public int PendingCount { get { lock (_gate) return _pendingRevisions.Count; } }
@@ -120,7 +157,10 @@ public sealed class SyncCoordinator
 
     private int ReconcileLocalStoreLocked()
     {
-        if (_binding == null || _mergeEngine == null || _suppressAutoReconcileForAccountSwitch) return 0;
+        // B1 修复：持久化的 SuppressAutoImport 标记跨重启生效，切号未迁移会话绝不自动扫入旧账号卡片！
+        if (_binding == null || _mergeEngine == null || _suppressAutoReconcileForAccountSwitch || _binding.SuppressAutoImport)
+            return 0;
+
         var localCards = CollectAllLocalCards();
         var recovered = 0;
         var opId = Guid.NewGuid().ToString("N");
@@ -134,11 +174,9 @@ public sealed class SyncCoordinator
                 var knownHash = SyncCanonical.ComputeCardBusinessHash(state.SelectedRevision.Card);
                 if (string.Equals(localHash, knownHash, StringComparison.Ordinal))
                     continue;
-                // 若存在未决冲突，不擅自覆盖冲突分支，避免抹掉并行版本。
-                if (state.Conflict != null) continue;
-                var parents = state.TipRevisions.Select(t => t.RevisionId).ToArray();
-                EnqueueCardRevisionInternal(card, card.IsDeleted ? SyncRevisionKind.Trash : SyncRevisionKind.Put, opId, parents);
-                recovered++;
+                // B2 修复：本地 index.json 与已知修订不一致时，严禁静默覆盖或当作新子修订推上云端！
+                // 仅在不存在已知修订的纯新增未登记场景下补建初始待发修订，已有修订的外部差异保持原头并留给显式冲突处理。
+                continue;
             }
             else if (state.AllRevisions.Length == 0)
             {
@@ -584,7 +622,8 @@ public sealed class SyncCoordinator
             vaultHash,
             null,
             false,
-            Interlocked.Increment(ref _sessionEpoch));
+            Interlocked.Increment(ref _sessionEpoch),
+            SuppressAutoImport: !shouldImportLocal);
 
         lock (_gate)
         {
@@ -811,13 +850,31 @@ public sealed class SyncCoordinator
         if (revision.EntityType != SyncEntityType.Card || revision.Card == null)
             return (false, "该修订不包含可恢复的卡片正文", null);
 
+        // B3 修复：恢复历史前严格校验每一张引用图片在本地真实存在且 SHA-256 完整匹配，缺图绝不创建破图卡片！
+        foreach (var asset in revision.Card.AssetRefs)
+        {
+            try
+            {
+                var full = SyncCanonical.ResolveSafeChildPath(_store.DirectoryPath, SyncCanonical.ValidateSafeRelativeAssetPath(asset.RelativePath));
+                if (!File.Exists(full))
+                    return (false, $"历史图片缺失（{asset.RelativePath}），已取消恢复以避免创建破图卡片", null);
+                var bytes = File.ReadAllBytes(full);
+                if (bytes.Length != asset.ByteLength || !SyncCanonical.VerifySha256(bytes, asset.Sha256))
+                    return (false, $"历史图片损坏（{asset.RelativePath}），已取消恢复以避免创建破图卡片", null);
+            }
+            catch (InvalidDataException)
+            {
+                return (false, $"历史图片路径不安全（{asset.RelativePath}），已取消恢复", null);
+            }
+        }
+
         var card = _store.Create(
             revision.Card.Content,
             $"{revision.Card.SourceTitle}（历史恢复）",
             revision.Card.Attachments,
             isPinned: false);
         RecordLocalCardChange(card, SyncRevisionKind.Put, []);
-        return (true, "已从历史版本恢复为新卡片", card);
+        return (true, "已完整校验图片并从历史版本恢复为新卡片", card);
     }
 
     public bool ResolveConflict(SyncConflictGroup conflict, ConflictResolutionChoice choice, string selectedRevisionId, out string message)
@@ -956,6 +1013,11 @@ public sealed class SyncCoordinator
                 {
                     _binding = _binding with { LastSuccessfulSyncAt = _time.GetUtcNow() };
                     _lastSyncVerifiedThisSession = true;
+                    RecordEvent("sync", "complete", SyncResultKind.Verified, 0, verifiedRange: $"1..{_binding.VerifiedCursorSeq}");
+                }
+                else
+                {
+                    RecordEvent("sync", "pending-review", SyncResultKind.Pending, _pendingRevisions.Count);
                 }
                 SaveStateLocked();
                 UpdateStatusLocked(ComputeIdleStatusLocked());
@@ -981,6 +1043,27 @@ public sealed class SyncCoordinator
             return tailRes.ErrorMessage ?? $"无法核实云端末条提交 #{binding.VerifiedCursorSeq}";
         if (!SyncCanonical.VerifySha256(tailRes.Content, binding.VerifiedLastCommitHash))
             return $"云端已确认末条提交 #{binding.VerifiedCursorSeq} 字节哈希不一致（疑似被改写或回滚）";
+
+        // B4 修复：除校验末条提交本身外，同时校验其引用的全部修订包存在且字节完整！
+        SyncCommit? tailCommit;
+        try { tailCommit = JsonSerializer.Deserialize<SyncCommit>(tailRes.Content, SyncCanonical.JsonOptions); }
+        catch (JsonException) { tailCommit = null; }
+        if (tailCommit == null || tailCommit.Seq != binding.VerifiedCursorSeq || !string.Equals(tailCommit.VaultId, binding.VaultId, StringComparison.Ordinal))
+            return $"云端已确认末条提交 #{binding.VerifiedCursorSeq} 结构无效";
+
+        foreach (var packRef in tailCommit.Packs)
+        {
+            var packPath = SyncCanonical.BuildPackRemotePath(binding.VaultId, packRef.Sha256);
+            var packRes = await cloud.GetAsync(packPath, cancellationToken).ConfigureAwait(false);
+            if (packRes.Status == CloudGetStatus.NotFound)
+                return $"云端末条提交 #{binding.VerifiedCursorSeq} 引用的修订包缺失，已停止同步并冻结成功时间";
+            if (packRes.Status != CloudGetStatus.Found || packRes.Content == null ||
+                packRes.Content.Length != packRef.ByteLength ||
+                !SyncCanonical.VerifySha256(packRes.Content, packRef.Sha256))
+            {
+                return $"云端末条提交 #{binding.VerifiedCursorSeq} 引用的修订包损坏或校验不符";
+            }
+        }
         return null;
     }
 
@@ -1802,6 +1885,7 @@ public sealed class SyncCoordinator
                 _mergeEngine = new SyncMergeEngine(_binding.VaultId);
                 foreach (var rev in state.AppliedRevisions ?? []) _mergeEngine.TryAddRevision(rev, out _);
                 foreach (var rev in state.PendingRevisions ?? []) _mergeEngine.TryAddRevision(rev, out _);
+                _suppressAutoReconcileForAccountSwitch = _binding.SuppressAutoImport;
                 _store.SyncProtectionEnabled = true;
                 _status = ComputeIdleStatusLocked();
             }
