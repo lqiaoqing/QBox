@@ -44,6 +44,8 @@ internal sealed class HotkeyRegistration : IDisposable
     public int LastError { get; private set; }
     public bool RightTakeoverPaused => _radial.RightTakeoverPaused;
     public string? RightPauseNotice => _radial.RightPauseNotice;
+    /// <summary>当前会话是否处于锁屏或断开连接状态，供更新弹窗延迟提醒判断。</summary>
+    public bool SessionLocked { get; private set; }
 
     public HotkeyRegistration(
         Window window,
@@ -134,11 +136,13 @@ internal sealed class HotkeyRegistration : IDisposable
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff
             or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
         {
+            SessionLocked = true;
             _radial.SetSessionLocked(true);
         }
         else if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.SessionLogon
             or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
         {
+            SessionLocked = false;
             _radial.SetSessionLocked(false);
         }
     }

@@ -2077,5 +2077,220 @@ internal static class RadialInputChecks
             Equal(0, lost.Count(RadialEffectKind.StopRightTakeover));
             True(!lost.Machine.RightSequenceActive);
         });
+
+        checks.Run("轮盘输入：双触发模式 Ctrl 与右键分别长按均可唤起，双击 Ctrl 与短按回放保持", () =>
+        {
+            var h = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            True(h.Machine.NeedsMouseHook);
+            True(h.Machine.NeedsKeyboardHook);
+            // 左 Ctrl 长按打开轮盘，松手保留面板，Esc 收起。
+            h.Now = 1000;
+            h.Key(0xa2, true);
+            h.Now = 1500;
+            h.Timer();
+            var ctrlShow = h.Last(RadialEffectKind.ShowPanel);
+            True(ctrlShow.HasValue, "双触发模式 Ctrl 未唤起轮盘");
+            Equal(RadialTriggerSource.ControlLeft, ctrlShow!.Value.Source);
+            h.Now = 1600;
+            h.Key(0xa2, false);
+            True(h.Machine.PanelVisible);
+            True(h.Key(0x1B, true));
+            h.Key(0x1B, false);
+            True(!h.Machine.PanelVisible);
+            True(h.Machine.NeedsMouseHook);
+
+            // 右键长按同样打开轮盘，松手后点选立即执行。
+            h.Now = 2000;
+            True(h.Down());
+            h.Now = 2500;
+            h.Timer();
+            var rightShow = h.Last(RadialEffectKind.ShowPanel);
+            True(rightShow.HasValue, "双触发模式右键未唤起轮盘");
+            Equal(RadialTriggerSource.RightMouse, rightShow!.Value.Source);
+            h.Now = 2510;
+            True(h.Up());
+            True(h.Machine.PanelVisible);
+            h.Select(rightShow.Value.SequenceId, "notes");
+            Equal(1, h.Count(RadialEffectKind.ExecuteAction));
+
+            // 右键短按仍立即回放完整点击。
+            h.Now = 3000;
+            True(h.Down());
+            h.Now = 3100;
+            True(h.Up());
+            Equal(1, h.Replays.Count);
+            Equal(RadialReplayKind.RightDownUp, h.Replays[0]);
+
+            // 双击 Ctrl 搜索在双触发模式下保持不变。
+            var search = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            search.Session.SetSearchDoubleCtrl(true);
+            search.Now = 1000;
+            search.Key(0xa2, true);
+            search.Now = 1020;
+            search.Key(0xa2, false);
+            search.Now = 1100;
+            search.Key(0xa2, true);
+            search.Now = 1120;
+            search.Key(0xa2, false);
+            Equal(1, search.Count(RadialEffectKind.ToggleSearch));
+        });
+
+        checks.Run("轮盘输入：双触发模式 Ctrl 与右键重叠按原生组合处理，不自动切换触发来源", () =>
+        {
+            // 先按住 Ctrl 再按右键：取消 Ctrl 候选，右键放行且不转为右键候选。
+            var ctrlFirst = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            ctrlFirst.Session.SetSearchDoubleCtrl(true);
+            ctrlFirst.Now = 1000;
+            ctrlFirst.Key(0xa2, true);
+            ctrlFirst.Now = 1200;
+            True(!ctrlFirst.Down());
+            Equal(0, ctrlFirst.Replays.Count);
+            True(!ctrlFirst.Machine.RightSequenceActive);
+            ctrlFirst.Probe.RightMouseDown = true;
+            ctrlFirst.Now = 1500;
+            ctrlFirst.Timer();
+            Equal(0, ctrlFirst.Count(RadialEffectKind.ShowPanel));
+            ctrlFirst.Probe.RightMouseDown = false;
+            ctrlFirst.Now = 1600;
+            ctrlFirst.Key(0xa2, false);
+            ctrlFirst.Now = 1700;
+            ctrlFirst.Key(0xa2, true);
+            ctrlFirst.Now = 1720;
+            ctrlFirst.Key(0xa2, false);
+            Equal(0, ctrlFirst.Count(RadialEffectKind.ToggleSearch));
+            ctrlFirst.Now = 1800;
+            ctrlFirst.Key(0xa2, true);
+            ctrlFirst.Now = 1820;
+            ctrlFirst.Key(0xa2, false);
+            Equal(1, ctrlFirst.Count(RadialEffectKind.ToggleSearch));
+
+            // 先按住右键再按 Ctrl：右键候选交还原生，不转为 Ctrl 候选。
+            var rightFirst = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            rightFirst.Now = 1000;
+            True(rightFirst.Down());
+            rightFirst.Now = 1200;
+            True(!rightFirst.Key(0xa2, true));
+            Equal(1, rightFirst.Replays.Count);
+            Equal(RadialReplayKind.RightDownOnly, rightFirst.Replays[0]);
+            rightFirst.Probe.RightMouseDown = true;
+            rightFirst.Now = 1600;
+            rightFirst.Timer();
+            Equal(0, rightFirst.Count(RadialEffectKind.ShowPanel));
+            rightFirst.Key(0xa2, false);
+            rightFirst.Now = 1700;
+            rightFirst.Probe.RightMouseDown = false;
+            True(!rightFirst.Up());
+            rightFirst.Now = 2000;
+            rightFirst.Key(0xa2, true);
+            rightFirst.Now = 2500;
+            rightFirst.Timer();
+            Equal(1, rightFirst.Count(RadialEffectKind.ShowPanel));
+        });
+
+        checks.Run("轮盘输入：双触发模式鼠标钩子异常仅暂停右键，Ctrl 长按保持可用", () =>
+        {
+            var rightPanel = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            rightPanel.Now = 1000;
+            True(rightPanel.Down());
+            rightPanel.Now = 1500;
+            rightPanel.Timer();
+            var seq = ShowSequence(rightPanel);
+            rightPanel.Session.HandleMouseHookFault("鼠标钩子安装失败");
+            True(rightPanel.Machine.RightTakeoverPaused);
+            Equal(1, rightPanel.Count(RadialEffectKind.StopRightTakeover));
+            True(!rightPanel.Machine.IsPanelSessionActive(seq));
+            True(!rightPanel.Machine.NeedsMouseHook);
+            rightPanel.Now = 2000;
+            True(!rightPanel.Down());
+            True(!rightPanel.Up());
+            rightPanel.Now = 3000;
+            rightPanel.Key(0xa2, true);
+            True(!rightPanel.Machine.NeedsMouseHook);
+            rightPanel.Now = 3500;
+            rightPanel.Timer();
+            Equal(2, rightPanel.Count(RadialEffectKind.ShowPanel));
+            True(rightPanel.Machine.PanelVisible);
+            rightPanel.Session.HandleMouseHookFault("鼠标钩子安装失败");
+            Equal(1, rightPanel.Count(RadialEffectKind.StopRightTakeover));
+
+            var ctrlCandidate = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            ctrlCandidate.Now = 1000;
+            ctrlCandidate.Key(0xa2, true);
+            ctrlCandidate.Session.HandleMouseHookFault("鼠标钩子安装失败");
+            True(ctrlCandidate.Machine.RightTakeoverPaused);
+            Equal(1, ctrlCandidate.Count(RadialEffectKind.StopRightTakeover));
+            ctrlCandidate.Now = 1500;
+            ctrlCandidate.Timer();
+            Equal(0, ctrlCandidate.Count(RadialEffectKind.ShowPanel));
+            True(!ctrlCandidate.Machine.NeedsMouseHook);
+            ctrlCandidate.Key(0xa2, false);
+            ctrlCandidate.Now = 2000;
+            ctrlCandidate.Key(0xa2, true);
+            ctrlCandidate.Now = 2500;
+            ctrlCandidate.Timer();
+            Equal(1, ctrlCandidate.Count(RadialEffectKind.ShowPanel));
+
+            // 鼠标钩子不可用时通过轮询识别 Ctrl+鼠标组合，取消候选。
+            var polled = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            polled.Session.HandleMouseHookFault("鼠标钩子安装失败");
+            polled.Now = 1000;
+            polled.Key(0xa2, true);
+            polled.Probe.RightMouseDown = true;
+            polled.Now = 1050;
+            polled.Timer();
+            polled.Now = 1500;
+            polled.Timer();
+            Equal(0, polled.Count(RadialEffectKind.ShowPanel));
+        });
+
+        checks.Run("轮盘输入：双触发模式 300 轮混合唤起、取消与执行无残留", () =>
+        {
+            var h = new Harness(key: RadialMenuItems.ControlCtrlOrRightMouse);
+            h.Now = 10_000;
+            for (var round = 0; round < 300; round++)
+            {
+                if (round % 3 == 0)
+                {
+                    True(h.Down());
+                    h.Now += 500;
+                    h.Timer();
+                    var seq = ShowSequence(h);
+                    h.Now += 10;
+                    True(h.Up());
+                    h.Now += 50;
+                    h.Select(seq, "notes");
+                }
+                else if (round % 3 == 1)
+                {
+                    var vk = round % 2 == 0 ? 0xa2u : 0xa3u;
+                    h.Key(vk, true);
+                    h.Now += 500;
+                    h.Timer();
+                    _ = ShowSequence(h);
+                    h.Now += 10;
+                    h.Key(vk, false);
+                    True(h.Key(0x1B, true));
+                    h.Key(0x1B, false);
+                }
+                else
+                {
+                    True(h.Down());
+                    h.Now += 50;
+                    True(h.Up());
+                    h.Now += 50;
+                    h.Key(0xa2, true);
+                    h.Now += 100;
+                    h.Key(0xa2, false);
+                }
+                h.Now += 50;
+                True(!h.Machine.PanelVisible);
+                True(!h.Machine.RightSequenceActive);
+                Equal(0, h.Count(RadialEffectKind.StopRightTakeover));
+            }
+            Equal(100, h.Count(RadialEffectKind.ExecuteAction));
+            Equal(200, h.Count(RadialEffectKind.ShowPanel));
+            Equal(100, h.Replays.Count);
+            True(!h.Machine.RightTakeoverPaused);
+        });
     }
 }

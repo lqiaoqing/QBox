@@ -49,7 +49,8 @@ internal sealed partial class DesktopOrganizer
         var next = kind switch
         {
             DesktopWidgetKind.Assistant => current with { ShowAssistant = enabled,
-                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(320, 298) },
+                AssistantPlacement = current.AssistantPlacement ?? DefaultPlacement(
+                    DesktopAssistantLayoutDefaults.DefaultWidth, DesktopAssistantLayoutDefaults.DefaultHeight) },
             DesktopWidgetKind.ClockWeather when _state.AssistantVisible => current with { ShowClockWeather = enabled },
             _ => current
         };
@@ -113,7 +114,8 @@ internal sealed partial class DesktopOrganizer
         var placements = config.Notes.Select(note => note.Placement)
             .Concat(config.Todos.Select(todo => todo.Placement));
         if (state.AssistantVisible)
-            placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(320, 298));
+            placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(
+                DesktopAssistantLayoutDefaults.DefaultWidth, DesktopAssistantLayoutDefaults.DefaultHeight));
         occupied.AddRange(placements.Where(item => OnScreen(item.Monitor))
             .Select(item => Bounds(item.Left, item.Top, item.Width, item.Collapsed ? DesktopWidgetWindow.CollapsedTitleHeight : item.Height)));
 
@@ -163,7 +165,8 @@ internal sealed partial class DesktopOrganizer
             if (_state.AssistantVisible)
             {
                 const string key = "assistant";
-                var placement = config.AssistantPlacement ?? DefaultPlacement(320, 298);
+                var placement = config.AssistantPlacement ?? DefaultPlacement(
+                    DesktopAssistantLayoutDefaults.DefaultWidth, DesktopAssistantLayoutDefaults.DefaultHeight);
                 var window = (DesktopAssistantWindow)FindOrCreate(key, () => new DesktopAssistantWindow(placement,
                     new WeatherService(Path.GetDirectoryName(_statePath)!),
                     position => SaveWidgetsSilent(Widgets with { AssistantPlacement = position }), () => WidgetNeighbors(key),
@@ -171,9 +174,9 @@ internal sealed partial class DesktopOrganizer
                     _owner.ShowDesktopOrganization,
                     _owner.ShowSearchWithQuery,
                     [
-                        ("新建便签", AddNote), ("新建待办", AddTodo), ("桌面整理", ToggleArrangement),
+                        ("新建便签", AddNote), ("新建待办", AddTodo), ("速记", _owner.ToggleNotes),
                         ("截图", _owner.StartCapture), ("剪贴板", _owner.ToggleClipboard), ("翻译", _owner.ToggleTranslationFromDesktop),
-                        ("锁屏", () => LockWorkStation()), ("计算器", OpenCalculator)
+                        ("桌面整理", ToggleArrangement), ("计算器", OpenCalculator), ("锁屏", () => LockWorkStation())
                     ], _guides, appearance => SaveWidgetsSilent(Widgets with { AssistantAppearance = appearance })));
                 window.ApplyLayoutPlacement(placement);
                 window.Present(config, _state.Enabled);

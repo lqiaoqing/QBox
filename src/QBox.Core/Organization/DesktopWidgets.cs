@@ -14,6 +14,22 @@ public sealed record DesktopAssistantAppearance(string? ColorHex = null, double?
 public sealed record DesktopWidgetPlacement(string? Monitor, double Left, double Top, double Width, double Height,
     bool Collapsed = false, bool Locked = false);
 
+/// <summary>
+/// 桌面助手默认布局尺寸与旧版升级规则：3×3 九宫格默认 320×354，旧版 4×2 默认高度为 298。
+/// </summary>
+public static class DesktopAssistantLayoutDefaults
+{
+    public const int DefaultWidth = 320;
+    public const int DefaultHeight = 354;
+    public const int LegacyDefaultHeight = 298;
+
+    /// <summary>仅把仍是旧版默认尺寸（320×298）的助手高度调整为 354，保留位置、折叠与锁定状态。</summary>
+    public static DesktopWidgetPlacement? MigrateLegacyDefault(DesktopWidgetPlacement? placement) =>
+        placement is { Width: DefaultWidth, Height: LegacyDefaultHeight }
+            ? placement with { Height = DefaultHeight }
+            : placement;
+}
+
 public sealed record DesktopStickyNote(Guid Id, string Title, string Content, NoteColor Color,
     DesktopWidgetPlacement Placement, DateTimeOffset UpdatedUtc, bool Visible = true);
 

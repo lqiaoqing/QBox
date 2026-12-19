@@ -18,14 +18,17 @@ public static class RadialMenuItems
     public const string ControlLeft = "Left";
     public const string ControlRight = "Right";
     public const string ControlRightMouse = "RightMouse";
+    /// <summary>双触发模式：单独长按任意 Ctrl 或单独长按鼠标右键均可打开轮盘。</summary>
+    public const string ControlCtrlOrRightMouse = "CtrlOrRightMouse";
     public const string DefaultControlKey = ControlBoth;
     public const int DefaultHoldMilliseconds = 500;
 
     // 从正上方开始顺时针排列。
     public static readonly string[] DefaultOrder = [Search, Clipboard, Capture, Pin, Translate, Notes, Desktop, Settings];
     public static readonly int[] HoldMillisecondsChoices = [500, 800, 1000, 1500, 2000];
-    /// <summary>设置页触发方式选项顺序：左右 Ctrl（默认）、仅左、仅右、长按右键。</summary>
-    public static readonly string[] ControlKeyChoices = [ControlBoth, ControlLeft, ControlRight, ControlRightMouse];
+    /// <summary>设置页触发方式选项顺序：左右 Ctrl（默认）、仅左、仅右、长按右键、Ctrl 或右键。</summary>
+    public static readonly string[] ControlKeyChoices =
+        [ControlBoth, ControlLeft, ControlRight, ControlRightMouse, ControlCtrlOrRightMouse];
 
     public static bool IsKnown(string? id) => id != null && Array.IndexOf(DefaultOrder, id) >= 0;
 
@@ -34,18 +37,25 @@ public static class RadialMenuItems
         "left" => ControlLeft,
         "right" => ControlRight,
         "rightmouse" => ControlRightMouse,
+        "ctrlorrightmouse" => ControlCtrlOrRightMouse,
         "both" => ControlBoth,
         _ => DefaultControlKey
     };
 
-    public static bool IsMouseControl(string? key) => NormalizeControlKey(key) == ControlRightMouse;
+    /// <summary>当前触发方式是否允许 Ctrl 长按触发。</summary>
+    public static bool SupportsControlTrigger(string? key) =>
+        NormalizeControlKey(key) is ControlBoth or ControlLeft or ControlRight or ControlCtrlOrRightMouse;
+
+    /// <summary>当前触发方式是否允许鼠标右键长按触发。</summary>
+    public static bool SupportsRightMouseTrigger(string? key) =>
+        NormalizeControlKey(key) is ControlRightMouse or ControlCtrlOrRightMouse;
 
     public static int NormalizeHoldMilliseconds(int milliseconds) =>
         Array.IndexOf(HoldMillisecondsChoices, milliseconds) >= 0 ? milliseconds : DefaultHoldMilliseconds;
 
     /// <summary>
     /// 1.3.54 一次性迁移：原长按右键用户自动切换为左右 Ctrl / 0.5 秒；
-    /// 已使用 Ctrl 的用户保留左右侧选择与自定义时长，缺失值回落到左右 Ctrl / 0.5 秒。
+    /// 已使用 Ctrl 或双触发模式的用户保留原选择与自定义时长，缺失值回落到左右 Ctrl / 0.5 秒。
     /// </summary>
     public static (string ControlKey, int HoldMilliseconds) MigrateRightMouseToCtrlDefault(string? controlKey, int holdMilliseconds)
     {

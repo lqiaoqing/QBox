@@ -166,6 +166,8 @@ public sealed class RadialInputStateMachine
     // 本次运行右键接管暂停
     private volatile bool _rightPausedForSession;
     private volatile string? _rightPauseNotice;
+    // 双触发模式下鼠标钩子异常后仅暂停右键，Ctrl 候选改由定时轮询检测鼠标组合。
+    private bool _mouseHookUnavailable;
 
     public RadialInputStateMachine(IRadialTargetProbe probe)
     {
@@ -186,7 +188,10 @@ public sealed class RadialInputStateMachine
     public bool AuxReleasePending => _auxReleasePending;
     public string RightDecision { get; private set; } = "idle";
     public string TriggerModeName => _config.ControlKey;
-    public string ScenarioName => RadialMenuItems.IsMouseControl(_config.ControlKey) ? _rightScenario : "Ctrl";
+    public string ScenarioName =>
+        _phase != RightPhase.Idle || (_sessionActive && _sessionSource == RadialTriggerSource.RightMouse)
+            ? _rightScenario
+            : RadialMenuItems.SupportsControlTrigger(_config.ControlKey) ? "Ctrl" : _rightScenario;
     public string MoveDecision => _moveDecision;
     public double MaxMoveDistance => _motion.MaxDistance;
 
@@ -202,11 +207,12 @@ public sealed class RadialInputStateMachine
 
     /// <summary>
     /// Ctrl 模式空闲时不监听鼠标，仅在 Ctrl 长按候选、轮盘/预览显示或右键尚有配对责任时安装鼠标钩子；
-    /// 右键模式启用期间保持鼠标钩子用于候选识别。
+    /// 右键与双触发模式启用期间保持鼠标钩子用于候选识别，双触发鼠标钩子异常后仅暂停右键触发。
     /// </summary>
     public bool NeedsMouseHook =>
-        (_config.Enabled && _config.ControlKey == RadialMenuItems.ControlRightMouse && !_rightPausedForSession) ||
-        _ctrlHold.CandidateActive || _previewVisible || _panelVisible || _phase != RightPhase.Idle;
+        (_config.Enabled && RadialMenuItems.SupportsRightMouseTrigger(_config.ControlKey) && !_rightPausedForSession) ||
+        _previewVisible || _panelVisible || _phase != RightPhase.Idle ||
+        (_ctrlHold.CandidateActive && !_mouseHookUnavailable);
 
     public void SetSearchDoubleCtrl(bool enabled)
     {
@@ -232,6 +238,8 @@ public sealed class RadialInputStateMachine
         if (triggerChanged)
         {
             RightDecision = "config";
+            // 触发方式变化后允许重新尝试鼠标钩子；双触发右键暂停状态仍保留到重启。
+            _mouseHookUnavailable = false;
             Interlocked.Increment(ref _epoch);
             // 中途配置变化不得接管本轮右键：候选不补点并等待吞掉对应 Up，已显示的轮盘取消，Held 保留配对责任。
             if (_phase == RightPhase.Candidate) _phase = RightPhase.DiscardUntilUp;
@@ -305,17 +313,29 @@ public sealed class RadialInputStateMachine
     }
 
     /// <summary>
-    /// 鼠标钩子不可用：右键模式沿用暂停接管并提示；Ctrl 模式仅取消当前候选/面板，不误报右键暂停。
+    /// 鼠标钩子不可用：右键模式沿用暂停接管并提示；Ctrl 模式仅取消当前候选/面板，不误报右键暂停；
+    /// 双触发模式仅暂停右键触发，Ctrl 长按仍保持可用。
     /// </summary>
     public void OnMouseHookFault(string reason, List<RadialEffect> effects)
     {
-        if (_config.Enabled && _config.ControlKey == RadialMenuItems.ControlRightMouse)
+        var supportsRight = RadialMenuItems.SupportsRightMouseTrigger(_config.ControlKey);
+        var supportsCtrl = RadialMenuItems.SupportsControlTrigger(_config.ControlKey);
+        if (_config.Enabled && supportsRight && !supportsCtrl)
         {
             OnHookFault(reason, effects);
             return;
         }
         RightDecision = "hook-fault";
         _moveDecision = "none";
+        if (_config.Enabled && supportsRight)
+        {
+            // 双触发：清空右键序列并暂停右键触发，Ctrl 后续改由定时轮询检测鼠标组合。
+            _mouseHookUnavailable = true;
+            _phase = RightPhase.Idle;
+            _pendingReplayKind = RadialReplayKind.None;
+            ResetAuxiliaryReleaseState();
+            PauseRightForSession(reason, effects);
+        }
         if (_ctrlHold.CandidateActive)
         {
             _ctrlHold.Cancel();
@@ -441,7 +461,7 @@ public sealed class RadialInputStateMachine
             }
         }
 
-        if (_config.Enabled && !RadialMenuItems.IsMouseControl(_config.ControlKey) && !IsPaused)
+        if (_config.Enabled && RadialMenuItems.SupportsControlTrigger(_config.ControlKey) && !IsPaused)
         {
             var wasCandidate = _ctrlHold.CandidateActive;
             _ctrlHold.OnKey(virtualKey, extended, down, timeMs);
@@ -700,6 +720,13 @@ public sealed class RadialInputStateMachine
                 _ctrlHold.Cancel();
                 _doubleCtrl.MarkCurrentChord();
             }
+            else if (_probe.IsAnyMouseButtonDown())
+            {
+                // 双触发鼠标钩子不可用时仍通过轮询识别 Ctrl+鼠标组合，取消候选不误触发。
+                RightDecision = "ctrl-interference";
+                _ctrlHold.Cancel();
+                _doubleCtrl.MarkCurrentChord();
+            }
             else if (timeMs >= _ctrlHold.CandidateStart + _ctrlHold.HoldMilliseconds)
             {
                 var sameForeground = _probe.IsWindow(fg) && _probe.IsTargetEligible(fg);
@@ -784,8 +811,15 @@ public sealed class RadialInputStateMachine
         // 新的物理右键按下说明上一轮迟到的 Hook Up 不再可能到达，清除迟到吞掉期待。
         _lateUpExpected = false;
         // 任何非注入右键按下都中断 Ctrl 长按候选并清除双击候选；Ctrl 模式下右键按原生路径放行。
-        if (_ctrlHold.CandidateActive) CancelCtrlCandidateByInterference(effects);
+        var ctrlCandidate = _ctrlHold.CandidateActive;
+        if (ctrlCandidate) CancelCtrlCandidateByInterference(effects);
         else _doubleCtrl.ClearPending();
+        if (ctrlCandidate && RadialMenuItems.SupportsControlTrigger(_config.ControlKey) &&
+            RadialMenuItems.SupportsRightMouseTrigger(_config.ControlKey))
+        {
+            // 双触发模式：Ctrl 候选期间按下右键属于组合操作，取消候选并交还原生输入，不转为右键候选。
+            return RejectRight("ctrl-combination");
+        }
 
         if (_phase != RightPhase.Idle)
         {
@@ -1006,8 +1040,10 @@ public sealed class RadialInputStateMachine
     {
         foreground = 0;
         hitWindow = 0;
-        if (!_config.Enabled || _config.ControlKey != RadialMenuItems.ControlRightMouse) return RejectRight("disabled-or-ctrl");
+        if (!_config.Enabled || !RadialMenuItems.SupportsRightMouseTrigger(_config.ControlKey)) return RejectRight("disabled-or-ctrl");
         if (_rightPausedForSession || IsPaused) return RejectRight("paused");
+        // 任一 Ctrl 仍按住时右键按原生组合操作处理，禁止启动右键候选或自动转换触发来源。
+        if (_ctrlHeldSides != 0) return RejectRight("ctrl-combination");
         if (_probe.IsRightButtonSwapped()) return RejectRight("swapped");
         if (_probe.IsAnyModifierDown() || _probe.IsAnyOtherMouseButtonDown()) return RejectRight("chord");
         if (_probe.HasMouseCapture()) return RejectRight("capture");
@@ -1120,9 +1156,9 @@ public sealed class RadialInputStateMachine
     private bool SessionMatchesConfig()
     {
         if (!_config.Enabled) return false;
-        var configRight = _config.ControlKey == RadialMenuItems.ControlRightMouse;
-        var sessionRight = _sessionSource == RadialTriggerSource.RightMouse;
-        return configRight == sessionRight;
+        return _sessionSource == RadialTriggerSource.RightMouse
+            ? RadialMenuItems.SupportsRightMouseTrigger(_config.ControlKey)
+            : RadialMenuItems.SupportsControlTrigger(_config.ControlKey);
     }
 
     private bool IsSessionTargetValid()

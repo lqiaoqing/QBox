@@ -44,7 +44,21 @@ $manifest = [ordered]@{
     file    = [System.IO.Path]::GetFileName($installerPath)
     size    = (Get-Item -LiteralPath $installerPath).Length
     sha256  = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
-} | ConvertTo-Json
-[System.IO.File]::WriteAllText($manifestPath, $manifest + "`n", [System.Text.UTF8Encoding]::new($false))
+}
+# 合并版本更新摘要（docs/releases/<version>/highlights.json），缺少摘要文件时保持原有清单结构。
+$highlightsPath = Join-Path $workspace "docs\releases\$version\highlights.json"
+if (Test-Path -LiteralPath $highlightsPath -PathType Leaf) {
+    $notes = Get-Content -Raw -Encoding UTF8 -LiteralPath $highlightsPath | ConvertFrom-Json
+    if ($notes.title) { $manifest.title = [string]$notes.title }
+    if ($notes.publishedAt) { $manifest.publishedAt = [string]$notes.publishedAt }
+    if ($null -ne $notes.highlights) {
+        $items = @($notes.highlights | ForEach-Object {
+            [ordered]@{ title = [string]$_.title; description = [string]$_.description }
+        })
+        if ($items.Count -gt 0) { $manifest.highlights = $items }
+    }
+}
+$manifestJson = $manifest | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", [System.Text.UTF8Encoding]::new($false))
 Write-Host ("Installer: " + $installerPath)
 Write-Host ("Latest manifest: " + $manifestPath)

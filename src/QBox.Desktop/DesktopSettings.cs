@@ -81,7 +81,8 @@ public sealed record DesktopSettings(
     string[]? RadialMenuOrder = null,
     string[]? RadialMenuHidden = null,
     bool NotesSidebarCollapsed = false,
-    bool RadialMenuCtrlDefaultMigrated = false);
+    bool RadialMenuCtrlDefaultMigrated = false,
+    string? LastPromptedUpdateVersion = null);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
@@ -204,7 +205,9 @@ internal sealed class DesktopStore(string stateDirectory)
             RadialMenuHoldMilliseconds = RadialMenuItems.NormalizeHoldMilliseconds(holdMilliseconds),
             RadialMenuOrder = radial.Order,
             RadialMenuHidden = radial.Hidden,
-            RadialMenuCtrlDefaultMigrated = true
+            RadialMenuCtrlDefaultMigrated = true,
+            LastPromptedUpdateVersion = string.IsNullOrWhiteSpace(settings.LastPromptedUpdateVersion)
+                ? null : settings.LastPromptedUpdateVersion.Trim()
         };
     }
 

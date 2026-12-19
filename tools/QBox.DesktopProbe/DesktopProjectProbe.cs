@@ -293,6 +293,14 @@ internal static class DesktopProjectProbe
         var card = (MenuItem)menu.Items[1];
         Check(Equals(check.Header, "检查更新") && check.StaysOpenOnClick && card.StaysOpenOnClick,
             "全局菜单缺少可原位反馈的检查更新入口");
+        // 标记该模拟版本已提示过，避免后台更新检查在探针中弹出更新说明窗口。
+        var settingsField = windowType.GetField("_settings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalSettings = settingsField.GetValue(owner)!;
+        var settingsType = originalSettings.GetType();
+        var clone = settingsType.GetMethod("<Clone>$", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+        var prompted = clone.Invoke(originalSettings, null)!;
+        settingsType.GetProperty("LastPromptedUpdateVersion")!.SetValue(prompted, version.ToString());
+        settingsField.SetValue(owner, prompted);
         var current = Parse(fixture.Replace(version.ToString(), installed.ToString(3), StringComparison.Ordinal))!;
         apply.Invoke(owner, [current]);
         Check(Equals(action.Content, "检查更新") && dot.Visibility == Visibility.Collapsed && card.Visibility == Visibility.Collapsed,
@@ -317,6 +325,7 @@ internal static class DesktopProjectProbe
         apply.Invoke(owner, [null]);
         Check(Equals(action.Content, "检查更新") && dot.Visibility == Visibility.Collapsed && card.Visibility == Visibility.Collapsed,
             "已撤回安装包仍可下载");
+        settingsField.SetValue(owner, originalSettings);
 
         string Save(byte[] content)
         {

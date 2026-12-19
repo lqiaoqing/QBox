@@ -13,18 +13,18 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using QBox.Core.Input;
+using QBox.Core.Updates;
 
 namespace QBox.Desktop;
 
 public partial class MainWindow
 {
     private enum SettingsCategory { General, Search, Clipboard, Capture, Desktop, Translation, Notes }
-    private enum ProductUpdatePhase { Idle, Available, Downloading, Installing, Retry }
 
     private static readonly Version InstalledProductVersion = new(typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
     private SettingsCategory _settingsCategory;
-    private ProductUpdate? _productUpdate;
-    private Task<ProductUpdate?>? _productUpdateCheck;
+    private ProductUpdateInfo? _productUpdate;
+    private Task<ProductUpdateInfo?>? _productUpdateCheck;
     private bool _productUpdateRunning;
     private string _productUpdateStatus = "";
     private ProductUpdatePhase _productUpdatePhase;
@@ -140,7 +140,8 @@ public partial class MainWindow
         return group;
     }
 
-    internal Border AddSettingsRow(Panel group, string title, FrameworkElement control, string? detail = null)
+    internal Border AddSettingsRow(Panel group, string title, FrameworkElement control, string? detail = null,
+        Action<TextBlock>? detailSink = null)
     {
         var row = new Grid { MinHeight = 42, Margin = new Thickness(14, 5, 14, 5) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
@@ -154,11 +155,15 @@ public partial class MainWindow
             Foreground = (Brush)FindResource("WarmInk")
         });
         if (detail != null)
-            label.Children.Add(new TextBlock
+        {
+            var detailText = new TextBlock
             {
                 Text = detail, TextWrapping = TextWrapping.Wrap, FontSize = 11,
                 Foreground = (Brush)FindResource("WarmMuted"), Margin = new Thickness(0, 3, 0, 0)
-            });
+            };
+            label.Children.Add(detailText);
+            detailSink?.Invoke(detailText);
+        }
         row.Children.Add(label);
         control.HorizontalAlignment = HorizontalAlignment.Right;
         control.VerticalAlignment = VerticalAlignment.Center;
@@ -283,6 +288,11 @@ public partial class MainWindow
         AddProductUpdateRow(about);
     }
 
+    private static string RadialTriggerDetail(string? controlKey) =>
+        RadialMenuItems.NormalizeControlKey(controlKey) == RadialMenuItems.ControlCtrlOrRightMouse
+            ? "单独长按 Ctrl 或鼠标右键均可打开快捷轮盘。组合操作不会触发轮盘。"
+            : "Ctrl 两侧同时按下不触发；长按右键不改变普通右键单击、拖动与菜单";
+
     private void AddRadialMenuSettings(Panel page)
     {
         var group = AddSettingsGroup(page, "快捷轮盘");
@@ -319,7 +329,8 @@ public partial class MainWindow
             new KeyValuePair<string, string>(RadialMenuItems.ControlBoth, "左右 Ctrl（默认）"),
             new KeyValuePair<string, string>(RadialMenuItems.ControlLeft, "仅左 Ctrl"),
             new KeyValuePair<string, string>(RadialMenuItems.ControlRight, "仅右 Ctrl"),
-            new KeyValuePair<string, string>(RadialMenuItems.ControlRightMouse, "长按右键")
+            new KeyValuePair<string, string>(RadialMenuItems.ControlRightMouse, "长按右键"),
+            new KeyValuePair<string, string>(RadialMenuItems.ControlCtrlOrRightMouse, "Ctrl 或右键")
         };
         var keyCombo = new ComboBox
         {
@@ -330,14 +341,17 @@ public partial class MainWindow
             SelectedValue = RadialMenuItems.NormalizeControlKey(_settings.RadialMenuControlKey),
             Style = (Style)FindResource("WarmComboBox")
         };
+        TextBlock? triggerDetail = null;
         keyCombo.SelectionChanged += (_, _) =>
         {
             if (keyCombo.SelectedValue is not string key) return;
             _settings = _settings with { RadialMenuControlKey = key };
             SaveSettings();
             ApplyRadialMenuSettings();
+            if (triggerDetail != null) triggerDetail.Text = RadialTriggerDetail(key);
         };
-        AddSettingsRow(group, "触发方式", keyCombo, "Ctrl 两侧同时按下不触发；长按右键不改变普通右键单击、拖动与菜单");
+        AddSettingsRow(group, "触发方式", keyCombo, RadialTriggerDetail(_settings.RadialMenuControlKey),
+            detail => triggerDetail = detail);
 
         var holdChoices = new[]
         {
@@ -548,16 +562,25 @@ public partial class MainWindow
     {
         var status = SettingsValue("");
         var action = Button("检查更新", async (_, _) => await RunProductUpdateAsync());
+        var notes = Button("更新说明", (_, _) =>
+        {
+            if (_productUpdate != null) ShowUpdateNotes(_productUpdate, manual: true);
+        });
+        notes.Margin = new Thickness(0, 4, 0, 8);
         _refreshProductUpdateControls = () =>
         {
             action.IsEnabled = !_productUpdateRunning;
             action.Content = _productUpdate == null ? "检查更新" : "下载并安装";
+            notes.Visibility = _productUpdate == null ? Visibility.Collapsed : Visibility.Visible;
             status.Text = _productUpdateStatus;
             status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
         _refreshProductUpdateControls();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(notes);
+        buttons.Children.Add(action);
         var controls = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        controls.Children.Add(action);
+        controls.Children.Add(buttons);
         controls.Children.Add(status);
         AddSettingsRow(about, "产品更新", controls);
     }
@@ -663,7 +686,7 @@ public partial class MainWindow
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
     }
 
-    private async Task<ProductUpdate?> CheckForProductUpdateAsync(CancellationToken cancellation)
+    private async Task<ProductUpdateInfo?> CheckForProductUpdateAsync(CancellationToken cancellation)
     {
         // 手动检查与后台检查共用进行中的请求，下载仍由用户确认后发起。
         var check = _productUpdateCheck ??= ProductUpdates.CheckAsync(cancellation);
@@ -671,7 +694,7 @@ public partial class MainWindow
         finally { if (ReferenceEquals(_productUpdateCheck, check)) _productUpdateCheck = null; }
     }
 
-    private void ApplyBackgroundProductUpdate(ProductUpdate? latest)
+    private void ApplyBackgroundProductUpdate(ProductUpdateInfo? latest)
     {
         if (_quitting || _productUpdateRunning) return;
         if (latest == null || latest.Version <= InstalledProductVersion)
@@ -679,15 +702,17 @@ public partial class MainWindow
             if (_productUpdate == null) return;
             _productUpdate = null;
             ReportProductUpdate("");
+            HandleBackgroundUpdatePrompt(null);
             return;
         }
 
         var changed = _productUpdate?.Version != latest.Version;
         _productUpdate = latest;
         if (changed) ReportProductUpdate(ProductUpdateAvailableStatus(latest), ProductUpdatePhase.Available);
+        HandleBackgroundUpdatePrompt(latest);
     }
 
-    private static string ProductUpdateAvailableStatus(ProductUpdate update) =>
+    private static string ProductUpdateAvailableStatus(ProductUpdateInfo update) =>
         $"发现新版 {update.Version}。安装成功后会重新打开 QBox。";
 
     private void ReportProductUpdate(string text, ProductUpdatePhase phase = ProductUpdatePhase.Idle, int percent = 0)
@@ -696,6 +721,7 @@ public partial class MainWindow
         _productUpdatePhase = phase;
         _productUpdatePercent = percent;
         RefreshProductUpdateControls();
+        _updateNotesWindow?.Refresh();
     }
 
     private void RefreshProductUpdateControls()
@@ -730,6 +756,8 @@ public partial class MainWindow
                 ReportProductUpdate(latest == null ? "暂无可校验的正式安装包。" : _productUpdate == null ? "当前已是最新版。" :
                     ProductUpdateAvailableStatus(_productUpdate),
                     _productUpdate == null ? ProductUpdatePhase.Idle : ProductUpdatePhase.Available);
+                // 用户主动检查发现新版本时打开或激活更新说明弹窗，同一版本可手动重新打开。
+                if (_productUpdate != null) ShowUpdateNotes(_productUpdate, manual: true);
             }
             else
             {

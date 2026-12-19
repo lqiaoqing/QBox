@@ -29,24 +29,34 @@ internal static class RadialMenuChecks
             Equal(string.Join(",", RadialMenuItems.DefaultOrder), string.Join(",", order));
         });
 
-        checks.Run("轮盘配置：默认左右 Ctrl 0.5 秒，选项顺序为左右/仅左/仅右/长按右键", () =>
+        checks.Run("轮盘配置：默认左右 Ctrl 0.5 秒，选项顺序为左右/仅左/仅右/长按右键/Ctrl 或右键", () =>
         {
             Equal(RadialMenuItems.ControlLeft, RadialMenuItems.NormalizeControlKey("left"));
             Equal(RadialMenuItems.ControlRight, RadialMenuItems.NormalizeControlKey("RIGHT"));
             Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey("both"));
             Equal(RadialMenuItems.ControlRightMouse, RadialMenuItems.NormalizeControlKey("rightmouse"));
+            Equal(RadialMenuItems.ControlCtrlOrRightMouse, RadialMenuItems.NormalizeControlKey("ctrlorrightmouse"));
+            Equal(RadialMenuItems.ControlCtrlOrRightMouse, RadialMenuItems.NormalizeControlKey("CtrlOrRightMouse"));
             Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey(null));
             Equal(RadialMenuItems.ControlBoth, RadialMenuItems.NormalizeControlKey("weird"));
             Equal(RadialMenuItems.ControlBoth, RadialMenuItems.DefaultControlKey);
-            True(RadialMenuItems.IsMouseControl(RadialMenuItems.ControlRightMouse));
-            True(!RadialMenuItems.IsMouseControl(RadialMenuItems.ControlBoth));
+            // 触发能力拆分：右键模式仅右键；双触发模式两种能力均为真；纯 Ctrl 模式不支持右键。
+            True(RadialMenuItems.SupportsRightMouseTrigger(RadialMenuItems.ControlRightMouse));
+            True(!RadialMenuItems.SupportsControlTrigger(RadialMenuItems.ControlRightMouse));
+            True(RadialMenuItems.SupportsControlTrigger(RadialMenuItems.ControlBoth));
+            True(RadialMenuItems.SupportsControlTrigger(RadialMenuItems.ControlLeft));
+            True(RadialMenuItems.SupportsControlTrigger(RadialMenuItems.ControlRight));
+            True(!RadialMenuItems.SupportsRightMouseTrigger(RadialMenuItems.ControlBoth));
+            True(RadialMenuItems.SupportsControlTrigger(RadialMenuItems.ControlCtrlOrRightMouse));
+            True(RadialMenuItems.SupportsRightMouseTrigger(RadialMenuItems.ControlCtrlOrRightMouse));
             Equal(800, RadialMenuItems.NormalizeHoldMilliseconds(800));
             Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(1234));
             Equal(500, RadialMenuItems.NormalizeHoldMilliseconds(0));
             Equal(string.Join(",", new[]
             {
                 RadialMenuItems.ControlBoth, RadialMenuItems.ControlLeft,
-                RadialMenuItems.ControlRight, RadialMenuItems.ControlRightMouse
+                RadialMenuItems.ControlRight, RadialMenuItems.ControlRightMouse,
+                RadialMenuItems.ControlCtrlOrRightMouse
             }), string.Join(",", RadialMenuItems.ControlKeyChoices));
         });
 
@@ -83,6 +93,11 @@ internal static class RadialMenuChecks
             var missingHold = RadialMenuItems.MigrateRightMouseToCtrlDefault("Both", 0);
             Equal(RadialMenuItems.ControlBoth, missingHold.ControlKey);
             Equal(500, missingHold.HoldMilliseconds);
+
+            // 1.3.55 双触发模式已是有效配置，迁移规则不得覆盖用户选择或自定义时长。
+            var dual = RadialMenuItems.MigrateRightMouseToCtrlDefault("CtrlOrRightMouse", 1500);
+            Equal(RadialMenuItems.ControlCtrlOrRightMouse, dual.ControlKey);
+            Equal(1500, dual.HoldMilliseconds);
         });
 
         checks.Run("轮盘布局：八个扇区顺时针命中、圆心与外部判定", () =>

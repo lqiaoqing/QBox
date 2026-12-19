@@ -8,20 +8,17 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using QBox.Core.Updates;
 
 namespace QBox.Desktop;
 
-internal sealed record ProductUpdate(Version Version, Uri DownloadUri, long Size, string Sha256);
-
 internal static class ProductUpdates
 {
-    private const string ReleaseDownloads = "https://github.com/lqiaoqing/QBox/releases/download/";
     private const string LatestManifestUrl = "https://github.com/lqiaoqing/QBox/releases/latest/download/latest.json";
     private const string LatestReleaseApi = "https://api.github.com/repos/lqiaoqing/QBox/releases/latest";
-    private const int MaxInstallerBytes = 100 * 1024 * 1024;
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(10) };
 
-    internal static async Task<ProductUpdate?> CheckAsync(CancellationToken cancellation)
+    internal static async Task<ProductUpdateInfo?> CheckAsync(CancellationToken cancellation)
     {
         // 优先读取 Release 静态清单 latest.json，彻底避开 api.github.com 未认证 60 次/小时限流。
         using var manifestRequest = new HttpRequestMessage(HttpMethod.Get, LatestManifestUrl);
@@ -32,7 +29,14 @@ internal static class ProductUpdates
             manifestResponse.EnsureSuccessStatusCode();
             await using var body = await manifestResponse.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
             using var manifest = await JsonDocument.ParseAsync(body, cancellationToken: cancellation).ConfigureAwait(false);
-            return ReadLatestManifest(manifest.RootElement);
+            var update = ReadLatestManifest(manifest.RootElement);
+            if (update == null) return null;
+            // 静态清单缺少摘要时尝试用 GitHub Releases API 正文回退；失败不影响已校验的安装包。
+            if (update.Notes.Length > 0) return update;
+            var fallback = await TryFetchReleaseNotesAsync(update.Version, cancellation).ConfigureAwait(false);
+            return fallback is { } notes
+                ? update with { Title = update.Title ?? notes.Title, Highlights = notes.Highlights }
+                : update;
         }
 
         // 若最新 Release 尚未附带 latest.json，再回退到 GitHub Releases API。
@@ -47,88 +51,35 @@ internal static class ProductUpdates
         return ReadPublishedUpdate(release.RootElement);
     }
 
-    internal static ProductUpdate? ReadLatestManifest(JsonElement manifest)
+    private static async Task<(string? Title, ProductUpdateHighlight[] Highlights)?> TryFetchReleaseNotesAsync(
+        Version version, CancellationToken cancellation)
     {
-        if (manifest.ValueKind != JsonValueKind.Object ||
-            !TryParseReleaseVersion(ReadString(manifest, "version"), out var version)) return null;
-
-        var tagName = ReadString(manifest, "tag");
-        if (string.IsNullOrEmpty(tagName)) tagName = $"v{version}";
-        else if (!IsMatchingTag(tagName, version)) return null;
-
-        var fileName = $"QBox-Setup-{version}-x64.exe";
-        var declaredFile = ReadString(manifest, "file");
-        if (!string.IsNullOrEmpty(declaredFile) && declaredFile != fileName) return null;
-
-        if (!manifest.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
-            !size.TryGetInt64(out var bytes) || bytes is <= 0 or > MaxInstallerBytes) return null;
-        if (!TryNormalizeSha256(ReadString(manifest, "sha256"), out var sha256)) return null;
-
-        return new(version, new Uri($"{ReleaseDownloads}{tagName}/{fileName}"), bytes, sha256);
-    }
-
-    internal static ProductUpdate? ReadPublishedUpdate(JsonElement release)
-    {
-        if (release.ValueKind != JsonValueKind.Object ||
-            !release.TryGetProperty("tag_name", out var tag) || tag.ValueKind != JsonValueKind.String ||
-            !TryParseReleaseVersion(tag.GetString(), out var version) ||
-            IsTrue(release, "draft") || IsTrue(release, "prerelease") ||
-            !release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
-
-        var tagName = tag.GetString()!;
-        if (!IsMatchingTag(tagName, version)) return null;
-        var fileName = $"QBox-Setup-{version}-x64.exe";
-        var expectedUrl = $"{ReleaseDownloads}{tagName}/{fileName}";
-        // 自动执行的安装包必须来自本仓库正式发布，且下载前已有可校验的长度和摘要。
-        foreach (var asset in assets.EnumerateArray())
+        try
         {
-            if (asset.ValueKind != JsonValueKind.Object || ReadString(asset, "name") != fileName ||
-                ReadString(asset, "browser_download_url") != expectedUrl ||
-                !asset.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
-                !size.TryGetInt64(out var bytes) || bytes is <= 0 or > MaxInstallerBytes) continue;
-            if (TryNormalizeSha256(ReadString(asset, "digest"), out var sha256))
-                return new(version, new Uri(expectedUrl), bytes, sha256);
+            using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApi);
+            request.Headers.UserAgent.ParseAdd("QBox");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var response = await Client.SendAsync(request, cancellation).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            response.EnsureSuccessStatusCode();
+            await using var body = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+            using var release = await JsonDocument.ParseAsync(body, cancellationToken: cancellation).ConfigureAwait(false);
+            return ProductUpdateReader.ReadPublishedReleaseNotes(release.RootElement, version);
         }
-        return null;
-    }
-
-    private static bool TryParseReleaseVersion(string? raw, out Version version)
-    {
-        if (Version.TryParse(raw?.TrimStart('v', 'V'), out var parsed) &&
-            parsed.Build >= 0 && parsed.Revision < 0)
+        catch (Exception error) when (error is HttpRequestException or JsonException or TaskCanceledException or OperationCanceledException)
         {
-            version = parsed;
-            return true;
+            if (error is OperationCanceledException && cancellation.IsCancellationRequested) throw;
+            return null;
         }
-        version = null!;
-        return false;
     }
 
-    private static bool IsMatchingTag(string tagName, Version version) =>
-        tagName == $"v{version}" || tagName == $"V{version}" || tagName == version.ToString();
+    internal static ProductUpdateInfo? ReadLatestManifest(JsonElement manifest) =>
+        ProductUpdateReader.ReadLatestManifest(manifest);
 
-    private static bool TryNormalizeSha256(string? raw, out string hex)
-    {
-        if (raw != null)
-        {
-            var value = raw.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? raw[7..] : raw;
-            if (value.Length == 64 && value.All(Uri.IsHexDigit))
-            {
-                hex = value;
-                return true;
-            }
-        }
-        hex = "";
-        return false;
-    }
+    internal static ProductUpdateInfo? ReadPublishedUpdate(JsonElement release) =>
+        ProductUpdateReader.ReadPublishedUpdate(release);
 
-    private static bool IsTrue(JsonElement value, string key) =>
-        value.TryGetProperty(key, out var property) && property.ValueKind == JsonValueKind.True;
-
-    private static string? ReadString(JsonElement value, string key) =>
-        value.TryGetProperty(key, out var property) && property.ValueKind == JsonValueKind.String ? property.GetString() : null;
-
-    internal static async Task<string> DownloadAsync(ProductUpdate update, string stateDirectory, IProgress<int> progress,
+    internal static async Task<string> DownloadAsync(ProductUpdateInfo update, string stateDirectory, IProgress<int> progress,
         CancellationToken cancellation)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -141,7 +92,7 @@ internal static class ProductUpdates
         return await SaveVerifiedInstallerAsync(update, stateDirectory, source, progress, timeout.Token).ConfigureAwait(false);
     }
 
-    internal static async Task<string> SaveVerifiedInstallerAsync(ProductUpdate update, string stateDirectory, Stream source,
+    internal static async Task<string> SaveVerifiedInstallerAsync(ProductUpdateInfo update, string stateDirectory, Stream source,
         IProgress<int> progress, CancellationToken cancellation)
     {
         var directory = Directory.CreateDirectory(Path.Combine(stateDirectory, "updates")).FullName;

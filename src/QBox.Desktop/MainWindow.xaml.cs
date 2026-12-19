@@ -1736,6 +1736,7 @@ public partial class MainWindow : Window
         _idleReclaim.Stop();
         _indexReclaim.Stop();
         UninstallOutsideMouseHook();
+        ShutdownUpdatePrompt();
         ShutdownRadialMenu();
         _autoFillTimer.Stop();
         _searchWarmup.Cancel();

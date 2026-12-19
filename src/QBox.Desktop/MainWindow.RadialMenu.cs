@@ -73,8 +73,7 @@ public partial class MainWindow
                 break;
             case RadialEffectKind.StopRightTakeover:
                 UpdateRadialPauseNote();
-                _tray?.ShowBalloonTip(6000, "QBox 快捷轮盘",
-                    "本次运行中右键轮盘已暂停：" + (effect.Text ?? "无法确认右键状态") + "。右键已恢复原生行为，重启 QBox 后可重新启用。",
+                _tray?.ShowBalloonTip(6000, "QBox 快捷轮盘", RadialPauseMessage(effect.Text),
                     System.Windows.Forms.ToolTipIcon.Warning);
                 break;
         }
@@ -291,6 +290,7 @@ public partial class MainWindow
         _radialPreviewMode = false;
         _radialSessionId = 0;
         QBoxTheme.Current.PropertyChanged -= OnRadialThemeChanged;
+        TryShowPendingUpdatePrompt();
     }
 
     private void CloseRadialImmediately()
@@ -302,6 +302,7 @@ public partial class MainWindow
         _radialPreviewMode = false;
         _radialSessionId = 0;
         QBoxTheme.Current.PropertyChanged -= OnRadialThemeChanged;
+        TryShowPendingUpdatePrompt();
     }
 
     private void OnRadialThemeChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) =>
@@ -318,16 +319,22 @@ public partial class MainWindow
         QBoxTheme.Current.PropertyChanged -= OnRadialThemeChanged;
     }
 
+    /// <summary>本次运行右键暂停提示；双触发模式明确说明 Ctrl 长按仍可使用。</summary>
+    private string RadialPauseMessage(string? reason)
+    {
+        var dual = RadialMenuItems.SupportsControlTrigger(_settings.RadialMenuControlKey) &&
+                   RadialMenuItems.SupportsRightMouseTrigger(_settings.RadialMenuControlKey);
+        var tail = dual ? "Ctrl 长按仍可使用，重启 QBox 后可重新启用右键。" : "重启 QBox 后可重新启用。";
+        return "本次运行中右键轮盘已暂停：" + (reason ?? "无法确认右键状态") + "。右键已恢复原生行为，" + tail;
+    }
+
     /// <summary>更新设置页「快捷轮盘」分组中本次运行右键暂停提示。</summary>
     private void UpdateRadialPauseNote()
     {
         var note = _radialPauseNote;
         if (note == null) return;
         var paused = _hotkey?.RightTakeoverPaused == true;
-        var reason = _hotkey?.RightPauseNotice;
-        note.Text = paused
-            ? "本次运行中右键轮盘已暂停：" + (reason ?? "无法确认右键状态") + "。右键已恢复原生行为，重启 QBox 后可重新启用。"
-            : "";
+        note.Text = paused ? RadialPauseMessage(_hotkey?.RightPauseNotice) : "";
         note.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -321,7 +321,7 @@ internal static class DesktopOrganizationChecks
             var statePath = Path.Combine(directory.FullName, "desktop-organization.json");
             try
             {
-                var placement = new DesktopWidgetPlacement("副屏", 40, 60, 320, 298, Collapsed: true, Locked: true);
+                var placement = new DesktopWidgetPlacement("副屏", 40, 60, 320, 300, Collapsed: true, Locked: true);
                 var note = new DesktopStickyNote(Guid.NewGuid(), "保留便签", "内容", NoteColor.Sky, placement, DateTimeOffset.UnixEpoch);
                 var original = DesktopOrganizerState.Empty.WithArrangementEnabled(true) with
                 {
@@ -464,6 +464,73 @@ internal static class DesktopOrganizationChecks
             Equal(placement, loaded.AssistantPlacement);
             True(loaded.Todos.Single().Placement.Collapsed && !loaded.Todos.Single().Visible);
             Equal(item, loaded.Todos.Single().Items.Single());
+        });
+
+        checks.Run("桌面助手：3×3 九宫格默认尺寸与旧版默认布局迁移保留自定义配置", () =>
+        {
+            Equal(320, DesktopAssistantLayoutDefaults.DefaultWidth);
+            Equal(354, DesktopAssistantLayoutDefaults.DefaultHeight);
+            Equal(298, DesktopAssistantLayoutDefaults.LegacyDefaultHeight);
+            var legacy = new DesktopWidgetPlacement("副屏", 40, 60, 320, 298, Collapsed: true, Locked: true);
+            var migrated = DesktopAssistantLayoutDefaults.MigrateLegacyDefault(legacy);
+            Equal(legacy with { Height = 354 }, migrated);
+            // 自定义尺寸与非默认宽度不受迁移影响，折叠/锁定/位置保持不变。
+            var customHeight = new DesktopWidgetPlacement("副屏", 40, 60, 320, 300, Collapsed: true, Locked: true);
+            Equal(customHeight, DesktopAssistantLayoutDefaults.MigrateLegacyDefault(customHeight));
+            var customWidth = new DesktopWidgetPlacement(null, 10, 20, 300, 298);
+            Equal(customWidth, DesktopAssistantLayoutDefaults.MigrateLegacyDefault(customWidth));
+            True(DesktopAssistantLayoutDefaults.MigrateLegacyDefault(null) == null);
+
+            var root = Directory.CreateTempSubdirectory("qbox-assistant-grid-");
+            var path = Path.Combine(root.FullName, "desktop-organization.json");
+            var layoutPath = Path.Combine(root.FullName, "layout.json");
+            try
+            {
+                var placement = new DesktopWidgetPlacement("screen", 120, 80, 320, 298, Collapsed: true, Locked: true);
+                var customPlacement = new DesktopWidgetPlacement("screen", 10, 20, 320, 300);
+                var notePlacement = new DesktopWidgetPlacement(null, 1, 2, 240, 220);
+                var note = new DesktopStickyNote(Guid.NewGuid(), "便签", "内容", NoteColor.Sand, notePlacement, DateTimeOffset.UnixEpoch);
+                var state = DesktopOrganizerState.Empty with
+                {
+                    Widgets = DesktopWidgetsConfig.Empty with
+                    {
+                        ShowAssistant = true, AssistantPlacement = placement, ShowClockWeather = true, WeatherEnabled = true,
+                        AssistantAppearance = new("1A202A", .5), Notes = [note]
+                    },
+                    SavedLayouts =
+                    [
+                        new DesktopSavedSnapshot("旧布局", [], [], [], new DesktopAssistantLayout(true, placement)),
+                        new DesktopSavedSnapshot("自定义", [], [], [], new DesktopAssistantLayout(true, customPlacement))
+                    ]
+                };
+                File.WriteAllText(path, JsonSerializer.Serialize(state, Json));
+                var writes = 0;
+                void Save(string file, DesktopOrganizerState saved)
+                {
+                    writes++;
+                    File.WriteAllText(file, JsonSerializer.Serialize(saved, Json));
+                }
+                var loaded = DesktopOrganizerStateFile.Read(path, Save);
+                Equal(1, writes);
+                Equal(placement with { Height = 354 }, loaded.Widgets!.AssistantPlacement);
+                Equal(new DesktopAssistantAppearance("1A202A", .5), loaded.Widgets.AssistantAppearance);
+                Equal(note, loaded.Widgets.Notes.Single());
+                Equal(placement with { Height = 354 }, loaded.SavedLayouts[0].Assistant!.Placement);
+                Equal(customPlacement, loaded.SavedLayouts[1].Assistant!.Placement);
+                // 迁移已持久化，再次读取不再重写。
+                var again = DesktopOrganizerStateFile.Read(path, (_, _) => throw new InvalidOperationException("无需重复迁移"));
+                Equal(354, again.Widgets!.AssistantPlacement!.Height);
+                Equal(1, writes);
+
+                // 导出布局中的旧默认助手尺寸同样按新默认高度迁移，自定义尺寸保留。
+                var snapshot = new DesktopSavedSnapshot("当前", [], [], [], new DesktopAssistantLayout(true, placement));
+                var custom = new DesktopSavedSnapshot("自定义", [], [], [], new DesktopAssistantLayout(true, customPlacement));
+                File.WriteAllText(layoutPath, JsonSerializer.Serialize(new DesktopLayoutExport(2, snapshot, [custom], UsesFileBoxRules: true), Json));
+                var exported = DesktopOrganizerStateFile.ReadExport(layoutPath);
+                Equal(placement with { Height = 354 }, exported.Current.Assistant!.Placement);
+                Equal(customPlacement, exported.SavedLayouts.Single().Assistant!.Placement);
+            }
+            finally { File.Delete(path); File.Delete(layoutPath); root.Delete(); }
         });
 
         checks.Run("旧版双击隐藏与手填城市字段不妨碍读取偏好", () =>

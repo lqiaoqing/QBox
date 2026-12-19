@@ -148,6 +148,7 @@ public partial class MainWindow
     {
         if (_quitting || _capture == null || _hotkey == null) return;
         _hotkey.SetRadialPause(RadialPauseReason.Screenshot, _capture.HasActiveOverlay);
+        if (!_capture.HasActiveOverlay) TryShowPendingUpdatePrompt();
     }
 
     private void OpenTranslateWithText(string text)

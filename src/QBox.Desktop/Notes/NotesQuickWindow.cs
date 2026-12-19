@@ -181,7 +181,7 @@ internal sealed class NotesQuickWindow : Window
 
     public void ShowAtTarget()
     {
-        _target = ClipboardTargetPaster.CaptureTarget();
+        CapturePasteTarget();
         _selectedTag = null;
         _editingCardId = null;
         _searchBox.Text = "";
@@ -194,6 +194,32 @@ internal sealed class NotesQuickWindow : Window
         WindowState = WindowState.Normal;
         Activate();
         _composer.FocusInput();
+    }
+
+    /// <summary>
+    /// 记录回贴目标：从桌面助手或速记浮窗自身唤起时不把 QBox/桌面宿主记录为目标，保留上一个有效外部目标。
+    /// </summary>
+    private void CapturePasteTarget()
+    {
+        var captured = ClipboardTargetPaster.CaptureTarget();
+        if (!IsSelfOrDesktopHost(captured.WindowHandle))
+        {
+            _target = captured;
+            return;
+        }
+        if (_target.WindowHandle != 0 && IsSelfOrDesktopHost(_target.WindowHandle)) _target = default;
+    }
+
+    private static bool IsSelfOrDesktopHost(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        _ = GetWindowThreadProcessId(hwnd, out var processId);
+        if (processId == (uint)Environment.ProcessId) return true;
+        var className = new char[128];
+        var length = GetClassNameW(hwnd, className, className.Length);
+        if (length <= 0) return false;
+        var name = new string(className, 0, length);
+        return name is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
     }
 
     public void ShutdownClose()
@@ -505,4 +531,8 @@ internal sealed class NotesQuickWindow : Window
     private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern nint GetModuleHandleW(string? name);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(nint hwnd, [Out] char[] className, int maxCount);
 }

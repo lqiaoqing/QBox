@@ -111,6 +111,20 @@ public static class DesktopOrganizerStateFile
             var normalized = state.Widgets?.NormalizeLegacyVisibility();
             var widgetsMigrated = !ReferenceEquals(normalized, state.Widgets);
             if (widgetsMigrated) state = state with { Widgets = normalized };
+            // 1.3.55：桌面助手升级为九宫格，仅将仍为旧默认尺寸的助手高度由 298 调整为 354。
+            if (state.Widgets is { AssistantPlacement: { } assistantPlacement } currentWidgets &&
+                DesktopAssistantLayoutDefaults.MigrateLegacyDefault(assistantPlacement) is { } migratedPlacement &&
+                migratedPlacement != assistantPlacement)
+            {
+                state = state with { Widgets = currentWidgets with { AssistantPlacement = migratedPlacement } };
+                widgetsMigrated = true;
+            }
+            var migratedSnapshots = state.SavedLayouts.Select(MigrateSnapshotAssistant).ToArray();
+            if (!migratedSnapshots.SequenceEqual(state.SavedLayouts))
+            {
+                state = state with { SavedLayouts = migratedSnapshots };
+                widgetsMigrated = true;
+            }
             if (state.UsesFileBoxRules)
             {
                 state = state with
@@ -156,6 +170,16 @@ public static class DesktopOrganizerStateFile
         return next;
     }
 
+    /// <summary>旧布局快照中的助手默认尺寸同步升级，自定义尺寸保持不变。</summary>
+    private static DesktopSavedSnapshot MigrateSnapshotAssistant(DesktopSavedSnapshot snapshot)
+    {
+        if (snapshot.Assistant is { Placement: { } placement } assistant &&
+            DesktopAssistantLayoutDefaults.MigrateLegacyDefault(placement) is { } migrated &&
+            migrated != placement)
+            return snapshot with { Assistant = assistant with { Placement = migrated } };
+        return snapshot;
+    }
+
     private static void Backup(string backup, byte[] original)
     {
         if (File.Exists(backup))
@@ -192,8 +216,8 @@ public static class DesktopOrganizerStateFile
             UsesFileBoxRules = true
         };
 
-        DesktopSavedSnapshot Normalize(DesktopSavedSnapshot snapshot) => layout.UsesFileBoxRules
-            ? DesktopBoxLayout.RenameDefaultRecent(snapshot) : DesktopBoxLayout.MergeLegacy(snapshot);
+        DesktopSavedSnapshot Normalize(DesktopSavedSnapshot snapshot) => MigrateSnapshotAssistant(layout.UsesFileBoxRules
+            ? DesktopBoxLayout.RenameDefaultRecent(snapshot) : DesktopBoxLayout.MergeLegacy(snapshot));
     }
 
     private static void ValidatePositions(DesktopLoosePosition[] positions)

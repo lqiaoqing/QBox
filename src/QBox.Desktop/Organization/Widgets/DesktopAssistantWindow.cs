@@ -12,7 +12,7 @@ using QBox.Core.Organization;
 namespace QBox.Desktop.Organization.Widgets;
 
 /// <summary>
-/// 元气风格桌面助手：集成时钟日期农历、可选联网天气、4×2 规整工具快捷矩阵与全盘搜索胶囊框。
+/// 元气风格桌面助手：集成时钟日期农历、可选联网天气、3×3 九宫格工具快捷矩阵与全盘搜索胶囊框。
 /// </summary>
 internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
 {
@@ -71,8 +71,8 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         _headerRow.Children.Add(_weatherBox);
         root.Children.Add(_headerRow);
 
-        // 中部 4×2 规整快捷工具矩阵。
-        var grid = new UniformGrid { Columns = 4 };
+        // 中部 3×3 九宫格快捷工具矩阵，九个入口保持等宽等高居中。
+        var grid = new UniformGrid { Columns = 3 };
         foreach (var (label, invoke) in commands)
         {
             var iconPath = new System.Windows.Shapes.Path
@@ -299,6 +299,8 @@ internal sealed class DesktopAssistantWindow : DesktopWidgetWindow
         "桌面整理" => "M 2,2 H 6.5 V 6.5 H 2 Z M 9.5,2 H 14 V 6.5 H 9.5 Z M 2,9.5 H 6.5 V 14 H 2 Z M 9.5,9.5 H 14 V 14 H 9.5 Z",
         "新建便签" => "M 2.5,2 H 13.5 V 10.5 L 10.5,13.5 H 2.5 Z M 10.5,10.5 H 13.5 M 5,5.5 H 11 M 5,8.5 H 8.5",
         "新建待办" => "M 3,4 L 4.5,5.5 L 7,3 M 8.5,4.5 H 13.5 M 3,8.5 L 4.5,10 L 7,7.5 M 8.5,9 H 13.5 M 3,13 H 13.5",
+        // 速记：纸张与斜置书写笔组合，与便签图标形成区分。
+        "速记" => "M 2,2.5 H 9.5 L 12,5 V 13.5 H 2 Z M 12,5 H 9.5 V 2.5 M 4.2,6.2 H 9.2 M 4.2,8.7 H 7.2 M 8.2,14 L 9,11.2 L 12.8,7.4 L 14.6,9.2 L 10.8,13 Z M 12,8.2 L 13.8,10",
         "锁屏" => "M 5,6.5 V 4.5 A 3,3 0 0 1 11,4.5 V 6.5 M 3.5,6.5 H 12.5 V 13.5 H 3.5 Z",
         _ => "M 3,2 H 13 V 14 H 3 Z M 5.5,4.5 H 10.5 M 5.5,8 H 6.5 M 9.5,8 H 10.5 M 5.5,11 H 6.5 M 9.5,11 H 10.5"
     };
