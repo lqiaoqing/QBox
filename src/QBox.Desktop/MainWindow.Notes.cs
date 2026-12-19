@@ -189,6 +189,7 @@ public partial class MainWindow
         dirButtons.Children.Add(pickBtn);
         AddSettingsRow(group, "本地笔记目录", dirButtons, "每张卡片均保存为标准 .md 文件，方便直接查阅与备份");
         AddSettingsRow(group, "当前路径", dirValue);
-        AddNotesSyncSettingsCard(group);
+        var syncGroup = AddSettingsGroup(page, "坚果云同步");
+        AddNotesSyncSettingsCard(syncGroup);
     }
 }

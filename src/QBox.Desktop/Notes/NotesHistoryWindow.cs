@@ -4,13 +4,13 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using QBox.Core.Notes;
 using QBox.Core.Notes.Sync;
 
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 同步历史修订与本地一致性备份浏览/恢复窗口：
-/// 支持按修订恢复为新卡（含从回收站移除后的内容），以及在独立目录浏览/还原受保护备份（绝不直接覆盖在线库）。
+/// 同步历史修订与本地一致性备份浏览/校验/试还原窗口（统一使用全局 WarmTheme.xaml 资源，绝不直接覆盖在线库）。
 /// </summary>
 internal sealed class NotesHistoryWindow : Window
 {
@@ -21,26 +21,26 @@ internal sealed class NotesHistoryWindow : Window
     {
         _sync = sync;
         Title = "同步历史与备份恢复";
-        Width = 680;
-        Height = 520;
-        MinWidth = 500;
+        Width = 700;
+        Height = 540;
+        MinWidth = 520;
         MinHeight = 360;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        SetResourceReference(BackgroundProperty, "SurfaceBrush");
+        SetResourceReference(BackgroundProperty, "WarmSurface");
 
         var root = new DockPanel { Margin = new Thickness(16) };
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var tip = new TextBlock
         {
-            Text = "从回收站移除的速记仍保留在不可变历史修订中，可点击「恢复为新卡」找回。\n关键备份不会被自动轮转清理；恢复备份默认还原到独立新目录，绝不覆盖在线库。",
+            Text = "从回收站移除的速记仍保留在不可变历史修订中，可点击「恢复为新卡」找回。\n备份支持「校验并试还原」至独立空目录，绝不覆盖当前在线库。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap
         };
-        tip.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        tip.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         DockPanel.SetDock(tip, Dock.Left);
 
-        var openBtn = new Button { Content = "打开备份目录", Padding = new Thickness(10, 4, 10, 4), VerticalAlignment = VerticalAlignment.Center };
-        openBtn.SetResourceReference(StyleProperty, "SecondaryButton");
+        var openBtn = new Button { Content = "打开备份目录", VerticalAlignment = VerticalAlignment.Center };
+        openBtn.SetResourceReference(StyleProperty, "WarmButton");
         openBtn.Click += (_, _) =>
         {
             try
@@ -81,14 +81,14 @@ internal sealed class NotesHistoryWindow : Window
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 6)
         };
-        heading.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         _panel.Children.Add(heading);
 
         var revisions = _sync.GetAllKnownCardRevisions().Take(50).ToArray();
         if (revisions.Length == 0)
         {
             var empty = new TextBlock { Text = "暂无同步修订记录。", FontSize = 12, Margin = new Thickness(0, 0, 0, 12) };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             _panel.Children.Add(empty);
             return;
         }
@@ -102,8 +102,8 @@ internal sealed class NotesHistoryWindow : Window
                 Padding = new Thickness(10, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 6)
             };
-            border.SetResourceReference(BackgroundProperty, "SurfaceMutedBrush");
-            border.SetResourceReference(BorderBrushProperty, "LineBrush");
+            border.SetResourceReference(BackgroundProperty, "WarmResult");
+            border.SetResourceReference(BorderBrushProperty, "WarmBorder");
 
             var row = new DockPanel();
             if (rev.Card != null)
@@ -111,11 +111,10 @@ internal sealed class NotesHistoryWindow : Window
                 var restoreBtn = new Button
                 {
                     Content = "恢复为新卡",
-                    Padding = new Thickness(10, 4, 10, 4),
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(8, 0, 0, 0)
                 };
-                restoreBtn.SetResourceReference(StyleProperty, "SecondaryButton");
+                restoreBtn.SetResourceReference(StyleProperty, "WarmButton");
                 restoreBtn.Click += (_, _) =>
                 {
                     var (ok, msg, _) = _sync.RestoreRevisionAsNewCard(rev);
@@ -126,14 +125,14 @@ internal sealed class NotesHistoryWindow : Window
             }
 
             var preview = (rev.Card?.Content ?? "").Replace("\r", " ").Replace("\n", " ");
-            if (preview.Length > 90) preview = preview[..90] + "…";
+            if (preview.Length > 100) preview = preview[..100] + "…";
             var text = new TextBlock
             {
                 Text = $"[{rev.Kind}] 卡片 {rev.EntityId} · {rev.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{(string.IsNullOrEmpty(preview) ? "(无正文)" : preview)}",
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap
             };
-            text.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+            text.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
             row.Children.Add(text);
             border.Child = row;
             _panel.Children.Add(border);
@@ -149,17 +148,21 @@ internal sealed class NotesHistoryWindow : Window
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 12, 0, 6)
         };
-        heading.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         _panel.Children.Add(heading);
 
         var backups = BackupVerifier.ListBackups(_sync.BackupRootDirectory);
         if (backups.Length == 0)
         {
             var empty = new TextBlock { Text = "暂无本地备份记录。", FontSize = 12, Margin = new Thickness(0, 4, 0, 0) };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             _panel.Children.Add(empty);
             return;
         }
+
+        var backupDirs = Directory.Exists(_sync.BackupRootDirectory)
+            ? Directory.EnumerateDirectories(_sync.BackupRootDirectory).ToDictionary(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase)
+            : new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var b in backups)
         {
@@ -170,8 +173,24 @@ internal sealed class NotesHistoryWindow : Window
                 Padding = new Thickness(10, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 6)
             };
-            border.SetResourceReference(BackgroundProperty, "SurfaceMutedBrush");
-            border.SetResourceReference(BorderBrushProperty, "LineBrush");
+            border.SetResourceReference(BackgroundProperty, "WarmResult");
+            border.SetResourceReference(BorderBrushProperty, "WarmBorder");
+
+            var row = new DockPanel();
+            var matchDir = backupDirs.Values.FirstOrDefault(d => d.Contains(b.BackupId, StringComparison.OrdinalIgnoreCase));
+            if (matchDir != null)
+            {
+                var verifyBtn = new Button
+                {
+                    Content = "校验并试还原",
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0)
+                };
+                verifyBtn.SetResourceReference(StyleProperty, "WarmButton");
+                verifyBtn.Click += (_, _) => RunTrialRestore(matchDir);
+                DockPanel.SetDock(verifyBtn, Dock.Right);
+                row.Children.Add(verifyBtn);
+            }
 
             var text = new TextBlock
             {
@@ -179,9 +198,37 @@ internal sealed class NotesHistoryWindow : Window
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap
             };
-            text.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-            border.Child = text;
+            text.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+            row.Children.Add(text);
+            border.Child = row;
             _panel.Children.Add(border);
+        }
+    }
+
+    private static void RunTrialRestore(string backupDirectory)
+    {
+        var tempRestore = Path.Combine(Path.GetTempPath(), "qbox-trial-restore-" + Guid.NewGuid().ToString("N")[..8]);
+        var res = BackupVerifier.RestoreToIsolatedDirectory(backupDirectory, tempRestore);
+        if (!res.Success)
+        {
+            MessageBox.Show($"备份校验或试还原失败：\n{res.ErrorMessage}", "备份校验", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        try
+        {
+            var probe = new NotesStore(tempRestore);
+            probe.Load();
+            var open = MessageBox.Show(
+                $"校验并隔离试还原通过！\n读回卡片：{probe.Count} 张\n图片文件：{res.Manifest?.AssetCount ?? 0} 个\n\n是否打开隔离恢复目录查看？（不会修改当前在线库）",
+                "试还原成功",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information);
+            if (open == MessageBoxResult.Yes)
+                Process.Start(new ProcessStartInfo("explorer.exe", tempRestore) { UseShellExecute = true });
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show($"隔离目录试读失败：{error.Message}", "试还原失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 }

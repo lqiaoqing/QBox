@@ -1,5 +1,17 @@
 # 版本说明
 
+## 2.1.2（内部修复版）
+
+- **P0 修复异常退出漏传（G08）**：`SyncCoordinator` 新增 `ReconcileLocalStore()` 启动与同步前自动对账；将已落盘但未登记待发的新增/修改卡片自动补建为持久修订，防止两步间强退造成静默漏传（`06-基线复现` 接收端从 `1` 卡修复为 `2` 卡）。
+- **P0 修复云端末条提交消失仍报成功（G04）**：每轮拉取与写入前强制 `GET` 已确认游标 `N` 的提交并核验原始字节 SHA-256 等于 `VerifiedLastCommitHash`；末条缺失或被篡改/回滚时立即置为 `IntegrityError`（“同步已暂停，无法核实云端记录”）并冻结成功时间。
+- **P0 修复跨账号切号带入现存卡片（G13）**：切换至不同账号且未显式确认迁移时，默认不导入原账号当前本地卡片（`switch account sends current content=False`），并在隔离会话中禁止对账器自动扫入旧账号卡片；同时提供 `TryRestoreAccountState` 以便重新授权同账号时回接原队列。
+- **P0 修复切换目录写锁顺序（G15）**：`NotesService.SwitchStorageDirectory` 改为先独占锁定目标目录，失败时保留旧锁、旧目录、旧队列与编辑器状态不变。
+- **P0 修复跨 256 分桶缺号检查（G06）**：`CheckCommitGapAsync` 增加下一分桶目录探测。
+- **P0/P1 统一全局 `WarmTheme.xaml` 资源与独立分组**：`NotesSyncSettingsView` 移至独立的「坚果云同步」设置分组，全部同步/冲突/历史窗口统一替换 `PrimaryButton`/`SecondaryButton`/`SurfaceBrush`/`InkBrush`/`MutedBrush`/`LineBrush` 等局部键为全局 `WarmPrimaryButton`/`WarmButton`/`WarmSurface`/`WarmResult`/`WarmInk`/`WarmMuted`/`WarmBorder`/`WarmSuccess`/`WarmDanger`/`WarmDangerSurface`；新增 4 格本机统计（有效/唯一图片/回收站/待上传）与「更多」菜单。
+- **P1 动态相对时间与备份试还原**：新增 `FormatLastSyncTitle`（无时间或时钟回拨不伪造“刚刚”）；`NotesHistoryWindow` 为每个备份增加可执行的「校验并试还原」（隔离临时目录校验并试读，绝不覆盖在线库）。
+- **自动化回归**：将 `06-基线复现` 全部场景（`restart`、`missing tail`、`switch account`、动态时间）正式纳入 `tests/QBox.Checks`。
+- 真实坚果云账号、双机端到端与 16 张高 DPI 人工截图项在 91 项清单中明确标记为「待测」。
+
 ## 2.1.1（内部修复版）
 
 - **P0 修复首连 HTTP 409 与未知状态误判**：`PreviewAsync` 改为按固定白名单逐级执行只读 `PROPFIND Depth 0` 探测（`/dav/`、`QBox/`、`QBox/NotesSync/`、`QBox/NotesSync/v1/`），不再盲目直接 `GET` 深层不存在文件；`MKCOL` 返回 405 后复核确实为目录集合；预览失败或远端未知时不再显示“将创建新云库”或上传预测，仅提示本地数量与“暂时无法确认云端状态，未上传。请重试。”。

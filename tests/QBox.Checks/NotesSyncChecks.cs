@@ -320,6 +320,13 @@ internal static class NotesSyncChecks
                 if (staleEnable.Success)
                     throw new InvalidOperationException("预览后远端发生新增时必须拒绝直接启用并要求重新预览");
 
+                // 6) 在原账号 A 上验证历史恢复为新卡功能（切到新账号 B 后因严格隔离不应看到 A 的历史）。
+                var rev = cA.GetAllKnownCardRevisions().FirstOrDefault(r => r.Card != null);
+                if (rev == null) throw new InvalidOperationException("原账号应存在可恢复的历史修订");
+                var restored = cA.RestoreRevisionAsNewCard(rev);
+                if (!restored.Success || restored.Card == null)
+                    throw new InvalidOperationException("从历史修订恢复为新卡失败");
+
                 // 4) 跨账号隔离：旧账号待发修订与旧 vaultId 绝不可泄漏到新账号 B。
                 var secret = sA.Create("PRIOR-ONLY-MARKER");
                 cA.RecordLocalCardChange(secret, SyncRevisionKind.Put);
@@ -338,6 +345,7 @@ internal static class NotesSyncChecks
                 var leakedMarker = packPaths.Any(p => Encoding.UTF8.GetString(otherCloud.PeekObject(p)!).Contains("PRIOR-ONLY-MARKER", StringComparison.Ordinal));
                 if (leakedVaultId) throw new InvalidOperationException("新账号包中泄漏了旧账号的 vaultId");
                 if (leakedMarker) throw new InvalidOperationException("新账号包中泄漏了旧账号的 PRIOR-ONLY-MARKER");
+                CheckSuite.Equal(0, cA.GetAllKnownCardRevisions().Length, "切换至新空账号后不应看到旧账号的历史修订");
 
                 // 5) 单卡超过 4 MiB 时预览阻断且失败后 IsEnabled == false。
                 var (sLarge, cLarge) = Build("large");
@@ -348,13 +356,79 @@ internal static class NotesSyncChecks
                 var le = await cLarge.EnableAndInitialSyncAsync(largeCloud, user, "D", lp, ct);
                 if (le.Success || cLarge.IsEnabled)
                     throw new InvalidOperationException("超限初始化失败后 IsEnabled 必须为 false");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
 
-                // 6) 历史恢复为新卡功能验证。
-                var rev = cA.GetAllKnownCardRevisions().FirstOrDefault(r => r.Card != null);
-                if (rev == null) throw new InvalidOperationException("应存在可恢复的历史修订");
-                var restored = cA.RestoreRevisionAsNewCard(rev);
-                if (!restored.Success || restored.Card == null)
-                    throw new InvalidOperationException("从历史修订恢复为新卡失败");
+        await checks.RunAsync("sync-review-212-restart-missing-tail-account-isolation-time", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-review-212-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var ct = CancellationToken.None;
+                var user = "test@example.invalid";
+                (NotesStore Store, SyncCoordinator Coord) Build(string name)
+                {
+                    var dir = Path.Combine(root, name);
+                    Directory.CreateDirectory(dir);
+                    var s = new NotesStore(dir);
+                    s.Load();
+                    return (s, new SyncCoordinator(s, Path.Combine(root, "bak-" + name)));
+                }
+
+                // G08 (P0-A): 已写入本地索引但尚未登记待发即重开 -> 启动对账自动补建并同步到另一端。
+                var (x, y) = Build("exit");
+                var z = new InMemoryCloudNoteStore();
+                x.Create("initial");
+                var begin = await y.EnableAndInitialSyncAsync(z, user, "X", await y.PreviewAsync(z, user, ct), ct);
+                if (!begin.Success) throw new InvalidOperationException(begin.Message);
+                x.Create("unregistered"); // 模拟两步间退出：未调用 RecordLocalCardChange。
+
+                var (x2, y2) = Build("exit");
+                y2.AttachCloudClient(z);
+                var after = await y2.SyncOnceAsync(ct);
+                if (!after.Success) throw new InvalidOperationException($"对账后同步应成功：{after.Message}");
+
+                var (rx, ry) = Build("receiver");
+                var read = await ry.EnableAndInitialSyncAsync(z, user, "R", await ry.PreviewAsync(z, user, ct), ct);
+                if (!read.Success) throw new InvalidOperationException(read.Message);
+                CheckSuite.Equal(2, x2.Count, "本机应保留 2 张卡片");
+                CheckSuite.Equal(2, rx.Count, "接收端必须收到重启对账补传的第 2 张卡片");
+
+                // G04 (P0-B): 云端清单还在但最后一条提交消失 -> 必须失败、冻结成功时间、不可显示“已同步”。
+                var tail = z.AllObjectPaths().Where(p => p.Contains("commits/", StringComparison.Ordinal)).OrderBy(p => p, StringComparer.Ordinal).Last();
+                z.DeleteObjectForFaultTest(tail);
+                var lost = await y2.SyncOnceAsync(ct);
+                if (lost.Success || y2.Status.State != SyncStateKind.IntegrityError)
+                    throw new InvalidOperationException($"末条提交消失必须报 IntegrityError 且失败，实际：success={lost.Success}, state={y2.Status.State}, title={y2.Status.Title}");
+
+                // G13 (P0-C): 切换新账号不勾选迁移 -> 当前正文 replaced 也绝不能发送到新账号 B。
+                var (sA, cA) = Build("acctA");
+                var cloudA = new InMemoryCloudNoteStore();
+                var cardA = sA.Create("PRIOR-ONLY-MARKER");
+                await cA.EnableAndInitialSyncAsync(cloudA, user, "A", await cA.PreviewAsync(cloudA, user, ct), ct);
+                cA.RecordLocalCardChange(sA.Update(cardA.Id, "replaced")!, SyncRevisionKind.Put);
+                await cA.SyncOnceAsync(ct);
+                cA.Disconnect();
+
+                var cloudB = new InMemoryCloudNoteStore();
+                var userB = "other@example.invalid";
+                var pB = await cA.PreviewAsync(cloudB, userB, ct);
+                var enB = await cA.EnableAndInitialSyncAsync(cloudB, userB, "A", pB, ct, allowMigrateLocalCards: false);
+                if (!enB.Success) throw new InvalidOperationException(enB.Message);
+                var bPacks = cloudB.AllObjectPaths().Where(p => p.Contains("packs/", StringComparison.Ordinal)).ToArray();
+                if (bPacks.Any(p => Encoding.UTF8.GetString(cloudB.PeekObject(p)!).Contains("replaced", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("未确认迁移时新账号 B 绝不能收到原账号的当前正文 replaced");
+
+                // U05: 动态相对时间格式化（无时间/时钟回拨/59s/60s/1h/跨天）。
+                var t0 = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.FromHours(8));
+                CheckSuite.Equal("等待检查云端", SyncCoordinator.FormatLastSyncTitle(null, t0), "空时间不能显示刚刚");
+                CheckSuite.Equal("等待检查云端", SyncCoordinator.FormatLastSyncTitle(t0.AddMinutes(5), t0), "未来时间回拨不能显示刚刚");
+                CheckSuite.Equal("已同步 · 刚刚", SyncCoordinator.FormatLastSyncTitle(t0.AddSeconds(-59), t0), "59 秒应显示刚刚");
+                CheckSuite.Equal("已同步 · 1 分钟前", SyncCoordinator.FormatLastSyncTitle(t0.AddSeconds(-60), t0), "60 秒应显示 1 分钟前");
+                CheckSuite.Equal("已同步 · 1 小时前", SyncCoordinator.FormatLastSyncTitle(t0.AddHours(-1), t0), "1 小时应显示 1 小时前");
+                if (!SyncCoordinator.FormatLastSyncTitle(t0.AddDays(-1), t0).Contains("2026-12-19", StringComparison.Ordinal))
+                    throw new InvalidOperationException("跨天应显示具体日期");
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });

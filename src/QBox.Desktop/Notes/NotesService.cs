@@ -151,12 +151,25 @@ internal sealed class NotesService
         catch (Exception error) { _log(error); }
     }
 
-    public void SwitchStorageDirectory(string nextDirectory)
+    public bool SwitchStorageDirectory(string nextDirectory, out string? error)
     {
-        FlushDraft();
+        error = null;
         var full = Path.GetFullPath(nextDirectory);
-        if (string.Equals(full, _store.DirectoryPath, StringComparison.OrdinalIgnoreCase)) return;
-        // 切换目录前递增会话代次并停发旧同步任务，确保旧回调不能写入新目录。
+        if (string.Equals(full, _store.DirectoryPath, StringComparison.OrdinalIgnoreCase)) return true;
+
+        // 先校验并独占锁定目标目录；若失败，保留旧锁、旧目录、旧队列与编辑器状态不变。
+        StoreWriteLock? candidateLock = null;
+        if (!string.IsNullOrEmpty(_syncBackupDirectory))
+        {
+            candidateLock = StoreWriteLock.TryAcquire(full, out error);
+            if (candidateLock == null)
+            {
+                SyncStatusChanged?.Invoke(new SyncStatusSnapshot(SyncStateKind.Error, "目标目录已被占用", error ?? "未切换目录，原库保持不变"));
+                return false;
+            }
+        }
+
+        FlushDraft();
         if (_sync != null)
         {
             _sync.StatusChanged -= OnSyncStatusChanged;
@@ -164,20 +177,23 @@ internal sealed class NotesService
             _sync.Disconnect();
         }
         _writeLock?.Dispose();
-        _writeLock = null;
+        _writeLock = candidateLock;
+        _writeLockError = null;
         _store = new NotesStore(full);
         _thumbnails.Clear();
         LoadStore(null);
         if (!string.IsNullOrEmpty(_syncBackupDirectory))
         {
-            _writeLock = StoreWriteLock.TryAcquire(_store.DirectoryPath, out _);
             _sync = new SyncCoordinator(_store, _syncBackupDirectory);
             _sync.StatusChanged += OnSyncStatusChanged;
             SyncStatusChanged?.Invoke(_sync.Status);
         }
         NotifyChanged();
         DraftChanged?.Invoke(null);
+        return true;
     }
+
+    public void SwitchStorageDirectory(string nextDirectory) => SwitchStorageDirectory(nextDirectory, out _);
 
     public NoteCard[] Query(NoteQuery? query = null) => _store.Query(query);
     public string[] SearchTerms(NoteCard card, string query) => _store.SearchTerms(card, query);

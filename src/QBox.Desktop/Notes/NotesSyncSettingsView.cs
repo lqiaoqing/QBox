@@ -6,14 +6,14 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Media;
+using System.Windows.Input;
 using QBox.Core.Notes.Sync;
 using QBox.Windows.Notes;
 
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 设置 → 速记 → 坚果云同步 卡片视图（遵循朱砂白/深色主题资源、无服务器地址输入框、默认关闭无联网）。
+/// 设置 → 坚果云同步 独立分组卡片视图（严格复用全局 WarmTheme.xaml 资源，无服务器地址输入框，默认关闭零联网）。
 /// </summary>
 internal sealed class NotesSyncSettingsView : Border
 {
@@ -45,26 +45,27 @@ internal sealed class NotesSyncSettingsView : Border
 
         CornerRadius = new CornerRadius(10);
         BorderThickness = new Thickness(1);
-        Padding = new Thickness(14, 12, 14, 12);
-        Margin = new Thickness(0, 8, 0, 4);
-        SetResourceReference(BackgroundProperty, "SurfaceMutedBrush");
-        SetResourceReference(BorderBrushProperty, "LineBrush");
+        Padding = new Thickness(16, 14, 16, 14);
+        Margin = new Thickness(0, 2, 0, 2);
+        SetResourceReference(BackgroundProperty, "WarmSurface");
+        SetResourceReference(BorderBrushProperty, "WarmBorder");
 
         _root = new StackPanel();
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var title = new TextBlock
         {
             Text = "坚果云同步（可选）",
-            FontSize = 13.5,
+            FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
-        title.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        title.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         DockPanel.SetDock(title, Dock.Left);
 
         _statusBadge = new TextBlock
         {
             FontSize = 12,
+            FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right
         };
@@ -77,9 +78,9 @@ internal sealed class NotesSyncSettingsView : Border
         {
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 10)
+            Margin = new Thickness(0, 0, 0, 12)
         };
-        _statusDetail.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        _statusDetail.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         _root.Children.Add(_statusDetail);
 
         _contentHost = new StackPanel();
@@ -115,9 +116,18 @@ internal sealed class NotesSyncSettingsView : Border
         };
         _statusBadge.Text = icon + status.Title;
         AutomationProperties.SetName(_statusBadge, $"坚果云同步状态：{status.Title}");
-        var isAlert = status.State is SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error or SyncStateKind.ConflictPending or SyncStateKind.MassDeleteConfirm or SyncStateKind.StorageFull;
-        _statusBadge.SetResourceReference(TextBlock.ForegroundProperty, isAlert ? "AccentBrush" : "MutedBrush");
-        _statusDetail.Text = string.IsNullOrWhiteSpace(status.Detail) ? "已保存的速记、图片、回收站和历史版本会存入你的坚果云。草稿只保存在本机。" : status.Detail;
+
+        var fgKey = status.State switch
+        {
+            SyncStateKind.Synced => "WarmSuccess",
+            SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error or SyncStateKind.StorageFull => "WarmDanger",
+            SyncStateKind.ConflictPending or SyncStateKind.MassDeleteConfirm => "WarmAccent",
+            _ => "WarmMuted"
+        };
+        _statusBadge.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        _statusDetail.Text = string.IsNullOrWhiteSpace(status.Detail)
+            ? "已保存的速记、图片、回收站和历史版本会存入你的坚果云。草稿只保存在本机。"
+            : status.Detail;
     }
 
     private void Render()
@@ -161,7 +171,7 @@ internal sealed class NotesSyncSettingsView : Border
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8)
         };
-        guide.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        guide.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         _contentHost.Children.Add(guide);
 
         var links = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -173,29 +183,28 @@ internal sealed class NotesSyncSettingsView : Border
         _contentHost.Children.Add(links);
 
         var accountLabel = new TextBlock { Text = "坚果云账号（邮箱）", FontSize = 12, Margin = new Thickness(0, 0, 0, 3) };
-        accountLabel.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        accountLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         var accountBox = new TextBox
         {
             Text = _pendingAccount,
             Margin = new Thickness(0, 0, 0, 8),
-            Padding = new Thickness(8, 5, 8, 5),
             MinWidth = 260
         };
+        accountBox.SetResourceReference(StyleProperty, "WarmSettingsTextBox");
         AutomationProperties.SetName(accountBox, "坚果云账号");
 
         var pwdLabel = new TextBlock { Text = "应用密码（非登录密码）", FontSize = 12, Margin = new Thickness(0, 0, 0, 3) };
-        pwdLabel.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        pwdLabel.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         var pwdBox = new PasswordBox
         {
             Margin = new Thickness(0, 0, 0, 8),
-            Padding = new Thickness(8, 5, 8, 5),
-            MinWidth = 260
+            MinWidth = 260,
+            Password = _pendingPassword
         };
-        pwdBox.Password = _pendingPassword;
-        // 禁止从密码框复制。
-        System.Windows.Input.CommandManager.AddPreviewExecutedHandler(pwdBox, (_, e) =>
+        pwdBox.SetResourceReference(StyleProperty, "WarmSettingsPasswordBox");
+        CommandManager.AddPreviewExecutedHandler(pwdBox, (_, e) =>
         {
-            if (e.Command == System.Windows.Input.ApplicationCommands.Copy || e.Command == System.Windows.Input.ApplicationCommands.Cut)
+            if (e.Command == ApplicationCommands.Copy || e.Command == ApplicationCommands.Cut)
                 e.Handled = true;
         });
         AutomationProperties.SetName(pwdBox, "坚果云应用密码");
@@ -240,12 +249,12 @@ internal sealed class NotesSyncSettingsView : Border
         var box = new Border
         {
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8, 10, 8),
+            Padding = new Thickness(12, 10, 12, 10),
             Margin = new Thickness(0, 8, 0, 0),
             BorderThickness = new Thickness(1)
         };
-        box.SetResourceReference(BackgroundProperty, "SurfaceBrush");
-        box.SetResourceReference(BorderBrushProperty, "LineBrush");
+        box.SetResourceReference(BackgroundProperty, preview.RemoteStateUnknown ? "WarmDangerSurface" : "WarmResult");
+        box.SetResourceReference(BorderBrushProperty, "WarmBorder");
 
         var sp = new StackPanel();
         string summaryText;
@@ -268,36 +277,40 @@ internal sealed class NotesSyncSettingsView : Border
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 6)
         };
-        summary.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        summary.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         sp.Children.Add(summary);
 
         foreach (var blocker in preview.Blockers)
         {
             var b = new TextBlock { Text = "阻断：" + blocker, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) };
-            b.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            b.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
             sp.Children.Add(b);
         }
         foreach (var warn in preview.Warnings)
         {
             var w = new TextBlock { Text = "提示：" + warn, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) };
-            w.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            w.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             sp.Children.Add(w);
         }
 
-        var note = new TextBlock
+        if (!preview.RemoteStateUnknown)
         {
-            Text = "不会自动覆盖已有速记。遇到不同版本会把两份都留下。",
-            FontSize = 11.5,
-            Margin = new Thickness(0, 4, 0, 8)
-        };
-        note.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-        sp.Children.Add(note);
+            var note = new TextBlock
+            {
+                Text = "不会自动覆盖已有速记。遇到不同版本会把两份都留下。",
+                FontSize = 11.5,
+                Margin = new Thickness(0, 4, 0, 8)
+            };
+            note.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            sp.Children.Add(note);
+        }
 
         var confirmBtn = MakeButton(preview.RemoteVaultExists ? "备份并合并" : "备份并开启同步", primary: true, async (_, _) =>
         {
             await RunEnableAsync(preview);
         });
         confirmBtn.IsEnabled = preview.IsComplete;
+        confirmBtn.Margin = new Thickness(0, 6, 0, 0);
         sp.Children.Add(confirmBtn);
         box.Child = sp;
         _contentHost.Children.Add(box);
@@ -306,16 +319,31 @@ internal sealed class NotesSyncSettingsView : Border
     private void RenderConnectedActions(SyncStatusSnapshot status)
     {
         var binding = _notes.SyncCoordinator?.Binding;
+        if (_notes.SyncCoordinator != null)
+        {
+            var (active, trash, uniqueImages, pending) = _notes.SyncCoordinator.GetLocalMetrics();
+            var statsGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            for (var i = 0; i < 4; i++) statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            AddStatTile(statsGrid, 0, active.ToString(), "本机有效速记");
+            AddStatTile(statsGrid, 1, uniqueImages.ToString(), "本机唯一图片");
+            AddStatTile(statsGrid, 2, trash.ToString(), "本机回收站");
+            AddStatTile(statsGrid, 3, pending.ToString(), "待上传修订");
+            _contentHost.Children.Add(statsGrid);
+        }
+
         if (binding != null)
         {
+            var lastSyncText = binding.LastSuccessfulSyncAt.HasValue
+                ? binding.LastSuccessfulSyncAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : "尚未完成核对";
             var meta = new TextBlock
             {
-                Text = $"账号：{binding.MaskedAccount}  ·  设备别名：{binding.DeviceAlias}  ·  上次同步：{(binding.LastSuccessfulSyncAt.HasValue ? binding.LastSuccessfulSyncAt.Value.ToLocalTime().ToString("MM-dd HH:mm") : "尚未完成")}",
-                FontSize = 11.5,
+                Text = $"账号：{binding.MaskedAccount}  ·  设备别名：{binding.DeviceAlias}  ·  上次成功：{lastSyncText}",
+                FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 0, 0, 8)
+                Margin = new Thickness(0, 0, 0, 10)
             };
-            meta.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            meta.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             _contentHost.Children.Add(meta);
         }
 
@@ -329,77 +357,69 @@ internal sealed class NotesSyncSettingsView : Border
             if (!res.Success && !string.IsNullOrWhiteSpace(res.Message))
                 _statusDetail.Text = res.Message;
         });
-        syncNow.Margin = new Thickness(0, 0, 6, 6);
+        syncNow.Margin = new Thickness(0, 0, 8, 6);
 
-        var pauseBtn = MakeButton(_notes.SyncCoordinator?.IsPaused == true ? "恢复同步" : "暂停", false, (_, _) =>
+        var pauseBtn = MakeButton(_notes.SyncCoordinator?.IsPaused == true ? "继续同步" : "暂停", false, (_, _) =>
         {
             if (_notes.SyncCoordinator == null) return;
             if (_notes.SyncCoordinator.IsPaused) _notes.SyncCoordinator.Resume();
             else _notes.SyncCoordinator.Pause();
             Render();
         });
-        pauseBtn.Margin = new Thickness(0, 0, 6, 6);
-
-        var conflictCount = _notes.SyncCoordinator?.GetConflicts().Length ?? 0;
-        var conflictBtn = MakeButton(conflictCount > 0 ? $"冲突（{conflictCount}）" : "冲突", conflictCount > 0, (_, _) =>
-        {
-            if (_notes.SyncCoordinator == null) return;
-            new NotesConflictWindow(_notes.SyncCoordinator) { Owner = Window.GetWindow(this) }.ShowDialog();
-            Render();
-        });
-        conflictBtn.Margin = new Thickness(0, 0, 6, 6);
+        pauseBtn.Margin = new Thickness(0, 0, 8, 6);
 
         var historyBtn = MakeButton("历史与恢复", false, (_, _) =>
         {
             if (_notes.SyncCoordinator == null) return;
             new NotesHistoryWindow(_notes.SyncCoordinator) { Owner = Window.GetWindow(this) }.ShowDialog();
         });
-        historyBtn.Margin = new Thickness(0, 0, 6, 6);
+        historyBtn.Margin = new Thickness(0, 0, 8, 6);
 
-        var backupBtn = MakeButton("查看备份", false, (_, _) =>
+        var conflictCount = _notes.SyncCoordinator?.GetConflicts().Length ?? 0;
+        if (conflictCount > 0)
         {
-            var dir = _notes.SyncCoordinator?.BackupRootDirectory;
-            if (string.IsNullOrEmpty(dir)) return;
-            try
+            var conflictBtn = MakeButton($"冲突（{conflictCount}）", true, (_, _) =>
             {
-                Directory.CreateDirectory(dir);
-                Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
-            }
-            catch { }
-        });
-        backupBtn.Margin = new Thickness(0, 0, 6, 6);
+                if (_notes.SyncCoordinator == null) return;
+                new NotesConflictWindow(_notes.SyncCoordinator) { Owner = Window.GetWindow(this) }.ShowDialog();
+                Render();
+            });
+            conflictBtn.Margin = new Thickness(0, 0, 8, 6);
+            row.Children.Add(conflictBtn);
+        }
 
-        var diagBtn = MakeButton("导出诊断", false, (_, _) =>
+        var moreBtn = MakeButton("更多 ▾", false, (_, _) =>
         {
-            var diag = _notes.SyncCoordinator?.BuildSanitizedDiagnostics() ?? "{}";
-            Clipboard.SetText(diag);
-            MessageBox.Show("已将脱敏诊断信息复制到剪贴板（不含密码、账号全文、正文或图片）。", "QBox 坚果云同步", MessageBoxButton.OK, MessageBoxImage.Information);
-        });
-        diagBtn.Margin = new Thickness(0, 0, 6, 6);
+            var menu = new ContextMenu();
+            var backupItem = new MenuItem { Header = "查看备份目录" };
+            backupItem.Click += (_, _) =>
+            {
+                var dir = _notes.SyncCoordinator?.BackupRootDirectory;
+                if (string.IsNullOrEmpty(dir)) return;
+                try { Directory.CreateDirectory(dir); Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true }); } catch { }
+            };
+            var diagItem = new MenuItem { Header = "导出脱敏诊断" };
+            diagItem.Click += (_, _) =>
+            {
+                var diag = _notes.SyncCoordinator?.BuildSanitizedDiagnostics() ?? "{}";
+                Clipboard.SetText(diag);
+                MessageBox.Show("已将脱敏诊断信息复制到剪贴板（不含密码、账号全文、正文或图片）。", "QBox 坚果云同步", MessageBoxButton.OK, MessageBoxImage.Information);
+            };
+            var disconnectItem = new MenuItem { Header = "断开连接" };
+            disconnectItem.Click += (_, _) => ConfirmAndDisconnect();
 
-        var disconnectBtn = MakeButton("断开连接", false, (_, _) =>
-        {
-            var pending = _notes.SyncCoordinator?.PendingCount ?? 0;
-            var msg = pending > 0
-                ? $"只停止此电脑同步，保留本地和云端数据。\n当前尚有 {pending} 条未上传修改，重连同账号后可继续。\n\n如需彻底撤销授权，请前往坚果云网页 → 安全选项 → 第三方应用管理删除对应应用密码。"
-                : "只停止此电脑同步，保留本地和云端数据。\n\n如需彻底撤销授权，请前往坚果云网页 → 安全选项 → 第三方应用管理删除对应应用密码。";
-            if (MessageBox.Show(msg, "断开坚果云同步", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
-                return;
-            _activeCts?.Cancel();
-            _notes.SyncCoordinator?.Disconnect();
-            _credentialStore.Clear();
-            _onEnabledChanged(false);
-            Render();
+            menu.Items.Add(backupItem);
+            menu.Items.Add(diagItem);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(disconnectItem);
+            menu.IsOpen = true;
         });
-        disconnectBtn.Margin = new Thickness(0, 0, 0, 6);
+        moreBtn.Margin = new Thickness(0, 0, 0, 6);
 
         row.Children.Add(syncNow);
         row.Children.Add(pauseBtn);
-        row.Children.Add(conflictBtn);
         row.Children.Add(historyBtn);
-        row.Children.Add(backupBtn);
-        row.Children.Add(diagBtn);
-        row.Children.Add(disconnectBtn);
+        row.Children.Add(moreBtn);
         _contentHost.Children.Add(row);
 
         if (status.State == SyncStateKind.MassDeleteConfirm)
@@ -412,6 +432,45 @@ internal sealed class NotesSyncSettingsView : Border
             warnRow.Children.Add(cancelDel);
             _contentHost.Children.Add(warnRow);
         }
+    }
+
+    private void ConfirmAndDisconnect()
+    {
+        var pending = _notes.SyncCoordinator?.PendingCount ?? 0;
+        var msg = pending > 0
+            ? $"只停止此电脑同步，保留本地和云端数据。\n当前尚有 {pending} 条未上传修改，重连同账号后可继续。\n\n如需彻底撤销授权，请前往坚果云网页 → 安全选项 → 第三方应用管理删除对应应用密码。"
+            : "只停止此电脑同步，保留本地和云端数据。\n\n如需彻底撤销授权，请前往坚果云网页 → 安全选项 → 第三方应用管理删除对应应用密码。";
+        if (MessageBox.Show(msg, "断开坚果云同步", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+        _activeCts?.Cancel();
+        _notes.SyncCoordinator?.Disconnect();
+        _credentialStore.Clear();
+        _onEnabledChanged(false);
+        Render();
+    }
+
+    private static void AddStatTile(Grid grid, int col, string value, string label)
+    {
+        var tile = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(col == 0 ? 0 : 6, 0, 0, 0)
+        };
+        tile.SetResourceReference(BackgroundProperty, "WarmResult");
+        tile.SetResourceReference(BorderBrushProperty, "WarmBorder");
+
+        var sp = new StackPanel();
+        var num = new TextBlock { Text = value, FontSize = 20, FontWeight = FontWeights.SemiBold };
+        num.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
+        var lbl = new TextBlock { Text = label, FontSize = 11.5 };
+        lbl.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        sp.Children.Add(num);
+        sp.Children.Add(lbl);
+        tile.Child = sp;
+        Grid.SetColumn(tile, col);
+        grid.Children.Add(tile);
     }
 
     private async Task RunPreviewAsync(string account, string appPassword)
@@ -469,14 +528,9 @@ internal sealed class NotesSyncSettingsView : Border
 
     private static Button MakeButton(string text, bool primary, RoutedEventHandler onClick)
     {
-        var btn = new Button
-        {
-            Content = text,
-            Padding = new Thickness(12, 5, 12, 5),
-            FontSize = 12,
-            Cursor = System.Windows.Input.Cursors.Hand
-        };
-        btn.SetResourceReference(StyleProperty, primary ? "PrimaryButton" : "SecondaryButton");
+        var btn = new Button { Content = text, FontSize = 12 };
+        btn.SetResourceReference(StyleProperty, primary ? "WarmPrimaryButton" : "WarmButton");
+        AutomationProperties.SetName(btn, text);
         btn.Click += onClick;
         return btn;
     }

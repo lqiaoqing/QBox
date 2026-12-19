@@ -5,7 +5,7 @@ using QBox.Core.Notes.Sync;
 namespace QBox.Desktop.Notes;
 
 /// <summary>
-/// 速记同步冲突比较与解决窗口（保守保留双方版本，支持“保留两份（推荐）”与“采用此版本”）。
+/// 速记同步冲突比较与解决窗口（统一使用全局 WarmTheme.xaml 资源，保守保留双方版本）。
 /// </summary>
 internal sealed class NotesConflictWindow : Window
 {
@@ -21,7 +21,7 @@ internal sealed class NotesConflictWindow : Window
         MinWidth = 520;
         MinHeight = 360;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        SetResourceReference(BackgroundProperty, "SurfaceBrush");
+        SetResourceReference(BackgroundProperty, "WarmSurface");
 
         var root = new DockPanel { Margin = new Thickness(16) };
         var header = new TextBlock
@@ -31,7 +31,7 @@ internal sealed class NotesConflictWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 12)
         };
-        header.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+        header.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
 
@@ -51,7 +51,7 @@ internal sealed class NotesConflictWindow : Window
         if (conflicts.Length == 0)
         {
             var empty = new TextBlock { Text = "当前没有待处理的同步冲突。", FontSize = 13, Margin = new Thickness(0, 20, 0, 0) };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
             _listPanel.Children.Add(empty);
             return;
         }
@@ -65,8 +65,8 @@ internal sealed class NotesConflictWindow : Window
                 Padding = new Thickness(12),
                 Margin = new Thickness(0, 0, 0, 10)
             };
-            card.SetResourceReference(BackgroundProperty, "SurfaceMutedBrush");
-            card.SetResourceReference(BorderBrushProperty, "LineBrush");
+            card.SetResourceReference(BackgroundProperty, "WarmResult");
+            card.SetResourceReference(BorderBrushProperty, "WarmBorder");
 
             var sp = new StackPanel();
             var title = new TextBlock
@@ -76,7 +76,7 @@ internal sealed class NotesConflictWindow : Window
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 0, 8)
             };
-            title.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+            title.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
             sp.Children.Add(title);
 
             foreach (var branch in group.Branches)
@@ -88,8 +88,8 @@ internal sealed class NotesConflictWindow : Window
                     Padding = new Thickness(10, 6, 10, 6),
                     Margin = new Thickness(0, 0, 0, 6)
                 };
-                branchBox.SetResourceReference(BackgroundProperty, "SurfaceBrush");
-                branchBox.SetResourceReference(BorderBrushProperty, "LineBrush");
+                branchBox.SetResourceReference(BackgroundProperty, "WarmSurface");
+                branchBox.SetResourceReference(BorderBrushProperty, "WarmBorder");
 
                 var bsp = new StackPanel();
                 var meta = new TextBlock
@@ -98,21 +98,21 @@ internal sealed class NotesConflictWindow : Window
                     FontSize = 11.5,
                     Margin = new Thickness(0, 0, 0, 4)
                 };
-                meta.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+                meta.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
                 bsp.Children.Add(meta);
 
                 var preview = new TextBlock
                 {
-                    Text = branch.ContentPreview.Length > 240 ? branch.ContentPreview[..240] + "…" : branch.ContentPreview,
+                    Text = branch.ContentPreview.Length > 400 ? branch.ContentPreview[..400] + "…" : branch.ContentPreview,
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 0, 0, 6)
                 };
-                preview.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
+                preview.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
                 bsp.Children.Add(preview);
 
-                var useBtn = new Button { Content = "采用此版本", Padding = new Thickness(10, 4, 10, 4), HorizontalAlignment = HorizontalAlignment.Left };
-                useBtn.SetResourceReference(StyleProperty, "SecondaryButton");
+                var useBtn = new Button { Content = "采用此版本", HorizontalAlignment = HorizontalAlignment.Left };
+                useBtn.SetResourceReference(StyleProperty, "WarmButton");
                 useBtn.Click += (_, _) =>
                 {
                     if (_sync.ResolveConflict(group, ConflictResolutionChoice.UseVersion, branch.Revision.RevisionId, out var msg))
@@ -126,8 +126,8 @@ internal sealed class NotesConflictWindow : Window
             }
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-            var keepBoth = new Button { Content = "保留两份（推荐）", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 8, 0) };
-            keepBoth.SetResourceReference(StyleProperty, "PrimaryButton");
+            var keepBoth = new Button { Content = "保留两份（推荐）", Margin = new Thickness(0, 0, 8, 0) };
+            keepBoth.SetResourceReference(StyleProperty, "WarmPrimaryButton");
             keepBoth.Click += (_, _) =>
             {
                 if (group.Branches.Length == 0) return;
@@ -136,8 +136,8 @@ internal sealed class NotesConflictWindow : Window
                 else
                     MessageBox.Show(msg, "冲突处理", MessageBoxButton.OK, MessageBoxImage.Warning);
             };
-            var later = new Button { Content = "稍后", Padding = new Thickness(12, 5, 12, 5) };
-            later.SetResourceReference(StyleProperty, "SecondaryButton");
+            var later = new Button { Content = "稍后" };
+            later.SetResourceReference(StyleProperty, "WarmButton");
             later.Click += (_, _) => Close();
             actions.Children.Add(keepBoth);
             actions.Children.Add(later);
