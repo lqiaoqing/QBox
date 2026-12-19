@@ -258,6 +258,15 @@ internal static class DesktopProjectProbe
 
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
 
+    internal static void RunUpdateMenu(MainWindow owner, string directory)
+    {
+        // 只构造产品更新入口，不初始化真实桌面整理器或访问正式应用数据。
+        var general = new StackPanel();
+        typeof(MainWindow).GetMethod("AddProductUpdateRow", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(owner, [general]);
+        CheckProductUpdate(owner, general, directory);
+    }
+
     private static void CheckProductUpdate(MainWindow owner, Panel general, string directory)
     {
         var windowType = typeof(MainWindow);
@@ -291,6 +300,8 @@ internal static class DesktopProjectProbe
         var menu = (ContextMenu)windowType.GetMethod("BuildGlobalMenu", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(owner, null)!;
         var check = (MenuItem)menu.Items[0];
         var card = (MenuItem)menu.Items[1];
+        var notesButton = Find<Button>((Border)card.Header).Single(button => Equals(button.Content, "更新说明"));
+        var downloadButton = Find<Button>((Border)card.Header).Single(button => Equals(button.Content, "下载并安装"));
         Check(Equals(check.Header, "检查更新") && check.StaysOpenOnClick && card.StaysOpenOnClick,
             "全局菜单缺少可原位反馈的检查更新入口");
         // 标记该模拟版本已提示过，避免后台更新检查在探针中弹出更新说明窗口。
@@ -308,20 +319,33 @@ internal static class DesktopProjectProbe
         apply.Invoke(owner, [update]);
         Check(Equals(action.Content, "下载并安装") && Find<TextBlock>(general).Any(item => item.Text.Contains($"发现新版 {version}")),
             "后台发现新版时没有刷新产品更新入口");
-        Check(dot.Visibility == Visibility.Visible && ((string)menuButton.ToolTip).Contains(version.ToString()) && card.IsEnabled,
+        Check(dot.Visibility == Visibility.Visible && ((string)menuButton.ToolTip).Contains(version.ToString()) && downloadButton.IsEnabled,
             "后台发现新版时没有显示菜单圆点和下载入口");
+        // 点击卡片和左侧说明均不启动下载，左侧复用原更新弹窗。
+        var updateWindow = windowType.GetField("_updateNotesWindow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var titleProgress = (ProgressBar)owner.FindName("MenuUpdateProgress");
+        Check(Grid.GetColumn(notesButton) == 0 && Grid.GetColumn(downloadButton) == 1 &&
+            notesButton.Visibility == Visibility.Visible && downloadButton.Visibility == Visibility.Visible,
+            "有更新时应左侧显示说明、右侧显示下载");
+        card.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(updateWindow.GetValue(owner) == null && titleProgress.Visibility == Visibility.Collapsed, "点击卡片背景启动了更新");
+        notesButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(updateWindow.GetValue(owner) is UpdateNotesWindow { IsVisible: true } notes &&
+            notes.UpdateVersion == version && titleProgress.Visibility == Visibility.Collapsed,
+            "菜单更新说明没有打开对应弹窗，或误触发下载");
+        ((UpdateNotesWindow)updateWindow.GetValue(owner)!).Close();
         // 已发现新版时点击「检查更新」仍应重新检查，不能误触发安装包下载。
         var pendingCheck = typeof(Task).GetMethod(nameof(Task.FromResult))!.MakeGenericMethod(update.GetType()).Invoke(null, [current]);
         windowType.GetField("_productUpdateCheck", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(owner, pendingCheck);
         check.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        Check(dot.Visibility == Visibility.Collapsed && !card.IsEnabled && card.Visibility == Visibility.Visible &&
+        Check(dot.Visibility == Visibility.Collapsed && notesButton.Visibility == Visibility.Collapsed && !downloadButton.IsEnabled && card.Visibility == Visibility.Visible &&
             AutomationProperties.GetName(card) == "当前已是最新版。" && Equals(action.Content, "检查更新"),
             "菜单检查没有按已安装版本刷新更新状态");
         // 关闭菜单只清除本次检查提示，设置页仍可显示检查结果。
         menu.RaiseEvent(new RoutedEventArgs(ContextMenu.ClosedEvent));
         Check(card.Visibility == Visibility.Collapsed && Find<TextBlock>(general).Any(item => item.Text == "当前已是最新版。"),
             "关菜单后仍保留检查提示，或误清除了设置页状态");
-        CheckMenuProductDownload(owner, menu, menuButton, check, card, dot, apply, update.GetType(), version, bytes, hash, action);
+        CheckMenuProductDownload(owner, menu, menuButton, check, card, dot, apply, update.GetType(), version, bytes, hash, action, downloadButton);
         apply.Invoke(owner, [null]);
         Check(Equals(action.Content, "检查更新") && dot.Visibility == Visibility.Collapsed && card.Visibility == Visibility.Collapsed,
             "已撤回安装包仍可下载");
@@ -353,7 +377,7 @@ internal static class DesktopProjectProbe
     }
 
     private static void CheckMenuProductDownload(MainWindow owner, ContextMenu menu, Button menuButton, MenuItem check, MenuItem card,
-        FrameworkElement dot, MethodInfo apply, Type updateType, Version version, byte[] bytes, string hash, Button settingsAction)
+        FrameworkElement dot, MethodInfo apply, Type updateType, Version version, byte[] bytes, string hash, Button settingsAction, Button downloadButton)
     {
         // 只在回环连接提供分段的损坏数据，验证实际点击和下载进度，同时确保探针不会运行安装器。
         using var server = new TcpListener(IPAddress.Loopback, 0);
@@ -365,8 +389,8 @@ internal static class DesktopProjectProbe
         var menuProgress = Find<ProgressBar>((Border)card.Header).Single();
         var page = typeof(MainWindow).GetField("_page", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var originalPage = page.GetValue(owner);
-        card.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        Check(menuButton.IsEnabled && !check.IsEnabled && !card.IsEnabled && !settingsAction.IsEnabled &&
+        downloadButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Check(menuButton.IsEnabled && !check.IsEnabled && !downloadButton.IsEnabled && !settingsAction.IsEnabled &&
             titleProgress.Visibility == Visibility.Visible && titleProgress.Value == 0 && Equals(page.GetValue(owner), originalPage),
             "菜单下载应留在原页面、显示进度并阻止重复操作");
 
@@ -392,9 +416,9 @@ internal static class DesktopProjectProbe
         var damaged = bytes[half..];
         damaged[^1] ^= 1;
         stream.Write(damaged);
-        Program.Wait(() => card.IsEnabled);
+        Program.Wait(() => downloadButton.IsEnabled);
         Check(dot.Visibility == Visibility.Visible && titleProgress.Visibility == Visibility.Collapsed &&
-            AutomationProperties.GetName(card).Contains("重试") && check.IsEnabled && settingsAction.IsEnabled,
+            Equals(downloadButton.Content, "重试") && check.IsEnabled && settingsAction.IsEnabled,
             "校验失败后应恢复圆点和重试入口");
     }
 }

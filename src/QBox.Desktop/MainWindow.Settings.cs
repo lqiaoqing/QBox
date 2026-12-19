@@ -610,28 +610,40 @@ public partial class MainWindow
             Height = 4, Margin = new Thickness(0, 8, 0, 0),
             Style = (Style)FindResource("UpdateProgressBar"), IsHitTestVisible = false
         };
-        var actionText = Text("", 12, Accent);
-        actionText.Margin = new Thickness(0);
-        actionText.FontWeight = FontWeights.SemiBold;
-        var action = new Border
+        // 两个操作各有独立按钮；点卡片或查看说明都不应误启动下载。
+        var notes = Button("更新说明", (_, _) =>
         {
-            Background = (Brush)FindResource("WarmSelected"), CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 7, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Left, Child = actionText
-        };
-        var content = new StackPanel { Width = 192, Children = { heading, progress, action } };
+            if (_productUpdate is not { } update) return;
+            menu.IsOpen = false;
+            ShowUpdateNotes(update, manual: true);
+        });
+        var action = Button("下载并安装", async (_, _) =>
+        {
+            if (_productUpdate != null) await RunProductUpdateAsync();
+        });
+        notes.Style = (Style)FindResource("WarmButton");
+        action.Style = (Style)FindResource("WarmPrimaryButton");
+        notes.Margin = action.Margin = new Thickness(0);
+        notes.Padding = action.Padding = new Thickness(10, 4, 10, 4);
+        notes.FontSize = action.FontSize = 12;
+        action.HorizontalAlignment = HorizontalAlignment.Right;
+
+        var actions = new Grid { Margin = new Thickness(0, 7, 0, 0) };
+        actions.ColumnDefinitions.Add(new ColumnDefinition());
+        actions.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(action, 1);
+        actions.Children.Add(notes);
+        actions.Children.Add(action);
+        var content = new StackPanel { Width = 216, Children = { heading, progress, actions } };
         var card = new MenuItem
         {
-            StaysOpenOnClick = true, Header = new Border
+            StaysOpenOnClick = true, Focusable = false, IsTabStop = false, Header = new Border
             {
                 Background = (Brush)FindResource("WarmResult"), CornerRadius = new CornerRadius(7),
                 Padding = new Thickness(10), Margin = new Thickness(0, 2, 0, 3), Child = content
             }
         };
-        card.Click += async (_, _) =>
-        {
-            if (_productUpdate != null) await RunProductUpdateAsync();
-        };
+
         menu.Items.Add(card);
 
         // 手动检查的反馈只在本次打开菜单时显示，有新版和下载进度仍由共享状态决定。
@@ -646,7 +658,8 @@ public partial class MainWindow
             var retry = _productUpdatePhase == ProductUpdatePhase.Retry;
             var canDownload = !_productUpdateRunning && _productUpdate != null;
             check.IsEnabled = !_productUpdateRunning;
-            card.IsEnabled = canDownload;
+            notes.Visibility = _productUpdate != null ? Visibility.Visible : Visibility.Collapsed;
+            action.IsEnabled = canDownload;
             var showStatus = _productUpdate != null || (showCheckStatus && _productUpdateStatus.Length != 0);
             card.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
             status.Text = _productUpdatePhase switch
@@ -659,10 +672,10 @@ public partial class MainWindow
             percent.Text = $"{_productUpdatePercent}%";
             percent.Visibility = progress.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
             progress.Value = _productUpdatePercent;
-            actionText.Text = retry ? "重试" : "下载并安装";
+            action.Content = retry ? "重试" : "下载并安装";
             action.Visibility = canDownload ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetName(card, downloading ? $"{status.Text} {percent.Text}" :
-                canDownload ? $"{status.Text}，{actionText.Text}" : status.Text);
+            actions.Visibility = notes.Visibility;
+            AutomationProperties.SetName(card, downloading ? $"{status.Text} {percent.Text}" : status.Text);
         };
         _refreshProductUpdateMenu();
     }

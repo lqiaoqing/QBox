@@ -44,6 +44,8 @@ internal static class Program
             return 0;
         }
         if (args is ["--probe-wait"]) { Thread.Sleep(1800); return 7; }
+        var updateMenuOnly = args is ["--update-menu-only"];
+        if (updateMenuOnly) args = [Path.Combine("work", "update-menu-probe", Guid.NewGuid().ToString("N"))];
         var recoveryOnly = args is ["--index-recovery-only"];
         if (recoveryOnly) args = [Path.Combine("work", "watch-probe", Guid.NewGuid().ToString("N"))];
         var organizationOnly = args is ["--desktop-organization-only"];
@@ -82,6 +84,13 @@ internal static class Program
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [root], null)!;
         var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), Private, null,
             [new DesktopOptions(root, root, true, null), store, new DesktopSettings(AutoUpdate: recoveryOnly)], null)!;
+        if (updateMenuOnly)
+        {
+            DesktopProjectProbe.RunUpdateMenu(window, root);
+            Console.WriteLine("Update menu probe passed");
+            return 0;
+        }
+
         if (recoveryOnly)
         {
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
