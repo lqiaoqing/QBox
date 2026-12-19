@@ -50,7 +50,7 @@ internal static class RadialInputChecks
         public long Now = 1000;
 
         public Harness(bool enabled = true, string key = RadialMenuItems.ControlRightMouse, int hold = 500,
-            int dragX = 4, int dragY = 4, int jitter = 2)
+            int dragX = 4, int dragY = 4, int jitter = 8)
         {
             Session = new RadialInputSession(Probe, kind =>
             {
@@ -180,9 +180,89 @@ internal static class RadialInputChecks
             True(h.Down());
         });
 
-        checks.Run("轮盘输入：抖动容差 2 像素内保持候选，超过后立即补发 Down 交还拖动", () =>
+        checks.Run("轮盘输入：连续唤起时小幅回摆不丢候选，达到系统拖动阈值仍交还", () =>
+        {
+            foreach (var threshold in new[] { 4, 6, 8 })
+            {
+                var h = new Harness(dragX: threshold, dragY: threshold);
+                for (var i = 0; i < 100; i++)
+                {
+                    True(h.Down());
+                    h.Raw(true, true);
+                    h.Move(100 + threshold - 1, 100);
+                    h.Move(100, 100);
+                    h.Now += 500;
+                    h.Timer();
+                    True(h.Machine.PanelVisible);
+                    if (i % 2 == 0) h.Raw(true, false);
+                    True(h.Up());
+                    if (i % 2 != 0) h.Raw(true, false);
+                    True(h.Machine.PanelVisible);
+                    True(h.Key(0x1B, true));
+                    h.Key(0x1B, false);
+                    h.Now += 15;
+                }
+                Equal(0, h.Replays.Count);
+                True(h.Down());
+                h.Move(100, 100 + threshold);
+                Equal(RadialReplayKind.RightDownOnly, h.Replays.Single());
+                True(!h.Up());
+            }
+        });
+
+        checks.Run("轮盘输入：上一轮 Raw Up 延迟超过复核窗口也不得结束本轮按下", () =>
+        {
+            foreach (var delay in new[] { 10, 30, 31, 80, 200, 1001 })
+            {
+                var h = new Harness();
+                True(h.Down());
+                h.Raw(true, true);
+                h.Now += 500;
+                h.Timer();
+                True(h.Up());
+                True(h.Key(0x1B, true));
+                h.Key(0x1B, false);
+                h.Now += delay - 1;
+                True(h.Down());
+                h.Now++;
+                h.Raw(true, false);
+                True(!h.Machine.AuxReleasePending);
+                h.Raw(true, true);
+                h.Now += 35;
+                h.Timer();
+                h.Now += 500;
+                h.Timer();
+                True(h.Machine.PanelVisible);
+                h.Raw(true, false);
+                True(h.Machine.AuxReleasePending);
+                True(h.Up());
+                True(h.Machine.PanelVisible);
+                Equal(2, h.Count(RadialEffectKind.ShowPanel));
+            }
+        });
+
+        checks.Run("轮盘输入：另一设备的释放与无配对辅助释放不影响本次按住", () =>
         {
             var h = new Harness();
+            True(h.Down());
+            h.Session.HandleRawRightState(true, false, 1010, 1);
+            True(!h.Machine.AuxReleasePending);
+            h.Session.HandleRawRightState(true, true, 1020, 1);
+            h.Session.HandleRawRightState(true, false, 1030, 2);
+            True(!h.Machine.AuxReleasePending);
+            h.Now = 1500;
+            h.Timer();
+            True(h.Machine.PanelVisible);
+            h.Session.HandleRawRightState(true, false, 1510, 1);
+            True(h.Machine.AuxReleasePending);
+            h.Now = 1511;
+            True(h.Up());
+            True(h.Machine.PanelVisible);
+        });
+
+        checks.Run("轮盘输入：显式限制抖动容差为 2 像素时，超过后立即补发 Down 交还拖动", () =>
+        {
+            var h = new Harness(jitter: 2);
             h.Now = 1000;
             True(h.Down());
             h.Now = 1050;
@@ -449,6 +529,7 @@ internal static class RadialInputChecks
                     var tieHookFirst = new Harness();
                     tieHookFirst.Now = 1000;
                     True(tieHookFirst.Down());
+                    tieHookFirst.Raw(true, true);
                     tieHookFirst.Now = 1500;
                     tieHookFirst.Timer();
                     tieHookFirst.Now = 1600;
@@ -553,6 +634,7 @@ internal static class RadialInputChecks
             var earlyLost = new Harness();
             earlyLost.Now = 1000;
             True(earlyLost.Down());
+            earlyLost.Raw(true, true);
             earlyLost.Now = 1500;
             earlyLost.Timer();
             var lostSeq = ShowSequence(earlyLost);
@@ -576,6 +658,7 @@ internal static class RadialInputChecks
             var late = new Harness();
             late.Now = 1000;
             True(late.Down());
+            late.Raw(true, true);
             late.Now = 1499;
             late.Raw(true, false);
             late.Now = 1500;
@@ -592,6 +675,7 @@ internal static class RadialInputChecks
             var lateBeforeDeadline = new Harness();
             lateBeforeDeadline.Now = 1000;
             True(lateBeforeDeadline.Down());
+            lateBeforeDeadline.Raw(true, true);
             lateBeforeDeadline.Now = 1499;
             lateBeforeDeadline.Raw(true, false);
             lateBeforeDeadline.Now = 1500;
@@ -607,6 +691,7 @@ internal static class RadialInputChecks
             var shortLateTimer = new Harness();
             shortLateTimer.Now = 1000;
             True(shortLateTimer.Down());
+            shortLateTimer.Raw(true, true);
             shortLateTimer.Now = 1100;
             shortLateTimer.Raw(true, false);
             shortLateTimer.Now = 1101;
@@ -623,6 +708,7 @@ internal static class RadialInputChecks
             var repeat = new Harness();
             repeat.Now = 1000;
             True(repeat.Down());
+            repeat.Raw(true, true);
             repeat.Now = 1500;
             repeat.Timer();
             Equal(1L, ShowSequence(repeat));
@@ -684,6 +770,7 @@ internal static class RadialInputChecks
             var newDown = new Harness();
             newDown.Now = 1000;
             True(newDown.Down());
+            newDown.Raw(true, true);
             newDown.Now = 1500;
             newDown.Timer();
             Equal(1L, ShowSequence(newDown));
@@ -1576,7 +1663,7 @@ internal static class RadialInputChecks
                         Measure(() => True(h.Down()));
                         Measure(() => h.Raw(true, true));
                         h.Now += 50;
-                        Measure(() => h.Move(103, 100));
+                        Measure(() => h.Move(104, 100));
                         h.Now += 30;
                         Measure(() => h.Raw(true, false));
                         h.Now += 1;

@@ -75,7 +75,7 @@ public sealed class RadialInputCoordinator : IDisposable
         Trace($"configure enabled={enabled} key={key} hold={hold}");
         _session!.Configure(enabled, key, hold,
             Win32RadialNative.GetSystemMetrics(Win32RadialNative.SmCxDrag),
-            Win32RadialNative.GetSystemMetrics(Win32RadialNative.SmCyDrag), 2);
+            Win32RadialNative.GetSystemMetrics(Win32RadialNative.SmCyDrag));
     });
 
     public void SetSearchDoubleCtrl(bool enabled) => Post(() => _session!.SetSearchDoubleCtrl(enabled));
@@ -98,6 +98,9 @@ public sealed class RadialInputCoordinator : IDisposable
 
     /// <summary>按需补齐被系统摘除或尚未安装的钩子；安装失败时使会话失效并降级为原生直通。</summary>
     public void EnsureHooks() => Post(UpdateHookNeeds);
+
+    // 轮盘隐藏后鼠标可能没有移动，主动刷新露出的底层窗口，避免等空闲计时器。
+    public void PanelHidden() => Post(() => _probe!.Refresh(RadialClock.MonotonicNowMs));
 
     public void Dispose()
     {
@@ -287,7 +290,7 @@ public sealed class RadialInputCoordinator : IDisposable
         var panel = machine.PanelVisible;
         var auxPending = machine.AuxReleasePending;
         if (phase == _traceLastPhase && sequenceId == _traceLastSeq && panel == _traceLastPanel && auxPending == _traceLastAux) return;
-        Trace($"timer evt={now} seq={sequenceId} phase={_traceLastPhase}->{phase} panel={_traceLastPanel}->{panel} auxPending={_traceLastAux}->{auxPending}");
+        Trace($"timer evt={now} seq={sequenceId} phase={_traceLastPhase}->{phase} panel={_traceLastPanel}->{panel} auxPending={_traceLastAux}->{auxPending} reason={machine.RightDecision}");
         _traceLastPhase = phase;
         _traceLastSeq = sequenceId;
         _traceLastPanel = panel;
@@ -471,6 +474,7 @@ public sealed class RadialInputCoordinator : IDisposable
                 case Win32RadialNative.WmMouseMove:
                     _session!.HandleMouseMove(data.X, data.Y, injected, eventMs);
                     if (!injected) PostRefreshIfNeeded();
+                    if (trace && beforePhase != _session.Machine.PhaseName) traceCategory = "move-transition";
                     break;
                 case Win32RadialNative.WmMouseWheel:
                 case Win32RadialNative.WmMouseHWheel:
@@ -501,7 +505,7 @@ public sealed class RadialInputCoordinator : IDisposable
         var machine = _session.Machine;
         Trace($"{category} evt={eventMs} swallow={swallow} seq={machine.ActiveSequenceId} " +
               $"phase={beforePhase}->{machine.PhaseName} panel={beforePanel}->{machine.PanelVisible} " +
-              $"auxPending={beforeAux}->{machine.AuxReleasePending}");
+              $"auxPending={beforeAux}->{machine.AuxReleasePending} reason={machine.RightDecision}");
         _traceLastPhase = machine.PhaseName;
         _traceLastSeq = machine.ActiveSequenceId;
         _traceLastPanel = machine.PanelVisible;
@@ -532,19 +536,23 @@ public sealed class RadialInputCoordinator : IDisposable
         var headerSize = (uint)Marshal.SizeOf<Win32RadialNative.RawInputHeader>();
         var size = 64u;
         var read = Win32RadialNative.GetRawInputData(rawInputHandle, Win32RadialNative.RidInput, _rawBuffer, ref size, headerSize);
-        if (read == uint.MaxValue || read < headerSize) return;
-        var type = (uint)Marshal.ReadInt32(_rawBuffer, 0);
-        if (type != Win32RadialNative.RimTypeMouse) return;
+        if (read == uint.MaxValue || read < headerSize + 6) return;
+        var header = Marshal.PtrToStructure<Win32RadialNative.RawInputHeader>(_rawBuffer);
+        if (header.Type != Win32RadialNative.RimTypeMouse) return;
         // RAWINPUT 的 RAWMOUSE.usButtonFlags 位于头结构之后的第 4 字节（usFlags 占 2 字节并含 2 字节对齐）。
         var buttonFlags = (ushort)Marshal.ReadInt16(_rawBuffer, (int)headerSize + 4);
         var now = RadialClock.MonotonicNowMs;
         if ((buttonFlags & Win32RadialNative.RiMouseRightButtonDown) != 0)
-            HandleRawRightButton(true, now);
+            HandleRawRightButton(true, now, header.Device);
         if ((buttonFlags & Win32RadialNative.RiMouseRightButtonUp) != 0)
-            HandleRawRightButton(false, now);
+        {
+            HandleRawRightButton(false, now, header.Device);
+            // Raw Up 可能是最后一条消息，必须立即把 30ms 复核截止纳入调度。
+            ScheduleTimer();
+        }
     }
 
-    private void HandleRawRightButton(bool down, long now)
+    private void HandleRawRightButton(bool down, long now, nint device)
     {
         if (_trace != null && _session != null)
         {
@@ -553,17 +561,17 @@ public sealed class RadialInputCoordinator : IDisposable
             var beforeSeq = machine.ActiveSequenceId;
             var beforePanel = machine.PanelVisible;
             var beforeAux = machine.AuxReleasePending;
-            _session.HandleRawRightState(_auxAvailable, down, now);
+            _session.HandleRawRightState(_auxAvailable, down, now, device);
             Trace($"{(down ? "raw-right-down" : "raw-right-up")} evt={now} seq={machine.ActiveSequenceId} " +
                   $"phase={beforePhase}->{machine.PhaseName} panel={beforePanel}->{machine.PanelVisible} " +
-                  $"auxPending={beforeAux}->{machine.AuxReleasePending}");
+                  $"auxPending={beforeAux}->{machine.AuxReleasePending} reason={machine.RightDecision}");
             _traceLastPhase = machine.PhaseName;
             _traceLastSeq = machine.ActiveSequenceId;
             _traceLastPanel = machine.PanelVisible;
             _traceLastAux = machine.AuxReleasePending;
             return;
         }
-        _session!.HandleRawRightState(_auxAvailable, down, now);
+        _session!.HandleRawRightState(_auxAvailable, down, now, device);
     }
 
     private int Replay(RadialReplayKind kind)

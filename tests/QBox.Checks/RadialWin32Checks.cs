@@ -244,7 +244,7 @@ internal static class RadialWin32Checks
                 Console.WriteLine("Win32 协调器会话检查：执行短按/长按/拖动接收窗口配对验证");
                 var effects = new List<RadialEffect>();
                 var session = new RadialInputSession(probe, Win32RightButtonReplayer.Send, effect => effects.Add(effect));
-                session.Configure(true, RadialMenuItems.ControlRightMouse, 500, 4, 4, 2);
+                session.Configure(true, RadialMenuItems.ControlRightMouse, 500, 4, 4);
                 var now = RadialClock.MonotonicNowMs;
 
                 // 短按：暂存物理 Down/Up 后立即回放一对 Down+Up，接收窗口收到 1/1。
@@ -296,13 +296,15 @@ internal static class RadialWin32Checks
                 receiver.Reset();
                 effects.Clear();
                 True(session.HandleMouseButton(RadialMouseButton.Right, true, 220, 210, false, now + 2000));
-                session.HandleMouseMove(223, 210, false, now + 2020);
+                session.HandleMouseMove(223, 210, false, now + 2010);
+                True(session.Machine.RightSequenceActive);
+                session.HandleMouseMove(224, 210, false, now + 2020);
                 receiver.Pump(500, () => receiver.DownCount >= 1);
                 Equal(1, receiver.DownCount);
                 Equal(0, receiver.UpCount);
                 True(receiver.Captured);
                 // 真实系统中物理 Up 由操作系统送达；此处放行判定为 false 后补发同向 Up 模拟送达。
-                True(!session.HandleMouseButton(RadialMouseButton.Right, false, 223, 210, false, now + 2060));
+                True(!session.HandleMouseButton(RadialMouseButton.Right, false, 224, 210, false, now + 2060));
                 Win32RightButtonReplayer.Send(RadialReplayKind.RightUpOnly);
                 receiver.Pump(500, () => receiver.UpCount >= 1);
                 Equal(1, receiver.DownCount);

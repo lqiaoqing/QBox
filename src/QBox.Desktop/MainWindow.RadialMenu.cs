@@ -269,7 +269,10 @@ public partial class MainWindow
         var window = _radialWindow;
         if (window == null || !window.IsVisible || _radialClosing) return;
         _radialClosing = true;
-        if (!animate || !_settings.RadialMenuAnimationEnabled || !SystemParameters.ClientAreaAnimation)
+        // 指针仍在轮盘上时直接隐藏，防止下一次按下命中即将消失的动画窗口。
+        var cursor = System.Windows.Forms.Cursor.Position;
+        if (!animate || !_settings.RadialMenuAnimationEnabled || !SystemParameters.ClientAreaAnimation ||
+            RadialMenuTracker.ContainsScreenPoint(cursor.X, cursor.Y))
         {
             FinishRadialClose();
             return;
@@ -283,6 +286,7 @@ public partial class MainWindow
         if (!_radialClosing) return;
         _radialWindow?.HideImmediately();
         RadialMenuTracker.Detach();
+        _hotkey?.RadialPanelHidden();
         _radialClosing = false;
         _radialPreviewMode = false;
         _radialSessionId = 0;
@@ -293,6 +297,7 @@ public partial class MainWindow
     {
         _radialWindow?.HideImmediately();
         RadialMenuTracker.Detach();
+        _hotkey?.RadialPanelHidden();
         _radialClosing = false;
         _radialPreviewMode = false;
         _radialSessionId = 0;

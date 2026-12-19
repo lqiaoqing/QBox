@@ -119,6 +119,8 @@ internal sealed class HotkeyRegistration : IDisposable
 
     public void SetRadialPreviewVisible(bool visible) => _radial.SetPreviewVisible(visible);
 
+    public void RadialPanelHidden() => _radial.PanelHidden();
+
     public bool IsRadialPanelActive(long sequenceId) => _radial.IsPanelSessionActive(sequenceId);
 
     public bool IsRadialExecutionAllowed(long generation) => _radial.IsExecutionAllowed(generation);

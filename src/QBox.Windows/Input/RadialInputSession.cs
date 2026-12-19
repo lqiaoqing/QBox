@@ -28,7 +28,7 @@ internal sealed class RadialInputSession
     public RadialInputStateMachine Machine { get; }
 
     public void Configure(bool enabled, string? controlKey, int holdMilliseconds, int dragThresholdX, int dragThresholdY,
-        int jitterTolerance = 2)
+        int jitterTolerance = 8)
     {
         var x = dragThresholdX > 0 ? dragThresholdX : 4;
         var y = dragThresholdY > 0 ? dragThresholdY : 4;
@@ -110,10 +110,10 @@ internal sealed class RadialInputSession
         Drain(work, timeMs);
     }
 
-    public void HandleRawRightState(bool available, bool down, long timeMs)
+    public void HandleRawRightState(bool available, bool down, long timeMs, nint device = 0)
     {
         var work = Begin();
-        Machine.OnAuxiliaryRightState(available, down, timeMs, work);
+        Machine.OnAuxiliaryRightState(available, down, timeMs, work, device);
         Drain(work, timeMs);
     }
 

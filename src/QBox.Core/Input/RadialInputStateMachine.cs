@@ -91,8 +91,6 @@ public sealed class RadialInputStateMachine
     private const int PollIntervalMs = 50;
     /// <summary>Raw Up 后等待 Hook Up 配对的确认截止；首轮沿用 30ms，不能用最后按下时间推断漏收。</summary>
     private const int AuxiliaryReleaseConfirmMs = 30;
-    /// <summary>Hook Up 先到后，忽略上一轮迟到 Raw Up 的时间窗口。</summary>
-    private const int AuxiliaryStaleWindowMs = 30;
     /// <summary>确认漏收后等待可能迟到的同一 Hook Up 的吞掉窗口。</summary>
     private const int LateHookUpWindowMs = 500;
 
@@ -111,7 +109,7 @@ public sealed class RadialInputStateMachine
     private readonly DoubleControlDetector _doubleCtrl = new();
 
     private RadialTriggerConfig _config = new(false, RadialMenuItems.ControlRightMouse, RadialMenuItems.DefaultHoldMilliseconds);
-    private int _dragThresholdX = 4, _dragThresholdY = 4, _jitterTolerance = 2;
+    private int _dragThresholdX = 4, _dragThresholdY = 4, _jitterTolerance = 8;
     private RadialPauseReason _pauseReasons;
     private bool _searchDoubleCtrl;
 
@@ -134,7 +132,7 @@ public sealed class RadialInputStateMachine
     private bool _auxReleasePending;
     private long _auxReleaseDeadline;
     private long _auxReleaseSequence;
-    private long _lastHookUpTimeMs = long.MinValue / 4;
+    private nint _auxDevice;
     private bool _lateUpExpected;
     private long _lateUpExpireMs;
 
@@ -176,6 +174,7 @@ public sealed class RadialInputStateMachine
     public long ActiveSequenceId => _activeSeqId;
     public string PhaseName => _phase.ToString();
     public bool AuxReleasePending => _auxReleasePending;
+    public string RightDecision { get; private set; } = "idle";
 
     /// <summary>仅当序列号与当前活动会话一致时返回 true，供 UI 丢弃过期显示/执行请求。</summary>
     public bool IsPanelSessionActive(long sequenceId) =>
@@ -470,12 +469,13 @@ public sealed class RadialInputStateMachine
         if (_phase != RightPhase.Candidate) return;
         var dx = Math.Abs(x - _rightDownX);
         var dy = Math.Abs(y - _rightDownY);
-        // 抖动容差为 X/Y 各 2 物理像素，并限制在系统拖动阈值以内，超过即判定拖动意图。
-        var limitX = Math.Max(1, Math.Min(_jitterTolerance, _dragThresholdX));
-        var limitY = Math.Max(1, Math.Min(_jitterTolerance, _dragThresholdY));
+        // 系统拖动边界以内允许手指轻微回摆；到达边界即交还，避免从其他对象开始拖动。
+        var limitX = Math.Min(_jitterTolerance, _dragThresholdX - 1);
+        var limitY = Math.Min(_jitterTolerance, _dragThresholdY - 1);
         if (dx <= limitX && dy <= limitY) return;
         if (IsRightTargetReliable(x, y))
         {
+            RightDecision = "drag";
             // 原命中对象仍有效：只补发一次 Down，后续移动与真实 Up 放行。
             _phase = RightPhase.HandbackPending;
             RequestReplay(RadialReplayKind.RightDownOnly, effects);
@@ -503,7 +503,7 @@ public sealed class RadialInputStateMachine
     /// 原始鼠标辅助校验：Hook Up 是正常释放的唯一权威，Raw Up 只登记同序列待复核信号，
     /// 不立即清空阶段、关闭面板、执行动作或取消待执行；收到后 30ms 无 Hook Up 才按阶段降级。
     /// </summary>
-    public void OnAuxiliaryRightState(bool available, bool down, long timeMs, List<RadialEffect> effects)
+    public void OnAuxiliaryRightState(bool available, bool down, long timeMs, List<RadialEffect> effects, nint device = 0)
     {
         _auxAvailable = available;
         if (!available)
@@ -516,19 +516,19 @@ public sealed class RadialInputStateMachine
         }
         if (down)
         {
+            // Raw Down 可早于 Hook Down。已经归属旧序列的边沿不能被下一轮借用。
+            if (_auxRightDown && _auxDownSequence == _activeSeqId && _phase != RightPhase.Idle &&
+                _auxDevice != device) return;
             _auxRightDown = true;
+            _auxDevice = device;
             _auxDownTimeMs = timeMs;
-            // 记录同轮辅助 Down 关联的序列，用于判别迟到的跨序列通知；钩子 Down 尚未到达时先登记时间。
             _auxDownSequence = _phase != RightPhase.Idle ? _activeSeqId : 0;
             return;
         }
+        // 到达时间不能证明释放归属。没有同设备、同序列按下的 Raw Up 不得取消当前长按。
+        if (!_auxRightDown || _auxDevice != device) return;
         _auxRightDown = false;
-        if (_phase == RightPhase.Idle) return;
-        // Hook Up 先到时忽略上一轮释放后迟到的 Raw Up，避免串到新序列；同轮辅助 Down 匹配时视为有效。
-        var sameRoundAuxDown = _auxDownSequence == _activeSeqId;
-        if (!sameRoundAuxDown && _rightDownTime >= _lastHookUpTimeMs &&
-            timeMs - _lastHookUpTimeMs <= AuxiliaryStaleWindowMs)
-            return;
+        if (_phase == RightPhase.Idle || _auxDownSequence != _activeSeqId) return;
         if (_auxReleasePending && _auxReleaseSequence == _activeSeqId) return; // 重复通知不延长确认截止
         _auxReleasePending = true;
         _auxReleaseDeadline = timeMs + AuxiliaryReleaseConfirmMs;
@@ -669,7 +669,7 @@ public sealed class RadialInputStateMachine
         {
             if (next == null || at < next) next = at;
         }
-        if (_phase == RightPhase.Candidate)
+        if (_phase == RightPhase.Candidate && !_auxReleasePending)
         {
             Consider(_rightDownTime + _rightHoldMs);
             Consider(nowMs + PollIntervalMs);
@@ -700,6 +700,7 @@ public sealed class RadialInputStateMachine
 
     private bool HandleRightDown(int x, int y, long timeMs, List<RadialEffect> effects)
     {
+        RightDecision = "busy";
         // 新的物理右键按下说明上一轮迟到的 Hook Up 不再可能到达，清除迟到吞掉期待。
         _lateUpExpected = false;
         // 任何非注入右键按下都中断 Ctrl 长按候选并清除双击候选；Ctrl 模式下右键按原生路径放行。
@@ -744,7 +745,9 @@ public sealed class RadialInputStateMachine
         _auxReleasePending = false;
         _auxReleaseDeadline = 0;
         // 辅助 Down 早于钩子 Down 到达时，按时间窗口关联到本轮新序列。
-        _auxDownSequence = _auxRightDown && timeMs - _auxDownTimeMs <= 100 ? _activeSeqId : 0;
+        if (_auxRightDown && _auxDownSequence == 0 && Math.Abs(timeMs - _auxDownTimeMs) <= 100)
+            _auxDownSequence = _activeSeqId;
+        RightDecision = "accepted";
         _lateUpExpected = false;
         _phase = RightPhase.Candidate;
         return true;
@@ -763,14 +766,12 @@ public sealed class RadialInputStateMachine
                 if (timeMs <= _lateUpExpireMs)
                 {
                     // 已降级序列的迟到 Hook Up：吞掉一次，避免向下游发送无配对抬起。
-                    _lastHookUpTimeMs = timeMs;
                     return true;
                 }
             }
             return false;
         }
         _lateUpExpected = false;
-        _lastHookUpTimeMs = timeMs;
         switch (_phase)
         {
             case RightPhase.Candidate:
@@ -870,7 +871,6 @@ public sealed class RadialInputStateMachine
                 // Down 已交付：放行真实 Up（不吞），单独检查下游捕获；仍捕获则停止接管并提示。
                 _phase = RightPhase.Idle;
                 _pendingReplayKind = RadialReplayKind.None;
-                _lastHookUpTimeMs = timeMs;
                 if (_probe.HasMouseCapture())
                     PauseRightForSession("右键抬起丢失且下游仍持有鼠标捕获", effects);
                 break;
@@ -903,30 +903,39 @@ public sealed class RadialInputStateMachine
     {
         foreground = 0;
         hitWindow = 0;
-        if (!_config.Enabled || _config.ControlKey != RadialMenuItems.ControlRightMouse) return false;
-        if (_rightPausedForSession || IsPaused) return false;
-        if (_probe.IsRightButtonSwapped()) return false;
-        if (_probe.IsAnyModifierDown() || _probe.IsAnyOtherMouseButtonDown()) return false;
-        if (_probe.HasMouseCapture()) return false;
+        if (!_config.Enabled || _config.ControlKey != RadialMenuItems.ControlRightMouse) return RejectRight("disabled-or-ctrl");
+        if (_rightPausedForSession || IsPaused) return RejectRight("paused");
+        if (_probe.IsRightButtonSwapped()) return RejectRight("swapped");
+        if (_probe.IsAnyModifierDown() || _probe.IsAnyOtherMouseButtonDown()) return RejectRight("chord");
+        if (_probe.HasMouseCapture()) return RejectRight("capture");
         foreground = _probe.GetForegroundWindow();
         hitWindow = _probe.HitTestWindow(x, y);
-        if (foreground == 0 || hitWindow == 0) return false;
-        if (!_probe.IsWindow(foreground) || !_probe.IsWindow(hitWindow)) return false;
-        return _probe.IsTargetEligible(foreground) && _probe.IsTargetEligible(hitWindow);
+        if (foreground == 0 || hitWindow == 0) return RejectRight("no-target");
+        if (!_probe.IsWindow(foreground) || !_probe.IsWindow(hitWindow)) return RejectRight("invalid-window");
+        if (!_probe.IsTargetEligible(foreground) || !_probe.IsTargetEligible(hitWindow)) return RejectRight("snapshot");
+        return true;
+    }
+
+    private bool RejectRight(string reason)
+    {
+        RightDecision = reason;
+        return false;
     }
 
     private bool IsRightTargetReliable(int x, int y)
     {
-        if (IsPaused || _rightPausedForSession) return false;
-        if (!_probe.IsWindow(_rightForeground) || !_probe.IsWindow(_rightHitWindow)) return false;
-        if (_probe.GetForegroundWindow() != _rightForeground) return false;
-        if (_probe.HitTestWindow(x, y) != _rightHitWindow) return false;
-        return _probe.IsTargetEligible(_rightHitWindow) && _probe.IsTargetEligible(_rightForeground);
+        if (IsPaused || _rightPausedForSession) return RejectRight("paused");
+        if (!_probe.IsWindow(_rightForeground) || !_probe.IsWindow(_rightHitWindow)) return RejectRight("destroyed");
+        if (_probe.GetForegroundWindow() != _rightForeground) return RejectRight("foreground-changed");
+        if (_probe.HitTestWindow(x, y) != _rightHitWindow) return RejectRight("hit-changed");
+        if (!_probe.IsTargetEligible(_rightHitWindow) || !_probe.IsTargetEligible(_rightForeground)) return RejectRight("snapshot");
+        return true;
     }
 
     private void CancelRightCandidateByCombo(int x, int y, List<RadialEffect> effects)
     {
         if (_phase != RightPhase.Candidate) return;
+        RightDecision = "combination";
         _doubleCtrl.ClearPending();
         if (IsRightTargetReliable(x, y))
         {

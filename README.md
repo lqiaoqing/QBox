@@ -10,9 +10,9 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **1.3.52**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **1.3.53**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
-1.3.52 修复审核复验发现的问题：Raw Up 仅登记待复核、Hook Up 作为正常释放唯一权威（30ms 确认截止），修复 Raw/Hook Up 顺序相反时长按松手关闭面板或短按丢失的问题；丢失释放按阶段降级并检查下游捕获；Ctrl 模式下右键会先取消 Ctrl 候选并清除双击候选；追踪改为异步写盘并记录序列号、Raw/Hook 事件、状态转换与关闭原因。
+1.3.53 改进快捷轮盘连续唤起。右键仍默认长按 0.5 秒，轻微移动按系统拖动阈值判定。上一轮迟到的鼠标释放通知不会再仅凭到达时间取消本轮长按。轮盘收起后立即刷新鼠标下方的目标窗口。
 
 1.3.44 恢复原版截图主工具栏和左侧栏的图标轮廓、尺寸与线宽，保留 1.3.43 的原生双 DIB 画布、工具栏布局、配色、阴影和选区控制点。设置 `QBOX_NATIVE_CAPTURE=0` 可回退到 WPF。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 
