@@ -30,6 +30,9 @@ internal sealed class NotesService
     private readonly DispatcherTimer _draftTimer;
     private NotesStore _store;
     private SqliteNoteLibrary? _sqlite;
+    private SqliteSyncEngine? _sqliteSync;
+    private ICloudNoteStore? _sqliteCloud;
+    private SyncStatusSnapshot _sqliteSyncStatus = SyncStatusSnapshot.Disabled;
     private bool _sqliteBlocked;
     private SyncCoordinator? _sync;
     private StoreWriteLock? _writeLock;
@@ -161,9 +164,10 @@ internal sealed class NotesService
     public string? LoadWarning => _loadWarning;
     public NoteDraft CurrentDraft => _draft;
     public SyncCoordinator? SyncCoordinator => _sync;
-    public bool IsSyncEnabled => _sync?.IsEnabled == true;
+    public SqliteSyncEngine? SqliteSyncEngine => _sqliteSync;
+    public bool IsSyncEnabled => _sync?.IsEnabled == true || (_sqliteSync != null && _sqliteCloud != null);
     public string? WriteLockError => _writeLockError;
-    public SyncStatusSnapshot SyncStatus => _sync?.Status ?? SyncStatusSnapshot.Disabled;
+    public SyncStatusSnapshot SyncStatus => _sqlite != null ? _sqliteSyncStatus : (_sync?.Status ?? SyncStatusSnapshot.Disabled);
 
     public void ConfigureSync(string backupRootDirectory, ICloudNoteStore? cloudClient = null)
     {
@@ -172,18 +176,40 @@ internal sealed class NotesService
         if (_sqliteBlocked)
         {
             _sync = null;
-            SyncStatusChanged?.Invoke(new SyncStatusSnapshot(SyncStateKind.Error, "速记库处于只读保护状态", _loadWarning ?? "已禁止写入与同步"));
+            _sqliteSync = null;
+            _sqliteCloud = null;
+            _sqliteSyncStatus = new SyncStatusSnapshot(SyncStateKind.Error, "速记库处于只读保护状态", _loadWarning ?? "已禁止写入与同步");
+            SyncStatusChanged?.Invoke(_sqliteSyncStatus);
             return;
         }
         if (_sqlite != null)
         {
             _sync = null;
-            SyncStatusChanged?.Invoke(new SyncStatusSnapshot(
-                SyncStateKind.Paused,
-                "已保存到本机，等待同步",
-                "第一阶段 SQLite 事务存储已就绪（暂未连接云端）",
-                _sqlite.Identity.MaskedAccount,
-                _sqlite.GetPendingOutbox().Length));
+            _sqliteCloud = cloudClient;
+            _sqliteSync ??= new SqliteSyncEngine(_sqlite);
+            var cp = _sqlite.GetCheckpoint();
+            var pending = _sqlite.GetPendingOutbox().Length;
+            var conflicts = _sqlite.GetOpenConflicts().Length;
+            var issues = _sqlite.GetOpenIntegrityIssues().Length;
+            if (issues > 0)
+            {
+                _sqliteSyncStatus = new SyncStatusSnapshot(SyncStateKind.IntegrityError, "无法核实云端，已暂停上传", $"存在 {issues} 项完整性异常", _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt);
+            }
+            else if (conflicts > 0)
+            {
+                _sqliteSyncStatus = new SyncStatusSnapshot(SyncStateKind.ConflictPending, $"{conflicts} 条需要确认", "存在并发编辑或删除冲突", _sqlite.Identity.MaskedAccount, pending, ConflictCount: conflicts, LastSuccessAt: cp.LastVerifiedAt);
+            }
+            else if (cloudClient != null)
+            {
+                _sqliteSyncStatus = pending > 0
+                    ? new SyncStatusSnapshot(SyncStateKind.Uploading, $"已保存到本机，{pending} 条待上传", "已接入 SQLite 同步引擎", _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt)
+                    : new SyncStatusSnapshot(SyncStateKind.Checking, "等待检查云端", "已接入 SQLite 同步引擎", _sqlite.Identity.MaskedAccount, 0, LastSuccessAt: cp.LastVerifiedAt);
+            }
+            else
+            {
+                _sqliteSyncStatus = new SyncStatusSnapshot(SyncStateKind.Paused, "已保存到本机，等待同步", "SQLite 同步引擎已就绪（尚未连接云端）", _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt);
+            }
+            SyncStatusChanged?.Invoke(_sqliteSyncStatus);
             return;
         }
         _writeLock?.Dispose();
@@ -201,6 +227,37 @@ internal sealed class NotesService
         SyncStatusChanged?.Invoke(_sync.Status);
     }
 
+    /// <summary>执行 SQLite 同步引擎的一轮双向同步，并把权威 SyncResult 推送给设置页/工作台/浮窗。</summary>
+    public async Task<SyncResult> SyncSqliteNowAsync(string account, bool allowCreateVault = false, CancellationToken ct = default)
+    {
+        if (_sqlite == null || _sqliteSync == null || _sqliteCloud == null)
+            return new SyncResult(SyncResultKind.Detached, "尚未配置 SQLite 云端连接");
+
+        var pendingBefore = _sqlite.GetPendingOutbox().Length;
+        _sqliteSyncStatus = new SyncStatusSnapshot(SyncStateKind.Checking, "正在检查云端", "核验提交链与依赖完整性", _sqlite.Identity.MaskedAccount, pendingBefore, LastSuccessAt: _sqlite.GetCheckpoint().LastVerifiedAt);
+        OnSyncStatusChanged(_sqliteSyncStatus);
+
+        var result = await _sqliteSync.RunRoundAsync(_sqliteCloud, account, allowCreateVault, cancellationToken: ct);
+        var cp = _sqlite.GetCheckpoint();
+        var pending = _sqlite.GetPendingOutbox().Length;
+        _sqliteSyncStatus = result.Kind switch
+        {
+            SyncResultKind.Verified => new SyncStatusSnapshot(SyncStateKind.Synced, "已同步", result.Message, _sqlite.Identity.MaskedAccount, 0, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.NeedsReview => new SyncStatusSnapshot(SyncStateKind.ConflictPending, $"{result.ConflictCount} 条需要确认", result.Message, _sqlite.Identity.MaskedAccount, pending, ConflictCount: result.ConflictCount, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.IntegrityBlocked => new SyncStatusSnapshot(SyncStateKind.IntegrityError, "无法核实云端，已暂停上传", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.Unauthorized => new SyncStatusSnapshot(SyncStateKind.AuthError, "需要重新授权", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.RateLimited => new SyncStatusSnapshot(SyncStateKind.RateLimited, "请求限流，稍后重试", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt, RetryAt: result.RetryAt),
+            SyncResultKind.Offline => new SyncStatusSnapshot(SyncStateKind.Offline, "网络不可达，已保存到本机", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.Pending => new SyncStatusSnapshot(SyncStateKind.Uploading, $"已保存到本机，{pending} 条待上传", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.Paused => new SyncStatusSnapshot(SyncStateKind.Paused, "已暂停同步", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            SyncResultKind.Detached => new SyncStatusSnapshot(SyncStateKind.Disabled, "仅保存在本机", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            _ => new SyncStatusSnapshot(SyncStateKind.Error, "同步未完成", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt)
+        };
+        OnSyncStatusChanged(_sqliteSyncStatus);
+        NotifyChanged();
+        return result;
+    }
+
     public void ShutdownSync()
     {
         if (_sync != null)
@@ -208,6 +265,8 @@ internal sealed class NotesService
             _sync.StatusChanged -= OnSyncStatusChanged;
             _sync.BumpSessionEpoch();
         }
+        _sqliteSync = null;
+        _sqliteCloud = null;
         _sqlite?.Dispose();
         _sqlite = null;
         _writeLock?.Dispose();

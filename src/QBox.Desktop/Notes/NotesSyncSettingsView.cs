@@ -220,6 +220,12 @@ internal sealed class NotesSyncSettingsView : Border
             return;
         }
 
+        if (_notes.IsSyncEnabled && _notes.IsSqliteActive && _notes.ActiveSqliteLibrary != null && !_wizardOpen)
+        {
+            RenderSqliteConnectedView(status);
+            return;
+        }
+
         if (!_wizardOpen)
         {
             RenderDisconnectedView();
@@ -256,6 +262,115 @@ internal sealed class NotesSyncSettingsView : Border
         buttons.Children.Add(learnBtn);
         wrap.Children.Add(buttons);
         _bodyHost.Children.Add(wrap);
+    }
+
+    private void RenderSqliteConnectedView(SyncStatusSnapshot status)
+    {
+        var lib = _notes.ActiveSqliteLibrary!;
+        var identity = lib.Identity;
+        var metrics = lib.GetMetrics();
+        var cp = lib.GetCheckpoint();
+
+        var statsCard = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(18, 16, 18, 16),
+            Padding = new Thickness(0, 14, 0, 14)
+        };
+        statsCard.SetResourceReference(BackgroundProperty, "WarmResult");
+        statsCard.Child = _isNarrow
+            ? BuildNarrowStatsGrid(metrics.ActiveCards, metrics.UniqueImages, metrics.TrashCards, metrics.PendingRevisions)
+            : BuildWideStatsGrid(metrics.ActiveCards, metrics.UniqueImages, metrics.TrashCards, metrics.PendingRevisions);
+        _bodyHost.Children.Add(statsCard);
+
+        _bodyHost.Children.Add(BuildMetaRow("坚果云账号", identity.MaskedAccount, extraControl: null));
+        _bodyHost.Children.Add(BuildMetaRow("当前设备", identity.DeviceAlias, extraControl: null));
+        _bodyHost.Children.Add(BuildMetaRow("上次成功同步", FormatAbsoluteSyncTime(cp.LastVerifiedAt), extraControl: null));
+
+        if (status.State is SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error or SyncStateKind.ConflictPending)
+        {
+            var alertBar = new Border
+            {
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(18, 10, 18, 10)
+            };
+            alertBar.SetResourceReference(BackgroundProperty, "WarmDangerSurface");
+            alertBar.SetResourceReference(BorderBrushProperty, "WarmBorder");
+            var alertText = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(status.Detail) ? status.Title : status.Detail,
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap
+            };
+            alertText.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
+            alertBar.Child = alertText;
+            _bodyHost.Children.Add(alertBar);
+        }
+
+        var actionBar = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(18, 16, 18, 16)
+        };
+        actionBar.SetResourceReference(BorderBrushProperty, "WarmBorder");
+
+        var leftRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var syncBtn = MakeButton("立即同步", primary: true, async (_, _) =>
+        {
+            var saved = _credentialStore.Load();
+            if (saved == null || string.IsNullOrWhiteSpace(saved.Account))
+            {
+                MessageBox.Show("当前尚未保存坚果云账号凭据，请先完成连接授权。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            await _notes.SyncSqliteNowAsync(saved.Account, allowCreateVault: false);
+            Render();
+        });
+        syncBtn.Margin = new Thickness(0, 0, 8, 0);
+        leftRow.Children.Add(syncBtn);
+
+        var backupBtn = MakeButton("创建备份", primary: false, (_, _) =>
+        {
+            var backupDir = Path.Combine(lib.LibraryDirectory, "..", "backups");
+            var res = lib.CreateOnlineBackupBundle(backupDir, "manual", isProtected: true);
+            MessageBox.Show(res.Success ? $"已创建一致性备份：{res.BackupDirectory}" : (res.ErrorMessage ?? "备份失败"), "在线备份", MessageBoxButton.OK, res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        });
+        backupBtn.Margin = new Thickness(0, 0, 8, 0);
+        leftRow.Children.Add(backupBtn);
+
+        var trialBtn = MakeButton("试还原检查", primary: false, (_, _) =>
+        {
+            var backupRoot = Path.Combine(lib.LibraryDirectory, "..", "backups");
+            if (!Directory.Exists(backupRoot))
+            {
+                MessageBox.Show("尚未找到在线备份目录，请先创建备份。", "试还原检查", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var latest = Directory.GetDirectories(backupRoot).OrderByDescending(d => d, StringComparer.Ordinal).FirstOrDefault();
+            if (latest == null)
+            {
+                MessageBox.Show("未找到可用备份快照。", "试还原检查", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var trialDir = Path.Combine(Path.GetTempPath(), "qbox-trial-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var tr = QBox.Notes.Storage.SqliteNoteLibrary.VerifyAndTrialRestoreBackup(latest, trialDir);
+                MessageBox.Show(tr.Success ? $"试还原通过：可恢复 {tr.Cards.Length} 张卡片（未修改在线库）" : tr.Message, "试还原检查", MessageBoxButton.OK, tr.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+            finally
+            {
+                if (Directory.Exists(trialDir)) Directory.Delete(trialDir, recursive: true);
+            }
+        });
+        trialBtn.Margin = new Thickness(0, 0, 8, 0);
+        leftRow.Children.Add(trialBtn);
+
+        var disconnectBtn = MakeButton("断开", primary: false, (_, _) => ConfirmAndDisconnect());
+        leftRow.Children.Add(disconnectBtn);
+
+        actionBar.Child = leftRow;
+        _bodyHost.Children.Add(actionBar);
     }
 
     private void RenderConnectedView(SyncStatusSnapshot status)
@@ -680,6 +795,8 @@ internal sealed class NotesSyncSettingsView : Border
         _activeCts?.Cancel();
         _notes.SyncCoordinator?.Disconnect();
         _credentialStore.Clear();
+        if (_notes.IsSqliteActive)
+            _notes.ConfigureSync(Path.Combine(_notes.StorageDirectory, "..", "backups"), cloudClient: null);
         _onEnabledChanged(false);
         Render();
     }

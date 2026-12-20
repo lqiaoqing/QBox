@@ -5,7 +5,7 @@ namespace QBox.Notes.Storage;
 
 /// <summary>
 /// QBox 2.1.4 第三阶段：基于 SqliteNoteLibrary 与 ICloudNoteStore 的最小可靠双向同步执行器。
-/// 不依赖 NotesStore 或旧 JSON 队列；统一返回结构化 SyncResult，仅 Verified 推进最后成功时间。
+/// 严格复用 SyncCanonical 既有坚果云协议路径与提交摘要格式；不依赖 NotesStore 或旧 JSON 队列。
 /// </summary>
 public sealed class SqliteSyncEngine
 {
@@ -18,13 +18,14 @@ public sealed class SqliteSyncEngine
     }
 
     private static string VaultManifestPath => SyncProtocolConstants.RemoteRootPrefix + SyncProtocolConstants.VaultManifestFileName;
-    private static string CommitPath(long seq) => $"{SyncProtocolConstants.RemoteRootPrefix}commits/{(seq - 1) / SyncProtocolConstants.CommitsPerBucket:D6}/{seq:D6}.json";
-    private static string PackPath(string sha) => $"{SyncProtocolConstants.RemoteRootPrefix}packs/{sha[..2]}/{sha[2..4]}/{sha}.json";
-    private static string BlobPath(string sha, string ext)
+    private static string CommitBucketDir(string vaultId, long seq)
     {
-        var cleanExt = string.IsNullOrWhiteSpace(ext) ? ".png" : (ext.StartsWith('.') ? ext.ToLowerInvariant() : "." + ext.ToLowerInvariant());
-        return $"{SyncProtocolConstants.RemoteRootPrefix}assets/{sha[..2]}/{sha[2..4]}/{sha}{cleanExt}";
+        var bucket = (seq - 1) / SyncProtocolConstants.CommitsPerBucket;
+        return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/commits/{bucket:D6}/";
     }
+    private static string CommitPath(string vaultId, long seq) => SyncCanonical.BuildCommitRemotePath(vaultId, seq);
+    private static string PackPath(string vaultId, string sha) => SyncCanonical.BuildPackRemotePath(vaultId, sha);
+    private static string BlobPath(string vaultId, string sha) => SyncCanonical.BuildAssetRemotePath(vaultId, sha);
 
     /// <summary>
     /// 执行一轮“先核验 → 先拉后推 → 尾部复核”双向同步；同一库同一时刻只允许一轮执行。
@@ -46,12 +47,12 @@ public sealed class SqliteSyncEngine
             if (!string.Equals(identity.AccountFingerprint, expectedFp, StringComparison.Ordinal))
                 return new(SyncResultKind.Unauthorized, "当前账号与本地资料库归属不匹配，已阻止同步", ErrorCode: "ACCOUNT_MISMATCH");
 
-            // 1. 只读核对根与 vault.json，严格区分新库、401/403/409 及其他异常。
-            var vaultCheck = await EnsureOrVerifyVaultAsync(cloud, identity.VaultId, allowCreateVault, cancellationToken);
-            if (vaultCheck != null) return vaultCheck;
+            // 1. 只读核对根、vault.json 与布局唯一性，严格区分新库、401/403/409 及双布局并存。
+            var (vaultErr, vaultHash) = await EnsureOrVerifyVaultAsync(cloud, identity.VaultId, allowCreateVault, cancellationToken);
+            if (vaultErr != null) return vaultErr;
 
-            // 2. 先拉取并连续校验远端提交链（缺号、回滚、缺包、缺图、摘要篡改一律阻断并冻结成功时间）。
-            var pullResult = await PullAndVerifyAsync(cloud, identity, cancellationToken);
+            // 2. 先拉取并连续校验远端提交链（缺号、缺包、缺图、摘要篡改一律阻断并冻结成功时间）。
+            var pullResult = await PullAndVerifyAsync(cloud, identity, vaultHash, cancellationToken);
             if (pullResult != null) return pullResult;
 
             // 3. 若当前存在未解决冲突或完整性问题，绝不发布覆盖，直接返回对应状态。
@@ -64,7 +65,7 @@ public sealed class SqliteSyncEngine
                 return new(SyncResultKind.NeedsReview, $"存在 {openConflicts.Length} 处并发冲突待确认，未发布覆盖", _library.GetCheckpoint().VerifiedCursorSeq, _library.GetPendingOutbox().Length, openConflicts.Length);
 
             // 4. 推送本机待发队列（先图 → 后 4 MiB 分包 → 最后条件只创建提交；竞争失败时先拉再重试）。
-            var pushResult = await PushPendingWithRetryAsync(cloud, identity, maxPushRetries, cancellationToken);
+            var pushResult = await PushPendingWithRetryAsync(cloud, identity, vaultHash, maxPushRetries, cancellationToken);
             if (pushResult != null) return pushResult;
 
             // 5. 最终复核 Verified 门禁：队列空 + 无冲突 + 无开放完整性问题。
@@ -92,68 +93,74 @@ public sealed class SqliteSyncEngine
         }
     }
 
-    private async Task<SyncResult?> EnsureOrVerifyVaultAsync(ICloudNoteStore cloud, string vaultId, bool allowCreateVault, CancellationToken ct)
+    private async Task<(SyncResult? Error, string VaultHash)> EnsureOrVerifyVaultAsync(ICloudNoteStore cloud, string vaultId, bool allowCreateVault, CancellationToken ct)
     {
         var probe = await cloud.ProbeRootAsync(ct);
         if (probe.Status == CloudGetStatus.AuthError)
-            return new(SyncResultKind.Unauthorized, "云端授权失败（401/403），请重新授权", ErrorCode: $"HTTP_{probe.HttpStatusCode}");
+            return (new(SyncResultKind.Unauthorized, "云端授权失败（401/403），请重新授权", ErrorCode: $"HTTP_{probe.HttpStatusCode}"), "");
         if (probe.Status == CloudGetStatus.RateLimited)
-            return new(SyncResultKind.RateLimited, "云端限流，已保留待发队列", RetryAt: probe.RetryAfter);
+            return (new(SyncResultKind.RateLimited, "云端限流，已保留待发队列", RetryAt: probe.RetryAfter), "");
         if (probe.Status == CloudGetStatus.NetworkError)
-            return new(SyncResultKind.Offline, "网络不可达，仅保存在本机");
+            return (new(SyncResultKind.Offline, "网络不可达，仅保存在本机"), "");
         if (probe.Status is CloudGetStatus.InvalidResponse or CloudGetStatus.ServerError)
-            return new(SyncResultKind.Failed, $"云端探测异常（HTTP {probe.HttpStatusCode}），未视为空库", ErrorCode: $"HTTP_{probe.HttpStatusCode}");
+            return (new(SyncResultKind.Failed, $"云端探测异常（HTTP {probe.HttpStatusCode}），未视为空库", ErrorCode: $"HTTP_{probe.HttpStatusCode}"), "");
 
         var manifestGet = await cloud.GetAsync(VaultManifestPath, ct);
         if (manifestGet.Status == CloudGetStatus.AuthError)
-            return new(SyncResultKind.Unauthorized, "读取 vault.json 授权失败", ErrorCode: $"HTTP_{manifestGet.HttpStatusCode}");
+            return (new(SyncResultKind.Unauthorized, "读取 vault.json 授权失败", ErrorCode: $"HTTP_{manifestGet.HttpStatusCode}"), "");
         if (manifestGet.Status == CloudGetStatus.RateLimited)
-            return new(SyncResultKind.RateLimited, "读取 vault.json 被限流", RetryAt: manifestGet.RetryAfter);
+            return (new(SyncResultKind.RateLimited, "读取 vault.json 被限流", RetryAt: manifestGet.RetryAfter), "");
         if (manifestGet.Status == CloudGetStatus.NetworkError)
-            return new(SyncResultKind.Offline, "网络不可达，无法核对云库");
+            return (new(SyncResultKind.Offline, "网络不可达，无法核对云库"), "");
         if (manifestGet.Status is CloudGetStatus.InvalidResponse or CloudGetStatus.ServerError)
-            return new(SyncResultKind.Failed, $"读取 vault.json 异常（HTTP {manifestGet.HttpStatusCode}）", ErrorCode: $"HTTP_{manifestGet.HttpStatusCode}");
+            return (new(SyncResultKind.Failed, $"读取 vault.json 异常（HTTP {manifestGet.HttpStatusCode}）", ErrorCode: $"HTTP_{manifestGet.HttpStatusCode}"), "");
+
+        // 检测无 vaultId 旧错位布局并存风险，避免双布局并存静默写错目录。
+        var legacyFlatCheck = await cloud.ListDirectoryAsync(SyncProtocolConstants.RemoteRootPrefix + "commits/", ct);
+        if (legacyFlatCheck.Success && legacyFlatCheck.RelativeNames.Length > 0)
+            return (new(SyncResultKind.IntegrityBlocked, "检测到不兼容的无 vaultId 云端目录布局，已停止写入", ErrorCode: "LAYOUT_CONFLICT"), "");
 
         if (manifestGet.Status == CloudGetStatus.NotFound)
         {
             if (!allowCreateVault)
-                return new(SyncResultKind.Detached, "云端尚未创建同步库，未自动上传", ErrorCode: "VAULT_MISSING");
+                return (new(SyncResultKind.Detached, "云端尚未创建同步库，未自动上传", ErrorCode: "VAULT_MISSING"), "");
 
             await cloud.EnsureCollectionAsync(SyncProtocolConstants.RemoteRootPrefix, ct);
-            await cloud.EnsureCollectionAsync(SyncProtocolConstants.RemoteRootPrefix + "commits/", ct);
-            await cloud.EnsureCollectionAsync(SyncProtocolConstants.RemoteRootPrefix + "packs/", ct);
-            await cloud.EnsureCollectionAsync(SyncProtocolConstants.RemoteRootPrefix + "assets/", ct);
+            await cloud.EnsureCollectionAsync($"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/", ct);
+            await cloud.EnsureCollectionAsync($"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/commits/", ct);
+            await cloud.EnsureCollectionAsync($"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/packs/", ct);
+            await cloud.EnsureCollectionAsync($"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/assets/", ct);
 
             var manifest = new VaultManifest(SyncProtocolConstants.SchemaVersion, vaultId, cloud.CreateMode, DateTimeOffset.UtcNow);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, SyncCanonical.JsonOptions);
             var put = await cloud.PutImmutableAsync(VaultManifestPath, bytes, "application/json", ct);
             if (put.Status == CloudPutStatus.AuthError)
-                return new(SyncResultKind.Unauthorized, "创建 vault.json 授权失败");
+                return (new(SyncResultKind.Unauthorized, "创建 vault.json 授权失败"), "");
             if (put.Status == CloudPutStatus.RateLimited)
-                return new(SyncResultKind.RateLimited, "创建 vault.json 被限流", RetryAt: put.RetryAfter);
+                return (new(SyncResultKind.RateLimited, "创建 vault.json 被限流", RetryAt: put.RetryAfter), "");
             if (put.Status == CloudPutStatus.ConflictDifferent)
-                return new(SyncResultKind.IntegrityBlocked, "远端已存在不同 vault.json，已阻止覆盖", ErrorCode: "VAULT_CONFLICT");
+                return (new(SyncResultKind.IntegrityBlocked, "远端已存在不同 vault.json，已阻止覆盖", ErrorCode: "VAULT_CONFLICT"), "");
             if (put.Status is not (CloudPutStatus.Created or CloudPutStatus.AlreadyExistedMatch))
-                return new(SyncResultKind.Failed, $"创建 vault.json 失败（{put.Status}）", ErrorCode: $"HTTP_{put.HttpStatusCode}");
-            return null;
+                return (new(SyncResultKind.Failed, $"创建 vault.json 失败（{put.Status}）", ErrorCode: $"HTTP_{put.HttpStatusCode}"), "");
+            return (null, SyncCanonical.ComputeSha256Hex(bytes));
         }
 
         var remoteManifest = JsonSerializer.Deserialize<VaultManifest>(manifestGet.Content!, SyncCanonical.JsonOptions);
         if (remoteManifest == null || !string.Equals(remoteManifest.VaultId, vaultId, StringComparison.Ordinal))
-            return new(SyncResultKind.IntegrityBlocked, "云端 vault.json 标识不匹配，已阻止读写", ErrorCode: "VAULT_MISMATCH");
-        return null;
+            return (new(SyncResultKind.IntegrityBlocked, "云端 vault.json 标识不匹配，已阻止读写", ErrorCode: "VAULT_MISMATCH"), "");
+        return (null, SyncCanonical.ComputeSha256Hex(manifestGet.Content!));
     }
 
-    private async Task<SyncResult?> PullAndVerifyAsync(ICloudNoteStore cloud, NoteLibraryIdentity identity, CancellationToken ct)
+    private async Task<SyncResult?> PullAndVerifyAsync(ICloudNoteStore cloud, NoteLibraryIdentity identity, string vaultHash, CancellationToken ct)
     {
         var cp = _library.GetCheckpoint();
         var nextSeq = cp.VerifiedCursorSeq + 1;
-        var prevHash = cp.VerifiedLastHash;
+        var prevHash = cp.VerifiedCursorSeq == 0 ? vaultHash : cp.VerifiedLastHash;
 
-        // 尾部锚点复核：确认上次已认可的尾部提交仍在云端且摘要未变。
+        // 1. 尾部锚点与依赖完整复核：提交摘要 + 引用包 + 引用图片缺一不可。
         if (cp.VerifiedCursorSeq > 0)
         {
-            var tailGet = await cloud.GetAsync(CommitPath(cp.VerifiedCursorSeq), ct);
+            var tailGet = await cloud.GetAsync(CommitPath(identity.VaultId, cp.VerifiedCursorSeq), ct);
             if (tailGet.Status == CloudGetStatus.NotFound)
             {
                 _library.RecordIntegrityIssue(new($"tail-missing-{cp.VerifiedCursorSeq}", DateTimeOffset.UtcNow, "tail-commit-missing", $"远端尾部提交 {cp.VerifiedCursorSeq} 缺失", cp.VerifiedCursorSeq, false));
@@ -172,14 +179,21 @@ public sealed class SqliteSyncEngine
                 _library.RecordIntegrityIssue(new($"tail-tampered-{cp.VerifiedCursorSeq}", DateTimeOffset.UtcNow, "tail-commit-tampered", $"远端尾部提交 {cp.VerifiedCursorSeq} 摘要不符", cp.VerifiedCursorSeq, false));
                 return new(SyncResultKind.IntegrityBlocked, $"云端尾部提交 #{cp.VerifiedCursorSeq} 摘要被篡改", cp.VerifiedCursorSeq, ErrorCode: "TAIL_TAMPERED");
             }
+
+            var tailDepErr = await VerifyCommitDependenciesAsync(cloud, identity.VaultId, cp.VerifiedCursorSeq, tailGet.Content, ct);
+            if (tailDepErr != null) return tailDepErr;
         }
 
-        // 连续拉取新提交。
+        // 2. 连续拉取新提交；遇 404 时探测同桶是否存在更高序号提交（防止缺号被误判为尾部！）。
         while (true)
         {
-            var get = await cloud.GetAsync(CommitPath(nextSeq), ct);
+            var get = await cloud.GetAsync(CommitPath(identity.VaultId, nextSeq), ct);
             if (get.Status == CloudGetStatus.NotFound)
-                break; // 已到达当前可见尾部。
+            {
+                var gapErr = await CheckForSequenceGapAsync(cloud, identity.VaultId, nextSeq, ct);
+                if (gapErr != null) return gapErr;
+                break; // 已确认到达当前连续尾部。
+            }
             if (get.Status == CloudGetStatus.NetworkError)
                 return new(SyncResultKind.Offline, "拉取中断（网络不可达）", _library.GetCheckpoint().VerifiedCursorSeq);
             if (get.Status == CloudGetStatus.RateLimited)
@@ -208,7 +222,7 @@ public sealed class SqliteSyncEngine
             var verifiedBlobs = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             foreach (var pRef in commit.Packs)
             {
-                var pGet = await cloud.GetAsync(PackPath(pRef.Sha256), ct);
+                var pGet = await cloud.GetAsync(PackPath(identity.VaultId, pRef.Sha256), ct);
                 if (pGet.Status != CloudGetStatus.Found || pGet.Content == null || pGet.Content.Length != pRef.ByteLength || !SyncCanonical.VerifySha256(pGet.Content, pRef.Sha256))
                 {
                     _library.RecordIntegrityIssue(new($"pack-bad-{nextSeq}-{pRef.Sha256[..8]}", DateTimeOffset.UtcNow, "pack-missing-or-corrupt", $"提交 #{nextSeq} 引用的修订包缺失或损坏", nextSeq, false));
@@ -229,13 +243,7 @@ public sealed class SqliteSyncEngine
                         {
                             var sha = a.Sha256.ToLowerInvariant();
                             if (verifiedBlobs.ContainsKey(sha)) continue;
-                            var local = _library.GetVerifiedBlob(sha);
-                            if (local != null && local.Length == a.ByteLength)
-                            {
-                                verifiedBlobs[sha] = local;
-                                continue;
-                            }
-                            var aGet = await cloud.GetAsync(BlobPath(sha, a.Extension), ct);
+                            var aGet = await cloud.GetAsync(BlobPath(identity.VaultId, sha), ct);
                             if (aGet.Status != CloudGetStatus.Found || aGet.Content == null || aGet.Content.Length != a.ByteLength || !SyncCanonical.VerifySha256(aGet.Content, sha))
                             {
                                 _library.RecordIntegrityIssue(new($"blob-bad-{nextSeq}-{sha[..8]}", DateTimeOffset.UtcNow, "blob-missing-or-corrupt", $"提交 #{nextSeq} 引用的图片缺失或损坏", nextSeq, false));
@@ -256,7 +264,71 @@ public sealed class SqliteSyncEngine
         return null;
     }
 
-    private async Task<SyncResult?> PushPendingWithRetryAsync(ICloudNoteStore cloud, NoteLibraryIdentity identity, int maxRetries, CancellationToken ct)
+    private async Task<SyncResult?> VerifyCommitDependenciesAsync(ICloudNoteStore cloud, string vaultId, long seq, byte[] commitBytes, CancellationToken ct)
+    {
+        SyncCommit? commit;
+        try { commit = JsonSerializer.Deserialize<SyncCommit>(commitBytes, SyncCanonical.JsonOptions); }
+        catch { commit = null; }
+        if (commit == null || commit.Seq != seq || !string.Equals(commit.VaultId, vaultId, StringComparison.Ordinal))
+        {
+            _library.RecordIntegrityIssue(new($"tail-parse-{seq}", DateTimeOffset.UtcNow, "tail-commit-invalid", $"尾部提交 #{seq} 无法解析", seq, false));
+            return new(SyncResultKind.IntegrityBlocked, $"尾部提交 #{seq} 内容无效", seq, ErrorCode: "TAIL_INVALID");
+        }
+
+        foreach (var pRef in commit.Packs)
+        {
+            var pGet = await cloud.GetAsync(PackPath(vaultId, pRef.Sha256), ct);
+            if (pGet.Status != CloudGetStatus.Found || pGet.Content == null || pGet.Content.Length != pRef.ByteLength || !SyncCanonical.VerifySha256(pGet.Content, pRef.Sha256))
+            {
+                _library.RecordIntegrityIssue(new($"tail-pack-bad-{seq}-{pRef.Sha256[..8]}", DateTimeOffset.UtcNow, "tail-pack-missing-or-corrupt", $"尾部提交 #{seq} 引用的修订包缺失或损坏", seq, false));
+                return new(SyncResultKind.IntegrityBlocked, $"云端尾部提交 #{seq} 的修订包缺失或损坏，已暂停上传", seq, ErrorCode: "TAIL_PACK_INVALID");
+            }
+            SyncPack? pack;
+            try { pack = JsonSerializer.Deserialize<SyncPack>(pGet.Content, SyncCanonical.JsonOptions); }
+            catch { pack = null; }
+            if (pack == null)
+            {
+                _library.RecordIntegrityIssue(new($"tail-pack-parse-{seq}", DateTimeOffset.UtcNow, "tail-pack-invalid", $"尾部提交 #{seq} 修订包无法解析", seq, false));
+                return new(SyncResultKind.IntegrityBlocked, $"云端尾部提交 #{seq} 修订包损坏", seq, ErrorCode: "TAIL_PACK_INVALID");
+            }
+
+            foreach (var rev in pack.Revisions)
+            {
+                if (rev.Card?.AssetRefs == null) continue;
+                foreach (var a in rev.Card.AssetRefs)
+                {
+                    var sha = a.Sha256.ToLowerInvariant();
+                    var aGet = await cloud.GetAsync(BlobPath(vaultId, sha), ct);
+                    if (aGet.Status != CloudGetStatus.Found || aGet.Content == null || aGet.Content.Length != a.ByteLength || !SyncCanonical.VerifySha256(aGet.Content, sha))
+                    {
+                        _library.RecordIntegrityIssue(new($"tail-blob-bad-{seq}-{sha[..8]}", DateTimeOffset.UtcNow, "tail-blob-missing-or-corrupt", $"尾部提交 #{seq} 引用的图片缺失或损坏", seq, false));
+                        return new(SyncResultKind.IntegrityBlocked, $"云端尾部提交 #{seq} 的图片缺失或损坏，已暂停上传", seq, ErrorCode: "TAIL_BLOB_INVALID");
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private async Task<SyncResult?> CheckForSequenceGapAsync(ICloudNoteStore cloud, string vaultId, long missingSeq, CancellationToken ct)
+    {
+        var list = await cloud.ListDirectoryAsync(CommitBucketDir(vaultId, missingSeq), ct);
+        if (!list.Success)
+            return null;
+
+        foreach (var rawName in list.RelativeNames)
+        {
+            var fileName = Path.GetFileNameWithoutExtension(rawName.TrimEnd('/'));
+            if (long.TryParse(fileName, out var foundSeq) && foundSeq > missingSeq)
+            {
+                _library.RecordIntegrityIssue(new($"commit-gap-{missingSeq}", DateTimeOffset.UtcNow, "commit-seq-gap", $"检测到提交缺号：缺少 #{missingSeq}，但远端已存在 #{foundSeq}", missingSeq, false));
+                return new(SyncResultKind.IntegrityBlocked, $"检测到云端提交缺号（缺少 #{missingSeq}，存在 #{foundSeq}），已停止推进", _library.GetCheckpoint().VerifiedCursorSeq, ErrorCode: "COMMIT_GAP");
+            }
+        }
+        return null;
+    }
+
+    private async Task<SyncResult?> PushPendingWithRetryAsync(ICloudNoteStore cloud, NoteLibraryIdentity identity, string vaultHash, int maxRetries, CancellationToken ct)
     {
         for (var attempt = 0; attempt < Math.Max(1, maxRetries); attempt++)
         {
@@ -271,7 +343,7 @@ public sealed class SqliteSyncEngine
                 {
                     var sha = a.Sha256.ToLowerInvariant();
                     var bytes = batch.RequiredBlobs[sha];
-                    var put = await cloud.PutImmutableAsync(BlobPath(sha, a.Extension), bytes, "application/octet-stream", ct);
+                    var put = await cloud.PutImmutableAsync(BlobPath(identity.VaultId, sha), bytes, "application/octet-stream", ct);
                     var err = CheckPutError(put, "图片");
                     if (err != null) return err;
                 }
@@ -303,11 +375,12 @@ public sealed class SqliteSyncEngine
             // 3. 构造提交并标记 in-flight 后条件只创建。
             var cp = _library.GetCheckpoint();
             var targetSeq = cp.VerifiedCursorSeq + 1;
-            var batchDigest = SyncCanonical.ComputeSha256Hex(string.Join('|', packRefs.Select(p => p.Sha256)));
-            var commit = new SyncCommit(SyncProtocolConstants.SchemaVersion, identity.VaultId, targetSeq, cp.VerifiedLastHash, batch.BatchId, [.. packRefs], batchDigest, DateTimeOffset.UtcNow);
+            var prevHash = cp.VerifiedCursorSeq == 0 ? vaultHash : cp.VerifiedLastHash;
+            var batchDigest = SyncCanonical.ComputeBatchDigest(packRefs);
+            var commit = new SyncCommit(SyncProtocolConstants.SchemaVersion, identity.VaultId, targetSeq, prevHash, batch.BatchId, [.. packRefs], batchDigest, DateTimeOffset.UtcNow);
             var commitBytes = JsonSerializer.SerializeToUtf8Bytes(commit, SyncCanonical.JsonOptions);
             var commitHash = SyncCanonical.ComputeSha256Hex(commitBytes);
-            var commitPath = CommitPath(targetSeq);
+            var commitPath = CommitPath(identity.VaultId, targetSeq);
             var revIds = batch.Revisions.Select(r => r.RevisionId).ToArray();
 
             _library.MarkOutboxInFlight(batch.BatchId, revIds, "publishing");
@@ -319,7 +392,7 @@ public sealed class SqliteSyncEngine
                 var check = await cloud.GetAsync(commitPath, ct);
                 if (check.Status == CloudGetStatus.Found && check.Content != null && SyncCanonical.VerifySha256(check.Content, commitHash))
                 {
-                    _library.AcknowledgePublished(batch.LocalStoreId, batch.BatchId, targetSeq, commitHash, cp.VerifiedLastHash, revIds, markVerifiedTime: false);
+                    _library.AcknowledgePublished(batch.LocalStoreId, batch.BatchId, targetSeq, commitHash, prevHash, revIds, markVerifiedTime: false);
                     continue;
                 }
                 return new(SyncResultKind.Offline, "上传结果不明（网络中断），已保留待发队列供下次核查", cp.VerifiedCursorSeq, _library.GetPendingOutbox().Length);
@@ -328,7 +401,7 @@ public sealed class SqliteSyncEngine
             // 竞争失败（另一台设备已抢先写入该槽位）：先拉取胜者并合并，再重试下一槽位！
             if (putCommit.Status == CloudPutStatus.ConflictDifferent)
             {
-                var pullErr = await PullAndVerifyAsync(cloud, identity, ct);
+                var pullErr = await PullAndVerifyAsync(cloud, identity, vaultHash, ct);
                 if (pullErr != null) return pullErr;
                 if (_library.GetOpenConflicts().Length > 0)
                     return new(SyncResultKind.NeedsReview, "竞争合并发现冲突，已保留两份版本等待确认", _library.GetCheckpoint().VerifiedCursorSeq, _library.GetPendingOutbox().Length, _library.GetOpenConflicts().Length);
@@ -343,7 +416,7 @@ public sealed class SqliteSyncEngine
             if (verifyGet.Status != CloudGetStatus.Found || verifyGet.Content == null || !SyncCanonical.VerifySha256(verifyGet.Content, commitHash))
                 return new(SyncResultKind.IntegrityBlocked, "远端提交回读校验失败，未清空待发队列", cp.VerifiedCursorSeq, _library.GetPendingOutbox().Length, ErrorCode: "COMMIT_VERIFY_FAILED");
 
-            _library.AcknowledgePublished(batch.LocalStoreId, batch.BatchId, targetSeq, commitHash, cp.VerifiedLastHash, revIds, markVerifiedTime: false);
+            _library.AcknowledgePublished(batch.LocalStoreId, batch.BatchId, targetSeq, commitHash, prevHash, revIds, markVerifiedTime: false);
         }
 
         var left = _library.GetPendingOutbox().Length;
@@ -354,7 +427,7 @@ public sealed class SqliteSyncEngine
     {
         var packBytes = JsonSerializer.SerializeToUtf8Bytes(new SyncPack(SyncProtocolConstants.SchemaVersion, vaultId, batchId, [.. chunk]), SyncCanonical.JsonOptions);
         var sha = SyncCanonical.ComputeSha256Hex(packBytes);
-        var put = await cloud.PutImmutableAsync(PackPath(sha), packBytes, "application/json", ct);
+        var put = await cloud.PutImmutableAsync(PackPath(vaultId, sha), packBytes, "application/json", ct);
         var err = CheckPutError(put, "修订包");
         if (err != null) return err;
         packRefs.Add(new SyncPackRef(sha, packBytes.Length, chunk.Count));
