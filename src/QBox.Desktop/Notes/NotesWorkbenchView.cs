@@ -61,6 +61,7 @@ internal sealed class NotesWorkbenchView : UserControl
     private readonly TextBox _tagSearchBox;
     private readonly Button _tagSearchToggleBtn;
     private readonly TextBox _searchBox;
+    private readonly Button _syncBadgeButton;
     private readonly ComboBox _sortCombo;
     private readonly Grid _bodyGrid;
     private readonly Border _composerWrap;
@@ -261,6 +262,17 @@ internal sealed class NotesWorkbenchView : UserControl
         var topDock = new DockPanel { LastChildFill = true };
 
         var rightTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _syncBadgeButton = NotesThemeHelpers.CreatePillButton("", () =>
+        {
+            if (Window.GetWindow(this) is MainWindow main)
+                main.ExpandNotesToWorkbench();
+        }, cornerRadius: 6);
+        _syncBadgeButton.Focusable = false;
+        _syncBadgeButton.FontSize = 11.5;
+        _syncBadgeButton.Padding = new Thickness(8, 3, 8, 3);
+        _syncBadgeButton.Margin = new Thickness(0, 0, 6, 0);
+        _syncBadgeButton.Visibility = Visibility.Collapsed;
+        rightTools.Children.Add(_syncBadgeButton);
         _sortCombo = new ComboBox
         {
             Width = 114,
@@ -393,6 +405,10 @@ internal sealed class NotesWorkbenchView : UserControl
         rightDock.Children.Add(_trashBar);
 
         // 底部轻状态条
+        _service.SyncStatusChanged += UpdateCompactSyncBadge;
+        Unloaded += (_, _) => _service.SyncStatusChanged -= UpdateCompactSyncBadge;
+        UpdateCompactSyncBadge(_service.SyncStatus);
+
         _statusText = new TextBlock { FontSize = 11.5, Margin = new Thickness(18, 4, 18, 6), Visibility = Visibility.Collapsed };
         _statusText.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
         DockPanel.SetDock(_statusText, Dock.Bottom);
@@ -1035,6 +1051,16 @@ internal sealed class NotesWorkbenchView : UserControl
         UpdateFilterBanner();
         if (preserveScroll && savedOffset > 0)
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => EnsureCardScroll()?.ScrollToVerticalOffset(savedOffset));
+    }
+
+    private void UpdateCompactSyncBadge(QBox.Core.Notes.Sync.SyncStatusSnapshot status)
+    {
+        var (visible, text, tip, fgKey) = NotesSyncSettingsView.FormatCompactCloudStatus(_service, status);
+        _syncBadgeButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible) return;
+        _syncBadgeButton.Content = text;
+        _syncBadgeButton.ToolTip = tip;
+        _syncBadgeButton.SetResourceReference(Control.ForegroundProperty, fgKey);
     }
 
     private void ToggleBatchMode()

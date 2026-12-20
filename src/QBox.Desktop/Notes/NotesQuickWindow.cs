@@ -27,6 +27,7 @@ internal sealed class NotesQuickWindow : Window
     private readonly Func<(double? Left, double? Top)> _loadPosition;
     private readonly TextBox _searchBox;
     private readonly Button _stayButton;
+    private readonly Button _syncBadgeButton;
     private readonly NoteComposerControl _composer;
     private readonly NoteScrollViewer _scroll;
     private readonly StackPanel _cardList;
@@ -83,6 +84,17 @@ internal sealed class NotesQuickWindow : Window
         var topDock = new DockPanel { LastChildFill = true };
 
         var rightButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _syncBadgeButton = NotesThemeHelpers.CreatePillButton("", () =>
+        {
+            Hide();
+            _expandToWorkbench();
+        }, cornerRadius: 6);
+        _syncBadgeButton.Focusable = false;
+        _syncBadgeButton.FontSize = 11;
+        _syncBadgeButton.Padding = new Thickness(7, 3, 7, 3);
+        _syncBadgeButton.Margin = new Thickness(0, 0, 4, 0);
+        _syncBadgeButton.Visibility = Visibility.Collapsed;
+        rightButtons.Children.Add(_syncBadgeButton);
         var grabBtn = NotesThemeHelpers.CreatePillButton("抓取", () => _ = GrabSelectionAsync(), cornerRadius: 6);
         grabBtn.FontSize = 11.5;
         grabBtn.Padding = new Thickness(8, 3.5, 8, 3.5);
@@ -146,6 +158,10 @@ internal sealed class NotesQuickWindow : Window
         var listHost = new Grid();
         listHost.Children.Add(_scroll);
         dock.Children.Add(listHost);
+
+        _service.SyncStatusChanged += UpdateCompactSyncBadge;
+        Closed += (_, _) => _service.SyncStatusChanged -= UpdateCompactSyncBadge;
+        UpdateCompactSyncBadge(_service.SyncStatus);
 
         Loaded += (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () =>
         {
@@ -378,6 +394,16 @@ internal sealed class NotesQuickWindow : Window
             _stayButton.Content = NotesThemeHelpers.CreateGlyph(NotesThemeHelpers.PinGlyph, 14.5, "WarmMuted");
         }
         SetFooterStatus(_stayOpen ? "已固定浮窗（点击外部不自动收起）" : "已恢复点击外部自动收起");
+    }
+
+    private void UpdateCompactSyncBadge(QBox.Core.Notes.Sync.SyncStatusSnapshot status)
+    {
+        var (visible, text, tip, fgKey) = NotesSyncSettingsView.FormatCompactCloudStatus(_service, status);
+        _syncBadgeButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible) return;
+        _syncBadgeButton.Content = text;
+        _syncBadgeButton.ToolTip = tip;
+        _syncBadgeButton.SetResourceReference(Control.ForegroundProperty, fgKey);
     }
 
     private void SetFooterStatus(string message) => _footerStatus.Text = message;

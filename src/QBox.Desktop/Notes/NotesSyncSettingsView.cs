@@ -160,16 +160,13 @@ internal sealed class NotesSyncSettingsView : Border
         if (!_wizardOpen) Render();
     }
 
-    private void RenderStatusHeader(SyncStatusSnapshot status)
+    /// <summary>
+    /// 供设置页、速记工作台与 Ctrl+3 浮窗共用的统一紧凑云状态映射（关闭同步默认隐藏）。
+    /// </summary>
+    internal static (bool Visible, string Text, string ToolTip, string ForegroundKey) FormatCompactCloudStatus(NotesService notes, SyncStatusSnapshot status)
     {
-        var isConnected = _notes.IsSyncEnabled;
-        if (!isConnected && status.State == SyncStateKind.Disabled)
-        {
-            _statusBadge.Text = "仅保存在本机";
-            _statusBadge.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
-            AutomationProperties.SetName(_statusBadge, "坚果云同步状态：仅保存在本机");
-            return;
-        }
+        if (!notes.IsSyncEnabled && status.State == SyncStateKind.Disabled)
+            return (false, "", "", "WarmMuted");
 
         var icon = status.State switch
         {
@@ -183,10 +180,6 @@ internal sealed class NotesSyncSettingsView : Border
         var title = status.State == SyncStateKind.Synced && status.LastSuccessAt.HasValue
             ? SyncCoordinator.FormatLastSyncTitle(status.LastSuccessAt, DateTimeOffset.UtcNow)
             : status.Title;
-
-        _statusBadge.Text = icon + title;
-        AutomationProperties.SetName(_statusBadge, $"坚果云同步状态：{title}");
-
         var fgKey = status.State switch
         {
             SyncStateKind.Synced => "WarmSuccess",
@@ -194,6 +187,24 @@ internal sealed class NotesSyncSettingsView : Border
             SyncStateKind.ConflictPending or SyncStateKind.MassDeleteConfirm => "WarmAccent",
             _ => "WarmMuted"
         };
+        var tip = string.IsNullOrWhiteSpace(status.Detail) ? title : $"{title}\n{status.Detail}";
+        return (true, icon + title, tip, fgKey);
+    }
+
+    private void RenderStatusHeader(SyncStatusSnapshot status)
+    {
+        var isConnected = _notes.IsSyncEnabled;
+        if (!isConnected && status.State == SyncStateKind.Disabled)
+        {
+            _statusBadge.Text = "仅保存在本机";
+            _statusBadge.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+            AutomationProperties.SetName(_statusBadge, "坚果云同步状态：仅保存在本机");
+            return;
+        }
+
+        var (_, text, _, fgKey) = FormatCompactCloudStatus(_notes, status);
+        _statusBadge.Text = text;
+        AutomationProperties.SetName(_statusBadge, $"坚果云同步状态：{text}");
         _statusBadge.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
     }
 
