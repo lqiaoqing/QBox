@@ -362,6 +362,47 @@ internal sealed class NotesService
     public NoteCard? GetById(string id) => _sqlite != null ? _sqlite.GetById(id) : _store.GetById(id);
     public string ResolveAttachmentPath(string relativePath) => _store.ResolveAttachmentPath(relativePath);
 
+    /// <summary>
+    /// 确保附件本地文件可用：若磁盘文件缺失且存在 SQLite 库，则通过完整哈希或修订映射（兼容旧 24 位前缀）校验 BLOB 并安全物化。
+    /// </summary>
+    private string? EnsureLocalAttachmentFile(string relativePath, out string? resolvedSha256)
+    {
+        resolvedSha256 = null;
+        var fullPath = _store.ResolveAttachmentPath(relativePath);
+        if (File.Exists(fullPath))
+        {
+            var stem = Path.GetFileNameWithoutExtension(relativePath);
+            if (SyncCanonical.IsValidSha256Hex(stem)) resolvedSha256 = stem.ToLowerInvariant();
+            return fullPath;
+        }
+        if (_sqlite == null) return null;
+
+        byte[]? bytes = null;
+        var fileStem = Path.GetFileNameWithoutExtension(relativePath);
+        if (SyncCanonical.IsValidSha256Hex(fileStem))
+        {
+            bytes = _sqlite.GetVerifiedBlob(fileStem);
+            if (bytes != null) resolvedSha256 = fileStem.ToLowerInvariant();
+        }
+        else
+        {
+            var mapped = _sqlite.TryGetVerifiedBlobByPath(relativePath);
+            if (mapped != null)
+            {
+                bytes = mapped.Value.Bytes;
+                resolvedSha256 = mapped.Value.Sha256;
+            }
+        }
+        if (bytes == null || bytes.Length == 0) return null;
+
+        var dir = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var temp = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllBytes(temp, bytes);
+        File.Move(temp, fullPath, overwrite: true);
+        return fullPath;
+    }
+
     private CardSyncPayload BuildSqliteCardPayload(
         string content,
         string[] attachments,
@@ -378,21 +419,13 @@ internal sealed class NotesService
         {
             foreach (var rel in attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(content)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                var full = _store.ResolveAttachmentPath(rel);
-                if (!File.Exists(full))
-                {
-                    // 优先复用 SQLite BLOB 中已验证的同哈希副本；否则严格失败拒绝生成破图卡片！
-                    var stem = Path.GetFileNameWithoutExtension(rel);
-                    var existingBlob = SyncCanonical.IsValidSha256Hex(stem) ? _sqlite.GetVerifiedBlob(stem) : null;
-                    if (existingBlob == null)
-                        throw new FileNotFoundException($"附件缺失或无法读取：{rel}，已取消保存以保护数据完整性。");
-                    refs.Add(new SyncAssetRef(stem.ToLowerInvariant(), existingBlob.Length, Path.GetExtension(rel).ToLowerInvariant(), rel));
-                    continue;
-                }
+                var full = EnsureLocalAttachmentFile(rel, out var resolvedSha);
+                if (full == null || !File.Exists(full))
+                    throw new FileNotFoundException($"附件缺失或无法读取：{rel}，已取消保存以保护数据完整性。");
                 var bytes = File.ReadAllBytes(full);
                 if (bytes.Length == 0)
                     throw new InvalidDataException($"附件内容为空：{rel}，已取消保存。");
-                var sha = _sqlite.SaveBlob(bytes, Path.GetExtension(full));
+                var sha = resolvedSha ?? _sqlite.SaveBlob(bytes, Path.GetExtension(full));
                 refs.Add(new SyncAssetRef(sha, bytes.Length, Path.GetExtension(full).ToLowerInvariant(), rel));
             }
         }
@@ -923,8 +956,8 @@ internal sealed class NotesService
     {
         try
         {
-            var fullPath = _store.ResolveAttachmentPath(relativePath);
-            if (!File.Exists(fullPath)) return null;
+            var fullPath = EnsureLocalAttachmentFile(relativePath, out _);
+            if (fullPath == null || !File.Exists(fullPath)) return null;
             var key = (fullPath, decodePixelWidth, File.GetLastWriteTimeUtc(fullPath));
             if (_thumbnails.TryGetValue(key, out var cached) && cached.TryGetTarget(out var existing)) return existing;
             // 先读尺寸，避免细长截图按宽度解码成超大位图，也不放大小图的解码缓冲。
@@ -959,8 +992,8 @@ internal sealed class NotesService
     {
         try
         {
-            var fullPath = _store.ResolveAttachmentPath(relativePath);
-            if (!File.Exists(fullPath)) return null;
+            var fullPath = EnsureLocalAttachmentFile(relativePath, out _);
+            if (fullPath == null || !File.Exists(fullPath)) return null;
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;

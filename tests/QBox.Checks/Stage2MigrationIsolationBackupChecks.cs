@@ -91,14 +91,33 @@ internal static class Stage2MigrationIsolationBackupChecks
                 if (!lib.GetQuarantineItems().Any(q => q.Kind == "stale-index-or-unregistered-diff"))
                     throw new InvalidOperationException("2-03 失败：回退的旧索引差异应写入 Quarantine 待核对");
 
-                // 2-03: 混合/不同账号迁移绝不能把旧账号待发导入新账号！
+                // 2-03: 混合/不同账号迁移必须直接拒绝，不创建或激活目标账号库，不写入 B 的草稿/隔离表/待发队列。
                 var mixedReg = new LibraryRegistry(Path.Combine(root, "mixed-state"));
                 var mixedRes = LegacyMigrator.MigrateLegacyStoreToSqlite(legacyDir, bakDir, mixedReg, "bob@example.invalid", "vault-b", "新电脑");
-                if (!mixedRes.Success || mixedRes.Entry == null) throw new InvalidOperationException(mixedRes.Message);
-                using var bobLib = new SqliteNoteLibrary(mixedRes.Entry.LibraryDirectory);
-                CheckSuite.Equal(0, bobLib.GetPendingOutbox().Length, "混合/不同账号迁移绝不能把 A 的待发导入 B");
-                if (!bobLib.GetQuarantineItems().Any(q => q.Kind == "mixed-account-state"))
-                    throw new InvalidOperationException("混合账号状态必须写入 Quarantine");
+                if (mixedRes.Success || mixedReg.ActiveEntry != null)
+                    throw new InvalidOperationException("混合/不同账号迁移必须被拒绝且不得激活目标库");
+
+                // 2-03: 损坏的 state.json 必须停止迁移与激活，绝不当作无绑定本地库继续入队。
+                var corruptDir = Path.Combine(root, "legacy-corrupt");
+                Directory.CreateDirectory(Path.Combine(corruptDir, SyncProtocolConstants.LocalSyncFolderName));
+                var cs = new NotesStore(corruptDir);
+                cs.Load();
+                cs.Create("ALICE_ONLY");
+                File.WriteAllText(Path.Combine(corruptDir, SyncProtocolConstants.LocalSyncFolderName, "state.json"), "{bad", new UTF8Encoding(false));
+                var badReg = new LibraryRegistry(Path.Combine(root, "bad-state"));
+                var badRes = LegacyMigrator.MigrateLegacyStoreToSqlite(corruptDir, bakDir, badReg, "bob@example.invalid", "vault-b", "新电脑");
+                if (badRes.Success || badReg.ActiveEntry != null)
+                    throw new InvalidOperationException("state.json 损坏时必须拒绝迁移与激活");
+
+                // 2-06: 缺图旧库不得自动激活。
+                var missingPicDir = Path.Combine(root, "legacy-missing-pic");
+                var mp = new NotesStore(missingPicDir);
+                mp.Load();
+                mp.Create("nopic", attachments: ["assets/aaaaaaaaaaaaaaaaaaaaaaaa.png"]);
+                var mpReg = new LibraryRegistry(Path.Combine(root, "missing-pic-state"));
+                var mpRes = LegacyMigrator.MigrateLegacyStoreToSqlite(missingPicDir, bakDir, mpReg, account, "vault-mp", "X");
+                if (mpRes.Success || mpReg.ActiveEntry != null || mpRes.MissingAttachments.Length != 1)
+                    throw new InvalidOperationException("存在缺失附件时绝不能自动激活新库");
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });
@@ -212,6 +231,22 @@ internal static class Stage2MigrationIsolationBackupChecks
                 File.WriteAllBytes(bakDbPath, raw);
                 var badTrial = SqliteNoteLibrary.VerifyAndTrialRestoreBackup(bak.BackupDirectory, Path.Combine(root, "trial-bad"));
                 if (badTrial.Success) throw new InvalidOperationException("篡改后的备份必须被 SHA-256 校验拒绝");
+
+                // 2-07: 跨账号选卡恢复必须被拒绝，B 库记录与待发不变。
+                var otherIdentity = new NoteLibraryIdentity("s2-207-b", "fp-other", "m-b", "v-other", "d-b", "b", 0, 1, true, DateTimeOffset.UtcNow);
+                var bakOk = lib.CreateOnlineBackupBundle(Path.Combine(root, "backups-ok"), "manual", isProtected: true);
+                using var otherLib = new SqliteNoteLibrary(Path.Combine(root, "lib-b"), otherIdentity);
+                var crossRestore = otherLib.RestoreSelectedCardsFromBackup(bakOk.BackupDirectory!, ["c2"]);
+                if (crossRestore.Success || crossRestore.RestoredCount != 0 || otherLib.GetPendingOutbox().Length != 0)
+                    throw new InvalidOperationException("跨账号选卡恢复必须被拒绝且零写入");
+
+                // 2-06: 兼容旧 24 位哈希前缀附件路径映射读取 BLOB。
+                var shortRel = $"assets/{sha[..24]}.png";
+                var pShort = new CardSyncPayload("short-pic", [shortRel], [new SyncAssetRef(sha, OnePixelPng.Length, ".png", shortRel)], "短名图", now, now, false, false, false, null);
+                lib.ExecuteCommand(new NoteWriteCommand("op-img-short", NoteCommandKind.PutCard, "c-short", [], pShort, null, SyncRevisionKind.Put, now));
+                var mapped = lib.TryGetVerifiedBlobByPath(shortRel);
+                if (mapped == null || !mapped.Value.Bytes.AsSpan().SequenceEqual(OnePixelPng))
+                    throw new InvalidOperationException("旧 24 位哈希前缀路径必须能从修订映射取回逐字节一致的 BLOB");
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });

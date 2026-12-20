@@ -9,6 +9,7 @@ using System.Windows.Media.Imaging;
 using QBox.Core.Notes;
 using QBox.Desktop.Notes;
 using QBox.Desktop.Translation;
+using QBox.Notes.Storage;
 using QBox.Windows.Clipboard;
 using QBox.Windows.Translation;
 
@@ -55,10 +56,27 @@ public partial class MainWindow
         _capture.CreatePin(bitmap, left, top, targetW, targetH);
     }
 
-    private string ResolveNotesDirectory() =>
-        string.IsNullOrWhiteSpace(_settings.NotesStorageDirectory)
-            ? Path.Combine(_options.StateDirectory, "notes")
-            : Path.GetFullPath(_settings.NotesStorageDirectory);
+    private string ResolveNotesDirectory()
+    {
+        var registry = new LibraryRegistry(_options.StateDirectory);
+        var active = registry.ActiveEntry;
+        if (string.IsNullOrWhiteSpace(_settings.NotesStorageDirectory))
+        {
+            return active != null && Directory.Exists(active.LibraryDirectory)
+                ? active.LibraryDirectory
+                : Path.Combine(_options.StateDirectory, "notes");
+        }
+        var configured = Path.GetFullPath(_settings.NotesStorageDirectory);
+        // 若已有已激活的 SQLite 资料库且配置路径并非 SQLite 库（例如旧缓存默认目录），优先路由到已激活库避免继续写旧库。
+        if (active != null &&
+            Directory.Exists(active.LibraryDirectory) &&
+            !File.Exists(Path.Combine(configured, "notes.db")) &&
+            !File.Exists(Path.Combine(configured, "library.marker")))
+        {
+            return active.LibraryDirectory;
+        }
+        return configured;
+    }
 
     private async Task<string?> GrabSelectionForNotesAsync(nint targetWindow)
     {

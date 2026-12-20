@@ -77,8 +77,23 @@ public static class LegacyMigrator
             try
             {
                 legacyState = JsonSerializer.Deserialize<LegacyStateSnapshot>(File.ReadAllBytes(statePath), SyncCanonical.JsonOptions);
+                if (legacyState == null)
+                    return new(false, "旧同步状态文件为空或格式无效，已保留原件并停止迁移", 0, 0, 0, 0, 0, [], false, backup.BackupDirectory, null);
             }
-            catch { }
+            catch (Exception error)
+            {
+                // 存在 state.json 但解析失败时绝不能当作“无绑定本地库”继续迁移或入队。
+                return new(false, $"旧同步状态文件损坏或无法解析：{error.Message}，已保留原件并停止迁移", 0, 0, 0, 0, 0, [], false, backup.BackupDirectory, null);
+            }
+        }
+
+        // 若源目录存在绑定且与目标账号/云库不符，立即拒绝迁移与激活，绝不把其他账号内容或草稿写入目标库。
+        var matchesOwner = legacyState?.Binding != null &&
+                           string.Equals(legacyState.Binding.AccountFingerprint, targetAccountFp, StringComparison.Ordinal) &&
+                           string.Equals(legacyState.Binding.VaultId, vaultId, StringComparison.Ordinal);
+        if (legacyState?.Binding != null && !matchesOwner)
+        {
+            return new(false, "源目录绑定属于其他账号或云库，已拒绝跨账号迁移并保留原件", 0, 0, 0, 0, 0, [], false, backup.BackupDirectory, null);
         }
 
         // 创建非激活状态的独立旁路库（验证全部通过前绝不 setActive: true！）。
@@ -91,10 +106,7 @@ public static class LegacyMigrator
             using (var target = new SqliteNoteLibrary(entry.LibraryDirectory))
             {
                 var knownEntityLatestContent = new Dictionary<string, string>(StringComparer.Ordinal);
-                var matchesOwner = legacyState?.Binding != null &&
-                                   string.Equals(legacyState.Binding.AccountFingerprint, targetAccountFp, StringComparison.Ordinal) &&
-                                   string.Equals(legacyState.Binding.VaultId, vaultId, StringComparison.Ordinal);
-                var hasForeignAccountState = legacyState?.Binding != null && !matchesOwner;
+                var hasForeignAccountState = false;
 
                 // 1. 导入旧 state.json 中的历史与待发（仅限匹配当前账号与 vaultId）。
                 if (legacyState != null)
@@ -214,7 +226,9 @@ public static class LegacyMigrator
                     catch { }
                 }
 
-                // 4. 校验 SQLite 完整性与外键。
+                // 4. 校验附件完整性及 SQLite 完整性与外键；缺图或校验失败绝不自动激活。
+                if (missingAttachments.Count > 0)
+                    return new(false, $"存在 {missingAttachments.Count} 个缺失附件，已中止激活以避免破图卡片", 0, migratedRevs, migratedOutbox, blobCount, quarantined, [.. missingAttachments], draftMigrated, backup.BackupDirectory, null);
                 if (!target.VerifyIntegrity(out var issues))
                     return new(false, $"迁移库完整性校验失败：{string.Join("; ", issues)}", 0, migratedRevs, migratedOutbox, blobCount, quarantined, [.. missingAttachments], draftMigrated, backup.BackupDirectory, null);
             }

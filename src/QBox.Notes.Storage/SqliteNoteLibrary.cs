@@ -930,6 +930,14 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 return (false, "备份 SHA-256 校验失败，已中止恢复", 0);
 
             using var bakLib = new SqliteNoteLibrary(backupDir);
+            var targetIdentity = Identity;
+            var backupIdentity = bakLib.Identity;
+            // 严格核对备份归属：禁止把其他账号或云库的备份恢复到当前资料库。
+            if (!string.Equals(backupIdentity.AccountFingerprint, targetIdentity.AccountFingerprint, StringComparison.Ordinal) ||
+                !string.Equals(backupIdentity.VaultId, targetIdentity.VaultId, StringComparison.Ordinal))
+            {
+                return (false, "备份所属账号或云库与当前资料库不匹配，已拒绝恢复", 0);
+            }
             var idSet = cardIds.ToHashSet(StringComparer.Ordinal);
             var selected = bakLib.GetCurrentCards().Where(c => idSet.Contains(c.Id)).ToArray();
             if (selected.Length == 0) return (false, "备份中未找到所选卡片", 0);
@@ -1047,6 +1055,36 @@ public sealed class SqliteNoteLibrary : INoteLibrary
             .OrderByDescending(i => i.IsPinned)
             .ThenByDescending(i => i.Count)
             .ThenBy(i => i.Tag, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>按附件相对路径（兼容旧 24 位哈希前缀命名）从 RevisionAssets 表定位完整 SHA-256 并返回已校验的 BLOB。</summary>
+    public (byte[] Bytes, string Sha256, string Extension)? TryGetVerifiedBlobByPath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return null;
+        var normalized = relativePath.Replace('\\', '/');
+        var candidates = new List<(string Sha256, string Extension, int ByteLength)>();
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT ra.sha256, ra.extension, ra.byte_length
+                FROM RevisionAssets ra
+                INNER JOIN Revisions r ON r.revision_id = ra.revision_id
+                WHERE REPLACE(ra.relative_path, '\', '/') = $rel COLLATE NOCASE
+                ORDER BY r.created_at DESC;
+                """;
+            cmd.Parameters.AddWithValue("$rel", normalized);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                candidates.Add((reader.GetString(0), reader.GetString(1), reader.GetInt32(2)));
+        }
+        foreach (var c in candidates)
+        {
+            var blob = GetVerifiedBlob(c.Sha256);
+            if (blob != null && blob.Length == c.ByteLength)
+                return (blob, c.Sha256, c.Extension);
+        }
+        return null;
     }
 
     public string SaveBlob(byte[] bytes, string extension)
