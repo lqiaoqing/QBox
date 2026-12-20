@@ -591,6 +591,377 @@ public sealed class SqliteNoteLibrary : INoteLibrary
         }
     }
 
+    /// <summary>执行 SQLite integrity_check 与 foreign_key_check，返回全部异常项。</summary>
+    public bool VerifyIntegrity(out string[] issues)
+    {
+        var list = new List<string>();
+        lock (_writeGate)
+        {
+            using (var c1 = _connection.CreateCommand())
+            {
+                c1.CommandText = "PRAGMA integrity_check;";
+                using var r = c1.ExecuteReader();
+                while (r.Read())
+                {
+                    var line = r.GetString(0);
+                    if (!string.Equals(line, "ok", StringComparison.OrdinalIgnoreCase))
+                        list.Add($"integrity_check: {line}");
+                }
+            }
+            using (var c2 = _connection.CreateCommand())
+            {
+                c2.CommandText = "PRAGMA foreign_key_check;";
+                using var r = c2.ExecuteReader();
+                while (r.Read())
+                    list.Add($"foreign_key_check: table={r.GetString(0)} rowid={r.GetInt64(1)}");
+            }
+        }
+        issues = [.. list];
+        return list.Count == 0;
+    }
+
+    /// <summary>
+    /// 迁移专用：幂等导入旧版本已验证修订（保留原 revisionId / parentIds / payloadHash / createdAt），可选是否进入原账号 Outbox。
+    /// </summary>
+    public void ImportLegacyRevision(SyncRevision rev, bool enqueueOutbox)
+    {
+        ArgumentNullException.ThrowIfNull(rev);
+        lock (_writeGate)
+        {
+            using var tx = _connection.BeginTransaction();
+            using (var exists = _connection.CreateCommand())
+            {
+                exists.Transaction = tx;
+                exists.CommandText = "SELECT payload_hash FROM Revisions WHERE revision_id = $rid";
+                exists.Parameters.AddWithValue("$rid", rev.RevisionId);
+                var existingHash = exists.ExecuteScalar() as string;
+                if (!string.IsNullOrEmpty(existingHash))
+                {
+                    if (!string.Equals(existingHash, rev.PayloadHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"迁移修订 {rev.RevisionId} 存在同 ID 不同哈希冲突");
+                    tx.Commit();
+                    return;
+                }
+            }
+
+            using (var ins = _connection.CreateCommand())
+            {
+                ins.Transaction = tx;
+                ins.CommandText = """
+                    INSERT INTO Revisions (revision_id, vault_id, entity_type, entity_id, operation_id, device_id, kind, payload_json, payload_hash, created_at)
+                    VALUES ($rid, $vid, $et, $eid, $op, $did, $kind, $json, $hash, $at)
+                    """;
+                ins.Parameters.AddWithValue("$rid", rev.RevisionId);
+                ins.Parameters.AddWithValue("$vid", rev.VaultId);
+                ins.Parameters.AddWithValue("$et", rev.EntityType.ToString());
+                ins.Parameters.AddWithValue("$eid", rev.EntityId);
+                ins.Parameters.AddWithValue("$op", rev.OperationId);
+                ins.Parameters.AddWithValue("$did", rev.DeviceId);
+                ins.Parameters.AddWithValue("$kind", rev.Kind.ToString());
+                ins.Parameters.AddWithValue("$json", JsonSerializer.Serialize(rev, SyncCanonical.JsonOptions));
+                ins.Parameters.AddWithValue("$hash", rev.PayloadHash);
+                ins.Parameters.AddWithValue("$at", rev.CreatedAt.ToUniversalTime().ToString("O"));
+                ins.ExecuteNonQuery();
+            }
+
+            foreach (var pid in rev.ParentIds)
+            {
+                using var pIns = _connection.CreateCommand();
+                pIns.Transaction = tx;
+                pIns.CommandText = "INSERT OR IGNORE INTO Parents (revision_id, parent_id) VALUES ($rid, $pid)";
+                pIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+                pIns.Parameters.AddWithValue("$pid", pid);
+                pIns.ExecuteNonQuery();
+
+                using var delHead = _connection.CreateCommand();
+                delHead.Transaction = tx;
+                delHead.CommandText = "DELETE FROM Heads WHERE entity_type=$et AND entity_id=$eid AND revision_id=$pid";
+                delHead.Parameters.AddWithValue("$et", rev.EntityType.ToString());
+                delHead.Parameters.AddWithValue("$eid", rev.EntityId);
+                delHead.Parameters.AddWithValue("$pid", pid);
+                delHead.ExecuteNonQuery();
+            }
+            using (var headIns = _connection.CreateCommand())
+            {
+                headIns.Transaction = tx;
+                headIns.CommandText = "INSERT OR REPLACE INTO Heads (entity_type, entity_id, revision_id) VALUES ($et, $eid, $rid)";
+                headIns.Parameters.AddWithValue("$et", rev.EntityType.ToString());
+                headIns.Parameters.AddWithValue("$eid", rev.EntityId);
+                headIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+                headIns.ExecuteNonQuery();
+            }
+
+            if (rev.Card?.AssetRefs is { Length: > 0 } refs)
+            {
+                for (var i = 0; i < refs.Length; i++)
+                {
+                    var r = refs[i];
+                    using var aIns = _connection.CreateCommand();
+                    aIns.Transaction = tx;
+                    aIns.CommandText = """
+                        INSERT OR IGNORE INTO RevisionAssets (revision_id, sha256, sort_order, relative_path, extension, byte_length)
+                        VALUES ($rid, $sha, $ord, $rel, $ext, $len)
+                        """;
+                    aIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+                    aIns.Parameters.AddWithValue("$sha", r.Sha256.ToLowerInvariant());
+                    aIns.Parameters.AddWithValue("$ord", i);
+                    aIns.Parameters.AddWithValue("$rel", r.RelativePath);
+                    aIns.Parameters.AddWithValue("$ext", r.Extension);
+                    aIns.Parameters.AddWithValue("$len", r.ByteLength);
+                    aIns.ExecuteNonQuery();
+                }
+            }
+
+            if (rev.EntityType == SyncEntityType.Card && rev.Card != null && rev.Kind != SyncRevisionKind.Remove)
+            {
+                var tags = NoteMarkdownParser.ExtractTags(rev.Card.Content);
+                var (hasTodo, hasUnfinished, hasCode) = NoteMarkdownParser.AnalyzeFeatures(rev.Card.Content);
+                using var up = _connection.CreateCommand();
+                up.Transaction = tx;
+                up.CommandText = """
+                    INSERT OR REPLACE INTO CurrentCards
+                    (card_id, revision_id, content, attachments_json, tags_json, source_title, is_pinned, is_archived, is_deleted, has_todo, has_unfinished_todo, has_code_block, created_at, updated_at, deleted_at)
+                    VALUES ($id, $rid, $content, $att, $tags, $src, $pin, $arch, $del, $todo, $utodo, $code, $cat, $uat, $dat)
+                    """;
+                up.Parameters.AddWithValue("$id", rev.EntityId);
+                up.Parameters.AddWithValue("$rid", rev.RevisionId);
+                up.Parameters.AddWithValue("$content", rev.Card.Content);
+                up.Parameters.AddWithValue("$att", JsonSerializer.Serialize(rev.Card.Attachments, SyncCanonical.JsonOptions));
+                up.Parameters.AddWithValue("$tags", JsonSerializer.Serialize(tags, SyncCanonical.JsonOptions));
+                up.Parameters.AddWithValue("$src", rev.Card.SourceTitle);
+                up.Parameters.AddWithValue("$pin", rev.Card.IsPinned ? 1 : 0);
+                up.Parameters.AddWithValue("$arch", rev.Card.IsArchived ? 1 : 0);
+                up.Parameters.AddWithValue("$del", rev.Card.IsDeleted ? 1 : 0);
+                up.Parameters.AddWithValue("$todo", hasTodo ? 1 : 0);
+                up.Parameters.AddWithValue("$utodo", hasUnfinished ? 1 : 0);
+                up.Parameters.AddWithValue("$code", hasCode ? 1 : 0);
+                up.Parameters.AddWithValue("$cat", rev.Card.CreatedAt.ToUniversalTime().ToString("O"));
+                up.Parameters.AddWithValue("$uat", rev.Card.UpdatedAt.ToUniversalTime().ToString("O"));
+                up.Parameters.AddWithValue("$dat", rev.Card.DeletedAt.HasValue ? rev.Card.DeletedAt.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+                up.ExecuteNonQuery();
+            }
+
+            if (enqueueOutbox)
+            {
+                using var oIns = _connection.CreateCommand();
+                oIns.Transaction = tx;
+                oIns.CommandText = "INSERT OR IGNORE INTO Outbox (revision_id, stage, enqueued_at) VALUES ($rid, 'queued', $at)";
+                oIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+                oIns.Parameters.AddWithValue("$at", rev.CreatedAt.ToUniversalTime().ToString("O"));
+                oIns.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    public sealed record QuarantineItem(string QuarantineId, string Kind, string Detail, string? RawJson, DateTimeOffset CreatedAt);
+
+    public void RecordQuarantine(string quarantineId, string kind, string detail, string? rawJson = null)
+    {
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO Quarantine (quarantine_id, kind, detail, raw_json, created_at)
+                VALUES ($id, $k, $d, $r, $at)
+                """;
+            cmd.Parameters.AddWithValue("$id", quarantineId);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$d", detail);
+            cmd.Parameters.AddWithValue("$r", (object?)rawJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public QuarantineItem[] GetQuarantineItems()
+    {
+        lock (_writeGate)
+        {
+            var list = new List<QuarantineItem>();
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT quarantine_id, kind, detail, raw_json, created_at FROM Quarantine ORDER BY created_at DESC";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new QuarantineItem(
+                    r.GetString(0), r.GetString(1), r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetString(3),
+                    DateTimeOffset.Parse(r.GetString(4))));
+            }
+            return [.. list];
+        }
+    }
+
+    public sealed record SqliteBackupManifest(
+        int Schema,
+        string BackupId,
+        string LocalStoreId,
+        string Reason,
+        bool IsProtected,
+        DateTimeOffset CreatedAt,
+        int CardCount,
+        int BlobCount,
+        long DbByteLength,
+        string DbSha256);
+
+    public sealed record SqliteBackupResult(
+        bool Success,
+        string? BackupDirectory,
+        SqliteBackupManifest? Manifest,
+        string? ErrorMessage = null);
+
+    /// <summary>
+    /// 使用 SQLite 在线备份 API 创建一致快照并校验；验证新备份成功后才按 7 份轮转日常快照。
+    /// </summary>
+    public SqliteBackupResult CreateOnlineBackupBundle(string backupRootDir, string reason, bool isProtected, int dailyKeepCount = 7)
+    {
+        try
+        {
+            var root = Path.GetFullPath(backupRootDir);
+            Directory.CreateDirectory(root);
+            var id = $"{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
+            var folderName = isProtected ? $"protected-{reason}-{id}" : $"daily-{DateTimeOffset.UtcNow:yyyyMMdd}-{id}";
+            var targetDir = Path.Combine(root, folderName);
+            var tempDir = targetDir + ".tmp";
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var dbOut = Path.Combine(tempDir, "notes.db");
+                OnlineBackupTo(dbOut);
+                File.WriteAllText(Path.Combine(tempDir, "library.marker"), _identity.LocalStoreId);
+
+                var bytes = File.ReadAllBytes(dbOut);
+                var sha = SyncCanonical.ComputeSha256Hex(bytes);
+                var metrics = GetMetrics();
+                int blobCount;
+                lock (_writeGate)
+                {
+                    using var c = _connection.CreateCommand();
+                    c.CommandText = "SELECT COUNT(*) FROM Blobs";
+                    blobCount = Convert.ToInt32(c.ExecuteScalar());
+                }
+
+                var manifest = new SqliteBackupManifest(1, id, _identity.LocalStoreId, reason, isProtected, DateTimeOffset.UtcNow, metrics.ActiveCards + metrics.TrashCards, blobCount, bytes.Length, sha);
+                File.WriteAllBytes(Path.Combine(tempDir, "sqlite-backup-manifest.json"), JsonSerializer.SerializeToUtf8Bytes(manifest, SyncCanonical.PrettyJsonOptions));
+
+                // 隔离试开校验新备份后才替换正式备份目录与执行轮转。
+                using (var check = new SqliteNoteLibrary(tempDir))
+                {
+                    if (!check.VerifyIntegrity(out var issues))
+                        return new(false, null, null, $"新备份完整性校验失败：{string.Join("; ", issues)}");
+                }
+
+                Directory.Move(tempDir, targetDir);
+                tempDir = "";
+                if (!isProtected)
+                {
+                    var dailyDirs = Directory.EnumerateDirectories(root, "daily-*").OrderByDescending(Path.GetFileName, StringComparer.Ordinal).ToArray();
+                    foreach (var old in dailyDirs.Skip(Math.Max(1, dailyKeepCount)))
+                    {
+                        try { Directory.Delete(old, recursive: true); } catch { }
+                    }
+                }
+                return new(true, targetDir, manifest);
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempDir) && Directory.Exists(tempDir))
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+        catch (Exception error)
+        {
+            return new(false, null, null, $"在线备份失败：{error.Message}");
+        }
+    }
+
+    /// <summary>校验备份字节与完整性，并试还原到全新的独立空目录（零联网、不触碰在线库）。</summary>
+    public static (bool Success, string Message, SqliteBackupManifest? Manifest, NoteCard[] Cards) VerifyAndTrialRestoreBackup(string backupDir, string isolatedTargetDir)
+    {
+        try
+        {
+            var manifestPath = Path.Combine(backupDir, "sqlite-backup-manifest.json");
+            var dbPath = Path.Combine(backupDir, "notes.db");
+            if (!File.Exists(manifestPath) || !File.Exists(dbPath))
+                return (false, "备份清单或 notes.db 缺失", null, []);
+
+            var manifest = JsonSerializer.Deserialize<SqliteBackupManifest>(File.ReadAllBytes(manifestPath), SyncCanonical.JsonOptions);
+            if (manifest == null) return (false, "备份清单损坏", null, []);
+
+            var bytes = File.ReadAllBytes(dbPath);
+            if (bytes.Length != manifest.DbByteLength || !SyncCanonical.VerifySha256(bytes, manifest.DbSha256))
+                return (false, "备份文件长度或 SHA-256 校验失败（疑似损坏或被篡改）", manifest, []);
+
+            Directory.CreateDirectory(isolatedTargetDir);
+            if (Directory.EnumerateFileSystemEntries(isolatedTargetDir).Any())
+                return (false, "试还原目标目录必须为空", manifest, []);
+
+            var dstDb = Path.Combine(isolatedTargetDir, "notes.db");
+            File.Copy(dbPath, dstDb, overwrite: false);
+            File.WriteAllText(Path.Combine(isolatedTargetDir, "library.marker"), manifest.LocalStoreId);
+
+            using var probe = new SqliteNoteLibrary(isolatedTargetDir);
+            if (!probe.VerifyIntegrity(out var issues))
+                return (false, $"试还原库完整性失败：{string.Join("; ", issues)}", manifest, []);
+
+            return (true, "备份校验并隔离试还原通过", manifest, probe.GetCurrentCards());
+        }
+        catch (Exception error)
+        {
+            return (false, $"试还原失败：{error.Message}", null, []);
+        }
+    }
+
+    /// <summary>从已验证的备份中按指定卡片 ID 恢复为新卡片（逐字节校验引用图片 BLOB，单事务原子写入）。</summary>
+    public (bool Success, string Message, int RestoredCount) RestoreSelectedCardsFromBackup(string backupDir, IReadOnlyList<string> cardIds)
+    {
+        if (cardIds.Count == 0) return (true, "已取消，未选择任何卡片", 0);
+        try
+        {
+            var manifestPath = Path.Combine(backupDir, "sqlite-backup-manifest.json");
+            var dbPath = Path.Combine(backupDir, "notes.db");
+            if (!File.Exists(manifestPath) || !File.Exists(dbPath))
+                return (false, "备份清单或 notes.db 缺失", 0);
+            var manifest = JsonSerializer.Deserialize<SqliteBackupManifest>(File.ReadAllBytes(manifestPath), SyncCanonical.JsonOptions);
+            if (manifest == null) return (false, "备份清单无效", 0);
+            var dbBytes = File.ReadAllBytes(dbPath);
+            if (dbBytes.Length != manifest.DbByteLength || !SyncCanonical.VerifySha256(dbBytes, manifest.DbSha256))
+                return (false, "备份 SHA-256 校验失败，已中止恢复", 0);
+
+            using var bakLib = new SqliteNoteLibrary(backupDir);
+            var idSet = cardIds.ToHashSet(StringComparer.Ordinal);
+            var selected = bakLib.GetCurrentCards().Where(c => idSet.Contains(c.Id)).ToArray();
+            if (selected.Length == 0) return (false, "备份中未找到所选卡片", 0);
+
+            var batchId = Guid.NewGuid().ToString("N");
+            var now = DateTimeOffset.UtcNow;
+            var commands = new List<NoteWriteCommand>();
+            foreach (var card in selected)
+            {
+                var hist = bakLib.GetCardHistory(card.Id).FirstOrDefault();
+                var assetRefs = hist?.Card?.AssetRefs ?? [];
+                foreach (var a in assetRefs)
+                {
+                    var blob = bakLib.GetVerifiedBlob(a.Sha256);
+                    if (blob == null || blob.Length != a.ByteLength)
+                        return (false, $"备份中图片损坏或缺失（{a.RelativePath}），已中止恢复以避免破图", 0);
+                    SaveBlob(blob, a.Extension);
+                }
+                var newId = Guid.NewGuid().ToString("N")[..12];
+                var payload = new CardSyncPayload(card.Content, card.Attachments, assetRefs, $"{card.SourceTitle}（备份恢复）", now, now, false, false, false, null);
+                commands.Add(new NoteWriteCommand($"{batchId}:{newId}", NoteCommandKind.PutCard, newId, [], payload, null, SyncRevisionKind.Put, now));
+            }
+
+            ExecuteBatch(commands);
+            return (true, $"已校验图片并恢复 {commands.Count} 张卡片为新卡", commands.Count);
+        }
+        catch (Exception error)
+        {
+            return (false, $"恢复失败：{error.Message}", 0);
+        }
+    }
+
     /// <summary>沿用 NoteMarkdownParser 与 FuzzyMatcher 语义查询当前 SQLite 投影卡片。</summary>
     public NoteCard[] Query(NoteQuery? query = null)
     {

@@ -273,14 +273,47 @@ internal sealed class NotesService
         var full = Path.GetFullPath(nextDirectory);
         if (string.Equals(full, _store.DirectoryPath, StringComparison.OrdinalIgnoreCase)) return true;
 
-        // 先校验并独占锁定目标目录；若失败，保留旧锁、旧目录、旧队列与编辑器状态不变。
+        // 先校验并独占锁定目标目录；若目标是 SQLite 库还必须先验证其可打开且完整性正常，否则保留旧锁、旧目录与旧状态！
         StoreWriteLock? candidateLock = null;
-        if (!string.IsNullOrEmpty(_syncBackupDirectory))
+        SqliteNoteLibrary? candidateSqlite = null;
+        var candidateUsesSqlite = ShouldUseSqlite(full, _enableSyntheticSqlite);
+        if (!string.IsNullOrEmpty(_syncBackupDirectory) || candidateUsesSqlite)
         {
             candidateLock = StoreWriteLock.TryAcquire(full, out error);
             if (candidateLock == null)
             {
                 SyncStatusChanged?.Invoke(new SyncStatusSnapshot(SyncStateKind.Error, "目标目录已被占用", error ?? "未切换目录，原库保持不变"));
+                return false;
+            }
+        }
+        if (candidateUsesSqlite)
+        {
+            try
+            {
+                var markerExists = File.Exists(Path.Combine(full, "library.marker"));
+                var dbExists = File.Exists(Path.Combine(full, "notes.db"));
+                if (markerExists && !dbExists)
+                    throw new InvalidDataException("目标目录库身份标记存在但 notes.db 缺失");
+                candidateSqlite = new SqliteNoteLibrary(full, dbExists ? null : new NoteLibraryIdentity(
+                    "stage1-" + Guid.NewGuid().ToString("N")[..12],
+                    SyncCanonical.ComputeAccountFingerprint("stage1@local.invalid"),
+                    "st***@local.invalid",
+                    "vault-stage1-local",
+                    "dev-stage1",
+                    "验收测试机",
+                    0,
+                    SqliteNoteLibrary.CurrentSchemaVersion,
+                    true,
+                    DateTimeOffset.UtcNow));
+                if (!candidateSqlite.VerifyIntegrity(out var issues))
+                    throw new InvalidDataException($"目标数据库完整性校验失败：{string.Join("; ", issues)}");
+            }
+            catch (Exception ex)
+            {
+                candidateSqlite?.Dispose();
+                candidateLock?.Dispose();
+                error = $"无法打开目标 SQLite 库，已保留原目录：{ex.Message}";
+                SyncStatusChanged?.Invoke(new SyncStatusSnapshot(SyncStateKind.Error, "无法打开目标目录", error));
                 return false;
             }
         }
@@ -296,12 +329,14 @@ internal sealed class NotesService
         _writeLock = candidateLock;
         _writeLockError = null;
         _sqlite?.Dispose();
-        _sqlite = null;
+        _sqlite = candidateSqlite;
+        _sqliteBlocked = false;
         _store = new NotesStore(full);
         _thumbnails.Clear();
-        if (ShouldUseSqlite(full, _enableSyntheticSqlite))
+        if (_sqlite != null)
         {
-            OpenSqliteLibrary(full);
+            _draft = _sqlite.LoadDraft();
+            _loadWarning = null;
         }
         else
         {

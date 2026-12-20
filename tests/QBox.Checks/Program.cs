@@ -48,6 +48,7 @@ NotesSyncRecoveryChecks.Run(checks);
 await JianguoyunProtocolChecks.RunAsync(checks);
 SqliteNoteLibraryChecks.Run(checks);
 Stage1SqliteDesktopChecks.Run(checks);
+Stage2MigrationIsolationBackupChecks.Run(checks);
 DialogJumpChecks.Run(checks);
 TranslationChecks.Run(checks);
 await TranslationChecks.RunCoordinatorAsync(checks);

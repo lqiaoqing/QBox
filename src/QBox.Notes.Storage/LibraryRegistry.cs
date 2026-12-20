@@ -106,6 +106,21 @@ public sealed class LibraryRegistry
     }
 
     /// <summary>
+    /// 仅在目标 SQLite 库完成迁移与完整性校验后才原子切换激活指针。
+    /// </summary>
+    public bool SetActive(string localStoreId)
+    {
+        lock (_gate)
+        {
+            if (!_entries.Any(e => string.Equals(e.LocalStoreId, localStoreId, StringComparison.Ordinal)))
+                return false;
+            _activeStoreId = localStoreId;
+            SaveLocked();
+            return true;
+        }
+    }
+
+    /// <summary>
     /// 断开当前活动库：仅清空激活指针，完整保留该库目录、历史、图片 BLOB 和待发队列。
     /// </summary>
     public void ClearActive()
