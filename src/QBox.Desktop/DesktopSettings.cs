@@ -87,18 +87,20 @@ public sealed record DesktopSettings(
     string NotesSyncDeviceAlias = "电脑 A");
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
-    bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null)
+    bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null,
+    bool NotesSqliteStage1 = false)
 {
     public static DesktopOptions Parse(string[] args)
     {
         var state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DesktopDefaults.StateFolder);
         string? indexes = null, workerJob = null;
-        var hidden = false; var watch = false; var engine = DesktopDefaults.SearchEngine;
+        var hidden = false; var watch = false; var stage1Sqlite = false; var engine = DesktopDefaults.SearchEngine;
         DesktopAction? organizerAction = null;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--start-hidden") { hidden = true; continue; }
             if (args[i] == "--watch-worker") { watch = true; continue; }
+            if (args[i] == "--notes-sqlite-stage1") { stage1Sqlite = true; continue; }
             var key = args[i];
             if (key is not ("--state-directory" or "--index-directory" or "--sync-worker" or "--search-engine" or "--desktop-action") || ++i == args.Length)
                 throw new ArgumentException($"无效的启动参数：{key}");
@@ -118,7 +120,7 @@ public sealed record DesktopOptions(string StateDirectory, string? IndexDirector
             throw new ArgumentException("--search-engine 只能是 csharp 或 rust");
         if (organizerAction != null && (workerJob != null || watch)) throw new ArgumentException("索引进程不能执行桌面整理命令");
         return new(Path.GetFullPath(state), indexes == null ? null : Path.GetFullPath(indexes), hidden || organizerAction != null,
-            workerJob == null ? null : Path.GetFullPath(workerJob), watch, engine, organizerAction);
+            workerJob == null ? null : Path.GetFullPath(workerJob), watch, engine, organizerAction, stage1Sqlite);
     }
 }
 

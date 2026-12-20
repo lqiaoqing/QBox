@@ -30,7 +30,8 @@ public partial class MainWindow
             _settings.NotesDraft,
             PinNoteToScreen,
             PinAttachmentBitmapToScreen,
-            GrabSelectionForNotesAsync);
+            GrabSelectionForNotesAsync,
+            enableSyntheticSqlite: _options.NotesSqliteStage1);
         InitializeNotesSync();
     }
 

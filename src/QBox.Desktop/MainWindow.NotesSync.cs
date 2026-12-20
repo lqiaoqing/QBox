@@ -27,7 +27,7 @@ public partial class MainWindow
         var backupDir = ResolveNotesSyncBackupDirectory();
 
         ICloudNoteStore? cloud = null;
-        if (_settings.NotesSyncEnabled)
+        if (_settings.NotesSyncEnabled && !_options.NotesSqliteStage1)
         {
             var creds = _notesSyncCredentials.Load();
             if (creds != null)

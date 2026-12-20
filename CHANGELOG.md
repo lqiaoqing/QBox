@@ -1,5 +1,14 @@
 # 版本说明
 
+## 2.1.4-stage1（第一阶段：SQLite 桌面业务接入验收包）
+
+- **仅实施第一阶段（不连接真实坚果云、不迁移现有用户数据、不修改 UI）**：
+  - 将正式 `NotesService` 的全部读写入口（新增、编辑、待办、置顶、归档、标签置顶/重命名/删除、合并、回收站、恢复、彻底移除、草稿）真正接入 `SqliteNoteLibrary`（`notes.db`），无双写、不以旧 `index.json` 为读写依据。
+  - 纯本地未开启同步的旧库仍走原有 `NotesStore`，不强制迁移、不联网。
+  - SQLite 同步库打开前强制先取 `StoreWriteLock`；`library.marker` 存在而 `notes.db` 缺失时阻止重建空库。
+  - `SqliteNoteLibrary.ExecuteCommand` 补充重复 `operationId` 载荷篡改拒绝；批量操作每张卡使用独立子项 `operationId`（`{batchId}:{cardId}`）；草稿存入本机 `Drafts` 表绝不进入 `Outbox`。
+  - 新增 `--notes-sqlite-stage1` 隔离验收启动参数与 `QBox.DesktopProbe --stage1-crash-probe` 三退出点真实子进程强退探针（9/9 通过）。
+
 ## 2.1.3（内部重构验收版）
 
 - **新增 `QBox.Notes.Storage` SQLite 事务存储层**：引入 `Microsoft.Data.Sqlite 10.0.16`（WAL + `synchronous=FULL` + `foreign_keys=ON`），建立独立 `SqliteNoteLibrary`（修订/父关系/投影/BLOB 图片外键保护/命令去重/Outbox/Inbound/Checkpoints/SyncEvents/IntegrityIssues 同事务提交）、`LibraryRegistry`（按账号与云库物理隔离 `NotesLibraries/<随机 localStoreId>/` 目录）和 `LegacyMigrator`（强制备份校验后非破坏性迁移，保留源目录）。

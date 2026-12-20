@@ -256,6 +256,13 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 affected_seq INTEGER NULL,
                 is_resolved INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS Drafts (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                text TEXT NOT NULL,
+                attachments_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """;
         cmd.ExecuteNonQuery();
     }
@@ -266,7 +273,10 @@ public sealed class SqliteNoteLibrary : INoteLibrary
         lock (_writeGate)
         {
             using var tx = _connection.BeginTransaction();
-            // 幂等去重：相同 operationId 直接返回已提交修订。
+            var entityType = command.Kind == NoteCommandKind.SetPinTag ? SyncEntityType.PinTag : SyncEntityType.Card;
+            var payloadHash = SyncCanonical.ComputePayloadHash(command.RevisionKind, entityType, command.Card, command.PinTag);
+
+            // 幂等去重与篡改拦截：相同 operationId 若内容指纹相同直接返回原修订；内容不同必须拒绝！
             using (var dupCmd = _connection.CreateCommand())
             {
                 dupCmd.Transaction = tx;
@@ -276,13 +286,19 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 if (!string.IsNullOrEmpty(existingRevId))
                 {
                     var existingRev = ReadRevisionInternal(existingRevId, tx);
-                    tx.Commit();
-                    if (existingRev != null) return existingRev;
+                    if (existingRev != null)
+                    {
+                        if (!string.Equals(existingRev.PayloadHash, payloadHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            tx.Rollback();
+                            throw new InvalidOperationException($"重复命令 ID（{command.OperationId}）但载荷内容不一致，已拒绝覆盖");
+                        }
+                        tx.Commit();
+                        return existingRev;
+                    }
                 }
             }
 
-            var entityType = command.Kind == NoteCommandKind.SetPinTag ? SyncEntityType.PinTag : SyncEntityType.Card;
-            var payloadHash = SyncCanonical.ComputePayloadHash(command.RevisionKind, entityType, command.Card, command.PinTag);
             var revId = Guid.NewGuid().ToString("N");
             var rev = new SyncRevision(
                 SyncProtocolConstants.SchemaVersion,
@@ -457,6 +473,342 @@ public sealed class SqliteNoteLibrary : INoteLibrary
             _identity = _identity with { Generation = nextGen };
             return rev;
         }
+    }
+
+    /// <summary>
+    /// 供第一阶段隔离子进程强退验证使用的受控测试钩子（仅当显式传入回调时执行）。
+    /// </summary>
+    public Action<string>? Stage1FaultHook { get; set; }
+
+    public SyncRevision ExecuteCommandWithStage1Hook(NoteWriteCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        lock (_writeGate)
+        {
+            using var tx = _connection.BeginTransaction();
+            var entityType = command.Kind == NoteCommandKind.SetPinTag ? SyncEntityType.PinTag : SyncEntityType.Card;
+            var payloadHash = SyncCanonical.ComputePayloadHash(command.RevisionKind, entityType, command.Card, command.PinTag);
+
+            using (var dupCmd = _connection.CreateCommand())
+            {
+                dupCmd.Transaction = tx;
+                dupCmd.CommandText = "SELECT revision_id FROM Commands WHERE operation_id = $op";
+                dupCmd.Parameters.AddWithValue("$op", command.OperationId);
+                var existingRevId = dupCmd.ExecuteScalar() as string;
+                if (!string.IsNullOrEmpty(existingRevId))
+                {
+                    var existingRev = ReadRevisionInternal(existingRevId, tx);
+                    if (existingRev != null)
+                    {
+                        if (!string.Equals(existingRev.PayloadHash, payloadHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            tx.Rollback();
+                            throw new InvalidOperationException($"重复命令 ID（{command.OperationId}）但载荷内容不一致，已拒绝覆盖");
+                        }
+                        tx.Commit();
+                        return existingRev;
+                    }
+                }
+            }
+
+            var rev = ExecuteCommandCore(command, entityType, payloadHash, tx);
+            Stage1FaultHook?.Invoke("before-commit");
+            tx.Commit();
+            _identity = _identity with { Generation = _identity.Generation + 1 };
+            Stage1FaultHook?.Invoke("after-commit-before-notify");
+            return rev;
+        }
+    }
+
+    private SyncRevision ExecuteCommandCore(NoteWriteCommand command, SyncEntityType entityType, string payloadHash, SqliteTransaction tx)
+    {
+        var revId = Guid.NewGuid().ToString("N");
+        var rev = new SyncRevision(
+            SyncProtocolConstants.SchemaVersion,
+            _identity.VaultId,
+            entityType,
+            command.EntityId,
+            revId,
+            command.ExpectedParentIds,
+            command.OperationId,
+            _identity.DeviceId,
+            command.Timestamp,
+            command.RevisionKind,
+            command.Card,
+            command.PinTag,
+            payloadHash);
+
+        using (var ins = _connection.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO Revisions (revision_id, vault_id, entity_type, entity_id, operation_id, device_id, kind, payload_json, payload_hash, created_at)
+                VALUES ($rid, $vid, $et, $eid, $op, $did, $kind, $json, $hash, $at)
+                """;
+            ins.Parameters.AddWithValue("$rid", rev.RevisionId);
+            ins.Parameters.AddWithValue("$vid", rev.VaultId);
+            ins.Parameters.AddWithValue("$et", rev.EntityType.ToString());
+            ins.Parameters.AddWithValue("$eid", rev.EntityId);
+            ins.Parameters.AddWithValue("$op", rev.OperationId);
+            ins.Parameters.AddWithValue("$did", rev.DeviceId);
+            ins.Parameters.AddWithValue("$kind", rev.Kind.ToString());
+            ins.Parameters.AddWithValue("$json", JsonSerializer.Serialize(rev, SyncCanonical.JsonOptions));
+            ins.Parameters.AddWithValue("$hash", rev.PayloadHash);
+            ins.Parameters.AddWithValue("$at", rev.CreatedAt.ToUniversalTime().ToString("O"));
+            ins.ExecuteNonQuery();
+        }
+        foreach (var pid in rev.ParentIds)
+        {
+            using var pIns = _connection.CreateCommand();
+            pIns.Transaction = tx;
+            pIns.CommandText = "INSERT OR IGNORE INTO Parents (revision_id, parent_id) VALUES ($rid, $pid)";
+            pIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+            pIns.Parameters.AddWithValue("$pid", pid);
+            pIns.ExecuteNonQuery();
+            using var delHead = _connection.CreateCommand();
+            delHead.Transaction = tx;
+            delHead.CommandText = "DELETE FROM Heads WHERE entity_type=$et AND entity_id=$eid AND revision_id=$pid";
+            delHead.Parameters.AddWithValue("$et", rev.EntityType.ToString());
+            delHead.Parameters.AddWithValue("$eid", rev.EntityId);
+            delHead.Parameters.AddWithValue("$pid", pid);
+            delHead.ExecuteNonQuery();
+        }
+        using (var headIns = _connection.CreateCommand())
+        {
+            headIns.Transaction = tx;
+            headIns.CommandText = "INSERT OR REPLACE INTO Heads (entity_type, entity_id, revision_id) VALUES ($et, $eid, $rid)";
+            headIns.Parameters.AddWithValue("$et", rev.EntityType.ToString());
+            headIns.Parameters.AddWithValue("$eid", rev.EntityId);
+            headIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+            headIns.ExecuteNonQuery();
+        }
+        if (rev.Card?.AssetRefs is { Length: > 0 } refs)
+        {
+            for (var i = 0; i < refs.Length; i++)
+            {
+                var r = refs[i];
+                using var aIns = _connection.CreateCommand();
+                aIns.Transaction = tx;
+                aIns.CommandText = """
+                    INSERT OR IGNORE INTO RevisionAssets (revision_id, sha256, sort_order, relative_path, extension, byte_length)
+                    VALUES ($rid, $sha, $ord, $rel, $ext, $len)
+                    """;
+                aIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+                aIns.Parameters.AddWithValue("$sha", r.Sha256.ToLowerInvariant());
+                aIns.Parameters.AddWithValue("$ord", i);
+                aIns.Parameters.AddWithValue("$rel", r.RelativePath);
+                aIns.Parameters.AddWithValue("$ext", r.Extension);
+                aIns.Parameters.AddWithValue("$len", r.ByteLength);
+                aIns.ExecuteNonQuery();
+            }
+        }
+        if (rev.EntityType == SyncEntityType.Card && rev.Card != null)
+        {
+            var tags = NoteMarkdownParser.ExtractTags(rev.Card.Content);
+            var (hasTodo, hasUnfinished, hasCode) = NoteMarkdownParser.AnalyzeFeatures(rev.Card.Content);
+            using var up = _connection.CreateCommand();
+            up.Transaction = tx;
+            up.CommandText = """
+                INSERT OR REPLACE INTO CurrentCards
+                (card_id, revision_id, content, attachments_json, tags_json, source_title, is_pinned, is_archived, is_deleted, has_todo, has_unfinished_todo, has_code_block, created_at, updated_at, deleted_at)
+                VALUES ($id, $rid, $content, $att, $tags, $src, $pin, $arch, $del, $todo, $utodo, $code, $cat, $uat, $dat)
+                """;
+            up.Parameters.AddWithValue("$id", rev.EntityId);
+            up.Parameters.AddWithValue("$rid", rev.RevisionId);
+            up.Parameters.AddWithValue("$content", rev.Card.Content);
+            up.Parameters.AddWithValue("$att", JsonSerializer.Serialize(rev.Card.Attachments, SyncCanonical.JsonOptions));
+            up.Parameters.AddWithValue("$tags", JsonSerializer.Serialize(tags, SyncCanonical.JsonOptions));
+            up.Parameters.AddWithValue("$src", rev.Card.SourceTitle);
+            up.Parameters.AddWithValue("$pin", rev.Card.IsPinned ? 1 : 0);
+            up.Parameters.AddWithValue("$arch", rev.Card.IsArchived ? 1 : 0);
+            up.Parameters.AddWithValue("$del", rev.Card.IsDeleted ? 1 : 0);
+            up.Parameters.AddWithValue("$todo", hasTodo ? 1 : 0);
+            up.Parameters.AddWithValue("$utodo", hasUnfinished ? 1 : 0);
+            up.Parameters.AddWithValue("$code", hasCode ? 1 : 0);
+            up.Parameters.AddWithValue("$cat", rev.Card.CreatedAt.ToUniversalTime().ToString("O"));
+            up.Parameters.AddWithValue("$uat", rev.Card.UpdatedAt.ToUniversalTime().ToString("O"));
+            up.Parameters.AddWithValue("$dat", rev.Card.DeletedAt.HasValue ? rev.Card.DeletedAt.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+            up.ExecuteNonQuery();
+        }
+        using (var cIns = _connection.CreateCommand())
+        {
+            cIns.Transaction = tx;
+            cIns.CommandText = "INSERT INTO Commands (operation_id, revision_id, committed_at) VALUES ($op, $rid, $at)";
+            cIns.Parameters.AddWithValue("$op", command.OperationId);
+            cIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+            cIns.Parameters.AddWithValue("$at", command.Timestamp.ToUniversalTime().ToString("O"));
+            cIns.ExecuteNonQuery();
+        }
+        if (command.Kind != NoteCommandKind.ApplyInboundCommit)
+        {
+            using var oIns = _connection.CreateCommand();
+            oIns.Transaction = tx;
+            oIns.CommandText = "INSERT INTO Outbox (revision_id, stage, enqueued_at) VALUES ($rid, 'queued', $at)";
+            oIns.Parameters.AddWithValue("$rid", rev.RevisionId);
+            oIns.Parameters.AddWithValue("$at", command.Timestamp.ToUniversalTime().ToString("O"));
+            oIns.ExecuteNonQuery();
+        }
+        using (var gCmd = _connection.CreateCommand())
+        {
+            gCmd.Transaction = tx;
+            gCmd.CommandText = "UPDATE Library SET generation = $gen WHERE local_store_id = $id";
+            gCmd.Parameters.AddWithValue("$gen", _identity.Generation + 1);
+            gCmd.Parameters.AddWithValue("$id", _identity.LocalStoreId);
+            gCmd.ExecuteNonQuery();
+        }
+        return rev;
+    }
+
+    public NoteCard? GetById(string cardId) => GetCurrentCards().FirstOrDefault(c => string.Equals(c.Id, cardId, StringComparison.Ordinal));
+
+    public string[] GetCurrentTipIds(string cardId)
+    {
+        lock (_writeGate)
+        {
+            var list = new List<string>();
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT revision_id FROM Heads WHERE entity_type = 'Card' AND entity_id = $eid ORDER BY revision_id";
+            cmd.Parameters.AddWithValue("$eid", cardId);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) list.Add(r.GetString(0));
+            return [.. list];
+        }
+    }
+
+    public SyncRevision[] GetCardHistory(string cardId)
+    {
+        lock (_writeGate)
+        {
+            var list = new List<SyncRevision>();
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT payload_json FROM Revisions WHERE entity_type = 'Card' AND entity_id = $eid ORDER BY created_at DESC";
+            cmd.Parameters.AddWithValue("$eid", cardId);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var rev = JsonSerializer.Deserialize<SyncRevision>(r.GetString(0), SyncCanonical.JsonOptions);
+                if (rev != null) list.Add(rev);
+            }
+            return [.. list];
+        }
+    }
+
+    public void SaveDraft(NoteDraft draft)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO Drafts (id, text, attachments_json, updated_at)
+                VALUES (1, $t, $a, $at)
+                """;
+            cmd.Parameters.AddWithValue("$t", draft.Text ?? "");
+            cmd.Parameters.AddWithValue("$a", JsonSerializer.Serialize(draft.Attachments ?? [], SyncCanonical.JsonOptions));
+            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public NoteDraft LoadDraft()
+    {
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT text, attachments_json FROM Drafts WHERE id = 1";
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) return NoteDraft.Empty;
+            var text = r.GetString(0);
+            var att = JsonSerializer.Deserialize<string[]>(r.GetString(1), SyncCanonical.JsonOptions) ?? [];
+            return new NoteDraft(text, att);
+        }
+    }
+
+    /// <summary>沿用 NoteMarkdownParser 与 FuzzyMatcher 语义查询当前 SQLite 投影卡片。</summary>
+    public NoteCard[] Query(NoteQuery? query = null)
+    {
+        query ??= new NoteQuery();
+        var all = GetCurrentCards();
+        IEnumerable<NoteCard> filtered = all.Where(card =>
+        {
+            if (query.Filter == NoteFilterKind.Trash) return card.IsDeleted;
+            if (card.IsDeleted) return false;
+            if (!string.IsNullOrWhiteSpace(query.Tag))
+                return !card.IsArchived && card.Tags.Any(t => string.Equals(t, query.Tag, StringComparison.OrdinalIgnoreCase));
+            return query.Filter switch
+            {
+                NoteFilterKind.Archived => card.IsArchived,
+                NoteFilterKind.Untagged => !card.IsArchived && card.Tags.Length == 0,
+                NoteFilterKind.Pinned => !card.IsArchived && card.IsPinned,
+                NoteFilterKind.Todo => !card.IsArchived && card.HasUnfinishedTodo,
+                NoteFilterKind.Image => !card.IsArchived && card.HasImage,
+                NoteFilterKind.Code => !card.IsArchived && card.HasCodeBlock,
+                _ => !card.IsArchived
+            };
+        });
+
+        var text = query.Text?.Trim();
+        if (!string.IsNullOrEmpty(text))
+        {
+            filtered = filtered.Where(c =>
+                text.StartsWith('#') && text.Length > 1
+                    ? c.Tags.Any(t => t.Contains(text[1..], StringComparison.OrdinalIgnoreCase))
+                    : c.Content.Contains(text, StringComparison.OrdinalIgnoreCase) ||
+                      c.SourceTitle.Contains(text, StringComparison.OrdinalIgnoreCase) ||
+                      c.Tags.Any(t => t.Contains(text, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (query.Filter == NoteFilterKind.Trash)
+            return [.. filtered.OrderByDescending(c => c.DeletedAt ?? c.UpdatedAt)];
+
+        var byPin = filtered.OrderByDescending(c => c.IsPinned);
+        return query.Sort switch
+        {
+            NoteSortKind.CreatedDesc => [.. byPin.ThenByDescending(c => c.CreatedAt)],
+            NoteSortKind.CreatedAsc => [.. byPin.ThenBy(c => c.CreatedAt)],
+            NoteSortKind.WordCountDesc => [.. byPin.ThenByDescending(c => c.WordCount).ThenByDescending(c => c.UpdatedAt)],
+            _ => [.. byPin.ThenByDescending(c => c.UpdatedAt).ThenByDescending(c => c.CreatedAt)]
+        };
+    }
+
+    public NoteStats GetStats()
+    {
+        var cards = GetCurrentCards();
+        int all = 0, untagged = 0, pinned = 0, todo = 0, image = 0, code = 0, archived = 0, trash = 0;
+        foreach (var card in cards)
+        {
+            if (card.IsDeleted) { trash++; continue; }
+            if (card.IsArchived) { archived++; continue; }
+            all++;
+            if (card.Tags.Length == 0) untagged++;
+            if (card.IsPinned) pinned++;
+            if (card.HasUnfinishedTodo) todo++;
+            if (card.HasImage) image++;
+            if (card.HasCodeBlock) code++;
+        }
+        return new NoteStats(all, untagged, pinned, todo, image, code, archived, trash);
+    }
+
+    public NoteTagCount[] GetTagCounts()
+    {
+        var cards = GetCurrentCards();
+        var pinned = GetPinnedTags().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var display = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var card in cards)
+        {
+            if (card.IsDeleted || card.IsArchived) continue;
+            foreach (var tag in card.Tags)
+            {
+                counts[tag] = counts.TryGetValue(tag, out var n) ? n + 1 : 1;
+                display.TryAdd(tag, tag);
+            }
+        }
+        return [.. counts
+            .Select(p => new NoteTagCount(display[p.Key], p.Value, pinned.Contains(p.Key)))
+            .OrderByDescending(i => i.IsPinned)
+            .ThenByDescending(i => i.Count)
+            .ThenBy(i => i.Tag, StringComparer.OrdinalIgnoreCase)];
     }
 
     public string SaveBlob(byte[] bytes, string extension)
