@@ -30,6 +30,7 @@ internal sealed class NotesService
     private readonly DispatcherTimer _draftTimer;
     private NotesStore _store;
     private SqliteNoteLibrary? _sqlite;
+    private bool _sqliteBlocked;
     private SyncCoordinator? _sync;
     private StoreWriteLock? _writeLock;
     private string? _writeLockError;
@@ -79,19 +80,29 @@ internal sealed class NotesService
         File.Exists(Path.Combine(directory, "library.marker"));
 
     public bool IsSqliteActive => _sqlite != null;
-    public string ActiveBackendType => _sqlite != null ? "SqliteNoteLibrary" : "NotesStore";
+    public bool IsSqliteBlocked => _sqliteBlocked;
+    public string ActiveBackendType => _sqlite != null ? "SqliteNoteLibrary" : (_sqliteBlocked ? "SqliteUnavailable" : "NotesStore");
     internal SqliteNoteLibrary? ActiveSqliteLibrary => _sqlite;
+
+    private void EnsureWritable()
+    {
+        if (_sqliteBlocked)
+            throw new InvalidOperationException(_loadWarning ?? "速记库当前处于只读保护状态（锁被占用、数据库缺失或损坏），已禁止写入。");
+    }
 
     private void OpenSqliteLibrary(string storageDirectory)
     {
         var full = Path.GetFullPath(storageDirectory);
         Directory.CreateDirectory(full);
+        _sqliteBlocked = true;
+
         // 打开 SQLite 库之前必须先取得独占目录写锁。
         _writeLock?.Dispose();
         _writeLock = StoreWriteLock.TryAcquire(full, out _writeLockError);
         if (_writeLock == null && !string.IsNullOrEmpty(_writeLockError))
         {
             _loadWarning = _writeLockError;
+            _sqlite = null;
             return;
         }
         try
@@ -100,6 +111,16 @@ internal sealed class NotesService
             var dbExists = File.Exists(Path.Combine(full, "notes.db"));
             if (markerExists && !dbExists)
                 throw new InvalidDataException("检测到库身份标记但 notes.db 缺失，已阻止创建空库掩盖数据丢失。");
+
+            // 第一阶段隔离开关禁止在非空旧速记目录上直接新建空 SQLite 库。
+            if (!dbExists && !markerExists && _enableSyntheticSqlite)
+            {
+                var hasLegacyIndex = File.Exists(Path.Combine(full, "index.json"));
+                var hasLegacyCards = Directory.Exists(Path.Combine(full, "cards")) && Directory.EnumerateFiles(Path.Combine(full, "cards"), "*.md").Any();
+                var hasLegacyAssets = Directory.Exists(Path.Combine(full, "assets")) && Directory.EnumerateFiles(Path.Combine(full, "assets")).Any();
+                if (hasLegacyIndex || hasLegacyCards || hasLegacyAssets)
+                    throw new InvalidDataException("拒绝在非空旧速记目录上直接启用第一阶段合成 SQLite 模式，请使用独立空测试目录。");
+            }
 
             NoteLibraryIdentity? createIdentity = null;
             if (!dbExists && _enableSyntheticSqlite)
@@ -118,6 +139,7 @@ internal sealed class NotesService
             }
 
             _sqlite = new SqliteNoteLibrary(full, createIdentity);
+            _sqliteBlocked = false;
             _draft = _sqlite.LoadDraft();
             _loadWarning = null;
         }
@@ -126,6 +148,7 @@ internal sealed class NotesService
             _log(error);
             _sqlite?.Dispose();
             _sqlite = null;
+            _sqliteBlocked = true;
             _loadWarning = $"SQLite 速记库无法打开，已进入只读保护：{error.Message}";
         }
     }
@@ -145,7 +168,13 @@ internal sealed class NotesService
     public void ConfigureSync(string backupRootDirectory, ICloudNoteStore? cloudClient = null)
     {
         _syncBackupDirectory = Path.GetFullPath(backupRootDirectory);
-        // SQLite 同步库第一阶段已自行持有写锁并使用 notes.db 单一事务源，禁止再构建旧 JSON SyncCoordinator！
+        // SQLite 不可用或已打开时，严禁构建旧 JSON SyncCoordinator 接管！
+        if (_sqliteBlocked)
+        {
+            _sync = null;
+            SyncStatusChanged?.Invoke(new SyncStatusSnapshot(SyncStateKind.Error, "速记库处于只读保护状态", _loadWarning ?? "已禁止写入与同步"));
+            return;
+        }
         if (_sqlite != null)
         {
             _sync = null;
@@ -224,14 +253,18 @@ internal sealed class NotesService
     public void FlushDraft()
     {
         _draftTimer.Stop();
-        if (!_draftDirty) return;
-        _draftDirty = false;
+        if (!_draftDirty || _sqliteBlocked) return;
         try
         {
             if (_sqlite != null) _sqlite.SaveDraft(_draft);
             else _store.SaveDraft(_draft);
+            // 仅在持久化真正成功后才清除脏标记，失败时保留最新内存草稿供重试！
+            _draftDirty = false;
         }
-        catch (Exception error) { _log(error); }
+        catch (Exception error)
+        {
+            _log(error);
+        }
     }
 
     public bool SwitchStorageDirectory(string nextDirectory, out string? error)
@@ -310,15 +343,22 @@ internal sealed class NotesService
         {
             foreach (var rel in attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(content)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                try
+                var full = _store.ResolveAttachmentPath(rel);
+                if (!File.Exists(full))
                 {
-                    var full = _store.ResolveAttachmentPath(rel);
-                    if (!File.Exists(full)) continue;
-                    var bytes = File.ReadAllBytes(full);
-                    var sha = _sqlite.SaveBlob(bytes, Path.GetExtension(full));
-                    refs.Add(new SyncAssetRef(sha, bytes.Length, Path.GetExtension(full).ToLowerInvariant(), rel));
+                    // 优先复用 SQLite BLOB 中已验证的同哈希副本；否则严格失败拒绝生成破图卡片！
+                    var stem = Path.GetFileNameWithoutExtension(rel);
+                    var existingBlob = SyncCanonical.IsValidSha256Hex(stem) ? _sqlite.GetVerifiedBlob(stem) : null;
+                    if (existingBlob == null)
+                        throw new FileNotFoundException($"附件缺失或无法读取：{rel}，已取消保存以保护数据完整性。");
+                    refs.Add(new SyncAssetRef(stem.ToLowerInvariant(), existingBlob.Length, Path.GetExtension(rel).ToLowerInvariant(), rel));
+                    continue;
                 }
-                catch { }
+                var bytes = File.ReadAllBytes(full);
+                if (bytes.Length == 0)
+                    throw new InvalidDataException($"附件内容为空：{rel}，已取消保存。");
+                var sha = _sqlite.SaveBlob(bytes, Path.GetExtension(full));
+                refs.Add(new SyncAssetRef(sha, bytes.Length, Path.GetExtension(full).ToLowerInvariant(), rel));
             }
         }
         return new CardSyncPayload(content, attachments, [.. refs], sourceTitle, createdAt, updatedAt, isPinned, isArchived, isDeleted, deletedAt);
@@ -326,12 +366,52 @@ internal sealed class NotesService
 
     private NoteCard ExecuteSqliteCardCommand(string cardId, string opId, NoteCommandKind cmdKind, SyncRevisionKind revKind, CardSyncPayload payload, string[] parentIds)
     {
-        _sqlite!.ExecuteCommandWithStage1Hook(new NoteWriteCommand(opId, cmdKind, cardId, parentIds, payload, null, revKind, payload.UpdatedAt));
-        return _sqlite.GetById(cardId) ?? throw new InvalidOperationException("SQLite 写入后未读回卡片");
+        _sqlite!.ExecuteCommand(new NoteWriteCommand(opId, cmdKind, cardId, parentIds, payload, null, revKind, payload.UpdatedAt));
+        var saved = _sqlite.GetById(cardId) ?? throw new InvalidOperationException("SQLite 写入后未读回卡片");
+        TryWriteMarkdownProjection(saved);
+        return saved;
     }
 
-    public NoteCard Create(string content, string? sourceTitle = null, IReadOnlyList<string>? attachments = null, bool isPinned = false)
+    /// <summary>
+    /// 在 SQLite COMMIT 成功后尽力输出可浏览的 .md 副本；输出失败不回滚数据库，也不反向作为读取依据。
+    /// </summary>
+    private void TryWriteMarkdownProjection(NoteCard card)
     {
+        try
+        {
+            var path = _store.ResolveMarkdownPath(card);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var sb = new StringBuilder();
+            sb.AppendLine("---");
+            sb.AppendLine($"id: {card.Id}");
+            sb.AppendLine($"created: {card.CreatedAt:O}");
+            sb.AppendLine($"updated: {card.UpdatedAt:O}");
+            sb.AppendLine($"pinned: {(card.IsPinned ? "true" : "false")}");
+            sb.AppendLine($"archived: {(card.IsArchived ? "true" : "false")}");
+            sb.AppendLine($"deleted: {(card.IsDeleted ? "true" : "false")}");
+            sb.AppendLine($"source: {card.SourceTitle.Replace('\n', ' ')}");
+            if (card.Tags.Length > 0)
+                sb.AppendLine($"tags: [{string.Join(", ", card.Tags)}]");
+            sb.AppendLine("---");
+            sb.AppendLine();
+            sb.AppendLine(card.Content);
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, sb.ToString(), new UTF8Encoding(false));
+                File.Move(temp, path, overwrite: true);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _log(error);
+        }
+    }
+
+    public NoteCard Create(string content, string? sourceTitle = null, IReadOnlyList<string>? attachments = null, bool isPinned = false, string? operationId = null, string? cardId = null)
+    {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var normalized = NoteMarkdownParser.NormalizeLineEndings(content ?? "").TrimEnd();
@@ -339,9 +419,10 @@ internal sealed class NotesService
             if (string.IsNullOrWhiteSpace(normalized) && cleanAtt.Length == 0)
                 throw new ArgumentException("卡片内容与附件不能同时为空", nameof(content));
             var now = DateTimeOffset.UtcNow;
-            var id = Guid.NewGuid().ToString("N")[..12];
+            var id = string.IsNullOrWhiteSpace(cardId) ? Guid.NewGuid().ToString("N")[..12] : cardId;
+            var opId = string.IsNullOrWhiteSpace(operationId) ? Guid.NewGuid().ToString("N") : operationId;
             var payload = BuildSqliteCardPayload(normalized, cleanAtt, string.IsNullOrWhiteSpace(sourceTitle) ? "手动速记" : sourceTitle.Trim(), now, now, isPinned, false, false, null);
-            var saved = ExecuteSqliteCardCommand(id, Guid.NewGuid().ToString("N"), NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, []);
+            var saved = ExecuteSqliteCardCommand(id, opId, NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, []);
             NotifyChanged();
             return saved;
         }
@@ -351,8 +432,9 @@ internal sealed class NotesService
         return card;
     }
 
-    public NoteCard? Update(string id, string content, IReadOnlyList<string>? attachments = null, Action? beforeNotify = null, string[]? baseTipRevisionIds = null)
+    public NoteCard? Update(string id, string content, IReadOnlyList<string>? attachments = null, Action? beforeNotify = null, string[]? baseTipRevisionIds = null, string? operationId = null)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
@@ -362,8 +444,9 @@ internal sealed class NotesService
             if (string.IsNullOrWhiteSpace(normalized) && nextAtt.Length == 0)
                 throw new ArgumentException("卡片内容与附件不能同时为空", nameof(content));
             var tips = baseTipRevisionIds ?? _sqlite.GetCurrentTipIds(id);
+            var opId = string.IsNullOrWhiteSpace(operationId) ? Guid.NewGuid().ToString("N") : operationId;
             var payload = BuildSqliteCardPayload(normalized, nextAtt, existing.SourceTitle, existing.CreatedAt, DateTimeOffset.UtcNow, existing.IsPinned, existing.IsArchived, existing.IsDeleted, existing.DeletedAt);
-            var updated = ExecuteSqliteCardCommand(id, Guid.NewGuid().ToString("N"), NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, tips);
+            var updated = ExecuteSqliteCardCommand(id, opId, NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, tips);
             beforeNotify?.Invoke();
             NotifyChanged();
             return updated;
@@ -395,6 +478,7 @@ internal sealed class NotesService
 
     public NoteCard? TogglePin(string id)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
@@ -414,6 +498,7 @@ internal sealed class NotesService
 
     public NoteCard? ToggleArchive(string id)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
@@ -434,6 +519,7 @@ internal sealed class NotesService
 
     public NoteCard? MoveToTrash(string id)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
@@ -454,23 +540,30 @@ internal sealed class NotesService
 
     public int MoveManyToTrash(IReadOnlyList<string> cardIds)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var batchId = Guid.NewGuid().ToString("N");
-            var movedCount = 0;
             var now = DateTimeOffset.UtcNow;
+            var commands = new List<NoteWriteCommand>();
             foreach (var id in cardIds.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal))
             {
                 var existing = _sqlite.GetById(id);
                 if (existing == null || existing.IsDeleted) continue;
                 var tips = _sqlite.GetCurrentTipIds(id);
                 var payload = BuildSqliteCardPayload(existing.Content, existing.Attachments, existing.SourceTitle, existing.CreatedAt, now, false, existing.IsArchived, true, now);
-                // 批量命令每张卡使用独立子项 operationId，防止去重键吞掉第二张卡！
-                ExecuteSqliteCardCommand(id, $"{batchId}:{id}", NoteCommandKind.TrashCard, SyncRevisionKind.Trash, payload, tips);
-                movedCount++;
+                commands.Add(new NoteWriteCommand($"{batchId}:{id}", NoteCommandKind.TrashCard, id, tips, payload, null, SyncRevisionKind.Trash, now));
             }
-            if (movedCount > 0) NotifyChanged();
-            return movedCount;
+            if (commands.Count == 0) return 0;
+            // 整批单事务提交：任意一项失败则全部回滚，成功仅通知一次。
+            _sqlite.ExecuteBatch(commands);
+            foreach (var cmd in commands)
+            {
+                var updated = _sqlite.GetById(cmd.EntityId);
+                if (updated != null) TryWriteMarkdownProjection(updated);
+            }
+            NotifyChanged();
+            return commands.Count;
         }
         var opId = Guid.NewGuid().ToString("N");
         var moved = _store.MoveManyToTrash(cardIds);
@@ -489,6 +582,7 @@ internal sealed class NotesService
 
     public NoteCard? RestoreFromTrash(string id)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
@@ -508,6 +602,7 @@ internal sealed class NotesService
 
     public bool DeletePermanently(string id)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
@@ -535,20 +630,22 @@ internal sealed class NotesService
 
     public int EmptyTrash()
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var trashed = _sqlite.Query(new NoteQuery(Filter: NoteFilterKind.Trash));
             if (trashed.Length == 0) return 0;
             var batchId = Guid.NewGuid().ToString("N");
             var now = DateTimeOffset.UtcNow;
-            foreach (var card in trashed)
+            var commands = trashed.Select(card =>
             {
                 var tips = _sqlite.GetCurrentTipIds(card.Id);
                 var payload = BuildSqliteCardPayload(card.Content, card.Attachments, card.SourceTitle, card.CreatedAt, now, false, card.IsArchived, true, now);
-                _sqlite.ExecuteCommand(new NoteWriteCommand($"{batchId}:{card.Id}", NoteCommandKind.RemoveCard, card.Id, tips, payload, null, SyncRevisionKind.Remove, now));
-            }
+                return new NoteWriteCommand($"{batchId}:{card.Id}", NoteCommandKind.RemoveCard, card.Id, tips, payload, null, SyncRevisionKind.Remove, now);
+            }).ToArray();
+            _sqlite.ExecuteBatch(commands);
             NotifyChanged();
-            return trashed.Length;
+            return commands.Length;
         }
         if (IsSyncEnabled)
         {
@@ -571,6 +668,7 @@ internal sealed class NotesService
 
     public bool TogglePinTag(string tag)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var clean = (tag ?? "").Trim().TrimStart('#').Trim('/');
@@ -588,6 +686,7 @@ internal sealed class NotesService
 
     public TagRenameResult RenameTag(string oldTag, string newTag)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var src = (oldTag ?? "").Trim().TrimStart('#').Trim('/');
@@ -603,18 +702,26 @@ internal sealed class NotesService
 
             var batchId = Guid.NewGuid().ToString("N");
             var now = DateTimeOffset.UtcNow;
-            var changed = 0;
+            var commands = new List<NoteWriteCommand>();
             foreach (var c in cards.Where(c => c.Tags.Any(t => string.Equals(t, src, StringComparison.OrdinalIgnoreCase))))
             {
                 var next = NoteMarkdownParser.ReplaceTag(c.Content, src, dst);
                 if (string.Equals(next, c.Content, StringComparison.Ordinal)) continue;
                 var tips = _sqlite.GetCurrentTipIds(c.Id);
                 var payload = BuildSqliteCardPayload(next, c.Attachments, c.SourceTitle, c.CreatedAt, now, c.IsPinned, c.IsArchived, c.IsDeleted, c.DeletedAt);
-                ExecuteSqliteCardCommand(c.Id, $"{batchId}:{c.Id}", NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, tips);
-                changed++;
+                commands.Add(new NoteWriteCommand($"{batchId}:{c.Id}", NoteCommandKind.PutCard, c.Id, tips, payload, null, SyncRevisionKind.Put, now));
             }
-            if (changed > 0) NotifyChanged();
-            return new(TagRenameStatus.Success, changed);
+            if (commands.Count > 0)
+            {
+                _sqlite.ExecuteBatch(commands);
+                foreach (var cmd in commands)
+                {
+                    var u = _sqlite.GetById(cmd.EntityId);
+                    if (u != null) TryWriteMarkdownProjection(u);
+                }
+                NotifyChanged();
+            }
+            return new(TagRenameStatus.Success, commands.Count);
         }
         var result = _store.RenameTag(oldTag, newTag);
         if (result.Status == TagRenameStatus.Success)
@@ -632,6 +739,7 @@ internal sealed class NotesService
 
     public int DeleteTag(string tag, bool moveCardsToTrash)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var clean = (tag ?? "").Trim().TrimStart('#').Trim('/');
@@ -639,23 +747,29 @@ internal sealed class NotesService
             var targets = _sqlite.GetCurrentCards().Where(c => !c.IsDeleted && c.Tags.Any(t => string.Equals(t, clean, StringComparison.OrdinalIgnoreCase))).ToArray();
             var batchId = Guid.NewGuid().ToString("N");
             var now = DateTimeOffset.UtcNow;
-            foreach (var c in targets)
+            var commands = targets.Select(c =>
             {
                 var tips = _sqlite.GetCurrentTipIds(c.Id);
                 if (moveCardsToTrash)
                 {
                     var p = BuildSqliteCardPayload(c.Content, c.Attachments, c.SourceTitle, c.CreatedAt, now, false, c.IsArchived, true, now);
-                    ExecuteSqliteCardCommand(c.Id, $"{batchId}:{c.Id}", NoteCommandKind.TrashCard, SyncRevisionKind.Trash, p, tips);
+                    return new NoteWriteCommand($"{batchId}:{c.Id}", NoteCommandKind.TrashCard, c.Id, tips, p, null, SyncRevisionKind.Trash, now);
                 }
-                else
+                var stripped = NoteMarkdownParser.RemoveTag(c.Content, clean);
+                var p2 = BuildSqliteCardPayload(stripped, c.Attachments, c.SourceTitle, c.CreatedAt, now, c.IsPinned, c.IsArchived, c.IsDeleted, c.DeletedAt);
+                return new NoteWriteCommand($"{batchId}:{c.Id}", NoteCommandKind.PutCard, c.Id, tips, p2, null, SyncRevisionKind.Put, now);
+            }).ToArray();
+            if (commands.Length > 0)
+            {
+                _sqlite.ExecuteBatch(commands);
+                foreach (var cmd in commands)
                 {
-                    var stripped = NoteMarkdownParser.RemoveTag(c.Content, clean);
-                    var p = BuildSqliteCardPayload(stripped, c.Attachments, c.SourceTitle, c.CreatedAt, now, c.IsPinned, c.IsArchived, c.IsDeleted, c.DeletedAt);
-                    ExecuteSqliteCardCommand(c.Id, $"{batchId}:{c.Id}", NoteCommandKind.PutCard, SyncRevisionKind.Put, p, tips);
+                    var u = _sqlite.GetById(cmd.EntityId);
+                    if (u != null) TryWriteMarkdownProjection(u);
                 }
+                NotifyChanged();
             }
-            if (targets.Length > 0) NotifyChanged();
-            return targets.Length;
+            return commands.Length;
         }
         var affectedCards = _sync != null ? _store.Query(new NoteQuery(Tag: tag)) : [];
         var affected = _store.DeleteTag(tag, moveCardsToTrash);
@@ -675,6 +789,7 @@ internal sealed class NotesService
 
     public NoteCard MergeCards(IReadOnlyList<string> cardIds, bool archiveOriginals = true)
     {
+        EnsureWritable();
         if (_sqlite != null)
         {
             var idSet = cardIds.Where(x => !string.IsNullOrWhiteSpace(x)).ToHashSet(StringComparer.Ordinal);
@@ -686,18 +801,27 @@ internal sealed class NotesService
             var batchId = Guid.NewGuid().ToString("N");
             var mergedId = Guid.NewGuid().ToString("N")[..12];
             var mergedPayload = BuildSqliteCardPayload(body, att, $"合并自 {picked.Length} 张卡片", now, now, picked.Any(c => c.IsPinned), false, false, null);
-            var mergedCard = ExecuteSqliteCardCommand(mergedId, $"{batchId}:merged", NoteCommandKind.PutCard, SyncRevisionKind.Put, mergedPayload, []);
+            var commands = new List<NoteWriteCommand>
+            {
+                new($"{batchId}:merged", NoteCommandKind.PutCard, mergedId, [], mergedPayload, null, SyncRevisionKind.Put, now)
+            };
             if (archiveOriginals)
             {
                 foreach (var orig in picked)
                 {
                     var tips = _sqlite.GetCurrentTipIds(orig.Id);
                     var ap = BuildSqliteCardPayload(orig.Content, orig.Attachments, orig.SourceTitle, orig.CreatedAt, now, false, true, false, null);
-                    ExecuteSqliteCardCommand(orig.Id, $"{batchId}:{orig.Id}", NoteCommandKind.PutCard, SyncRevisionKind.Put, ap, tips);
+                    commands.Add(new NoteWriteCommand($"{batchId}:{orig.Id}", NoteCommandKind.PutCard, orig.Id, tips, ap, null, SyncRevisionKind.Put, now));
                 }
             }
+            _sqlite.ExecuteBatch(commands);
+            foreach (var cmd in commands)
+            {
+                var u = _sqlite.GetById(cmd.EntityId);
+                if (u != null) TryWriteMarkdownProjection(u);
+            }
             NotifyChanged();
-            return mergedCard;
+            return _sqlite.GetById(mergedId) ?? throw new InvalidOperationException("合并后未读回卡片");
         }
         var merged = _store.MergeCards(cardIds, archiveOriginals);
         if (_sync != null)
@@ -721,6 +845,7 @@ internal sealed class NotesService
     {
         try
         {
+            EnsureWritable();
             string[] attachments = [];
             if (imageBytes is { Length: > 0 })
                 attachments = [_store.SaveAttachment(imageBytes, ".png")];

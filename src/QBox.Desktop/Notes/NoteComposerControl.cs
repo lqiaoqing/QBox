@@ -63,6 +63,9 @@ internal sealed class NoteComposerControl : UserControl
     private NoteCard? _original;
     private string _directory;
     private string? _pendingSourceTitle;
+    private string? _pendingSubmitOpId;
+    private string? _pendingSubmitCardId;
+    private string? _pendingSubmitFingerprint;
     private bool _suppressDraftSync;
     private bool _detached;
 
@@ -432,6 +435,12 @@ internal sealed class NoteComposerControl : UserControl
                 SubmittedNotice?.Invoke("卡片已变更，请先复制当前修改，再取消编辑并重新打开");
                 return false;
             }
+            var editFp = $"{id}|{markdown}|{string.Join(",", _pendingAttachments)}";
+            if (_pendingSubmitFingerprint != editFp || string.IsNullOrEmpty(_pendingSubmitOpId))
+            {
+                _pendingSubmitFingerprint = editFp;
+                _pendingSubmitOpId = Guid.NewGuid().ToString("N");
+            }
             // 先完成落盘，再结束编辑，避免 Changed 按旧编辑状态重建一遍列表。
             if (_service.Update(id, markdown, _pendingAttachments, () =>
             {
@@ -439,13 +448,27 @@ internal sealed class NoteComposerControl : UserControl
                 _editingCardId = null;
                 _original = null;
                 _onSavedInline?.Invoke();
-            }) == null) return false;
+            }, operationId: _pendingSubmitOpId) == null) return false;
+            _pendingSubmitOpId = null;
+            _pendingSubmitCardId = null;
+            _pendingSubmitFingerprint = null;
             SubmittedNotice?.Invoke("已保存修改");
             return true;
         }
 
         var source = _pendingSourceTitle ?? (_compact ? "快捷浮窗" : "工作台速记");
-        _service.Create(markdown, source, _pendingAttachments);
+        var createFp = $"new|{source}|{markdown}|{string.Join(",", _pendingAttachments)}";
+        if (_pendingSubmitFingerprint != createFp || string.IsNullOrEmpty(_pendingSubmitOpId))
+        {
+            _pendingSubmitFingerprint = createFp;
+            _pendingSubmitOpId = Guid.NewGuid().ToString("N");
+            _pendingSubmitCardId = Guid.NewGuid().ToString("N")[..12];
+        }
+        // 未确认前复用同一 operationId 与 cardId，避免提交后通知失败重试产生两份重复卡片！
+        _service.Create(markdown, source, _pendingAttachments, operationId: _pendingSubmitOpId, cardId: _pendingSubmitCardId);
+        _pendingSubmitOpId = null;
+        _pendingSubmitCardId = null;
+        _pendingSubmitFingerprint = null;
         _pendingSourceTitle = null;
         _pendingAttachments.Clear();
         RebuildAttachmentStrip();

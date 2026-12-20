@@ -133,8 +133,9 @@ public partial class MainWindow
 
     private void ShutdownNotes()
     {
-        ShutdownNotesSync();
+        // 先将未落盘草稿刷入 SQLite（或纯本地 draft.json），再释放数据库与写锁，防止 400ms 内快速关闭丢失草稿！
         _notes?.FlushDraft();
+        ShutdownNotesSync();
         foreach (var pin in _pinnedNoteWindows.ToArray())
             pin.Close();
         _pinnedNoteWindows.Clear();
