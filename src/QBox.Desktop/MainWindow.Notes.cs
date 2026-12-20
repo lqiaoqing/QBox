@@ -211,9 +211,9 @@ public partial class MainWindow
         pickBtn.Margin = new Thickness(0);
         dirButtons.Children.Add(openBtn);
         dirButtons.Children.Add(pickBtn);
-        AddSettingsRow(group, "本地笔记目录", dirButtons, "每张卡片均保存为标准 .md 文件，方便直接查阅与备份");
+        AddSettingsRow(group, "本地笔记目录", dirButtons, "启用云同步后使用 SQLite 资料库，卡片可单独导出为 Markdown 文件");
         AddSettingsRow(group, "当前路径", dirValue);
         // 坚果云同步使用自定义单层卡片（带云图标与右侧状态），避免与 AddSettingsGroup 叠加双层边框和重复标题。
-        AddNotesSyncSettingsCard(page);
+        AddNotesSyncSettingsCard(page, () => dirValue.Text = _notes?.StorageDirectory ?? ResolveNotesDirectory());
     }
 }

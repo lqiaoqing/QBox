@@ -28,6 +28,8 @@ public sealed class NoteSyncCredentialStore
         _credentialPath = Path.Combine(Path.GetFullPath(stateDirectory), "notes-sync-credentials.dpapi");
     }
 
+    internal string StateDirectory => Path.GetDirectoryName(_credentialPath)!;
+
     public bool HasCredentials => File.Exists(_credentialPath);
 
     public void Save(string account, string appPassword)

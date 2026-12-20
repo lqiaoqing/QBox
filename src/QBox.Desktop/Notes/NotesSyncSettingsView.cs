@@ -249,7 +249,7 @@ internal sealed class NotesSyncSettingsView : Border
         wrap.Children.Add(desc);
 
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
-        var hasArchivedBinding = _notes.SyncCoordinator?.Binding != null;
+        var hasArchivedBinding = _notes.IsSqliteActive || _notes.SyncCoordinator?.Binding != null;
         var startBtn = MakeButton(hasArchivedBinding ? "重新连接" : "开始设置", primary: true, (_, _) =>
         {
             _wizardOpen = true;
@@ -732,7 +732,13 @@ internal sealed class NotesSyncSettingsView : Border
         wrap.Children.Add(actions);
 
         if (_preview != null)
-            wrap.Children.Add(BuildPreviewSummaryBox(_preview));
+        {
+            var summary = BuildPreviewSummaryBox(_preview);
+            // 预览只对应当时的账号和密码，修改后需要再次核对。
+            accountBox.TextChanged += (_, _) => summary.Visibility = Visibility.Collapsed;
+            pwdBox.PasswordChanged += (_, _) => summary.Visibility = Visibility.Collapsed;
+            wrap.Children.Add(summary);
+        }
 
         _bodyHost.Children.Add(wrap);
     }
@@ -756,6 +762,8 @@ internal sealed class NotesSyncSettingsView : Border
                 ? $"已发现现有云库（{preview.MaskedAccount}）\n本地：{preview.LocalActiveCount} 有效 / {preview.LocalTrashCount} 回收站（图片 {FormatBytes(preview.LocalImageBytes)}）\n云端：{preview.RemoteActiveCount} 有效 / {preview.RemoteTrashCount} 回收站\n预计新增上传 {preview.EstimatedUploadCount} · 拉取 {preview.EstimatedDownloadCount} · 相同 {preview.IdenticalCount} · 可能冲突 {preview.PossibleConflictCount}"
                 : $"将创建新云库（{preview.MaskedAccount}）\n本地：{preview.LocalActiveCount} 有效 / {preview.LocalTrashCount} 回收站（图片 {FormatBytes(preview.LocalImageBytes)}）\n预计首次上传：{preview.EstimatedUploadCount} 张卡片（不含草稿和本机配置）";
 
+        if (_notes.IsSqliteActive)
+            summaryText = $"已核对原云库（{preview.MaskedAccount}）\n本机 {preview.LocalActiveCount} 条有效、{preview.LocalTrashCount} 条回收站、{preview.EstimatedUploadCount} 条待上传。备份后将同步两端修改。";
         var summary = new TextBlock { Text = summaryText, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) };
         summary.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         sp.Children.Add(summary);
@@ -786,7 +794,7 @@ internal sealed class NotesSyncSettingsView : Border
 
     private void ConfirmAndDisconnect()
     {
-        var pending = _notes.SyncCoordinator?.PendingCount ?? 0;
+        var pending = _notes.ActiveSqliteLibrary?.GetPendingOutbox().Length ?? _notes.SyncCoordinator?.PendingCount ?? 0;
         var msg = pending > 0
             ? $"只停止此电脑同步，保留本地和云端数据。\n当前尚有 {pending} 条未上传修改，重连同账号后可继续。\n\n如需彻底撤销授权，请前往坚果云网页 → 安全选项 → 第三方应用管理删除对应应用密码。"
             : "只停止此电脑同步，保留本地和云端数据。\n\n如需彻底撤销授权，请前往坚果云网页 → 安全选项 → 第三方应用管理删除对应应用密码。";
@@ -796,40 +804,55 @@ internal sealed class NotesSyncSettingsView : Border
         _notes.SyncCoordinator?.Disconnect();
         _credentialStore.Clear();
         if (_notes.IsSqliteActive)
-            _notes.ConfigureSync(Path.Combine(_notes.StorageDirectory, "..", "backups"), cloudClient: null);
+            _notes.ConfigureSync(Path.Combine(_credentialStore.StateDirectory, "notes-backups"));
         _onEnabledChanged(false);
         Render();
     }
 
     private async Task RunPreviewAsync(string account, string appPassword)
     {
-        if (_notes.SyncCoordinator == null) return;
         _activeCts?.Cancel();
-        _activeCts = new CancellationTokenSource();
-        using var client = new JianguoyunClient(account, appPassword);
-        _preview = await _notes.SyncCoordinator.PreviewAsync(client, account, _activeCts.Token);
-        Render();
+        var request = _activeCts = new CancellationTokenSource();
+        _preview = null;
+        try
+        {
+            using var client = new JianguoyunClient(account, appPassword);
+            var preview = await _notes.PreviewConnectionAsync(client, account, request.Token);
+            if (!request.IsCancellationRequested) _preview = preview;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { MessageBox.Show(error.Message, "无法预览坚果云"); }
+        if (!request.IsCancellationRequested) Render();
     }
 
     private async Task RunEnableAsync(SyncPreviewReport preview)
     {
-        if (_notes.SyncCoordinator == null) return;
+        if (preview != _preview || !_bodyHost.IsEnabled) return;
+        _bodyHost.IsEnabled = false;
         _activeCts?.Cancel();
         _activeCts = new CancellationTokenSource();
         var client = new JianguoyunClient(_pendingAccount, _pendingPassword);
-        var (ok, message, _) = await _notes.SyncCoordinator.EnableAndInitialSyncAsync(client, _pendingAccount, _getDeviceAlias(), preview, _activeCts.Token);
-        if (ok)
+        try
         {
+            await _notes.ConnectAsync(_credentialStore.StateDirectory, client, _pendingAccount,
+                _getDeviceAlias(), preview, _activeCts.Token);
             _credentialStore.Save(_pendingAccount, _pendingPassword);
             _pendingPassword = "";
             _wizardOpen = false;
             _preview = null;
             _onEnabledChanged(true);
-            Render();
         }
-        else
+        catch (Exception error)
         {
-            MessageBox.Show(message, "开启同步未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+            client.Dispose();
+            if (_notes.IsSqliteActive)
+                _notes.ConfigureSync(Path.Combine(_credentialStore.StateDirectory, "notes-backups"));
+            else _notes.SyncCoordinator?.Disconnect();
+            MessageBox.Show(error.Message, "开启同步未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _bodyHost.IsEnabled = true;
             Render();
         }
     }

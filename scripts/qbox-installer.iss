@@ -33,6 +33,8 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"
 Source: "{#ReleaseDirectory}\QBox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\QBox.DesktopGuard.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+; SQLite 原生驱动独立于单文件主程序，安装后必须与 QBox.exe 同目录。
+Source: "{#ReleaseDirectory}\e_sqlite3.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDirectory}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs

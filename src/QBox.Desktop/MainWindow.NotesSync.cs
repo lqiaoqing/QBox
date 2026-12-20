@@ -26,16 +26,26 @@ public partial class MainWindow
         _notesSyncCredentials = new NoteSyncCredentialStore(_options.StateDirectory);
         var backupDir = ResolveNotesSyncBackupDirectory();
 
-        ICloudNoteStore? cloud = null;
-        if (_settings.NotesSyncEnabled && !_options.NotesSqliteStage1)
+        _notes.ConfigureSync(backupDir);
+        if (_settings.NotesSyncEnabled && !_options.NotesSqliteStage1 &&
+            _notesSyncCredentials.Load() is { } creds && _notes.SyncCoordinator?.IsPaused != true)
         {
-            var creds = _notesSyncCredentials.Load();
-            if (creds != null)
-                cloud = new JianguoyunClient(creds.Account, creds.AppPassword);
+            var cloud = new JianguoyunClient(creds.Account, creds.AppPassword);
+            try
+            {
+                if (!_notes.ActivateBoundLibrary(_options.StateDirectory, creds.Account, cloud, out var error))
+                {
+                    cloud.Dispose();
+                    _store.Log(new InvalidOperationException(error));
+                }
+            }
+            catch (Exception error)
+            {
+                cloud.Dispose();
+                _store.Log(error);
+            }
         }
-
-        _notes.ConfigureSync(backupDir, cloud);
-        _notes.Changed += OnNotesChangedForSync;
+        _notes.LocalChanged += OnNotesChangedForSync;
 
         _notesSyncDebounce = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
@@ -53,14 +63,16 @@ public partial class MainWindow
         };
         _notesSyncPeriodic.Tick += async (_, _) => await TriggerNotesSyncAsync();
 
-        if (_settings.NotesSyncEnabled && cloud != null)
+        if (_notes.IsSyncEnabled)
         {
             _notesSyncPeriodic.Start();
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(TimeSpan.FromSeconds(4));
-                if (!_quitting) await TriggerNotesSyncAsync();
-            });
+            _ = StartInitialSyncAsync();
+        }
+
+        async Task StartInitialSyncAsync()
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            if (!_quitting) await TriggerNotesSyncAsync();
         }
     }
 
@@ -73,28 +85,33 @@ public partial class MainWindow
 
     private async Task TriggerNotesSyncAsync()
     {
-        if (_quitting || _notes?.IsSyncEnabled != true || _notes.SyncCoordinator == null) return;
-        if (_notes.SyncCoordinator.IsPaused) return;
-        _notesSyncCts?.Cancel();
+        if (_quitting || _notes?.IsSyncEnabled != true) return;
+        if (_notesSyncCts != null)
+        {
+            // 网络较慢时保留本轮上传期间发生的编辑。
+            OnNotesChangedForSync();
+            return;
+        }
         _notesSyncCts = new CancellationTokenSource();
         try
         {
-            await _notes.SyncCoordinator.SyncOnceAsync(_notesSyncCts.Token).ConfigureAwait(false);
+            await _notes.RunConfiguredSyncAsync(_notesSyncCts.Token);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { _store.Log(error); }
+        finally { _notesSyncCts.Dispose(); _notesSyncCts = null; }
     }
 
     private void ShutdownNotesSync()
     {
-        if (_notes != null) _notes.Changed -= OnNotesChangedForSync;
+        if (_notes != null) _notes.LocalChanged -= OnNotesChangedForSync;
         _notesSyncDebounce?.Stop();
         _notesSyncPeriodic?.Stop();
         _notesSyncCts?.Cancel();
         _notes?.ShutdownSync();
     }
 
-    private void AddNotesSyncSettingsCard(Panel group)
+    private void AddNotesSyncSettingsCard(Panel group, Action refreshDirectory)
     {
         if (_notes == null) return;
         _notesSyncCredentials ??= new NoteSyncCredentialStore(_options.StateDirectory);
@@ -106,6 +123,7 @@ public partial class MainWindow
             {
                 _settings = _settings with { NotesSyncEnabled = enabled };
                 SaveSettings();
+                refreshDirectory();
                 if (enabled) _notesSyncPeriodic?.Start();
                 else _notesSyncPeriodic?.Stop();
             });

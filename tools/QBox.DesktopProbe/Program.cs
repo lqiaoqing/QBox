@@ -80,6 +80,16 @@ internal static class Program
         icon.Freeze();
         foreach (var key in new[] { "AppIcon", "FolderIcon", "FileIcon" }) app.Resources[key] = icon;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        if (args is ["--notes-sync-only"])
+        {
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            app.Dispatcher.InvokeAsync(async () =>
+            {
+                try { await NotesSyncProbe.Run(); app.Shutdown(0); }
+                catch (Exception error) { Console.Error.WriteLine(error); app.Shutdown(1); }
+            });
+            return app.Run();
+        }
         if (args.Length > 1) throw new ArgumentException("用法：QBox.DesktopProbe [独立状态目录]");
         var root = Path.GetFullPath(args.Length == 1 ? args[0] : "work/desktop-lifecycle/state");
         Directory.CreateDirectory(root);

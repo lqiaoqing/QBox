@@ -32,6 +32,8 @@ internal sealed class NotesService
     private SqliteNoteLibrary? _sqlite;
     private SqliteSyncEngine? _sqliteSync;
     private ICloudNoteStore? _sqliteCloud;
+    private CancellationTokenSource? _sqliteRound;
+    private string? _syncAccount;
     private SyncStatusSnapshot _sqliteSyncStatus = SyncStatusSnapshot.Disabled;
     private bool _sqliteBlocked;
     private SyncCoordinator? _sync;
@@ -157,6 +159,7 @@ internal sealed class NotesService
     }
 
     public event Action? Changed;
+    public event Action? LocalChanged;
     public event Action<object?>? DraftChanged;
     public event Action<SyncStatusSnapshot>? SyncStatusChanged;
 
@@ -169,8 +172,11 @@ internal sealed class NotesService
     public string? WriteLockError => _writeLockError;
     public SyncStatusSnapshot SyncStatus => _sqlite != null ? _sqliteSyncStatus : (_sync?.Status ?? SyncStatusSnapshot.Disabled);
 
-    public void ConfigureSync(string backupRootDirectory, ICloudNoteStore? cloudClient = null)
+    public void ConfigureSync(string backupRootDirectory, ICloudNoteStore? cloudClient = null, string? account = null)
     {
+        _sqliteRound?.Cancel();
+        if (!ReferenceEquals(_sqliteCloud, cloudClient)) (_sqliteCloud as IDisposable)?.Dispose();
+        _syncAccount = account;
         _syncBackupDirectory = Path.GetFullPath(backupRootDirectory);
         // SQLite 不可用或已打开时，严禁构建旧 JSON SyncCoordinator 接管！
         if (_sqliteBlocked)
@@ -227,17 +233,122 @@ internal sealed class NotesService
         SyncStatusChanged?.Invoke(_sync.Status);
     }
 
+    internal async Task<SyncPreviewReport> PreviewConnectionAsync(ICloudNoteStore cloud, string account, CancellationToken ct)
+    {
+        var fp = SyncCanonical.ComputeAccountFingerprint(account);
+        var library = _sqlite;
+        var owner = library?.Identity.AccountFingerprint ?? _sync?.Binding?.AccountFingerprint;
+        if (owner != null && fp != owner)
+            throw new InvalidOperationException("请使用此速记库原来绑定的坚果云账号。");
+        if (library == null)
+            return await (_sync ?? throw new InvalidOperationException(_loadWarning ?? "无法打开本地速记库")).PreviewAsync(cloud, account, ct);
+
+        // 重连只读核对原库，不能在缺失清单时把历史库当作新库创建。
+        var manifest = await cloud.GetAsync(SyncProtocolConstants.RemoteRootPrefix + SyncProtocolConstants.VaultManifestFileName, ct);
+        if (manifest.Status != CloudGetStatus.Found || manifest.Content == null)
+            throw new InvalidOperationException(manifest.Status == CloudGetStatus.AuthError
+                ? "授权失败，请检查账号和应用密码。" : $"无法核对原云库（{manifest.Status}），未上传任何内容。");
+        var vault = System.Text.Json.JsonSerializer.Deserialize<VaultManifest>(manifest.Content, SyncCanonical.JsonOptions);
+        if (vault == null || vault.VaultId != library.Identity.VaultId || vault.Schema != SyncProtocolConstants.SchemaVersion)
+            throw new InvalidOperationException("云库标识或版本与当前资料库不一致，已停止连接。");
+        var metrics = library.GetMetrics();
+        return new(true, true, vault.VaultId, library.Identity.MaskedAccount, metrics.ActiveCards, metrics.TrashCards,
+            0, 0, 0, 0, metrics.PendingRevisions, 0, 0, 0, 0, false, [], [], 0, 0, "", fp);
+    }
+
+    internal async Task ConnectAsync(string stateDirectory, ICloudNoteStore cloud, string account,
+        string alias, SyncPreviewReport preview, CancellationToken ct)
+    {
+        if (!preview.IsComplete || preview.CapturedAccountFingerprint != SyncCanonical.ComputeAccountFingerprint(account))
+            throw new InvalidOperationException("请重新预览当前账号。");
+        if (_sqlite != null)
+        {
+            if (_sqlite.Identity.VaultId != preview.RemoteVaultId || _sqlite.Identity.AccountFingerprint != preview.CapturedAccountFingerprint)
+                throw new InvalidOperationException("资料库已切换，请重新预览。");
+            var backup = _sqlite.CreateOnlineBackupBundle(Path.Combine(StorageDirectory, "..", "backups"), "reconnect", isProtected: true);
+            if (!backup.Success) throw new IOException(backup.ErrorMessage ?? "重连前备份失败");
+        }
+        else
+        {
+            // 沿用原有的预览复核、首次建库和合并，不让两个引擎同时写入。
+            var coordinator = _sync ?? throw new InvalidOperationException("请重新打开速记库。");
+            var initial = await coordinator.EnableAndInitialSyncAsync(cloud, account, alias, preview, ct);
+            if (!initial.Success) throw new InvalidOperationException(initial.Message);
+        }
+        if (!ActivateBoundLibrary(stateDirectory, account, cloud, out var error))
+            throw new InvalidOperationException(error);
+        await SyncSqliteNowAsync(account, ct: ct);
+    }
+
+    // 只迁移已确认归属的旧库。迁移器先备份和校验，切换成功后才由 SQLite 接管。
+    internal bool ActivateBoundLibrary(string stateDirectory, string account, ICloudNoteStore cloud, out string? error)
+    {
+        error = null;
+        if (_sqlite == null)
+        {
+            var binding = _sync?.Binding;
+            if (binding == null || binding.SuppressAutoImport ||
+                binding.AccountFingerprint != SyncCanonical.ComputeAccountFingerprint(account))
+            {
+                error = "当前目录与账号归属不一致，已保留原库。";
+                return false;
+            }
+            FlushDraft();
+            var result = LegacyMigrator.MigrateLegacyStoreToSqlite(StorageDirectory, _syncBackupDirectory,
+                new LibraryRegistry(stateDirectory), account, binding.VaultId, binding.DeviceAlias);
+            if (!result.Success || result.Entry == null)
+            {
+                error = result.Message;
+                return false;
+            }
+            if (!SwitchStorageDirectory(result.Entry.LibraryDirectory, out error)) return false;
+        }
+        if (_sqlite!.Identity.AccountFingerprint != SyncCanonical.ComputeAccountFingerprint(account))
+        {
+            error = "请使用此速记库原来绑定的坚果云账号。";
+            return false;
+        }
+        ConfigureSync(_syncBackupDirectory, cloud, account);
+        return true;
+    }
+
+    internal async Task RunConfiguredSyncAsync(CancellationToken ct)
+    {
+        if (_sqlite != null && _syncAccount != null)
+            await SyncSqliteNowAsync(_syncAccount, ct: ct);
+        else if (_sync is { IsPaused: false } coordinator)
+            await coordinator.SyncOnceAsync(ct);
+    }
+
     /// <summary>执行 SQLite 同步引擎的一轮双向同步，并把权威 SyncResult 推送给设置页/工作台/浮窗。</summary>
     public async Task<SyncResult> SyncSqliteNowAsync(string account, bool allowCreateVault = false, CancellationToken ct = default)
     {
         if (_sqlite == null || _sqliteSync == null || _sqliteCloud == null)
             return new SyncResult(SyncResultKind.Detached, "尚未配置 SQLite 云端连接");
 
+        if (_sqliteRound != null)
+            return new SyncResult(SyncResultKind.Checking, "已有同步在进行");
+        using var round = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _sqliteRound = round;
+        var cloud = _sqliteCloud;
         var pendingBefore = _sqlite.GetPendingOutbox().Length;
         _sqliteSyncStatus = new SyncStatusSnapshot(SyncStateKind.Checking, "正在检查云端", "核验提交链与依赖完整性", _sqlite.Identity.MaskedAccount, pendingBefore, LastSuccessAt: _sqlite.GetCheckpoint().LastVerifiedAt);
         OnSyncStatusChanged(_sqliteSyncStatus);
 
-        var result = await _sqliteSync.RunRoundAsync(_sqliteCloud, account, allowCreateVault, cancellationToken: ct);
+        SyncResult result;
+        try
+        {
+            result = await _sqliteSync.RunRoundAsync(cloud, account, allowCreateVault, cancellationToken: round.Token);
+        }
+        catch (Exception error)
+        {
+            if (!round.IsCancellationRequested) _log(error);
+            result = new(SyncResultKind.Failed, "同步未完成，已保留本机修改，请稍后重试");
+        }
+        finally { _sqliteRound = null; }
+        // 断开或切换库后，旧请求的返回值不能更新新会话的状态。
+        if (_sqlite == null || !ReferenceEquals(cloud, _sqliteCloud))
+            return new(SyncResultKind.Detached, "连接已断开");
         var cp = _sqlite.GetCheckpoint();
         var pending = _sqlite.GetPendingOutbox().Length;
         _sqliteSyncStatus = result.Kind switch
@@ -254,12 +365,14 @@ internal sealed class NotesService
             _ => new SyncStatusSnapshot(SyncStateKind.Error, "同步未完成", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt)
         };
         OnSyncStatusChanged(_sqliteSyncStatus);
-        NotifyChanged();
+        NotifyChanged(local: false);
         return result;
     }
 
     public void ShutdownSync()
     {
+        _sqliteRound?.Cancel();
+        (_sqliteCloud as IDisposable)?.Dispose();
         if (_sync != null)
         {
             _sync.StatusChanged -= OnSyncStatusChanged;
@@ -384,6 +497,13 @@ internal sealed class NotesService
             _sync.BumpSessionEpoch();
             _sync.Disconnect();
         }
+        _sync = null;
+        _sqliteRound?.Cancel();
+        (_sqliteCloud as IDisposable)?.Dispose();
+        _sqliteCloud = null;
+        _sqliteSync = null;
+        _syncAccount = null;
+        _sqliteSyncStatus = SyncStatusSnapshot.Disabled;
         _writeLock?.Dispose();
         _writeLock = candidateLock;
         _writeLockError = null;
@@ -1191,11 +1311,27 @@ internal sealed class NotesService
         }
     }
 
-    private void NotifyChanged()
+    private void NotifyChanged(bool local = true)
     {
         if (_dispatcher.HasShutdownStarted) return;
-        if (_dispatcher.CheckAccess()) Changed?.Invoke();
-        else _dispatcher.BeginInvoke(() => Changed?.Invoke());
+        void Publish()
+        {
+            if (local && _sqlite != null && _sqliteCloud != null && _sqliteSyncStatus.State == SyncStateKind.Synced)
+            {
+                var pending = _sqlite.GetMetrics().PendingRevisions;
+                if (pending > 0)
+                {
+                    _sqliteSyncStatus = new(SyncStateKind.Uploading, $"已保存到本机，{pending} 条待上传", "等待自动同步",
+                        _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: _sqliteSyncStatus.LastSuccessAt);
+                    OnSyncStatusChanged(_sqliteSyncStatus);
+                }
+            }
+            Changed?.Invoke();
+            // 下载刷新也要通知界面，但不能再启动一次三秒防抖同步。
+            if (local) LocalChanged?.Invoke();
+        }
+        if (_dispatcher.CheckAccess()) Publish();
+        else _dispatcher.BeginInvoke(Publish);
     }
 
     public static string GetWindowTitle(nint hwnd)
