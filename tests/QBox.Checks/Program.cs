@@ -50,6 +50,7 @@ SqliteNoteLibraryChecks.Run(checks);
 Stage1SqliteDesktopChecks.Run(checks);
 Stage2MigrationIsolationBackupChecks.Run(checks);
 await Stage3BidirectionalSyncChecks.RunAsync(checks);
+await Stage216PermanentDeleteChecks.RunAsync(checks);
 DialogJumpChecks.Run(checks);
 TranslationChecks.Run(checks);
 await TranslationChecks.RunCoordinatorAsync(checks);

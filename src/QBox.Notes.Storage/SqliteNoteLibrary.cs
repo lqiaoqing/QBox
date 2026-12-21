@@ -41,6 +41,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
 
         ApplyPragmas();
         EnsureSchema();
+        RepairResidualRemovedCards();
 
         var existing = TryReadIdentity();
         if (existing != null)
@@ -639,6 +640,9 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 {
                     if (!string.Equals(existingHash, rev.PayloadHash, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"迁移修订 {rev.RevisionId} 存在同 ID 不同哈希冲突");
+                    // 幂等修复旧版遗留：若该终态 Remove 修订是唯一有效头且无冲突，清除残留 CurrentCards 行。
+                    if (rev.EntityType == SyncEntityType.Card && rev.Kind == SyncRevisionKind.Remove)
+                        RemoveResidualCurrentCardIfSoleRemoveHead(rev.EntityId, tx);
                     tx.Commit();
                     return;
                 }
@@ -712,34 +716,8 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 }
             }
 
-            if (rev.EntityType == SyncEntityType.Card && rev.Card != null && rev.Kind != SyncRevisionKind.Remove)
-            {
-                var tags = NoteMarkdownParser.ExtractTags(rev.Card.Content);
-                var (hasTodo, hasUnfinished, hasCode) = NoteMarkdownParser.AnalyzeFeatures(rev.Card.Content);
-                using var up = _connection.CreateCommand();
-                up.Transaction = tx;
-                up.CommandText = """
-                    INSERT OR REPLACE INTO CurrentCards
-                    (card_id, revision_id, content, attachments_json, tags_json, source_title, is_pinned, is_archived, is_deleted, has_todo, has_unfinished_todo, has_code_block, created_at, updated_at, deleted_at)
-                    VALUES ($id, $rid, $content, $att, $tags, $src, $pin, $arch, $del, $todo, $utodo, $code, $cat, $uat, $dat)
-                    """;
-                up.Parameters.AddWithValue("$id", rev.EntityId);
-                up.Parameters.AddWithValue("$rid", rev.RevisionId);
-                up.Parameters.AddWithValue("$content", rev.Card.Content);
-                up.Parameters.AddWithValue("$att", JsonSerializer.Serialize(rev.Card.Attachments, SyncCanonical.JsonOptions));
-                up.Parameters.AddWithValue("$tags", JsonSerializer.Serialize(tags, SyncCanonical.JsonOptions));
-                up.Parameters.AddWithValue("$src", rev.Card.SourceTitle);
-                up.Parameters.AddWithValue("$pin", rev.Card.IsPinned ? 1 : 0);
-                up.Parameters.AddWithValue("$arch", rev.Card.IsArchived ? 1 : 0);
-                up.Parameters.AddWithValue("$del", rev.Card.IsDeleted ? 1 : 0);
-                up.Parameters.AddWithValue("$todo", hasTodo ? 1 : 0);
-                up.Parameters.AddWithValue("$utodo", hasUnfinished ? 1 : 0);
-                up.Parameters.AddWithValue("$code", hasCode ? 1 : 0);
-                up.Parameters.AddWithValue("$cat", rev.Card.CreatedAt.ToUniversalTime().ToString("O"));
-                up.Parameters.AddWithValue("$uat", rev.Card.UpdatedAt.ToUniversalTime().ToString("O"));
-                up.Parameters.AddWithValue("$dat", rev.Card.DeletedAt.HasValue ? rev.Card.DeletedAt.Value.ToUniversalTime().ToString("O") : DBNull.Value);
-                up.ExecuteNonQuery();
-            }
+            // 统一复用 ProjectRevisionNoLock，确保 Remove 修订在同一事务内清除残留 CurrentCards 行。
+            ProjectRevisionNoLock(rev, tx);
 
             if (enqueueOutbox)
             {
@@ -751,6 +729,248 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 oIns.ExecuteNonQuery();
             }
             tx.Commit();
+        }
+    }
+
+    /// <summary>
+    /// 2.1.6 第一阶段幂等修复：清除已受影响 2.1.5 库中唯一有效头为 Remove 且无冲突的残留 CurrentCards 行。
+    /// 仅修本地投影错误，保留 Revisions/Heads 删除标记，不补发任何 Outbox 或云端 DELETE。
+    /// </summary>
+    public int RepairResidualRemovedCards()
+    {
+        lock (_writeGate)
+        {
+            using var tx = _connection.BeginTransaction();
+            using var del = _connection.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = """
+                DELETE FROM CurrentCards
+                WHERE card_id IN (
+                    SELECT h.entity_id
+                    FROM Heads h
+                    INNER JOIN Revisions r ON r.revision_id = h.revision_id
+                    WHERE h.entity_type = 'Card'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ConflictSets c
+                          WHERE c.entity_type = 'Card' AND c.entity_id = h.entity_id
+                      )
+                    GROUP BY h.entity_id
+                    HAVING COUNT(*) = 1 AND MAX(r.kind) = 'Remove'
+                );
+                """;
+            var removed = del.ExecuteNonQuery();
+
+            using var mig = _connection.CreateCommand();
+            mig.Transaction = tx;
+            mig.CommandText = """
+                INSERT OR IGNORE INTO SchemaMigration (version, applied_at, note)
+                VALUES (2, $at, 'repair-residual-removed-cards');
+                """;
+            mig.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            mig.ExecuteNonQuery();
+
+            tx.Commit();
+            return removed;
+        }
+    }
+
+    private void RemoveResidualCurrentCardIfSoleRemoveHead(string cardId, SqliteTransaction tx)
+    {
+        using var del = _connection.CreateCommand();
+        del.Transaction = tx;
+        del.CommandText = """
+            DELETE FROM CurrentCards
+            WHERE card_id = $eid
+              AND NOT EXISTS (
+                  SELECT 1 FROM ConflictSets c
+                  WHERE c.entity_type = 'Card' AND c.entity_id = $eid
+              )
+              AND (
+                  SELECT COUNT(*) FROM Heads h WHERE h.entity_type = 'Card' AND h.entity_id = $eid
+              ) = 1
+              AND EXISTS (
+                  SELECT 1 FROM Heads h
+                  INNER JOIN Revisions r ON r.revision_id = h.revision_id
+                  WHERE h.entity_type = 'Card' AND h.entity_id = $eid AND r.kind = 'Remove'
+              );
+            """;
+        del.Parameters.AddWithValue("$eid", cardId);
+        del.ExecuteNonQuery();
+    }
+
+    public sealed record PendingCloudDeleteJob(string JobId, string CardId, string[] RemainingPaths, DateTimeOffset CreatedAt);
+
+    /// <summary>
+    /// 彻底删除本地清理与云端待删登记（单事务）：
+    /// 1. 清除 CurrentCards 中目标行；
+    /// 2. 抹除该卡所有历史修订的 payload_json 正文/附件清单（保留最小修订头与 Remove 删除标记防复活）；
+    /// 3. 删除不再被任何其他卡片/修订引用的孤儿 Blobs（共享图片严格保留！）；
+    /// 4. 将待清理云端对象路径持久化到 Quarantine(kind='pending-cloud-delete')，离线/重启后自动续做。
+    /// </summary>
+    public (int PurgedBlobs, string[] QueuedPaths) PurgeCardLocalContentAndQueueCloudCleanup(string cardId, IReadOnlyList<string>? extraCloudPaths = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(cardId);
+        lock (_writeGate)
+        {
+            var revIds = new List<string>();
+            var assetShas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var rCmd = _connection.CreateCommand())
+            {
+                rCmd.CommandText = "SELECT revision_id FROM Revisions WHERE entity_type = 'Card' AND entity_id = $cid;";
+                rCmd.Parameters.AddWithValue("$cid", cardId);
+                using var rr = rCmd.ExecuteReader();
+                while (rr.Read()) revIds.Add(rr.GetString(0));
+            }
+            using (var aCmd = _connection.CreateCommand())
+            {
+                aCmd.CommandText = """
+                    SELECT DISTINCT ra.sha256
+                    FROM RevisionAssets ra
+                    INNER JOIN Revisions r ON r.revision_id = ra.revision_id
+                    WHERE r.entity_type = 'Card' AND r.entity_id = $cid;
+                    """;
+                aCmd.Parameters.AddWithValue("$cid", cardId);
+                using var ar = aCmd.ExecuteReader();
+                while (ar.Read()) assetShas.Add(ar.GetString(0));
+            }
+
+            // 构造可确认归属的 v2 单卡云端对象路径集合（绝不含目录或通配符）。
+            var paths = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var rid in revIds)
+            {
+                if (SyncCanonical.IsValidId(_identity.VaultId) && SyncCanonical.IsValidId(cardId) && SyncCanonical.IsValidId(rid))
+                    paths.Add(SyncCanonical.BuildCardRevisionRemotePath(_identity.VaultId, cardId, rid));
+            }
+            foreach (var sha in assetShas)
+            {
+                if (SyncCanonical.IsValidId(_identity.VaultId) && SyncCanonical.IsValidId(cardId) && SyncCanonical.IsValidSha256Hex(sha))
+                    paths.Add(SyncCanonical.BuildCardAssetRemotePath(_identity.VaultId, cardId, sha));
+            }
+            if (extraCloudPaths != null)
+            {
+                foreach (var p in extraCloudPaths)
+                {
+                    if (!string.IsNullOrWhiteSpace(p) && !p.EndsWith('/') && !p.Contains('*'))
+                        paths.Add(p);
+                }
+            }
+
+            using var tx = _connection.BeginTransaction();
+
+            // 1. 删除 CurrentCards 残留行。
+            using (var delCard = _connection.CreateCommand())
+            {
+                delCard.Transaction = tx;
+                delCard.CommandText = "DELETE FROM CurrentCards WHERE card_id = $cid;";
+                delCard.Parameters.AddWithValue("$cid", cardId);
+                delCard.ExecuteNonQuery();
+            }
+
+            // 2. 删除该卡所有历史修订的 RevisionAssets 引用。
+            using (var delRa = _connection.CreateCommand())
+            {
+                delRa.Transaction = tx;
+                delRa.CommandText = """
+                    DELETE FROM RevisionAssets
+                    WHERE revision_id IN (SELECT revision_id FROM Revisions WHERE entity_type = 'Card' AND entity_id = $cid);
+                    """;
+                delRa.Parameters.AddWithValue("$cid", cardId);
+                delRa.ExecuteNonQuery();
+            }
+
+            // 3. 清空该卡历史修订正文（保留 Remove 终态标记自身元数据供 Outbox 正常发送，绝不保留正文/标题/附件）。
+            using (var scrub = _connection.CreateCommand())
+            {
+                scrub.Transaction = tx;
+                scrub.CommandText = """
+                    UPDATE Revisions
+                    SET payload_json = $empty
+                    WHERE entity_type = 'Card' AND entity_id = $cid AND kind <> 'Remove';
+                    """;
+                scrub.Parameters.AddWithValue("$empty", "{\"card\":null,\"pinTag\":null}");
+                scrub.Parameters.AddWithValue("$cid", cardId);
+                scrub.ExecuteNonQuery();
+            }
+
+            // 4. 仅删除不再被任何其他修订引用的孤儿图片 BLOB（共享图片严格保留）。
+            var purgedBlobs = 0;
+            foreach (var sha in assetShas)
+            {
+                using var refCountCmd = _connection.CreateCommand();
+                refCountCmd.Transaction = tx;
+                refCountCmd.CommandText = "SELECT COUNT(*) FROM RevisionAssets WHERE sha256 = $sha;";
+                refCountCmd.Parameters.AddWithValue("$sha", sha.ToLowerInvariant());
+                var remaining = Convert.ToInt32(refCountCmd.ExecuteScalar());
+                if (remaining == 0)
+                {
+                    using var delBlob = _connection.CreateCommand();
+                    delBlob.Transaction = tx;
+                    delBlob.CommandText = "DELETE FROM Blobs WHERE sha256 = $sha;";
+                    delBlob.Parameters.AddWithValue("$sha", sha.ToLowerInvariant());
+                    purgedBlobs += delBlob.ExecuteNonQuery();
+                }
+            }
+
+            // 5. 写入持久化云端待清理任务（复用 Quarantine 表，零 schema 变更）。
+            var pathArray = paths.OrderBy(x => x, StringComparer.Ordinal).ToArray();
+            if (pathArray.Length > 0)
+            {
+                var jobId = $"del-{cardId}-{Guid.NewGuid():N}"[..Math.Min(64, 5 + cardId.Length + 32)];
+                using var insJob = _connection.CreateCommand();
+                insJob.Transaction = tx;
+                insJob.CommandText = """
+                    INSERT INTO Quarantine (quarantine_id, kind, detail, raw_json, created_at)
+                    VALUES ($id, 'pending-cloud-delete', $cid, $json, $at);
+                    """;
+                insJob.Parameters.AddWithValue("$id", jobId);
+                insJob.Parameters.AddWithValue("$cid", cardId);
+                insJob.Parameters.AddWithValue("$json", JsonSerializer.Serialize(pathArray, SyncCanonical.JsonOptions));
+                insJob.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                insJob.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+            return (purgedBlobs, pathArray);
+        }
+    }
+
+    /// <summary>读取全部尚未完成的云端物理删除待办。</summary>
+    public PendingCloudDeleteJob[] GetPendingCloudDeleteJobs()
+    {
+        var list = new List<PendingCloudDeleteJob>();
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT quarantine_id, detail, raw_json, created_at FROM Quarantine WHERE kind = 'pending-cloud-delete' ORDER BY created_at ASC;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var raw = r.IsDBNull(2) ? "[]" : r.GetString(2);
+                var paths = JsonSerializer.Deserialize<string[]>(raw, SyncCanonical.JsonOptions) ?? [];
+                list.Add(new(r.GetString(0), r.GetString(1), paths, DateTimeOffset.Parse(r.GetString(3))));
+            }
+        }
+        return [.. list];
+    }
+
+    /// <summary>更新指定云端清理任务剩余未确认删除的路径；为空时自动删除该任务记录。</summary>
+    public void UpdatePendingCloudDeleteRemaining(string jobId, string[] remainingPaths)
+    {
+        lock (_writeGate)
+        {
+            if (remainingPaths.Length == 0)
+            {
+                using var del = _connection.CreateCommand();
+                del.CommandText = "DELETE FROM Quarantine WHERE quarantine_id = $id AND kind = 'pending-cloud-delete';";
+                del.Parameters.AddWithValue("$id", jobId);
+                del.ExecuteNonQuery();
+                return;
+            }
+            using var upd = _connection.CreateCommand();
+            upd.CommandText = "UPDATE Quarantine SET raw_json = $json WHERE quarantine_id = $id AND kind = 'pending-cloud-delete';";
+            upd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(remainingPaths, SyncCanonical.JsonOptions));
+            upd.Parameters.AddWithValue("$id", jobId);
+            upd.ExecuteNonQuery();
         }
     }
 

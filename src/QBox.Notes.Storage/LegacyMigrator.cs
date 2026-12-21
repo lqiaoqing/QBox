@@ -106,6 +106,7 @@ public static class LegacyMigrator
             using (var target = new SqliteNoteLibrary(entry.LibraryDirectory))
             {
                 var knownEntityLatestContent = new Dictionary<string, string>(StringComparer.Ordinal);
+                var removedEntityIds = new HashSet<string>(StringComparer.Ordinal);
                 var hasForeignAccountState = false;
 
                 // 1. 导入旧 state.json 中的历史与待发（仅限匹配当前账号与 vaultId）。
@@ -147,8 +148,18 @@ public static class LegacyMigrator
                             target.ImportLegacyRevision(rev, enqueueOutbox: isPending);
                             migratedRevs++;
                             if (isPending) migratedOutbox++;
-                            if (rev.EntityType == SyncEntityType.Card && rev.Card != null)
-                                knownEntityLatestContent[rev.EntityId] = rev.Card.Content;
+                            if (rev.EntityType == SyncEntityType.Card)
+                            {
+                                if (rev.Kind == SyncRevisionKind.Remove)
+                                {
+                                    removedEntityIds.Add(rev.EntityId);
+                                    knownEntityLatestContent.Remove(rev.EntityId);
+                                }
+                                else if (rev.Card != null && !removedEntityIds.Contains(rev.EntityId))
+                                {
+                                    knownEntityLatestContent[rev.EntityId] = rev.Card.Content;
+                                }
+                            }
                         }
                     }
                     else if (legacyState.Binding != null)
@@ -168,6 +179,11 @@ public static class LegacyMigrator
                     {
                         target.RecordQuarantine($"q-acct-card-{card.Id}", "mixed-account-state", $"卡片 {card.Id} 位于其他账号的旧目录中，已隔离留证未导入目标账号待发队列", JsonSerializer.Serialize(card, SyncCanonical.JsonOptions));
                         quarantined++;
+                        continue;
+                    }
+                    if (removedEntityIds.Contains(card.Id))
+                    {
+                        // 已存在终态 Remove 修订的卡片，绝不允许被旧 index.json 当作新增重新入队或复活。
                         continue;
                     }
                     if (knownEntityLatestContent.TryGetValue(card.Id, out var knownContent))

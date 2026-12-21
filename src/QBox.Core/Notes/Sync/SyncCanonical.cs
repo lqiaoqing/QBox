@@ -167,6 +167,31 @@ public static partial class SyncCanonical
         return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/staging/{uuid}";
     }
 
+    /// <summary>2.1.6 v2 单卡修订内容对象路径（支持单卡独立物理删除）。</summary>
+    public static string BuildCardRevisionRemotePath(string vaultId, string cardId, string revisionId)
+    {
+        ValidateRemoteToken(vaultId, nameof(vaultId));
+        ValidateRemoteToken(cardId, nameof(cardId));
+        ValidateRemoteToken(revisionId, nameof(revisionId));
+        return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/v2/cards/{cardId}/revs/{revisionId}";
+    }
+
+    /// <summary>2.1.6 v2 单卡专属图片副本路径（按卡独立存放，删除本卡不影响其他卡）。</summary>
+    public static string BuildCardAssetRemotePath(string vaultId, string cardId, string sha256)
+    {
+        ValidateRemoteToken(vaultId, nameof(vaultId));
+        ValidateRemoteToken(cardId, nameof(cardId));
+        if (!IsValidSha256Hex(sha256)) throw new ArgumentException("无效的图片 SHA-256", nameof(sha256));
+        return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/v2/cards/{cardId}/assets/{sha256.ToLowerInvariant()}";
+    }
+
+    /// <summary>2.1.6 v2 布局切换完成标记路径。</summary>
+    public static string BuildV2ReadyRemotePath(string vaultId)
+    {
+        ValidateRemoteToken(vaultId, nameof(vaultId));
+        return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/v2/ready.json";
+    }
+
     public static void ValidateRemoteToken(string token, string paramName)
     {
         if (!IsValidId(token))

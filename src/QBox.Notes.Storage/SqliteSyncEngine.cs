@@ -68,7 +68,12 @@ public sealed class SqliteSyncEngine
             var pushResult = await PushPendingWithRetryAsync(cloud, identity, vaultHash, maxPushRetries, cancellationToken);
             if (pushResult != null) return pushResult;
 
-            // 5. 最终复核 Verified 门禁：队列空 + 无冲突 + 无开放完整性问题。
+            // 5. 执行已登记的云端单对象物理清理（仅限已确认归属的卡片对象，逐个 DELETE 后复读确认不存在）。
+            var (deletedObjects, remainingJobs, deleteErr) = await ExecutePendingCloudDeletesAsync(cloud, cancellationToken);
+            if (deleteErr != null)
+                return deleteErr;
+
+            // 6. 最终复核 Verified 门禁：队列空 + 无冲突 + 无开放完整性问题 + 无待清理任务。
             var finalOutbox = _library.GetPendingOutbox().Length;
             var finalConflicts = _library.GetOpenConflicts().Length;
             var finalIssues = _library.GetOpenIntegrityIssues().Length;
@@ -79,9 +84,12 @@ public sealed class SqliteSyncEngine
                 return new(SyncResultKind.NeedsReview, $"存在 {finalConflicts} 处冲突待确认", cp.VerifiedCursorSeq, finalOutbox, finalConflicts);
             if (finalOutbox > 0)
                 return new(SyncResultKind.Pending, $"尚有 {finalOutbox} 条待上传", cp.VerifiedCursorSeq, finalOutbox, finalConflicts);
+            if (remainingJobs > 0)
+                return new(SyncResultKind.Pending, $"速记已同步，仍有 {remainingJobs} 张卡片待清理", cp.VerifiedCursorSeq, remainingJobs, finalConflicts);
 
             _library.TouchVerifiedTimestamp();
-            return new(SyncResultKind.Verified, "本轮同步已完整核验", cp.VerifiedCursorSeq, 0, 0);
+            var okMsg = deletedObjects > 0 ? $"本轮同步已完整核验（已清理 {deletedObjects} 个云端对象）" : "本轮同步已完整核验";
+            return new(SyncResultKind.Verified, okMsg, cp.VerifiedCursorSeq, 0, 0);
         }
         catch (OperationCanceledException)
         {
@@ -432,6 +440,65 @@ public sealed class SqliteSyncEngine
         if (err != null) return err;
         packRefs.Add(new SyncPackRef(sha, packBytes.Length, chunk.Count));
         return null;
+    }
+
+    /// <summary>
+    /// 执行全部持久化的云端单对象物理清理任务：DELETE 后必须复读确认 NotFound 才移出待办。
+    /// 遇 401/403/429/409/网络错误立即停止并保留剩余待办供下次续做，绝不误报完成。
+    /// </summary>
+    public async Task<(int DeletedCount, int RemainingJobs, SyncResult? BlockingError)> ExecutePendingCloudDeletesAsync(ICloudNoteStore cloud, CancellationToken ct)
+    {
+        var jobs = _library.GetPendingCloudDeleteJobs();
+        if (jobs.Length == 0) return (0, 0, null);
+
+        var deletedCount = 0;
+        var cp = _library.GetCheckpoint();
+        foreach (var job in jobs)
+        {
+            var remaining = new List<string>();
+            for (var i = 0; i < job.RemainingPaths.Length; i++)
+            {
+                var path = job.RemainingPaths[i];
+                var del = await cloud.DeleteAsync(path, ct);
+                if (del.Status == CloudDeleteStatus.AuthError)
+                {
+                    remaining.AddRange(job.RemainingPaths[i..]);
+                    _library.UpdatePendingCloudDeleteRemaining(job.JobId, [.. remaining]);
+                    return (deletedCount, _library.GetPendingCloudDeleteJobs().Length, new(SyncResultKind.Unauthorized, "云端清理授权失败，请重新授权", cp.VerifiedCursorSeq));
+                }
+                if (del.Status == CloudDeleteStatus.RateLimited)
+                {
+                    remaining.AddRange(job.RemainingPaths[i..]);
+                    _library.UpdatePendingCloudDeleteRemaining(job.JobId, [.. remaining]);
+                    return (deletedCount, _library.GetPendingCloudDeleteJobs().Length, new(SyncResultKind.RateLimited, "云端清理被限流，已保留待清理队列", cp.VerifiedCursorSeq, RetryAt: del.RetryAfter));
+                }
+                if (del.Status == CloudDeleteStatus.NetworkError)
+                {
+                    remaining.AddRange(job.RemainingPaths[i..]);
+                    _library.UpdatePendingCloudDeleteRemaining(job.JobId, [.. remaining]);
+                    return (deletedCount, _library.GetPendingCloudDeleteJobs().Length, new(SyncResultKind.Offline, "云端清理中断（网络不可达），已保留待清理队列", cp.VerifiedCursorSeq));
+                }
+                if (del.Status is CloudDeleteStatus.ConflictOrError or CloudDeleteStatus.ServerError)
+                {
+                    remaining.AddRange(job.RemainingPaths[i..]);
+                    _library.UpdatePendingCloudDeleteRemaining(job.JobId, [.. remaining]);
+                    return (deletedCount, _library.GetPendingCloudDeleteJobs().Length, new(SyncResultKind.Pending, $"云端清理未完成（HTTP {del.HttpStatusCode}），点击重试", cp.VerifiedCursorSeq));
+                }
+
+                // Deleted 或 NotFound：复读确认对象确已不存在。
+                var verify = await cloud.GetAsync(path, ct);
+                if (verify.Status == CloudGetStatus.NotFound)
+                {
+                    deletedCount++;
+                }
+                else
+                {
+                    remaining.Add(path);
+                }
+            }
+            _library.UpdatePendingCloudDeleteRemaining(job.JobId, [.. remaining]);
+        }
+        return (deletedCount, _library.GetPendingCloudDeleteJobs().Length, null);
     }
 
     private SyncResult? CheckPutError(CloudPutResult put, string label) => put.Status switch

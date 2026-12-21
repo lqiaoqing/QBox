@@ -23,6 +23,7 @@ public sealed class InMemoryCloudNoteStore : ICloudNoteStore
     public Func<string, CloudGetResult?>? OnGetFault { get; set; }
     public Func<string, CloudListResult?>? OnListFault { get; set; }
     public Func<string, CloudCollectionProbeResult?>? OnProbeCollectionFault { get; set; }
+    public Func<string, CloudDeleteResult?>? OnDeleteFault { get; set; }
 
     /// <summary>模拟“服务端已写入成功但客户端收到超时/断网”的窗口。</summary>
     public Func<string, bool>? LoseResponseAfterPut { get; set; }
@@ -34,6 +35,8 @@ public sealed class InMemoryCloudNoteStore : ICloudNoteStore
     public int PutRequests { get; private set; }
     public int GetRequests { get; private set; }
     public int ListRequests { get; private set; }
+    public int DeleteRequests { get; private set; }
+    public List<string> DeletedPaths { get; } = [];
 
     public bool ContainsObject(string path)
     {
@@ -178,6 +181,26 @@ public sealed class InMemoryCloudNoteStore : ICloudNoteStore
             var list = children.Take(MaxListEntries).ToArray();
             var truncated = children.Count > MaxListEntries;
             return Task.FromResult(new CloudListResult(true, 207, list, truncated));
+        }
+    }
+
+    public Task<CloudDeleteResult> DeleteAsync(string remoteRelativePath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var key = Normalize(remoteRelativePath);
+        if (string.IsNullOrWhiteSpace(key) || key.EndsWith('/') || key.Contains('*') || key.Contains(".."))
+            return Task.FromResult(new CloudDeleteResult(CloudDeleteStatus.ConflictOrError, 400, ErrorMessage: "拒绝删除目录或非法路径"));
+
+        lock (_gate) { TotalRequests++; DeleteRequests++; }
+        var fault = OnDeleteFault?.Invoke(key);
+        if (fault != null) return Task.FromResult(fault);
+
+        lock (_gate)
+        {
+            if (!_objects.Remove(key))
+                return Task.FromResult(new CloudDeleteResult(CloudDeleteStatus.NotFound, 404));
+            DeletedPaths.Add(key);
+            return Task.FromResult(new CloudDeleteResult(CloudDeleteStatus.Deleted, 204));
         }
     }
 

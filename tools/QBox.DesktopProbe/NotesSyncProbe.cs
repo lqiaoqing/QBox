@@ -94,5 +94,53 @@ internal static class NotesSyncProbe
         Check(upgraded.ActiveSqliteLibrary!.GetPendingOutbox().Length == 0 &&
             upgraded.SyncStatus.State == SyncStateKind.Synced, "启动自动补传");
         upgraded.ShutdownSync();
+
+        // A01/A02: A 创建 → B 读取 → A 移入回收站并彻底删除 → B 同步 → A 断开重连 → 全新 C 首次连接不得复活！
+        var delRoot = Path.Combine(root, "delete-resurrect");
+        var dA = Path.Combine(delRoot, "A");
+        var dB = Path.Combine(delRoot, "B");
+        var dC = Path.Combine(delRoot, "C");
+        var delCloud = new InMemoryCloudNoteStore();
+
+        async Task ConnectTo(NotesService notes, string state, InMemoryCloudNoteStore targetCloud)
+        {
+            var preview = await notes.PreviewConnectionAsync(targetCloud, account, default);
+            if (!preview.IsComplete) throw new InvalidDataException(string.Join(", ", preview.Blockers));
+            await notes.ConnectAsync(state, targetCloud, account, Path.GetFileName(state), preview, default);
+        }
+
+        var nA = Open(dA);
+        var target = nA.Create("delete-me-forever");
+        await ConnectTo(nA, dA, delCloud);
+        var nB = Open(dB);
+        await ConnectTo(nB, dB, delCloud);
+        Check(nB.Query().Length == 1, "A01 B 首次读到目标卡");
+
+        nA.MoveToTrash(target.Id);
+        await nA.RunConfiguredSyncAsync(default);
+        nA.DeletePermanently(target.Id);
+        await nA.RunConfiguredSyncAsync(default);
+        await nB.RunConfiguredSyncAsync(default);
+        Check(nA.Query(new NoteQuery(Filter: NoteFilterKind.Trash)).Length == 0 &&
+              nB.Query(new NoteQuery(Filter: NoteFilterKind.Trash)).Length == 0, "A01 A/B 回收站均为空");
+
+        // A 断开重连。
+        nA.ConfigureSync(Path.Combine(dA, "notes-backups"));
+        await ConnectTo(nA, dA, delCloud);
+        Check(nA.Query().Length == 0 && nA.Query(new NoteQuery(Filter: NoteFilterKind.Trash)).Length == 0, "A01 A 重连后无复活");
+
+        // 全新 C 从空目录首次连接。
+        var nC = Open(dC);
+        await ConnectTo(nC, dC, delCloud);
+        var cAll = nC.Query().Length;
+        var cTrash = nC.Query(new NoteQuery(Filter: NoteFilterKind.Trash)).Length;
+        Console.WriteLine($"A01 C after first connect: active={cAll} trash={cTrash}");
+        Check(cAll == 0 && cTrash == 0, "A01 新设备 C 不得出现已彻底删除卡片");
+        await nC.RunConfiguredSyncAsync(default);
+        Check(nC.Query().Length == 0 && nC.Query(new NoteQuery(Filter: NoteFilterKind.Trash)).Length == 0, "A02 C 二次同步无复活");
+
+        nA.ShutdownSync();
+        nB.ShutdownSync();
+        nC.ShutdownSync();
     }
 }

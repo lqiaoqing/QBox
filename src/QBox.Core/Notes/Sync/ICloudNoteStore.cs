@@ -26,4 +26,28 @@ public interface ICloudNoteStore
 
     /// <summary>列举目录直接子项（仅用于异常探测与截断检查，严禁作为删除依据）。</summary>
     Task<CloudListResult> ListDirectoryAsync(string remoteRelativePath, CancellationToken cancellationToken);
+
+    /// <summary>物理删除单个已确认归属的云端文件对象（禁止目录、通配符或任意 URL）。</summary>
+    Task<CloudDeleteResult> DeleteAsync(string remoteRelativePath, CancellationToken cancellationToken) =>
+        Task.FromResult(new CloudDeleteResult(CloudDeleteStatus.ServerError, 501, ErrorMessage: "当前存储实现未启用单对象删除"));
 }
+
+/// <summary>
+/// 远端单对象物理删除状态。
+/// </summary>
+public enum CloudDeleteStatus
+{
+    Deleted,
+    NotFound,
+    AuthError,
+    RateLimited,
+    NetworkError,
+    ConflictOrError,
+    ServerError
+}
+
+public sealed record CloudDeleteResult(
+    CloudDeleteStatus Status,
+    int HttpStatusCode,
+    DateTimeOffset? RetryAfter = null,
+    string? ErrorMessage = null);

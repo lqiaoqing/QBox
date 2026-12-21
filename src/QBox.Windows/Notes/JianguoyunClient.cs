@@ -309,6 +309,39 @@ public sealed class JianguoyunClient : ICloudNoteStore, IDisposable
         }
     }
 
+    /// <summary>物理删除单个经路径白名单校验的云端文件对象（禁止目录、通配符和越界路径）。</summary>
+    public async Task<CloudDeleteResult> DeleteAsync(string remoteRelativePath, CancellationToken cancellationToken)
+    {
+        var clean = ValidateRemoteRelativePath(remoteRelativePath);
+        if (string.IsNullOrWhiteSpace(clean) || clean.EndsWith('/') || clean.Contains('*'))
+            return new CloudDeleteResult(CloudDeleteStatus.ConflictOrError, 400, ErrorMessage: "拒绝删除目录或通配符路径");
+
+        var uri = BuildSafeUri(clean);
+        using var req = CreateRequest(HttpMethod.Delete, uri);
+        try
+        {
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            var code = (int)resp.StatusCode;
+            if (IsRedirectStatus(resp.StatusCode))
+                return new CloudDeleteResult(CloudDeleteStatus.ConflictOrError, code, ErrorMessage: "拒绝非预期重定向");
+            if (code is 200 or 202 or 204)
+                return new CloudDeleteResult(CloudDeleteStatus.Deleted, code);
+            if (code == 404)
+                return new CloudDeleteResult(CloudDeleteStatus.NotFound, code);
+            if (code is 401 or 403)
+                return new CloudDeleteResult(CloudDeleteStatus.AuthError, code, ErrorMessage: "账号或应用密码失效，或无权删除");
+            if (code is 423 or 429 or 503)
+                return new CloudDeleteResult(CloudDeleteStatus.RateLimited, code, ParseRetryAfter(resp), "坚果云暂时限制请求");
+            if (code == 409)
+                return new CloudDeleteResult(CloudDeleteStatus.ConflictOrError, code, ErrorMessage: "远端状态冲突，稍后重试");
+            return new CloudDeleteResult(CloudDeleteStatus.ServerError, code, ErrorMessage: $"删除返回 HTTP {code}");
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+        {
+            return new CloudDeleteResult(CloudDeleteStatus.NetworkError, 0, ErrorMessage: "删除请求失败或超时，保留待清理");
+        }
+    }
+
     public Task<CloudListResult> ListDirectoryAsync(string remoteRelativePath, CancellationToken cancellationToken) =>
         SendPropfindAsync(remoteRelativePath, depth: 1, cancellationToken);
 
