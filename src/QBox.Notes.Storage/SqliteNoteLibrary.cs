@@ -822,24 +822,61 @@ public sealed class SqliteNoteLibrary : INoteLibrary
         }
     }
 
-    /// <summary>获取卡片最近已发布（不在 Outbox 中）的修订 ID，用于彻底删除时合并未发布旧操作。</summary>
+    /// <summary>
+    /// 2.1.8-delete-fix: 沿 Parents 图从当前 Heads 反向回溯，返回最近已发布（不在 Outbox 中）的非 Remove 祖先修订 ID。
+    /// 若 T 未发布且父为已发布 P，则返回 [P]（形成 P → R）；若 T 已发布，则返回 [T]（形成 P → T → R）。
+    /// </summary>
     public string[] GetLastPublishedTipIds(string cardId)
     {
         lock (_writeGate)
         {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = """
-                SELECT r.revision_id
-                FROM Revisions r
-                WHERE r.entity_type = 'Card' AND r.entity_id = $cid
-                  AND r.kind <> 'Remove'
-                  AND NOT EXISTS (SELECT 1 FROM Outbox o WHERE o.revision_id = r.revision_id)
-                ORDER BY r.created_at DESC
-                LIMIT 1;
-                """;
-            cmd.Parameters.AddWithValue("$cid", cardId);
-            var id = cmd.ExecuteScalar() as string;
-            return string.IsNullOrEmpty(id) ? [] : [id];
+            var unpublished = new HashSet<string>(StringComparer.Ordinal);
+            using (var uCmd = _connection.CreateCommand())
+            {
+                uCmd.CommandText = """
+                    SELECT o.revision_id
+                    FROM Outbox o
+                    INNER JOIN Revisions r ON r.revision_id = o.revision_id
+                    WHERE r.entity_type = 'Card' AND r.entity_id = $cid;
+                    """;
+                uCmd.Parameters.AddWithValue("$cid", cardId);
+                using var ur = uCmd.ExecuteReader();
+                while (ur.Read()) unpublished.Add(ur.GetString(0));
+            }
+
+            var starts = new List<string>();
+            using (var hCmd = _connection.CreateCommand())
+            {
+                hCmd.CommandText = "SELECT revision_id FROM Heads WHERE entity_type = 'Card' AND entity_id = $cid;";
+                hCmd.Parameters.AddWithValue("$cid", cardId);
+                using var hr = hCmd.ExecuteReader();
+                while (hr.Read()) starts.Add(hr.GetString(0));
+            }
+
+            var foundPublished = new SortedSet<string>(StringComparer.Ordinal);
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<string>(starts);
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                if (!visited.Add(cur)) continue;
+                if (!unpublished.Contains(cur))
+                {
+                    foundPublished.Add(cur);
+                    continue; // 已到达该分支最近已发布祖先，停止继续向更老历史回溯。
+                }
+                using var pCmd = _connection.CreateCommand();
+                pCmd.CommandText = "SELECT parent_id FROM Parents WHERE revision_id = $rid;";
+                pCmd.Parameters.AddWithValue("$rid", cur);
+                using var pr = pCmd.ExecuteReader();
+                while (pr.Read())
+                {
+                    var pid = pr.GetString(0);
+                    if (!visited.Contains(pid)) queue.Enqueue(pid);
+                }
+            }
+
+            return [.. foundPublished];
         }
     }
 
@@ -920,7 +957,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
 
             using var tx = _connection.BeginTransaction();
 
-            // 0. 原子移除被本次 Remove 取代的未发布非 Remove 待发修订，绝不让损坏 JSON 进入 Outbox。
+            // 0. 原子移除被本次 Remove 取代的未发布非 Remove 待发修订及其残留 Head（防止形成假双头 T, R！）。
             foreach (var urid in unpublishedRevIds)
             {
                 using var delOut = _connection.CreateCommand();
@@ -928,6 +965,13 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 delOut.CommandText = "DELETE FROM Outbox WHERE revision_id = $rid;";
                 delOut.Parameters.AddWithValue("$rid", urid);
                 delOut.ExecuteNonQuery();
+
+                using var delHead = _connection.CreateCommand();
+                delHead.Transaction = tx;
+                delHead.CommandText = "DELETE FROM Heads WHERE entity_type = 'Card' AND entity_id = $cid AND revision_id = $rid;";
+                delHead.Parameters.AddWithValue("$cid", cardId);
+                delHead.Parameters.AddWithValue("$rid", urid);
+                delHead.ExecuteNonQuery();
             }
 
             // 1. 删除 CurrentCards 残留行。
@@ -1216,9 +1260,17 @@ public sealed class SqliteNoteLibrary : INoteLibrary
 
                 if (removes.Count > 0)
                 {
-                    // Remove 对原卡 ID 是终态；所有有可读正文的独立修改另存为新卡。
+                    // Remove 对原卡 ID 是终态；计算可证明被 Remove 覆盖的祖先内容签名集合（忽略置顶、归档、时间）。
+                    // 仅当独立分支的正文、来源、有序附件或图片摘要确实不同于基线时才另存副本！
                     primaryWinner = removes[0];
-                    branchesToCopy.AddRange(DeduplicateByContent(actives));
+                    var removeAncestorSigs = CollectAncestorContentSignaturesNoLock(removes.Select(r => r.RevisionId), tx);
+                    foreach (var act in DeduplicateByContent(actives))
+                    {
+                        var actSig = ComputeContentSignature(act.Card!);
+                        if (removeAncestorSigs.Contains(actSig))
+                            continue; // 仅未改原文、仅置顶或仅归档：不生成副本！
+                        branchesToCopy.Add(act);
+                    }
                 }
                 else if (trashes.Count > 0)
                 {
@@ -1417,6 +1469,33 @@ public sealed class SqliteNoteLibrary : INoteLibrary
             tx.Commit();
             return new(resolved, createdIds.Count, 0, [.. createdIds]);
         }
+    }
+
+    /// <summary>收集指定修订集合的全部可达祖先的可读内容签名（忽略置顶、归档、时间），用于删除冲突避免把未改/仅置顶/仅归档误存为副本。</summary>
+    private HashSet<string> CollectAncestorContentSignaturesNoLock(IEnumerable<string> startRevIds, SqliteTransaction tx)
+    {
+        var sigs = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<string>(startRevIds);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!visited.Add(cur)) continue;
+            var rev = ReadRevisionInternal(cur, tx);
+            if (rev?.Card != null)
+                sigs.Add(ComputeContentSignature(rev.Card));
+            using var pCmd = _connection.CreateCommand();
+            pCmd.Transaction = tx;
+            pCmd.CommandText = "SELECT parent_id FROM Parents WHERE revision_id = $rid;";
+            pCmd.Parameters.AddWithValue("$rid", cur);
+            using var pr = pCmd.ExecuteReader();
+            while (pr.Read())
+            {
+                var pid = pr.GetString(0);
+                if (!visited.Contains(pid)) queue.Enqueue(pid);
+            }
+        }
+        return sigs;
     }
 
     private static string ComputeContentSignature(CardSyncPayload card)

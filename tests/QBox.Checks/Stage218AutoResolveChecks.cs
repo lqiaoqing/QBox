@@ -206,6 +206,97 @@ internal static class Stage218AutoResolveChecks
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });
 
+        // 2.1.8-delete-fix D01: T 后立即 R（两步间不跑同步），B 未作任何修改 → A/B/C 均不得复活原文 base！
+        checks.Run("stage218-d01-trash-then-immediate-remove-no-zombie-copy", () =>
+        {
+            for (var run = 0; run < 5; run++)
+            {
+                var root = Path.Combine(Path.GetTempPath(), $"qbox-218-d01-{run}-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    var acct = "d01@example.invalid";
+                    var vid = $"v-d01-{run}";
+                    var now = DateTimeOffset.UtcNow;
+                    var cloud = new InMemoryCloudNoteStore();
+
+                    using var a = new SqliteNoteLibrary(Path.Combine(root, "a"), MakeIdentity("sA", acct, vid, "devA"));
+                    using var b = new SqliteNoteLibrary(Path.Combine(root, "b"), MakeIdentity("sB", acct, vid, "devB"));
+                    using var c = new SqliteNoteLibrary(Path.Combine(root, "c"), MakeIdentity("sC", acct, vid, "devC"));
+                    var ea = new SqliteSyncEngine(a);
+                    var eb = new SqliteSyncEngine(b);
+                    var ec = new SqliteSyncEngine(c);
+
+                    // 1. A 创建 P("base") → 上传 → B 拉取。
+                    var p = new CardSyncPayload("base", [], [], "src", now, now, false, false, false, null);
+                    var rP = a.ExecuteCommand(new NoteWriteCommand("op-p", NoteCommandKind.PutCard, "c1", [], p, null, SyncRevisionKind.Put, now));
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult().Kind, "d01 A init");
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 B init");
+                    CheckSuite.Equal("base", b.GetById("c1")?.Content, "d01 B baseline");
+
+                    // 2. A 执行移入回收站 T，立即执行彻底删除 R（中间不跑同步！）。
+                    var rT = a.ExecuteCommand(new NoteWriteCommand("op-t", NoteCommandKind.TrashCard, "c1", [rP.RevisionId], p with { IsDeleted = true, DeletedAt = now.AddSeconds(1) }, null, SyncRevisionKind.Trash, now.AddSeconds(1)));
+                    var publishedTips = a.GetLastPublishedTipIds("c1");
+                    var rR = a.ExecuteCommand(new NoteWriteCommand("op-r", NoteCommandKind.RemoveCard, "c1", publishedTips, null, null, SyncRevisionKind.Remove, now.AddSeconds(2)));
+                    a.PurgeCardLocalContentAndQueueCloudCleanup("c1");
+
+                    // 断言 A 在联网前仅有一个有效 Remove 头，待发中不含 T，且 R 直接指向 P。
+                    var aTipsBeforeSync = a.GetCurrentTipIds("c1");
+                    CheckSuite.Equal(1, aTipsBeforeSync.Length, $"d01[{run}] A 联网前应仅 1 个有效头，实际={string.Join(",", aTipsBeforeSync)} (T={rT.RevisionId}, R={rR.RevisionId})");
+                    CheckSuite.Equal(rR.RevisionId, aTipsBeforeSync[0], $"d01[{run}] A 唯一头应为 R");
+                    if (a.GetPendingOutbox().Any(x => x.RevisionId == rT.RevisionId))
+                        throw new InvalidOperationException($"d01[{run}] A 待发中不应包含已折叠的 T");
+
+                    // 3. A → B → A → B → A 依次同步，C 首次接入。
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 A1");
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 B1");
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 A2");
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 B2");
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 A3");
+                    CheckSuite.Equal(SyncResultKind.Verified, ec.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d01 C1");
+
+                    CheckSuite.Equal(0, a.GetCurrentCards().Length, $"d01[{run}] A 必须为 0 卡");
+                    CheckSuite.Equal(0, b.GetCurrentCards().Length, $"d01[{run}] B 必须为 0 卡");
+                    CheckSuite.Equal(0, c.GetCurrentCards().Length, $"d01[{run}] C 必须为 0 卡");
+                }
+                finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            }
+        });
+
+        // D04: A 连续彻底删除，B 仅置顶或归档（未改正文与图片）→ 不生成任何副本！
+        checks.Run("stage218-d04-pin-or-archive-vs-delete-no-copy", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-218-d04-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var acct = "d04@example.invalid";
+                var vid = "v-d04";
+                var now = DateTimeOffset.UtcNow;
+                var cloud = new InMemoryCloudNoteStore();
+
+                using var a = new SqliteNoteLibrary(Path.Combine(root, "a"), MakeIdentity("sA", acct, vid, "devA"));
+                using var b = new SqliteNoteLibrary(Path.Combine(root, "b"), MakeIdentity("sB", acct, vid, "devB"));
+                var ea = new SqliteSyncEngine(a);
+                var eb = new SqliteSyncEngine(b);
+
+                var p = new CardSyncPayload("pin-only-base", [], [], "src", now, now, false, false, false, null);
+                var rP = a.ExecuteCommand(new NoteWriteCommand("op-p", NoteCommandKind.PutCard, "c1", [], p, null, SyncRevisionKind.Put, now));
+                CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult().Kind, "d04 A init");
+                CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d04 B init");
+
+                // A 离线 T 后立即 R（并先上传 R）；B 离线仅置顶（正文/来源/附件完全不变）。
+                a.ExecuteCommand(new NoteWriteCommand("op-t", NoteCommandKind.TrashCard, "c1", [rP.RevisionId], p with { IsDeleted = true, DeletedAt = now.AddSeconds(1) }, null, SyncRevisionKind.Trash, now.AddSeconds(1)));
+                a.ExecuteCommand(new NoteWriteCommand("op-r", NoteCommandKind.RemoveCard, "c1", a.GetLastPublishedTipIds("c1"), null, null, SyncRevisionKind.Remove, now.AddSeconds(2)));
+                a.PurgeCardLocalContentAndQueueCloudCleanup("c1");
+                CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d04 A push delete");
+
+                b.ExecuteCommand(new NoteWriteCommand("op-pin", NoteCommandKind.PutCard, "c1", [rP.RevisionId], p with { IsPinned = true, UpdatedAt = now.AddSeconds(3) }, null, SyncRevisionKind.Put, now.AddSeconds(3)));
+                CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "d04 B sync");
+                CheckSuite.Equal(0, b.GetCurrentCards().Length, "d04 B 仅置顶遇到删除不得生成副本");
+                CheckSuite.Equal(0, b.GetOpenConflicts().Length, "d04 B 不应残留开放冲突");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
+
         await Task.CompletedTask;
     }
 }

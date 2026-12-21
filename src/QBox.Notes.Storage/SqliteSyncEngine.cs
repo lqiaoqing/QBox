@@ -290,9 +290,9 @@ public sealed partial class SqliteSyncEngine
                 var isV2Pointer = rawRev.EntityType == SyncEntityType.Card && rawRev.Kind != SyncRevisionKind.Remove && rawRev.Card == null;
                 if (isV2Pointer)
                 {
-                    if (confirmedRemovedCardIds.Contains(rawRev.EntityId) || _library.IsCardRemoved(rawRev.EntityId))
+                    // 仅凭云端已确认的终态 Remove 才跳过拉取；本机未上传的 Remove 不能阻止拉取另一台电脑的新编辑！
+                    if (confirmedRemovedCardIds.Contains(rawRev.EntityId))
                     {
-                        // 已确认终态 Remove 的卡片允许其 v2 正文与图片已物理删除，仅保留最小元数据指针。
                         hydratedRevs.Add(rawRev);
                         continue;
                     }
@@ -328,7 +328,7 @@ public sealed partial class SqliteSyncEngine
                 else
                 {
                     // 兼容旧版 v1 内联卡片载荷。
-                    if (rawRev.Card?.AssetRefs != null && !(confirmedRemovedCardIds.Contains(rawRev.EntityId) || _library.IsCardRemoved(rawRev.EntityId)))
+                    if (rawRev.Card?.AssetRefs != null && !confirmedRemovedCardIds.Contains(rawRev.EntityId))
                     {
                         foreach (var a in rawRev.Card.AssetRefs)
                         {
