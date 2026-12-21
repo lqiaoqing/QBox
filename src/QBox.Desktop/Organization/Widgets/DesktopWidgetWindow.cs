@@ -39,6 +39,7 @@ internal abstract class DesktopWidgetWindow : Window
     private readonly Button _collapse;
     private readonly Button _actionsButton;
     private bool _moving;
+    private bool _sizeOrMove;
     private bool _suppressNextPlace;
     private (Point ScreenCursor, FenceBounds StartRect)? _drag;
     private Color _tint;
@@ -151,11 +152,14 @@ internal abstract class DesktopWidgetWindow : Window
 
     private void EndDrag()
     {
-        if (_drag == null) return;
+        if (_drag is not { } drag) return;
         _drag = null;
         _guides?.Clear();
         if (_header.IsMouseCaptured) _header.ReleaseMouseCapture();
-        SaveRect();
+        var current = DesktopDisplay.Bounds(Handle);
+        // 仅在实际发生位移时更新屏幕绑定，单纯点击标题栏不补绑旧组件。
+        if (current.Left != drag.StartRect.Left || current.Top != drag.StartRect.Top)
+            SaveRect(updateScreenBinding: true);
     }
 
     protected void SetTint(Color tint, double? opacity = null)
@@ -251,8 +255,17 @@ internal abstract class DesktopWidgetWindow : Window
         _separator.Visibility = Placement.Collapsed ? Visibility.Collapsed : Visibility.Visible;
         if (Handle == 0) return;
         if (_suppressNextPlace) { _suppressNextPlace = false; return; }
-        var screen = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == Placement.Monitor) ?? Screen.PrimaryScreen!;
-        var dpi = DesktopDisplay.Dpi(screen);
+        PresentPlacement(null);
+    }
+
+    internal void PresentPlacement(DesktopDisplaySnapshot? displays)
+    {
+        if (Handle == 0) return;
+        var snapshot = displays ?? DesktopDisplay.CaptureSnapshot();
+        var entry = snapshot.Match(Placement.Monitor, Placement.MonitorDeviceId, out _);
+        if (entry == null) return;
+        var screen = entry.Screen;
+        var dpi = entry.Scale;
         var area = screen.WorkingArea;
         var width = Math.Clamp((int)Math.Round(Placement.Width * dpi), 1, area.Width);
         var height = Math.Clamp((int)Math.Round((Placement.Collapsed ? CollapsedTitleHeight : Placement.Height) * dpi), 1, area.Height);
@@ -260,15 +273,17 @@ internal abstract class DesktopWidgetWindow : Window
             area.Top + Math.Clamp((int)Math.Round(Placement.Top * dpi), 0, Math.Max(0, area.Height - height)), width, height);
     }
 
-    private void SaveRect()
+    private void SaveRect(bool updateScreenBinding)
     {
         var screen = Screen.FromHandle(Handle);
         var raw = DesktopDisplay.Bounds(Handle);
         var dpi = DesktopDisplay.Dpi(screen);
         _suppressNextPlace = true;
+        // 单纯缩放组件不借机改写原屏绑定或补绑物理身份。
         Apply(Placement with
         {
-            Monitor = screen.DeviceName,
+            Monitor = updateScreenBinding ? screen.DeviceName : Placement.Monitor,
+            MonitorDeviceId = updateScreenBinding ? DesktopDisplay.DeviceIdFor(screen) : Placement.MonitorDeviceId,
             Left = (raw.Left - screen.WorkingArea.Left) / dpi,
             Top = (raw.Top - screen.WorkingArea.Top) / dpi,
             Width = raw.Width / dpi,
@@ -308,17 +323,20 @@ internal abstract class DesktopWidgetWindow : Window
                 _neighbors(), edges, (int)Math.Round(8 * dpi), (int)Math.Round(176 * dpi), (int)Math.Round(108 * dpi));
             Marshal.StructureToPtr(placed, lp, false);
             _guides?.ShowGuides(screen, guides);
-            _moving = true;
+            _sizeOrMove = true;
+            if (message == 0x0216) _moving = true;
             handled = true;
             return 1;
         }
         if (message == 0x0232)
         {
             _guides?.Clear();
-            if (_moving)
+            if (_sizeOrMove)
             {
+                var moved = _moving;
+                _sizeOrMove = false;
                 _moving = false;
-                SaveRect();
+                SaveRect(updateScreenBinding: moved);
             }
         }
         return 0;

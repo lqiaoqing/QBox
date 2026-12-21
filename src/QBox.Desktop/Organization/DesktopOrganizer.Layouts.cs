@@ -26,6 +26,7 @@ internal sealed partial class DesktopOrganizer
             [
                 MenuAction("导入布局…", () => { if (ImportLayout()) UpdateLayoutControls(); }),
                 MenuAction("导出布局…", ExportLayout),
+                MenuAction("移至主显示器", MoveToPrimaryMonitor, _state.Enabled),
                 remove,
                 MenuAction("一键整理桌面", () => _ = RunCommandAsync(DesktopAction.Organize), _state.Enabled),
                 MenuAction("恢复初始格子", ResetInitialLayout, _state.Enabled)
@@ -59,6 +60,78 @@ internal sealed partial class DesktopOrganizer
             !Save(WithLivePositions(_state.WithLayout(layout)))) return;
         _ = ApplyDesktopPresentationAsync();
         Report($"已切换到「{layout.Name}」。");
+    }
+
+    private async void MoveToPrimaryMonitor()
+    {
+        if (!CanApplyLayout()) return;
+        if (_busy || _transferring)
+        {
+            Report("正在处理桌面操作，请稍后再试。");
+            return;
+        }
+        var snapshot = _snapshot!;
+        var displays = DesktopDisplay.CaptureSnapshot();
+        if (displays.Primary is not { } primary)
+        {
+            Report("当前无法取得主显示器信息，已取消迁移。");
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var assigned = _state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var liveLoose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target))
+                .Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var (originX, originY, metrics) = GridGeometry(primary.Screen, snapshot, _state.LooseIconSize);
+            var baseName = $"迁回主屏前 {DateTime.Now:yyyy-MM-dd HH:mm}";
+
+            var result = DesktopPrimaryMigration.Plan(_state, displays.Geometries, primary.Geometry, liveLoose,
+                originX, originY, metrics.CellWidth, metrics.CellHeight, metrics.IconSize, baseName);
+
+            // 计算途中若主显示器发生变化，取消本次操作以避免迁移到错误屏幕。
+            var currentDisplays = DesktopDisplay.CaptureSnapshot();
+            if (currentDisplays.Primary is not { } currentPrimary ||
+                !string.Equals(currentPrimary.Screen.DeviceName, primary.Screen.DeviceName, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(currentPrimary.DeviceId, primary.DeviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                Report("迁移途中主显示器已变化，已取消本次操作。");
+                return;
+            }
+
+            if (!result.Success)
+            {
+                Report(result.ErrorMessage ?? "主显示器可用空间不足，已取消迁移。");
+                return;
+            }
+            if (!result.HasChanges)
+            {
+                Report("格子、散放图标和桌面助手已在主显示器。");
+                return;
+            }
+            if (!Save(result.CandidateState!)) return;
+            UpdateLayoutControls();
+
+            var presented = false;
+            try { presented = await ApplyDesktopPresentationAsync(); }
+            catch (Exception error) when (IsFileError(error) || error is InvalidOperationException)
+            {
+                _log(error);
+            }
+
+            var limitedTip = result.LimitedProtection ? "（目标屏幕缺少物理身份，断屏保护有限）" : "";
+            LogTopologySummary($"move-to-primary(adjusted={result.AdjustedCount},presented={presented})", currentDisplays, "manual-migration");
+            if (!presented)
+            {
+                Report($"已保存迁移前快照「{result.SnapshotName}」，但刷新显示失败，可从切换布局菜单恢复。{limitedTip}");
+                return;
+            }
+            Report(result.AdjustedCount > 0
+                ? $"已迁至主显示器（{result.AdjustedCount} 项越界已收回），原布局已备份为「{result.SnapshotName}」。{limitedTip}"
+                : $"已迁至主显示器，原布局已备份为「{result.SnapshotName}」。{limitedTip}");
+        }
+        finally { FinishActivity(); }
     }
 
     private void DeleteSavedLayout(DesktopSavedSnapshot layout)

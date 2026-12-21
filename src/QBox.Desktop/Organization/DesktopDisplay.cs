@@ -5,8 +5,103 @@ using Screen = System.Windows.Forms.Screen;
 
 namespace QBox.Desktop.Organization;
 
+internal sealed record DesktopDisplayEntry(
+    Screen Screen,
+    DesktopMonitorGeometry Geometry,
+    bool IsPrimary,
+    FenceBounds Bounds,
+    FenceBounds WorkArea,
+    double Scale,
+    string? DeviceId);
+
+internal sealed record DesktopDisplaySnapshot(
+    IReadOnlyList<DesktopDisplayEntry> Entries,
+    IReadOnlyList<DesktopMonitorGeometry> Geometries,
+    DesktopDisplayEntry? Primary)
+{
+    public DesktopDisplayEntry? FindByName(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? null :
+        Entries.FirstOrDefault(e => e.Screen.DeviceName.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    public string? DeviceIdFor(Screen screen) => FindByName(screen.DeviceName)?.DeviceId;
+
+    public DesktopDisplayEntry? Match(string? monitorName, string? deviceId, out DesktopMonitorMatch match,
+        DesktopDisplayEntry? nativeFallback = null)
+    {
+        match = DesktopPlacement.MatchMonitor(Geometries, monitorName, deviceId, nativeFallback?.Geometry);
+        return match.Monitor == null ? null : FindByName(match.Monitor.Name);
+    }
+
+    public string TopologySignature => string.Join("|", Entries
+        .OrderBy(e => e.Screen.DeviceName, StringComparer.OrdinalIgnoreCase)
+        .Select(e => $"{e.Screen.DeviceName}:{e.IsPrimary}:{e.Bounds.Left},{e.Bounds.Top},{e.Bounds.Right},{e.Bounds.Bottom}:" +
+                     $"{e.WorkArea.Left},{e.WorkArea.Top},{e.WorkArea.Right},{e.WorkArea.Bottom}:{e.Scale:0.###}:" +
+                     $"{DesktopPlacement.ShortDeviceCode(e.DeviceId)}"));
+}
+
 internal static class DesktopDisplay
 {
+    /// <summary>
+    /// 采集单次刷新共用的屏幕快照。仅在屏幕物理边界与 IDesktopWallpaper 设备矩形完全一致且一一对应时关联设备身份；
+    /// 矩形仅用于本次关联，不作为永久身份。
+    /// </summary>
+    internal static DesktopDisplaySnapshot CaptureSnapshot()
+    {
+        var screens = Screen.AllScreens;
+        var devices = DesktopWallpaperProvider.EnumerateMonitorDevices();
+
+        // 同一物理矩形若对应多块屏或多个设备路径，或同一设备路径重复出现，均不建立绑定。
+        var deviceCountById = devices
+            .GroupBy(d => d.DeviceId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var devicesByRect = devices
+            .GroupBy(d => d.Bounds)
+            .ToDictionary(g => g.Key, g => g.ToArray());
+        var screenCountByRect = screens
+            .Select(s => new WallpaperRect(s.Bounds.Left, s.Bounds.Top, s.Bounds.Right, s.Bounds.Bottom))
+            .GroupBy(r => r)
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        var entries = new List<DesktopDisplayEntry>(screens.Length);
+        var geometries = new List<DesktopMonitorGeometry>(screens.Length);
+        DesktopDisplayEntry? primary = null;
+
+        foreach (var screen in screens)
+        {
+            var rect = new WallpaperRect(screen.Bounds.Left, screen.Bounds.Top, screen.Bounds.Right, screen.Bounds.Bottom);
+            string? deviceId = null;
+            if (screenCountByRect.GetValueOrDefault(rect) == 1 &&
+                devicesByRect.TryGetValue(rect, out var matchedDevices) &&
+                matchedDevices.Length == 1 &&
+                deviceCountById.GetValueOrDefault(matchedDevices[0].DeviceId) == 1)
+            {
+                deviceId = matchedDevices[0].DeviceId;
+            }
+
+            var bounds = new FenceBounds(screen.Bounds.Left, screen.Bounds.Top, screen.Bounds.Right, screen.Bounds.Bottom);
+            var workArea = new FenceBounds(screen.WorkingArea.Left, screen.WorkingArea.Top, screen.WorkingArea.Right, screen.WorkingArea.Bottom);
+            var scale = Dpi(screen);
+            var geometry = new DesktopMonitorGeometry(screen.DeviceName, workArea, scale, deviceId, bounds, screen.Primary);
+            var entry = new DesktopDisplayEntry(screen, geometry, screen.Primary, bounds, workArea, scale, deviceId);
+            entries.Add(entry);
+            geometries.Add(geometry);
+            if (screen.Primary) primary = entry;
+        }
+
+        primary ??= entries.FirstOrDefault();
+        return new DesktopDisplaySnapshot(entries, geometries, primary);
+    }
+
+    internal static string? DeviceIdFor(Screen screen, DesktopDisplaySnapshot? snapshot = null) =>
+        (snapshot ?? CaptureSnapshot()).DeviceIdFor(screen);
+
+    internal static DesktopMonitorGeometry Geometry(Screen screen, string? deviceId = null)
+    {
+        var area = screen.WorkingArea;
+        var b = screen.Bounds;
+        return new(screen.DeviceName, new(area.Left, area.Top, area.Right, area.Bottom), Dpi(screen),
+            deviceId, new(b.Left, b.Top, b.Right, b.Bottom), screen.Primary);
+    }
     internal static double Dpi(Screen screen)
     {
         var area = screen.Bounds;
@@ -87,12 +182,6 @@ internal static class DesktopDisplay
         if (cursor == 0) return false;
         SetCursor(cursor);
         return true;
-    }
-
-    internal static DesktopMonitorGeometry Geometry(Screen screen)
-    {
-        var area = screen.WorkingArea;
-        return new(screen.DeviceName, new(area.Left, area.Top, area.Right, area.Bottom), Dpi(screen));
     }
 
     [StructLayout(LayoutKind.Sequential)] private readonly record struct Point(int X, int Y);

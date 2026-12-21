@@ -12,7 +12,7 @@ public sealed record DesktopAssistantAppearance(string? ColorHex = null, double?
 }
 
 public sealed record DesktopWidgetPlacement(string? Monitor, double Left, double Top, double Width, double Height,
-    bool Collapsed = false, bool Locked = false);
+    bool Collapsed = false, bool Locked = false, string? MonitorDeviceId = null);
 
 /// <summary>
 /// 桌面助手默认布局尺寸与旧版升级规则：3×3 九宫格默认 320×354，旧版 4×2 默认高度为 298。

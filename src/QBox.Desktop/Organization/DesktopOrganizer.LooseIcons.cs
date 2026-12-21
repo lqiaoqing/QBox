@@ -64,14 +64,16 @@ internal sealed partial class DesktopOrganizer
     }
 
     private static DesktopLoosePosition[] CompleteLooseLayout(DesktopOrganizerState state, DesktopIconSnapshot snapshot,
-        IReadOnlyDictionary<string, Point>? newLocations = null, IReadOnlyList<FenceBounds>? covered = null)
+        IReadOnlyDictionary<string, Point>? newLocations = null, IReadOnlyList<FenceBounds>? covered = null,
+        DesktopDisplaySnapshot? displaySnapshot = null)
     {
+        var displays = displaySnapshot ?? DesktopDisplay.CaptureSnapshot();
+        if (displays.Entries.Count == 0) return state.LooseLayout;
         var assigned = state.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var saved = state.LooseLayout.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
-        var screens = Screen.AllScreens;
-        var monitors = screens.Select(DesktopDisplay.Geometry).ToArray();
+        var monitors = displays.Geometries;
         // 同一轮布局的 DPI、原生网格锚点和工作区一致，下一轮重新读取以支持热插拔。
-        var geometry = screens.ToDictionary(s => s.DeviceName, s => GridGeometry(s, snapshot, state.LooseIconSize));
+        var geometry = displays.Entries.ToDictionary(e => e.Screen.DeviceName, e => GridGeometry(e.Screen, snapshot, state.LooseIconSize), StringComparer.OrdinalIgnoreCase);
         var loose = snapshot.Icons.Where(icon => !assigned.Contains(icon.Target)).ToArray();
         var accepted = new List<DesktopLoosePosition>(loose.Length);
         var ordered = loose.OrderBy(icon => newLocations?.ContainsKey(icon.Target) == true)
@@ -80,21 +82,27 @@ internal sealed partial class DesktopOrganizer
         {
             if (newLocations != null && newLocations.TryGetValue(icon.Target, out var origin))
             {
-                var clickedScreen = screens.FirstOrDefault(item => item.WorkingArea.Contains((int)origin.X, (int)origin.Y));
-                var nearest = clickedScreen == null ? null : FindLooseSlots(clickedScreen, snapshot, state.LooseIconSize, accepted, origin, covered)
+                var clickedEntry = displays.Entries.FirstOrDefault(item => item.Screen.WorkingArea.Contains((int)origin.X, (int)origin.Y));
+                var nearest = clickedEntry == null ? null : FindLooseSlots(clickedEntry.Screen, snapshot, state.LooseIconSize, accepted, origin, covered)
                     .Cast<DesktopGridSlot?>().FirstOrDefault();
                 if (nearest is { } slot)
                 {
-                    // 先保留已有图标的位置，再把新项目放到右键所在屏幕的最近空格。
-                    accepted.Add(DesktopPlacement.Capture(icon.Target, DesktopDisplay.Geometry(clickedScreen!), slot.Column, slot.Row, slot.X, slot.Y));
+                    // 先保留已有图标的位置，再把新项目放到右键所在屏幕的最近空格，并绑定该屏身份。
+                    accepted.Add(DesktopPlacement.Capture(icon.Target, clickedEntry!.Geometry, slot.Column, slot.Row, slot.X, slot.Y, bindDeviceId: true));
                     continue;
                 }
             }
             var native = icon.Position;
-            var fallback = icon.HasNativePosition ? Screen.FromPoint(new(native.X, native.Y)) : Screen.PrimaryScreen!;
+            var nativeEntry = icon.HasNativePosition
+                ? displays.FindByName(Screen.FromPoint(new(native.X, native.Y)).DeviceName) ?? displays.Primary
+                : displays.Primary;
             var known = saved.TryGetValue(icon.Target, out var prior);
-            var screen = screens.FirstOrDefault(item => item.DeviceName == (prior?.Anchor?.Monitor ?? prior?.Monitor)) ?? fallback;
-            var targetMonitor = monitors.FirstOrDefault(item => item.Name == screen.DeviceName) ?? DesktopDisplay.Geometry(screen);
+            var matchedEntry = known
+                ? displays.Match(prior!.Anchor?.Monitor ?? prior.Monitor, prior.Anchor?.MonitorDeviceId, out _, nativeEntry)
+                : nativeEntry;
+            if (matchedEntry == null) continue;
+            var screen = matchedEntry.Screen;
+            var targetMonitor = matchedEntry.Geometry;
             var (originX, originY, metrics) = geometry.TryGetValue(screen.DeviceName, out var grid)
                 ? grid : GridGeometry(screen, snapshot, state.LooseIconSize);
             DesktopLoosePosition candidate;
@@ -105,7 +113,7 @@ internal sealed partial class DesktopOrganizer
             }
             else
             {
-                candidate = DesktopPlacement.Capture(icon.Target, targetMonitor, 0, 0, native.X, native.Y);
+                candidate = DesktopPlacement.Capture(icon.Target, targetMonitor, 0, 0, native.X, native.Y, bindDeviceId: true);
                 var area = screen.WorkingArea;
                 // 确保所有新散放图标严格对齐到同一套整数网格，消除缩放切换或历史坐标混用导致的上下左右错位。
                 if (!icon.HasNativePosition || !area.Contains(candidate.X, candidate.Y) ||
@@ -118,7 +126,7 @@ internal sealed partial class DesktopOrganizer
                     if (slots.Length != 0)
                     {
                         var slot = slots[0];
-                        candidate = DesktopPlacement.Capture(icon.Target, targetMonitor, slot.Column, slot.Row, slot.X, slot.Y);
+                        candidate = DesktopPlacement.Capture(icon.Target, targetMonitor, slot.Column, slot.Row, slot.X, slot.Y, bindDeviceId: true);
                     }
                 }
             }
@@ -142,15 +150,23 @@ internal sealed partial class DesktopOrganizer
             QueueIconUpdate();
             throw new IOException("Explorer 正在刷新图标，请稍后重试。");
         }
+        var displays = DesktopDisplay.CaptureSnapshot();
+        if (displays.Entries.Count == 0 ||
+            (_lastTopologySignature != null && _lastTopologySignature != displays.TopologySignature))
+        {
+            // 显示拓扑正在变化时，不把系统重排误判为用户主动移动，避免丢掉旧锚点和设备绑定。
+            ScheduleHostRefresh(replace: false);
+            return;
+        }
         var positions = before.Icons.Where(icon => icon.HasNativePosition)
             .ToDictionary(icon => icon.Target, icon => icon.Position, StringComparer.OrdinalIgnoreCase);
         var changed = current.Icons.Where(icon => icon.HasNativePosition &&
-            (!positions.TryGetValue(icon.Target, out var old) || old.X != icon.Position.X || old.Y != icon.Position.Y))
+            positions.TryGetValue(icon.Target, out var old) && (old.X != icon.Position.X || old.Y != icon.Position.Y))
             .Select(icon => icon.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (changed.Count != 0)
         {
             var next = _state with { LooseLayout = _state.LooseLayout.Where(item => !changed.Contains(item.Target)).ToArray() };
-            Save(next with { LooseLayout = CompleteLooseLayout(next, current) });
+            Save(next with { LooseLayout = CompleteLooseLayout(next, current, displaySnapshot: displays) });
         }
         _snapshot = current;
     }
@@ -193,11 +209,12 @@ internal sealed partial class DesktopOrganizer
         var placements = PlanCanvasDrop(accepted, point);
         if (placements.Length == 0) { Report("当前屏幕可用位置不足。"); return false; }
         var screen = Screen.FromPoint(new((int)point.X, (int)point.Y));
-        var monitor = DesktopDisplay.Geometry(screen);
+        var displays = DesktopDisplay.CaptureSnapshot();
+        var monitor = displays.FindByName(screen.DeviceName)?.Geometry ?? DesktopDisplay.Geometry(screen);
         var changed = accepted.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var layout = _state.LooseLayout.Where(item => !changed.Contains(item.Target));
         var added = accepted.Zip(placements, (target, slot) =>
-            DesktopPlacement.Capture(target, monitor, slot.Column, slot.Row, slot.X, slot.Y));
+            DesktopPlacement.Capture(target, monitor, slot.Column, slot.Row, slot.X, slot.Y, bindDeviceId: true));
         var looseOnly = !_externalTransfer && _canvases.ContainsKey(screen.DeviceName) &&
             !_state.Assignments.Any(item => changed.Contains(item.Target)) &&
             !_state.Fences.Any(fence => fence.PinnedTargets?.Any(changed.Contains) == true);
@@ -285,6 +302,7 @@ internal sealed partial class DesktopOrganizer
         var icons = _snapshot.Icons.ToDictionary(icon => icon.Target, StringComparer.OrdinalIgnoreCase);
         var assigned = next.Assignments.Select(item => item.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var loose = next.LooseLayout.Where(position => icons.ContainsKey(position.Target) && !assigned.Contains(position.Target)).ToArray();
+        var priorByTarget = loose.ToDictionary(item => item.Target, StringComparer.OrdinalIgnoreCase);
         var sorted = new List<DesktopLoosePosition>(loose.Length);
         foreach (var screen in Screen.AllScreens)
         {
@@ -292,8 +310,15 @@ internal sealed partial class DesktopOrganizer
             var slots = FindLooseSlots(screen, _snapshot, next.LooseIconSize, [], null).Take(items.Length).ToArray();
             if (slots.Length != items.Length) { Report("当前屏幕可用位置不足。"); return; }
             var monitor = DesktopDisplay.Geometry(screen);
+            // 排序不借机补绑物理设备身份，保留每个图标原有的绑定状态。
             sorted.AddRange(items.Zip(slots, (icon, slot) =>
-                DesktopPlacement.Capture(icon.Target, monitor, slot.Column, slot.Row, slot.X, slot.Y)));
+            {
+                var priorDeviceId = priorByTarget.GetValueOrDefault(icon.Target)?.Anchor?.MonitorDeviceId;
+                var captured = DesktopPlacement.Capture(icon.Target, monitor, slot.Column, slot.Row, slot.X, slot.Y, bindDeviceId: false);
+                return priorDeviceId != null && captured.Anchor != null
+                    ? captured with { Anchor = captured.Anchor with { MonitorDeviceId = priorDeviceId } }
+                    : captured;
+            }));
         }
         if (!SaveMovement(next with { LooseSortMode = mode, LooseLayout = [.. next.LooseLayout.Except(loose), .. sorted] })) return;
         LoadMissingImages();

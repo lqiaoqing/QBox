@@ -50,6 +50,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private bool _hidden, _busy, _queued, _disposed, _transferring;
     private bool _readingCatalog, _catalogOutdated;
     private bool _hostInterrupted, _replaceHost;
+    private string? _lastTopologySignature;
+    private string _hostTrigger = "refresh";
     private int _hostRetries;
     private (DesktopAction Action, bool RestoreOnly)? _queuedAction;
     private nint _interactingHandle;
@@ -428,17 +430,19 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (!fileBox)
             return FindProjectPlacement(state, screen) is { } placement
                 ? new(Guid.NewGuid(), name, Monitor: placement.Monitor, Left: placement.Left, Top: placement.Top,
-                    Width: placement.Width, Height: placement.Height, Opacity: .5) : null;
+                    Width: placement.Width, Height: placement.Height, Opacity: .5,
+                    MonitorDeviceId: placement.MonitorDeviceId) : null;
+        var displays = DesktopDisplay.CaptureSnapshot();
         var area = screen.WorkingArea;
         var dpi = DesktopDisplay.Dpi(screen);
         var width = (int)(area.Width / dpi);
         var height = (int)(area.Height / dpi);
-        var screens = Screen.AllScreens.Select(item => item.DeviceName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var primary = Screen.PrimaryScreen!.DeviceName;
         FenceBounds ToLocal(FenceBounds bounds) => new(
             (int)Math.Floor((bounds.Left - area.Left) / dpi), (int)Math.Floor((bounds.Top - area.Top) / dpi),
             (int)Math.Ceiling((bounds.Right - area.Left) / dpi), (int)Math.Ceiling((bounds.Bottom - area.Top) / dpi));
-        var occupied = state.Fences.Where(fence => (fence.Monitor is { } monitor && screens.Contains(monitor) ? monitor : primary) == screen.DeviceName)
+        var occupied = state.Fences.Where(fence =>
+                displays.Match(fence.Monitor, fence.MonitorDeviceId, out _) is { } matched &&
+                string.Equals(matched.Screen.DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase))
             .Select(fence =>
             {
                 // 按实际显示时的夹取规则投影，避免拔屏或缩放后在可见格子上新建。
@@ -452,7 +456,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
                 .Select(window => ToLocal(DesktopDisplay.Bounds(window.Handle)))).ToArray();
         if (DesktopBoxLayout.FindSlot(width, height, occupied, fileBox: true) is not { } slot) return null;
         return new(Guid.NewGuid(), name, DesktopFenceKind.RecentFiles, screen.DeviceName,
-            slot.Left, slot.Top, slot.Width, slot.Height, SortMode: DesktopFenceSortMode.TimeGrouped);
+            slot.Left, slot.Top, slot.Width, slot.Height, SortMode: DesktopFenceSortMode.TimeGrouped,
+            MonitorDeviceId: displays.DeviceIdFor(screen));
     }
 
     private DesktopOrganizerState CollectFiles(DesktopOrganizerState state, DesktopIcon[] icons, Screen screen, bool createEmpty = false)
@@ -488,6 +493,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private void Present()
     {
         if (_snapshot == null) { SyncWidgets(); return; }
+        var displays = DesktopDisplay.CaptureSnapshot();
+        _lastTopologySignature = displays.TopologySignature;
         PresentCanvases();
         var assigned = _state.Assignments.ToDictionary(item => item.Target, item => item.BoxId, StringComparer.OrdinalIgnoreCase);
         var items = _snapshot.Icons;
@@ -880,8 +887,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
     private nint HandleHostMessage(nint window, int message, nint wp, nint lp, ref bool handled)
     {
         if (message == QBox.Windows.Clipboard.NativeClipboard.WmClipboardUpdate) _fileCommands.ClipboardUpdated();
-        if (message == _taskbarCreated) ScheduleHostRefresh(replace: true);
-        else if (message is 0x007E or 0x02E0) ScheduleHostRefresh(replace: true);
+        if (message == _taskbarCreated) ScheduleHostRefresh(replace: true, trigger: "taskbar-created");
+        else if (message is 0x007E or 0x02E0) ScheduleHostRefresh(replace: true, trigger: message == 0x007E ? "display-change" : "dpi-change");
         else if (message == 0x001A && (wp == 0x0014 || wp == 0) && _canvases.Count != 0)
         {
             // 系统切换壁纸或幻灯片轮播时同步更新画布壁纸。
@@ -896,22 +903,23 @@ internal sealed partial class DesktopOrganizer : IDisposable
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs args) =>
-        _owner.Dispatcher.BeginInvoke(() => ScheduleHostRefresh(replace: true));
+        _owner.Dispatcher.BeginInvoke(() => ScheduleHostRefresh(replace: true, trigger: "display-settings-changed"));
 
     private void OnSessionSwitch(object? sender, SessionSwitchEventArgs args)
     {
-        if (args.Reason == SessionSwitchReason.SessionUnlock) _owner.Dispatcher.BeginInvoke(() => ScheduleHostRefresh());
+        if (args.Reason == SessionSwitchReason.SessionUnlock)
+            _owner.Dispatcher.BeginInvoke(() => ScheduleHostRefresh(replace: false, trigger: "session-unlock"));
     }
 
-    private void ScheduleHostRefresh(bool replace = false)
+    private void ScheduleHostRefresh(bool replace = false, string trigger = "refresh")
     {
         if (_disposed) return;
         _replaceHost |= replace;
-        if (!_hostDebounce.IsEnabled)
-        {
-            _hostRetries = 0;
-            _hostDebounce.Start();
-        }
+        _hostTrigger = trigger;
+        if (!_hostDebounce.IsEnabled) _hostRetries = 0;
+        // 连续显示变化事件从最后一次起合并处理，复用现有 360 ms 定时器。
+        _hostDebounce.Stop();
+        _hostDebounce.Start();
     }
 
     private async Task RecoverDesktopHostAsync()
@@ -920,18 +928,37 @@ internal sealed partial class DesktopOrganizer : IDisposable
         if (_disposed) return;
         if (_busy || _transferring) { _hostDebounce.Start(); return; }
         var replace = _replaceHost;
+        var trigger = _hostTrigger;
         _replaceHost = false;
+
+        var displays = DesktopDisplay.CaptureSnapshot();
+        if (displays.Entries.Count == 0)
+        {
+            LogTopologySummary(trigger, displays, "no-monitor-available");
+            if (++_hostRetries < 8 && !_disposed) _hostDebounce.Start();
+            return;
+        }
+
+        var topologyChanged = _lastTopologySignature != null && _lastTopologySignature != displays.TopologySignature;
+        var shouldReplace = topologyChanged || (replace && trigger == "taskbar-created");
+        _lastTopologySignature = displays.TopologySignature;
+
         var target = NativeDesktopGuard.FindIconList();
-        if (_snapshot != null && (replace || _snapshot.NativeView != target))
+        var viewChanged = _snapshot != null && _snapshot.NativeView != target;
+        if (_snapshot != null && (shouldReplace || viewChanged))
         {
             _hostInterrupted = _state.Enabled;
             Detach(resetVisibility: false);
         }
-        if (replace)
+        if (topologyChanged || replace)
         {
-            foreach (var widget in _widgetWindows.Values) widget.PresentPlacement();
+            foreach (var widget in _widgetWindows.Values) widget.PresentPlacement(displays);
+            foreach (var box in _windows.Values) box.Place(displays);
         }
-        if (_state.Enabled && _snapshot == null && (_hostInterrupted || replace))
+        if (topologyChanged || viewChanged)
+            LogTopologySummary(trigger, displays, viewChanged ? "view-changed" : "topology-changed");
+
+        if (_state.Enabled && _snapshot == null && (_hostInterrupted || shouldReplace || viewChanged))
         {
             // Explorer 重启后广播可能早于图标视图就绪，只对当前宿主变更做有限重试。
             _hostInterrupted = true;
@@ -939,6 +966,32 @@ internal sealed partial class DesktopOrganizer : IDisposable
             if (_hostInterrupted && ++_hostRetries < 8 && !_disposed) _hostDebounce.Start();
         }
         else Arrange();
+    }
+
+    private void LogTopologySummary(string trigger, DesktopDisplaySnapshot displays, string eventKind)
+    {
+        try
+        {
+            var screens = string.Join(",", displays.Entries.Select(e =>
+                $"{e.Screen.DeviceName}({DesktopPlacement.ShortDeviceCode(e.DeviceId)})"));
+            var primary = displays.Primary?.Screen.DeviceName ?? "none";
+            var fallbackCount = 0;
+            var matchedCount = 0;
+            var unboundCount = 0;
+            foreach (var fence in _state.Fences)
+            {
+                displays.Match(fence.Monitor, fence.MonitorDeviceId, out var m);
+                if (m.IsBoundMatch) matchedCount++;
+                else if (m.IsTemporaryFallback) fallbackCount++;
+                else unboundCount++;
+            }
+            var summary = $"[DesktopLayout] trigger={trigger} event={eventKind} primary={primary} " +
+                          $"screens=[{screens}] fences(bound={matchedCount},legacy={unboundCount},fallback={fallbackCount})";
+            Debug.WriteLine(summary);
+            if (eventKind is "no-monitor-available" or "manual-migration" || fallbackCount > 0)
+                _log(new InvalidOperationException(summary));
+        }
+        catch { }
     }
 
     private void Detach(bool resetVisibility = true)
