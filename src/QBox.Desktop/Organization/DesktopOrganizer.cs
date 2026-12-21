@@ -988,7 +988,7 @@ internal sealed partial class DesktopOrganizer : IDisposable
             var summary = $"[DesktopLayout] trigger={trigger} event={eventKind} primary={primary} " +
                           $"screens=[{screens}] fences(bound={matchedCount},legacy={unboundCount},fallback={fallbackCount})";
             Debug.WriteLine(summary);
-            if (eventKind == "no-monitor-available" || fallbackCount > 0)
+            if (eventKind is "no-monitor-available" or "manual-migration" || fallbackCount > 0)
                 _log(new InvalidOperationException(summary));
         }
         catch { }

@@ -1110,11 +1110,15 @@ internal static class DesktopOrganizationChecks
             Equal(devLeft, restored.Widgets.AssistantPlacement.MonitorDeviceId);
             Equal(10, restored.LooseLayout.Count(l => liveLoose.Contains(l.Target) && l.Monitor == left.Name));
 
-            // 小工作区无法容纳：整体取消，不产生部分迁移。
+            // 小工作区仍原样迁移并靠起点，保留原始尺寸，不再因空间不足取消。
             var tinyPrimary = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 200, 150), 1.0, devPrimary, new(0, 0, 200, 150), IsPrimary: true);
             var tinyResult = DesktopPrimaryMigration.Plan(state, [left, tinyPrimary], tinyPrimary, liveLoose, 15, 2, 96, 96, 48, "迁回主屏前");
-            True(!tinyResult.Success);
-            Equal(null, tinyResult.CandidateState);
+            True(tinyResult.Success);
+            True(tinyResult.HasChanges);
+            Equal(0d, tinyResult.CandidateState!.Fences[0].Left);
+            Equal(0d, tinyResult.CandidateState.Fences[0].Top);
+            Equal(f1.Width, tinyResult.CandidateState.Fences[0].Width);
+            Equal(f1.Height, tinyResult.CandidateState.Fences[0].Height);
 
             // 目标主屏缺少物理身份：允许迁移，提示保护有限，并清除指向旧屏的冲突身份。
             var primaryNoId = primary with { DeviceId = null };
@@ -1124,6 +1128,149 @@ internal static class DesktopOrganizationChecks
             True(noIdResult.CandidateState!.Fences.All(f => f.Monitor == primary.Name && f.MonitorDeviceId == null));
             Equal(null, noIdResult.CandidateState.Widgets!.AssistantPlacement!.MonitorDeviceId);
             True(noIdResult.CandidateState.LooseLayout.Where(l => liveLoose.Contains(l.Target)).All(l => l.Anchor?.MonitorDeviceId == null));
+        });
+
+        checks.Run("移至主显示器用例 A：两列贴边 390.4 / 260.8 DIP 原样迁移，保留小数坐标且不触发重排", () =>
+        {
+            const string devSecondary = @"\\?\DISPLAY#SEC#001";
+            const string devPrimary = @"\\?\DISPLAY#PRI#002";
+
+            // 125% 缩放：副屏 1920×1140（负坐标），主屏 1920×1020。
+            var sec125 = new DesktopMonitorGeometry(@"\\.\DISPLAY2", new(-1920, 0, 0, 1140), 1.25, devSecondary, new(-1920, 0, 0, 1200), IsPrimary: false);
+            var pri125 = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 1920, 1020), 1.25, devPrimary, new(0, 0, 1920, 1080), IsPrimary: true);
+            VerifyEdgeToEdge(sec125, pri125);
+
+            // 150% 缩放：2304×1224 工作区足以容纳相同 DIP 布局。
+            var sec150 = new DesktopMonitorGeometry(@"\\.\DISPLAY2", new(-2304, 0, 0, 1224), 1.5, devSecondary, new(-2304, 0, 0, 1300), IsPrimary: false);
+            var pri150 = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 2304, 1224), 1.5, devPrimary, new(0, 0, 2304, 1300), IsPrimary: true);
+            VerifyEdgeToEdge(sec150, pri150);
+
+            // 主副屏缩放不同（副屏 150%，主屏 125%，负坐标）。
+            VerifyEdgeToEdge(sec150, pri125);
+
+            static void VerifyEdgeToEdge(DesktopMonitorGeometry sec, DesktopMonitorGeometry pri)
+            {
+                var project = new DesktopFence(Guid.NewGuid(), "PROJECT", DesktopFenceKind.Custom, sec.Name, 1016, 0, 260, 390.4, MonitorDeviceId: sec.DeviceId);
+                var recent = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles, sec.Name, 1276, 260.8, 260, 492, MonitorDeviceId: sec.DeviceId);
+                var shortcut = new DesktopFence(Guid.NewGuid(), "快捷", DesktopFenceKind.Custom, sec.Name, 1016, 390.4, 260, 362.4, MonitorDeviceId: sec.DeviceId);
+                var assistant = new DesktopWidgetPlacement(sec.Name, 1276, 0, 260, 260.8, MonitorDeviceId: sec.DeviceId);
+                var state = DesktopOrganizerState.Empty with
+                {
+                    Enabled = true,
+                    HasLayout = true,
+                    Fences = [project, recent, shortcut],
+                    Widgets = DesktopWidgetsConfig.Empty with { ShowAssistant = true, AssistantPlacement = assistant }
+                };
+
+                var result = DesktopPrimaryMigration.Plan(state, [sec, pri], pri, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 15, 2, 96, 96, 48, "迁回主屏前");
+                True(result.Success);
+                True(result.HasChanges);
+                Equal(0, result.AdjustedCount);
+
+                var migrated = result.CandidateState!;
+                Equal(3, migrated.Fences.Length);
+                Equal((1016d, 0d), (migrated.Fences[0].Left, migrated.Fences[0].Top));
+                Equal((1276d, 260.8d), (migrated.Fences[1].Left, migrated.Fences[1].Top));
+                Equal((1016d, 390.4d), (migrated.Fences[2].Left, migrated.Fences[2].Top));
+                Equal((1276d, 0d), (migrated.Widgets!.AssistantPlacement!.Left, migrated.Widgets.AssistantPlacement.Top));
+                Equal(pri.Name, migrated.Fences[0].Monitor);
+                Equal(pri.DeviceId, migrated.Fences[0].MonitorDeviceId);
+                Equal(pri.Name, migrated.Widgets.AssistantPlacement.Monitor);
+                Equal(pri.DeviceId, migrated.Widgets.AssistantPlacement.MonitorDeviceId);
+            }
+        });
+
+        checks.Run("移至主显示器用例 B：越界限界、允许重叠、小数重复迁移无变化、旧对象补绑与临时回退", () =>
+        {
+            const string devSec = @"\\?\DISPLAY#SEC_B#001";
+            const string devPri = @"\\?\DISPLAY#PRI_B#002";
+            var sec = new DesktopMonitorGeometry(@"\\.\DISPLAY2", new(-1200, 0, 0, 800), 1.0, devSec, new(-1200, 0, 0, 800), IsPrimary: false);
+            var pri = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 1200, 800), 1.0, devPri, new(0, 0, 1200, 800), IsPrimary: true);
+
+            // 1. 实际尺寸限界：100% 缩放 1200×800，宽 800 的格子 Left=598 -> 400，Top 不变。
+            var wide = new DesktopFence(Guid.NewGuid(), "宽格", DesktopFenceKind.Custom, sec.Name, 598, 50.5, 800, 260, MonitorDeviceId: devSec);
+            // 2. 与主屏已有格子重叠仍保持 0，不被避让。
+            var existingPri = new DesktopFence(Guid.NewGuid(), "主屏格子", DesktopFenceKind.Custom, pri.Name, 0, 0, 280, 260, MonitorDeviceId: devPri);
+            var overlappingSec = new DesktopFence(Guid.NewGuid(), "重叠格子", DesktopFenceKind.Custom, sec.Name, 0, 0, 260, 200, MonitorDeviceId: devSec);
+            // 3. 超宽格子靠起点并保留原宽度。
+            var oversized = new DesktopFence(Guid.NewGuid(), "超宽", DesktopFenceKind.Custom, sec.Name, 120, 30, 1400, 900, MonitorDeviceId: devSec);
+            // 4. 散放图标投影到 (15, 15) 与 (0,0) 格子重叠仍保留 (15, 15)，不改排到其他空位。
+            var iconOnBox = DesktopPlacement.Capture("overlap.txt", sec, 0, 0, -1185, 15);
+            // 5. 无锚点旧图标：按可确认源屏工作区原点与缩放换算偏移。
+            var legacyNoAnchor = new DesktopLoosePosition("legacy-no-anchor.txt", sec.Name, 0, 0, -1160, 20, Anchor: null);
+            var liveLoose = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "overlap.txt", "legacy-no-anchor.txt" };
+
+            var state = DesktopOrganizerState.Empty with
+            {
+                Enabled = true,
+                HasLayout = true,
+                Fences = [wide, existingPri, overlappingSec, oversized],
+                LooseLayout = [iconOnBox, legacyNoAnchor]
+            };
+            var result = DesktopPrimaryMigration.Plan(state, [sec, pri], pri, liveLoose, 15, 2, 96, 96, 48, "迁回主屏前");
+            True(result.Success);
+            True(result.HasChanges);
+
+            var m = result.CandidateState!;
+            Equal((400d, 50.5d), (m.Fences[0].Left, m.Fences[0].Top));
+            Equal((0d, 0d), (m.Fences[1].Left, m.Fences[1].Top));
+            Equal((0d, 0d), (m.Fences[2].Left, m.Fences[2].Top));
+            Equal((0d, 0d), (m.Fences[3].Left, m.Fences[3].Top));
+            Equal(1400d, m.Fences[3].Width);
+            Equal(900d, m.Fences[3].Height);
+
+            var migratedIcon = m.LooseLayout.Single(l => l.Target == "overlap.txt");
+            Equal((15, 15), (migratedIcon.X, migratedIcon.Y));
+            Equal(devPri, migratedIcon.Anchor?.MonitorDeviceId);
+
+            var migratedLegacy = m.LooseLayout.Single(l => l.Target == "legacy-no-anchor.txt");
+            Equal((40, 20), (migratedLegacy.X, migratedLegacy.Y));
+            Equal(devPri, migratedLegacy.Anchor?.MonitorDeviceId);
+
+            // 6. 已绑定主屏且带小数坐标 (24.8, 40.8) 重复迁移无变化、无快照。
+            var decimalState = DesktopOrganizerState.Empty with
+            {
+                Enabled = true,
+                HasLayout = true,
+                Fences = [new DesktopFence(Guid.NewGuid(), "小数", DesktopFenceKind.Custom, pri.Name, 24.8, 40.8, 280, 260, MonitorDeviceId: devPri)]
+            };
+            var decimalResult = DesktopPrimaryMigration.Plan(decimalState, [pri], pri, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 15, 2, 96, 96, 48, "迁回主屏前");
+            True(decimalResult.Success);
+            True(!decimalResult.HasChanges);
+            Equal(null, decimalResult.CandidateState);
+
+            // 7. 旧对象缺物理身份首次迁移补绑并备份，第二次无变化。
+            var unboundState = DesktopOrganizerState.Empty with
+            {
+                Enabled = true,
+                HasLayout = true,
+                Fences = [new DesktopFence(Guid.NewGuid(), "旧格", DesktopFenceKind.Custom, pri.Name, 24.8, 40.8, 280, 260, MonitorDeviceId: null)]
+            };
+            var unboundFirst = DesktopPrimaryMigration.Plan(unboundState, [pri], pri, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 15, 2, 96, 96, 48, "迁回主屏前");
+            True(unboundFirst.Success);
+            True(unboundFirst.HasChanges);
+            Equal(devPri, unboundFirst.CandidateState!.Fences[0].MonitorDeviceId);
+            Equal(1, unboundFirst.CandidateState.SavedLayouts.Length);
+            var unboundSecond = DesktopPrimaryMigration.Plan(unboundFirst.CandidateState, [pri], pri, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 15, 2, 96, 96, 48, "迁回主屏前");
+            True(unboundSecond.Success);
+            True(!unboundSecond.HasChanges);
+
+            // 8. 临时回退（原绑定指向缺失副屏）首次迁移更新绑定并备份，第二次无变化。
+            var fallbackState = DesktopOrganizerState.Empty with
+            {
+                Enabled = true,
+                HasLayout = true,
+                Fences = [new DesktopFence(Guid.NewGuid(), "回退格", DesktopFenceKind.Custom, sec.Name, 24.8, 40.8, 280, 260, MonitorDeviceId: devSec)]
+            };
+            var fallbackFirst = DesktopPrimaryMigration.Plan(fallbackState, [pri], pri, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 15, 2, 96, 96, 48, "迁回主屏前");
+            True(fallbackFirst.Success);
+            True(fallbackFirst.HasChanges);
+            Equal(pri.Name, fallbackFirst.CandidateState!.Fences[0].Monitor);
+            Equal(devPri, fallbackFirst.CandidateState.Fences[0].MonitorDeviceId);
+            Equal(1, fallbackFirst.CandidateState.SavedLayouts.Length);
+            var fallbackSecond = DesktopPrimaryMigration.Plan(fallbackFirst.CandidateState, [pri], pri, new HashSet<string>(StringComparer.OrdinalIgnoreCase), 15, 2, 96, 96, 48, "迁回主屏前");
+            True(fallbackSecond.Success);
+            True(!fallbackSecond.HasChanges);
         });
     }
 }

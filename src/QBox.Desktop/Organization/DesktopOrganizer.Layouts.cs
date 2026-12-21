@@ -121,12 +121,15 @@ internal sealed partial class DesktopOrganizer
             }
 
             var limitedTip = result.LimitedProtection ? "（目标屏幕缺少物理身份，断屏保护有限）" : "";
+            LogTopologySummary($"move-to-primary(adjusted={result.AdjustedCount},presented={presented})", currentDisplays, "manual-migration");
             if (!presented)
             {
                 Report($"已保存迁移前快照「{result.SnapshotName}」，但刷新显示失败，可从切换布局菜单恢复。{limitedTip}");
                 return;
             }
-            Report($"已迁至主显示器，原布局已备份为「{result.SnapshotName}」。{limitedTip}");
+            Report(result.AdjustedCount > 0
+                ? $"已迁至主显示器（{result.AdjustedCount} 项越界已收回），原布局已备份为「{result.SnapshotName}」。{limitedTip}"
+                : $"已迁至主显示器，原布局已备份为「{result.SnapshotName}」。{limitedTip}");
         }
         finally { FinishActivity(); }
     }
