@@ -86,8 +86,8 @@ internal sealed class NotesQuickWindow : Window
         var rightButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _syncBadgeButton = NotesThemeHelpers.CreatePillButton("", () =>
         {
-            Hide();
-            _expandToWorkbench();
+            // 2.1.8: 浮窗状态按钮直接复用统一同步入口，不隐藏浮窗、不丢失草稿或输入焦点。
+            _ = _service.RunConfiguredSyncAsync(System.Threading.CancellationToken.None);
         }, cornerRadius: 6);
         _syncBadgeButton.Focusable = false;
         _syncBadgeButton.FontSize = 11;

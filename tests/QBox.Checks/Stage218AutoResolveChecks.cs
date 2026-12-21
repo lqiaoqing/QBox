@@ -1,0 +1,136 @@
+using QBox.Core.Notes;
+using QBox.Core.Notes.Sync;
+using QBox.Notes.Storage;
+
+namespace QBox.Checks;
+
+/// <summary>
+/// QBox 2.1.8 自动处理同步冲突与旧库升级回归：覆盖 U01、U02、D02、D03、E01。
+/// </summary>
+internal static class Stage218AutoResolveChecks
+{
+    private static readonly byte[] OnePixelPng = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=");
+
+    private static NoteLibraryIdentity MakeIdentity(string storeId, string account, string vaultId, string deviceId) =>
+        new(storeId, SyncCanonical.ComputeAccountFingerprint(account), SyncCanonical.MaskAccount(account),
+            vaultId, deviceId, deviceId, 0, 1, false, DateTimeOffset.UtcNow);
+
+    public static async Task RunAsync(CheckSuite checks)
+    {
+        // U01 核心验收：2.1.7 已有 1 条冲突、0 待发、云端没有新提交 → 升级 2.1.8 无需重绑，自动解决并恢复双向同步！
+        checks.Run("stage218-u01-legacy-conflict-zero-outbox-no-new-commits", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-218-u01-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var acct = "u01@example.invalid";
+                var vaultId = "v-218-u01";
+                var cloud = new InMemoryCloudNoteStore();
+                var dirA = Path.Combine(root, "a");
+                var dirB = Path.Combine(root, "b");
+                var now = DateTimeOffset.UtcNow;
+
+                // 先用 A/B 建立正常同步云库，并在 A 中构造 2.1.7 遗留冲突（ConflictSets=1, Outbox=0, 云端无新提交）。
+                using (var libA = new SqliteNoteLibrary(dirA, MakeIdentity("sA", acct, vaultId, "devA")))
+                {
+                    var engA = new SqliteSyncEngine(libA);
+                    var pBase = new CardSyncPayload("base-v1", [], [], "src", now, now, false, false, false, null);
+                    var rBase = libA.ExecuteCommand(new NoteWriteCommand("op-base", NoteCommandKind.PutCard, "c1", [], pBase, null, SyncRevisionKind.Put, now));
+                    CheckSuite.Equal(SyncResultKind.Verified, engA.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult().Kind, "初始化云库应成功");
+
+                    // 模拟一个与 rBase 并发且已触发 ConflictSets 的旧记录（例如云端 Remove vs 本地编辑），并清空 Outbox（0 待发）。
+                    var pEdit = pBase with { Content = "local-valuable-edit", UpdatedAt = now.AddMinutes(-10) }; // 故意设更早时间验证不看时钟！
+                    var rEdit = new SyncRevision(1, vaultId, SyncEntityType.Card, "c1", "r-local-edit", [rBase.RevisionId], "op-edit", "devA", now.AddMinutes(-10), SyncRevisionKind.Put, pEdit, null, SyncCanonical.ComputePayloadHash(SyncRevisionKind.Put, SyncEntityType.Card, pEdit, null));
+                    var rRem = new SyncRevision(1, vaultId, SyncEntityType.Card, "c1", "r-remote-rem", [rBase.RevisionId], "op-rem", "devB", now.AddMinutes(1), SyncRevisionKind.Remove, null, null, SyncCanonical.ComputePayloadHash(SyncRevisionKind.Remove, SyncEntityType.Card, null, null));
+
+                    var fakeCommit = new SyncCommit(1, vaultId, 99, "dummy", "b-u01", [], "d-u01", now);
+                    libA.ApplyRemoteBatch(vaultId, libA.Identity.AccountFingerprint, fakeCommit, [rEdit], new Dictionary<string, byte[]>());
+                    libA.ApplyRemoteBatch(vaultId, libA.Identity.AccountFingerprint, fakeCommit with { Seq = 100 }, [rRem], new Dictionary<string, byte[]>());
+
+                    // 强制确认 2.1.7 前置条件真实存在：1 条冲突、0 待发！
+                    CheckSuite.Equal(1, libA.GetOpenConflicts().Length, "前置条件：必须存在 1 条旧冲突");
+                    CheckSuite.Equal(0, libA.GetPendingOutbox().Length, "前置条件：待发队列必须为 0");
+                }
+
+                // 模拟升级 2.1.8 直接重启并运行同步（云端没有任何新提交！）。
+                using (var libA2 = new SqliteNoteLibrary(dirA))
+                {
+                    var auto = libA2.AutoResolveConflicts();
+                    CheckSuite.Equal(1, auto.ResolvedCount, "必须自动解决 1 条旧冲突");
+                    CheckSuite.Equal(0, libA2.GetOpenConflicts().Length, "解决后开放冲突必须为 0");
+                    if (libA2.GetById("c1") != null)
+                        throw new InvalidOperationException("原卡 c1 已被 Remove，绝不能复活");
+                    if (!libA2.GetCurrentCards().Any(c => c.Content == "local-valuable-edit"))
+                        throw new InvalidOperationException("有效编辑必须作为新卡保留");
+
+                    // 再次重启并重复执行，绝不能重复生成第二份副本或再出冲突！
+                    var countAfterFirst = libA2.GetCurrentCards().Length;
+                    var auto2 = libA2.AutoResolveConflicts();
+                    CheckSuite.Equal(0, auto2.ResolvedCount, "重复执行不得再有待解决冲突");
+                    CheckSuite.Equal(countAfterFirst, libA2.GetCurrentCards().Length, "重复执行不得产生第二份副本");
+                }
+
+                // 验证处理完成后可以继续正常双向同步。
+                using (var libB = new SqliteNoteLibrary(dirB, MakeIdentity("sB", acct, vaultId, "devB")))
+                {
+                    var engB = new SqliteSyncEngine(libB);
+                    var bRes = engB.RunRoundAsync(cloud, acct).GetAwaiter().GetResult();
+                    CheckSuite.Equal(SyncResultKind.Verified, bRes.Kind, "B 同步应成功");
+                    libB.ExecuteCommand(new NoteWriteCommand("op-b-new", NoteCommandKind.PutCard, "c-after", [],
+                        new CardSyncPayload("after-heal-sync", [], [], "B", now, now, false, false, false, null), null, SyncRevisionKind.Put, now));
+                    CheckSuite.Equal(SyncResultKind.Verified, engB.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "B 新增后上传应成功");
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
+
+        // D02 + E01: 双删合并（Remove > Trash）、同内容去重、PinTag 确定性胜出。
+        checks.Run("stage218-d02-e01-same-content-dual-delete-and-pintag", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-218-e01-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var acct = "e01@example.invalid";
+                var vaultId = "v-218-e01";
+                var now = DateTimeOffset.UtcNow;
+                using var lib = new SqliteNoteLibrary(Path.Combine(root, "lib"), MakeIdentity("s1", acct, vaultId, "devA"));
+                var fp = lib.Identity.AccountFingerprint;
+
+                // 同内容并发编辑 → 合并为 1 份，零多余副本！
+                var sha = lib.SaveBlob(OnePixelPng, ".png");
+                var pSame = new CardSyncPayload("same-text", [$"assets/{sha}.png"], [new SyncAssetRef(sha, OnePixelPng.Length, ".png", $"assets/{sha}.png")], "src", now, now, false, false, false, null);
+                var rBase = lib.ExecuteCommand(new NoteWriteCommand("op-0", NoteCommandKind.PutCard, "same1", [], pSame with { Content = "init" }, null, SyncRevisionKind.Put, now));
+                var rA = new SyncRevision(1, vaultId, SyncEntityType.Card, "same1", "r-same-a", [rBase.RevisionId], "op-a", "devA", now.AddMinutes(1), SyncRevisionKind.Put, pSame, null, SyncCanonical.ComputePayloadHash(SyncRevisionKind.Put, SyncEntityType.Card, pSame, null));
+                var rB = new SyncRevision(1, vaultId, SyncEntityType.Card, "same1", "r-same-b", [rBase.RevisionId], "op-b", "devB", now.AddMinutes(5), SyncRevisionKind.Put, pSame with { UpdatedAt = now.AddMinutes(5) }, null, SyncCanonical.ComputePayloadHash(SyncRevisionKind.Put, SyncEntityType.Card, pSame with { UpdatedAt = now.AddMinutes(5) }, null));
+                var blobs = new Dictionary<string, byte[]> { [sha] = OnePixelPng };
+                lib.ApplyRemoteBatch(vaultId, fp, new SyncCommit(1, vaultId, 1, "", "b1", [], "d1", now), [rA], blobs);
+                lib.ApplyRemoteBatch(vaultId, fp, new SyncCommit(1, vaultId, 2, "", "b2", [], "d2", now), [rB], blobs);
+
+                // Trash + Remove 并发 → Remove 胜出，0 残留，0 副本！
+                var rTrash = new SyncRevision(1, vaultId, SyncEntityType.Card, "del1", "r-del-trash", [], "op-t", "devA", now, SyncRevisionKind.Trash, pSame with { IsDeleted = true, DeletedAt = now }, null, SyncCanonical.ComputePayloadHash(SyncRevisionKind.Trash, SyncEntityType.Card, pSame with { IsDeleted = true, DeletedAt = now }, null));
+                var rRem = new SyncRevision(1, vaultId, SyncEntityType.Card, "del1", "r-del-rem", [], "op-r", "devB", now.AddMinutes(-1), SyncRevisionKind.Remove, null, null, SyncCanonical.ComputePayloadHash(SyncRevisionKind.Remove, SyncEntityType.Card, null, null));
+                lib.ApplyRemoteBatch(vaultId, fp, new SyncCommit(1, vaultId, 3, "", "b3", [], "d3", now), [rTrash], blobs);
+                lib.ApplyRemoteBatch(vaultId, fp, new SyncCommit(1, vaultId, 4, "", "b4", [], "d4", now), [rRem], blobs);
+
+                // PinTag 并发 → 按修订 ID 稳定胜出，不产生卡片。
+                var pPin1 = new PinTagPayload("work", true);
+                var pPin2 = new PinTagPayload("work", false);
+                var rp1 = new SyncRevision(1, vaultId, SyncEntityType.PinTag, "work", "r-pin-a", [], "op-p1", "devA", now, SyncRevisionKind.PinTag, null, pPin1, SyncCanonical.ComputePayloadHash(SyncRevisionKind.PinTag, SyncEntityType.PinTag, null, pPin1));
+                var rp2 = new SyncRevision(1, vaultId, SyncEntityType.PinTag, "work", "r-pin-b", [], "op-p2", "devB", now.AddMinutes(2), SyncRevisionKind.PinTag, null, pPin2, SyncCanonical.ComputePayloadHash(SyncRevisionKind.PinTag, SyncEntityType.PinTag, null, pPin2));
+                lib.ApplyRemoteBatch(vaultId, fp, new SyncCommit(1, vaultId, 5, "", "b5", [], "d5", now), [rp1], new Dictionary<string, byte[]>());
+                lib.ApplyRemoteBatch(vaultId, fp, new SyncCommit(1, vaultId, 6, "", "b6", [], "d6", now), [rp2], new Dictionary<string, byte[]>());
+
+                var res = lib.AutoResolveConflicts();
+                CheckSuite.Equal(0, res.RemainingConflicts, "全部冲突必须自动清零");
+                CheckSuite.Equal(0, res.CreatedCopiesCount, "同内容编辑、双删和标签冲突均不应创建任何副本");
+                CheckSuite.Equal("same-text", lib.GetById("same1")?.Content, "同内容编辑保留唯一卡片");
+                if (lib.GetById("del1") != null)
+                    throw new InvalidOperationException("Trash 与 Remove 并发必须以 Remove 胜出且无残留");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
+
+        await Task.CompletedTask;
+    }
+}

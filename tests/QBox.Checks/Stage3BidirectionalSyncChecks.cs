@@ -115,13 +115,19 @@ internal static class Stage3BidirectionalSyncChecks
                 libB.ExecuteCommand(new NoteWriteCommand("op-b3", NoteCommandKind.PutCard, "c1", [rBase.RevisionId], pBase with { Content = "v3-from-B", UpdatedAt = now.AddMinutes(2) }, null, SyncRevisionKind.Put, now.AddMinutes(2)));
                 CheckSuite.Equal(SyncResultKind.Verified, engB.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "B 上传 v3 应 Verified");
 
-                // A 上线拉取 v3 → 保留本地 v2，写入 ConflictSets，返回 NeedsReview。
+                // A 上线拉取 v3 → 2.1.8 自动保留两份版本（零人工确认、0 开放冲突、直接 Verified）。
                 var resA = engA.RunRoundAsync(cloud, acct).GetAwaiter().GetResult();
-                CheckSuite.Equal(SyncResultKind.NeedsReview, resA.Kind, "并发冲突必须返回 NeedsReview");
-                CheckSuite.Equal("v2-from-A", libA.GetById("c1")?.Content, "本地编辑 v2 绝不能被远端静默覆盖");
-                CheckSuite.Equal(1, libA.GetOpenConflicts().Length, "应生成 1 条冲突集");
+                CheckSuite.Equal(SyncResultKind.Verified, resA.Kind, "2.1.8 并发编辑应自动保留两份并返回 Verified");
+                CheckSuite.Equal(0, libA.GetOpenConflicts().Length, "自动处理后不应残留开放冲突");
+                var cardsAfter = libA.GetCurrentCards().Select(c => c.Content).ToHashSet(StringComparer.Ordinal);
+                if (!cardsAfter.Contains("v2-from-A") || !cardsAfter.Contains("v3-from-B"))
+                    throw new InvalidOperationException("并发编辑两份内容必须全部保留可读");
 
-                // 3-04: 删除撞编辑——本地编辑保留且标记 hasDeleteIntent。
+                // 重复同步不得再生成第三份副本。
+                CheckSuite.Equal(SyncResultKind.Verified, engA.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "重复同步应保持 Verified");
+                CheckSuite.Equal(2, libA.GetCurrentCards().Length, "重复同步不得产生多余副本");
+
+                // 3-04: 删除撞编辑——原卡遵从 Trash，独立编辑自动另存新卡（零人工确认）。
                 var cloud2 = new InMemoryCloudNoteStore();
                 using var delA = new SqliteNoteLibrary(Path.Combine(root, "delA"), MakeIdentity("sdA", acct, "v-del", "devA"));
                 using var delB = new SqliteNoteLibrary(Path.Combine(root, "delB"), MakeIdentity("sdB", acct, "v-del", "devB"));
@@ -134,10 +140,12 @@ internal static class Stage3BidirectionalSyncChecks
                 delB.ExecuteCommand(new NoteWriteCommand("op-del-edit", NoteCommandKind.PutCard, "dx", [rD1.RevisionId], pBase with { Content = "dx-edited-by-B", UpdatedAt = now.AddMinutes(1) }, null, SyncRevisionKind.Put, now.AddMinutes(1)));
                 eDelA.RunRoundAsync(cloud2, acct).GetAwaiter().GetResult();
                 var resDelB = eDelB.RunRoundAsync(cloud2, acct).GetAwaiter().GetResult();
-                CheckSuite.Equal(SyncResultKind.NeedsReview, resDelB.Kind, "删除撞编辑必须提示 NeedsReview");
-                CheckSuite.Equal("dx-edited-by-B", delB.GetById("dx")?.Content, "删除撞编辑必须保留修改版");
-                if (!delB.GetOpenConflicts().Any(c => c.HasDeleteIntent))
-                    throw new InvalidOperationException("删除撞编辑必须标记 HasDeleteIntent");
+                CheckSuite.Equal(SyncResultKind.Verified, resDelB.Kind, "2.1.8 删除撞编辑应自动处理并返回 Verified");
+                CheckSuite.Equal(0, delB.GetOpenConflicts().Length, "删除撞编辑自动处理后不应残留开放冲突");
+                if (delB.GetById("dx")?.IsDeleted != true)
+                    throw new InvalidOperationException("原卡 dx 必须遵从 Trash");
+                if (!delB.GetCurrentCards().Any(c => !c.IsDeleted && c.Content == "dx-edited-by-B"))
+                    throw new InvalidOperationException("B 的独立修改必须另存为可读的新卡");
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });

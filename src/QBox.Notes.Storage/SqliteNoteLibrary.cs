@@ -1087,6 +1087,371 @@ public sealed class SqliteNoteLibrary : INoteLibrary
         return [.. list];
     }
 
+    public sealed record AutoResolveSummary(int ResolvedCount, int CreatedCopiesCount, int RemainingConflicts, string[] CreatedCopyIds);
+
+    /// <summary>
+    /// 2.1.8 自动处理所有新旧冲突与多头实体（单事务、幂等、按图可达关系而非设备时间）：
+    /// - 仅 1 个有效头（被后代包含的旧冲突记录）：直接清除记录，不产生副本或新提交；
+    /// - 相同正文/图片或双删除：合并为一份（Remove 优先于 Trash）；
+    /// - 不同正文/删除撞编辑：1 份留在原卡（删除优先时原卡执行删除），其余独立内容以稳定派生 ID 另存新卡；
+    /// - PinTag 并发冲突：按修订 ID 稳定顺序选定一致结果。
+    /// </summary>
+    public AutoResolveSummary AutoResolveConflicts()
+    {
+        lock (_writeGate)
+        {
+            var targets = new List<(string EntityType, string EntityId, string? ConflictId)>();
+            var seen = new HashSet<(string, string)>();
+
+            // 1. 收集所有旧 ConflictSets 记录与实际多头实体。
+            using (var cCmd = _connection.CreateCommand())
+            {
+                cCmd.CommandText = "SELECT conflict_id, entity_type, entity_id FROM ConflictSets ORDER BY detected_at ASC;";
+                using var r = cCmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var key = (r.GetString(1), r.GetString(2));
+                    if (seen.Add(key)) targets.Add((key.Item1, key.Item2, r.GetString(0)));
+                }
+            }
+            using (var hCmd = _connection.CreateCommand())
+            {
+                hCmd.CommandText = """
+                    SELECT entity_type, entity_id
+                    FROM Heads
+                    GROUP BY entity_type, entity_id
+                    HAVING COUNT(*) > 1;
+                    """;
+                using var r = hCmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var key = (r.GetString(0), r.GetString(1));
+                    if (seen.Add(key)) targets.Add((key.Item1, key.Item2, null));
+                }
+            }
+
+            if (targets.Count == 0)
+                return new(0, 0, 0, []);
+
+            var resolved = 0;
+            var createdIds = new List<string>();
+            var now = DateTimeOffset.UtcNow;
+
+            using var tx = _connection.BeginTransaction();
+            foreach (var (entityType, entityId, _) in targets)
+            {
+                // 读取当前全部 Heads 修订。
+                var headIds = new List<string>();
+                using (var cmd = _connection.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "SELECT revision_id FROM Heads WHERE entity_type = $et AND entity_id = $eid;";
+                    cmd.Parameters.AddWithValue("$et", entityType);
+                    cmd.Parameters.AddWithValue("$eid", entityId);
+                    using var r = cmd.ExecuteReader();
+                    while (r.Read()) headIds.Add(r.GetString(0));
+                }
+
+                // 若 Heads 为空但有旧 ConflictSets 记录，直接清理残留标记。
+                if (headIds.Count == 0)
+                {
+                    DeleteConflictRowsNoLock(entityType, entityId, tx);
+                    resolved++;
+                    continue;
+                }
+
+                // 依据 Parents 图可达性剔除已被其他头包含的祖先修订（绝不使用设备时间判断！）。
+                var effectiveIds = FilterMaximalTipsNoLock(headIds, tx);
+                var effectiveRevs = new List<SyncRevision>();
+                var outboxSet = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var rid in effectiveIds)
+                {
+                    var rev = ReadRevisionInternal(rid, tx);
+                    if (rev != null) effectiveRevs.Add(rev);
+                    using var oCmd = _connection.CreateCommand();
+                    oCmd.Transaction = tx;
+                    oCmd.CommandText = "SELECT 1 FROM Outbox WHERE revision_id = $rid LIMIT 1;";
+                    oCmd.Parameters.AddWithValue("$rid", rid);
+                    if (oCmd.ExecuteScalar() != null) outboxSet.Add(rid);
+                }
+
+                if (effectiveRevs.Count == 0)
+                {
+                    DeleteConflictRowsNoLock(entityType, entityId, tx);
+                    resolved++;
+                    continue;
+                }
+
+                // Case 1: 仅 1 个有效头（旧记录残留或祖先误判）。
+                if (effectiveRevs.Count == 1)
+                {
+                    var sole = effectiveRevs[0];
+                    ReplaceHeadsAndProjectNoLock(entityType, entityId, sole, tx);
+                    DeleteConflictRowsNoLock(entityType, entityId, tx);
+                    resolved++;
+                    continue;
+                }
+
+                // Case 2: PinTag 并发冲突：按修订 ID 稳定顺序选定一致结果，不生成卡片。
+                if (string.Equals(entityType, SyncEntityType.PinTag.ToString(), StringComparison.Ordinal))
+                {
+                    var winner = effectiveRevs.OrderBy(r => r.RevisionId, StringComparer.Ordinal).First();
+                    ReplaceHeadsAndProjectNoLock(entityType, entityId, winner, tx);
+                    DeleteConflictRowsNoLock(entityType, entityId, tx);
+                    resolved++;
+                    continue;
+                }
+
+                // Case 3: Card 并发分支自动决策。
+                var removes = effectiveRevs.Where(r => r.Kind == SyncRevisionKind.Remove).OrderBy(r => r.RevisionId, StringComparer.Ordinal).ToList();
+                var trashes = effectiveRevs.Where(r => r.Kind == SyncRevisionKind.Trash).OrderBy(r => r.RevisionId, StringComparer.Ordinal).ToList();
+                var actives = effectiveRevs
+                    .Where(r => r.Kind is SyncRevisionKind.Put or SyncRevisionKind.Restore && r.Card != null)
+                    .OrderBy(r => outboxSet.Contains(r.RevisionId) ? 1 : 0) // 优先保留已发布版本在原卡 ID
+                    .ThenBy(r => r.RevisionId, StringComparer.Ordinal)
+                    .ToList();
+
+                SyncRevision primaryWinner;
+                var branchesToCopy = new List<SyncRevision>();
+
+                if (removes.Count > 0)
+                {
+                    // Remove 对原卡 ID 是终态；所有有可读正文的独立修改另存为新卡。
+                    primaryWinner = removes[0];
+                    branchesToCopy.AddRange(DeduplicateByContent(actives));
+                }
+                else if (trashes.Count > 0)
+                {
+                    // Trash 撞编辑：原卡遵从 Trash，与 Trash 内容确实不同的独立修改另存新卡。
+                    primaryWinner = trashes[0];
+                    var trashContentKey = trashes[0].Card != null ? ComputeContentSignature(trashes[0].Card!) : "";
+                    foreach (var act in DeduplicateByContent(actives))
+                    {
+                        var key = ComputeContentSignature(act.Card!);
+                        if (!string.Equals(key, trashContentKey, StringComparison.Ordinal))
+                            branchesToCopy.Add(act);
+                    }
+                }
+                else if (actives.Count > 0)
+                {
+                    // 多个主动编辑：按内容指纹去重；相同合并为 1 份，不同则 1 份留原卡、其余另存新卡。
+                    var deduped = DeduplicateByContent(actives);
+                    primaryWinner = deduped[0];
+                    if (deduped.Count > 1)
+                        branchesToCopy.AddRange(deduped.Skip(1));
+                }
+                else
+                {
+                    // 无可读正文指针兜底：按稳定 RevisionId 合并。
+                    primaryWinner = effectiveRevs.OrderBy(r => r.RevisionId, StringComparer.Ordinal).First();
+                }
+
+                // 为每个需要保留的独立分支派生稳定副本 ID（幂等：已存在绝不重复创建！）。
+                foreach (var src in branchesToCopy)
+                {
+                    if (src.Card == null) continue;
+                    var copyId = SyncCanonical.ComputeSha256Hex($"{_identity.LocalStoreId}|{entityId}|{src.RevisionId}")[..12];
+                    if (RevisionEntityExistsNoLock(copyId, tx)) continue;
+
+                    var copyPayload = src.Card with
+                    {
+                        IsDeleted = false,
+                        DeletedAt = null,
+                        UpdatedAt = now
+                    };
+                    var copyRevId = SyncCanonical.ComputeSha256Hex($"copy-rev|{_identity.LocalStoreId}|{entityId}|{src.RevisionId}")[..32];
+                    var copyHash = SyncCanonical.ComputePayloadHash(SyncRevisionKind.Put, SyncEntityType.Card, copyPayload, null);
+                    var copyRev = new SyncRevision(
+                        SyncProtocolConstants.SchemaVersion,
+                        _identity.VaultId,
+                        SyncEntityType.Card,
+                        copyId,
+                        copyRevId,
+                        [],
+                        $"auto-copy-{copyId}",
+                        _identity.DeviceId,
+                        now,
+                        SyncRevisionKind.Put,
+                        copyPayload,
+                        null,
+                        copyHash);
+
+                    using (var rIns = _connection.CreateCommand())
+                    {
+                        rIns.Transaction = tx;
+                        rIns.CommandText = """
+                            INSERT OR IGNORE INTO Revisions (revision_id, vault_id, entity_type, entity_id, operation_id, device_id, kind, payload_json, payload_hash, created_at)
+                            VALUES ($rid, $vid, $et, $eid, $op, $dev, $kind, $json, $hash, $cat);
+                            """;
+                        rIns.Parameters.AddWithValue("$rid", copyRev.RevisionId);
+                        rIns.Parameters.AddWithValue("$vid", copyRev.VaultId);
+                        rIns.Parameters.AddWithValue("$et", copyRev.EntityType.ToString());
+                        rIns.Parameters.AddWithValue("$eid", copyRev.EntityId);
+                        rIns.Parameters.AddWithValue("$op", copyRev.OperationId);
+                        rIns.Parameters.AddWithValue("$dev", copyRev.DeviceId);
+                        rIns.Parameters.AddWithValue("$kind", copyRev.Kind.ToString());
+                        rIns.Parameters.AddWithValue("$json", JsonSerializer.Serialize(copyRev, SyncCanonical.JsonOptions));
+                        rIns.Parameters.AddWithValue("$hash", copyRev.PayloadHash);
+                        rIns.Parameters.AddWithValue("$cat", copyRev.CreatedAt.ToUniversalTime().ToString("O"));
+                        rIns.ExecuteNonQuery();
+                    }
+                    if (copyPayload.AssetRefs is { Length: > 0 } refs)
+                    {
+                        for (var i = 0; i < refs.Length; i++)
+                        {
+                            var a = refs[i];
+                            using var aIns = _connection.CreateCommand();
+                            aIns.Transaction = tx;
+                            aIns.CommandText = """
+                                INSERT OR IGNORE INTO RevisionAssets (revision_id, sha256, sort_order, relative_path, extension, byte_length)
+                                VALUES ($rid, $sha, $ord, $rel, $ext, $len);
+                                """;
+                            aIns.Parameters.AddWithValue("$rid", copyRev.RevisionId);
+                            aIns.Parameters.AddWithValue("$sha", a.Sha256.ToLowerInvariant());
+                            aIns.Parameters.AddWithValue("$ord", i);
+                            aIns.Parameters.AddWithValue("$rel", a.RelativePath);
+                            aIns.Parameters.AddWithValue("$ext", a.Extension);
+                            aIns.Parameters.AddWithValue("$len", a.ByteLength);
+                            aIns.ExecuteNonQuery();
+                        }
+                    }
+                    using (var hIns = _connection.CreateCommand())
+                    {
+                        hIns.Transaction = tx;
+                        hIns.CommandText = "INSERT OR REPLACE INTO Heads (entity_type, entity_id, revision_id) VALUES ('Card', $eid, $rid);";
+                        hIns.Parameters.AddWithValue("$eid", copyId);
+                        hIns.Parameters.AddWithValue("$rid", copyRev.RevisionId);
+                        hIns.ExecuteNonQuery();
+                    }
+                    using (var oIns = _connection.CreateCommand())
+                    {
+                        oIns.Transaction = tx;
+                        oIns.CommandText = "INSERT OR IGNORE INTO Outbox (revision_id, stage, enqueued_at) VALUES ($rid, 'queued', $at);";
+                        oIns.Parameters.AddWithValue("$rid", copyRev.RevisionId);
+                        oIns.Parameters.AddWithValue("$at", now.ToUniversalTime().ToString("O"));
+                        oIns.ExecuteNonQuery();
+                    }
+                    ProjectRevisionNoLock(copyRev, tx);
+                    createdIds.Add(copyId);
+                }
+
+                // 若被选为副本或被 Remove/Trash 取代的本机未发修订仍在 Outbox，移出以免再次对原卡产生冲突。
+                foreach (var rev in effectiveRevs)
+                {
+                    if (!string.Equals(rev.RevisionId, primaryWinner.RevisionId, StringComparison.Ordinal) && outboxSet.Contains(rev.RevisionId))
+                    {
+                        using var delOut = _connection.CreateCommand();
+                        delOut.Transaction = tx;
+                        delOut.CommandText = "DELETE FROM Outbox WHERE revision_id = $rid;";
+                        delOut.Parameters.AddWithValue("$rid", rev.RevisionId);
+                        delOut.ExecuteNonQuery();
+                    }
+                }
+
+                // 更新原卡唯一头与投影，清除 ConflictSets 记录。
+                ReplaceHeadsAndProjectNoLock(entityType, entityId, primaryWinner, tx);
+                DeleteConflictRowsNoLock(entityType, entityId, tx);
+                resolved++;
+            }
+
+            tx.Commit();
+            return new(resolved, createdIds.Count, 0, [.. createdIds]);
+        }
+    }
+
+    private static string ComputeContentSignature(CardSyncPayload card)
+    {
+        var assetKey = string.Join(",", card.AssetRefs.Select(a => $"{a.Sha256.ToLowerInvariant()}:{a.ByteLength}"));
+        var attKey = string.Join(",", card.Attachments);
+        return SyncCanonical.ComputeSha256Hex($"sig:v1|{card.Content}|{card.SourceTitle}|{attKey}|{assetKey}");
+    }
+
+    private static List<SyncRevision> DeduplicateByContent(List<SyncRevision> revs)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<SyncRevision>();
+        foreach (var r in revs)
+        {
+            if (r.Card == null) continue;
+            var sig = ComputeContentSignature(r.Card);
+            if (seen.Add(sig)) result.Add(r);
+        }
+        return result;
+    }
+
+    private List<string> FilterMaximalTipsNoLock(List<string> headIds, SqliteTransaction tx)
+    {
+        var distinct = headIds.Distinct(StringComparer.Ordinal).ToList();
+        if (distinct.Count <= 1) return distinct;
+
+        // 对每个 head 计算其全部祖先集合（BFS），剔除出现在其他 head 祖先集合中的节点。
+        var ancestorsOf = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var id in distinct)
+        {
+            var anc = new HashSet<string>(StringComparer.Ordinal);
+            var queue = new Queue<string>();
+            queue.Enqueue(id);
+            while (queue.Count > 0)
+            {
+                var cur = queue.Dequeue();
+                using var cmd = _connection.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "SELECT parent_id FROM Parents WHERE revision_id = $rid;";
+                cmd.Parameters.AddWithValue("$rid", cur);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    var pid = r.GetString(0);
+                    if (anc.Add(pid)) queue.Enqueue(pid);
+                }
+            }
+            ancestorsOf[id] = anc;
+        }
+
+        return distinct.Where(id => !distinct.Any(other => other != id && ancestorsOf[other].Contains(id))).ToList();
+    }
+
+    private bool RevisionEntityExistsNoLock(string entityId, SqliteTransaction tx)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM Revisions WHERE entity_type = 'Card' AND entity_id = $eid LIMIT 1;";
+        cmd.Parameters.AddWithValue("$eid", entityId);
+        return cmd.ExecuteScalar() != null;
+    }
+
+    private void ReplaceHeadsAndProjectNoLock(string entityType, string entityId, SyncRevision winner, SqliteTransaction tx)
+    {
+        using (var del = _connection.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM Heads WHERE entity_type = $et AND entity_id = $eid;";
+            del.Parameters.AddWithValue("$et", entityType);
+            del.Parameters.AddWithValue("$eid", entityId);
+            del.ExecuteNonQuery();
+        }
+        using (var ins = _connection.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT INTO Heads (entity_type, entity_id, revision_id) VALUES ($et, $eid, $rid);";
+            ins.Parameters.AddWithValue("$et", entityType);
+            ins.Parameters.AddWithValue("$eid", entityId);
+            ins.Parameters.AddWithValue("$rid", winner.RevisionId);
+            ins.ExecuteNonQuery();
+        }
+        ProjectRevisionNoLock(winner, tx);
+    }
+
+    private void DeleteConflictRowsNoLock(string entityType, string entityId, SqliteTransaction tx)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM ConflictSets WHERE entity_type = $et AND entity_id = $eid;";
+        cmd.Parameters.AddWithValue("$et", entityType);
+        cmd.Parameters.AddWithValue("$eid", entityId);
+        cmd.ExecuteNonQuery();
+    }
+
     /// <summary>标记指定冲突已由用户核对解决。</summary>
     public void ResolveConflictSet(string conflictId)
     {
@@ -1287,7 +1652,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                     rIns.Parameters.AddWithValue("$op", rev.OperationId);
                     rIns.Parameters.AddWithValue("$dev", rev.DeviceId);
                     rIns.Parameters.AddWithValue("$kind", rev.Kind.ToString());
-                    rIns.Parameters.AddWithValue("$json", JsonSerializer.Serialize(new { rev.Card, rev.PinTag }, SyncCanonical.JsonOptions));
+                    rIns.Parameters.AddWithValue("$json", JsonSerializer.Serialize(rev, SyncCanonical.JsonOptions));
                     rIns.Parameters.AddWithValue("$hash", rev.PayloadHash);
                     rIns.Parameters.AddWithValue("$cat", rev.CreatedAt.ToString("O"));
                     rIns.ExecuteNonQuery();
@@ -2196,10 +2561,34 @@ public sealed class SqliteNoteLibrary : INoteLibrary
     {
         using var cmd = _connection.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT payload_json FROM Revisions WHERE revision_id = $rid";
+        cmd.CommandText = """
+            SELECT revision_id, vault_id, entity_type, entity_id, operation_id, device_id, kind, payload_json, payload_hash, created_at
+            FROM Revisions
+            WHERE revision_id = $rid;
+            """;
         cmd.Parameters.AddWithValue("$rid", revisionId);
-        var json = cmd.ExecuteScalar() as string;
-        return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<SyncRevision>(json, SyncCanonical.JsonOptions);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        var json = r.GetString(7);
+        if (string.IsNullOrEmpty(json)) return null;
+        var parsed = JsonSerializer.Deserialize<SyncRevision>(json, SyncCanonical.JsonOptions);
+        if (parsed == null) return null;
+        // 兼容旧版 2.1.7 ApplyRemoteBatch 仅存 {card,pinTag} 导致的元字段缺失。
+        if (!string.IsNullOrEmpty(parsed.RevisionId)) return parsed;
+        return parsed with
+        {
+            Schema = SyncProtocolConstants.SchemaVersion,
+            RevisionId = r.GetString(0),
+            VaultId = r.GetString(1),
+            EntityType = Enum.TryParse<SyncEntityType>(r.GetString(2), out var et) ? et : SyncEntityType.Card,
+            EntityId = r.GetString(3),
+            OperationId = r.GetString(4),
+            DeviceId = r.GetString(5),
+            Kind = Enum.TryParse<SyncRevisionKind>(r.GetString(6), out var kd) ? kd : SyncRevisionKind.Put,
+            ParentIds = parsed.ParentIds ?? [],
+            PayloadHash = r.GetString(8),
+            CreatedAt = DateTimeOffset.Parse(r.GetString(9))
+        };
     }
 
     private NoteLibraryIdentity? TryReadIdentity()

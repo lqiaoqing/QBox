@@ -70,17 +70,17 @@ public sealed partial class SqliteSyncEngine
             var pullResult = await PullAndVerifyAsync(cloud, identity, vaultHash, cancellationToken);
             if (pullResult != null) return pullResult;
 
-            // 3. 若当前存在未解决冲突或完整性问题，绝不发布覆盖，直接返回对应状态。
+            // 3. 检查完整性异常；对新旧并发冲突（含 2.1.7 遗留且零待发零新提交场景）统一自动解决，零人工弹窗。
             var openIssues = _library.GetOpenIntegrityIssues();
             if (openIssues.Length > 0)
                 return new(SyncResultKind.IntegrityBlocked, $"存在 {openIssues.Length} 项完整性异常，已暂停上传", _library.GetCheckpoint().VerifiedCursorSeq, _library.GetPendingOutbox().Length, _library.GetOpenConflicts().Length, "INTEGRITY_OPEN");
 
-            var openConflicts = _library.GetOpenConflicts();
-            if (openConflicts.Length > 0)
-                return new(SyncResultKind.NeedsReview, $"存在 {openConflicts.Length} 处并发冲突待确认，未发布覆盖", _library.GetCheckpoint().VerifiedCursorSeq, _library.GetPendingOutbox().Length, openConflicts.Length);
+            var autoResolved = _library.AutoResolveConflicts();
+            var totalCopiesCreated = autoResolved.CreatedCopiesCount;
 
             // 4. 推送本机待发队列（先图 → 后 4 MiB 分包 → 最后条件只创建提交；竞争失败时先拉再重试）。
-            var pushResult = await PushPendingWithRetryAsync(cloud, identity, vaultHash, maxPushRetries, cancellationToken);
+            var (pushResult, retryCopies) = await PushPendingWithRetryAsync(cloud, identity, vaultHash, maxPushRetries, cancellationToken);
+            totalCopiesCreated += retryCopies;
             if (pushResult != null) return pushResult;
 
             // 5. 执行已登记的云端单对象物理清理（仅限已确认归属的卡片对象，逐个 DELETE 后复读确认不存在）。
@@ -88,22 +88,24 @@ public sealed partial class SqliteSyncEngine
             if (deleteErr != null)
                 return deleteErr;
 
-            // 6. 最终复核 Verified 门禁：队列空 + 无冲突 + 无开放完整性问题 + 无待清理任务。
+            // 6. 最终复核 Verified 门禁：队列空 + 无开放完整性问题 + 无待清理任务（冲突已自动处理）。
             var finalOutbox = _library.GetPendingOutbox().Length;
             var finalConflicts = _library.GetOpenConflicts().Length;
             var finalIssues = _library.GetOpenIntegrityIssues().Length;
             var cp = _library.GetCheckpoint();
             if (finalIssues > 0)
                 return new(SyncResultKind.IntegrityBlocked, "复核发现完整性异常，未更新同步成功时间", cp.VerifiedCursorSeq, finalOutbox, finalConflicts);
-            if (finalConflicts > 0)
-                return new(SyncResultKind.NeedsReview, $"存在 {finalConflicts} 处冲突待确认", cp.VerifiedCursorSeq, finalOutbox, finalConflicts);
             if (finalOutbox > 0)
                 return new(SyncResultKind.Pending, $"尚有 {finalOutbox} 条待上传", cp.VerifiedCursorSeq, finalOutbox, finalConflicts);
             if (remainingJobs > 0)
                 return new(SyncResultKind.Pending, $"速记已同步，仍有 {remainingJobs} 张卡片待清理", cp.VerifiedCursorSeq, remainingJobs, finalConflicts);
 
             _library.TouchVerifiedTimestamp();
-            var okMsg = deletedObjects > 0 ? $"本轮同步已完整核验（已清理 {deletedObjects} 个云端对象）" : "本轮同步已完整核验";
+            var okMsg = totalCopiesCreated > 0
+                ? $"已同步，两台电脑的独立修改已自动保留（新增 {totalCopiesCreated} 份副本）"
+                : deletedObjects > 0
+                    ? $"本轮同步已完整核验（已清理 {deletedObjects} 个云端对象）"
+                    : "本轮同步已完整核验";
             return new(SyncResultKind.Verified, okMsg, cp.VerifiedCursorSeq, 0, 0);
         }
         catch (OperationCanceledException)
@@ -448,12 +450,13 @@ public sealed partial class SqliteSyncEngine
         return null;
     }
 
-    private async Task<SyncResult?> PushPendingWithRetryAsync(ICloudNoteStore cloud, NoteLibraryIdentity identity, string vaultHash, int maxRetries, CancellationToken ct)
+    private async Task<(SyncResult? Error, int CreatedCopies)> PushPendingWithRetryAsync(ICloudNoteStore cloud, NoteLibraryIdentity identity, string vaultHash, int maxRetries, CancellationToken ct)
     {
+        var createdCopies = 0;
         for (var attempt = 0; attempt < Math.Max(1, maxRetries); attempt++)
         {
             var batch = _library.ReadPendingBatch();
-            if (batch.Revisions.Length == 0) return null;
+            if (batch.Revisions.Length == 0) return (null, createdCopies);
 
             // 1. 统一使用 v2 单卡独立布局上传（图片与单卡修订按卡存放，提交包仅存无正文指针，支持单卡独立物理 DELETE）。
             var packEntries = new List<SyncRevision>(batch.Revisions.Length);
@@ -467,12 +470,12 @@ public sealed partial class SqliteSyncEngine
                         var bytes = batch.RequiredBlobs[sha];
                         var putAsset = await cloud.PutImmutableAsync(CardAssetPath(identity.VaultId, rev.EntityId, sha), bytes, "application/octet-stream", ct);
                         var assetErr = CheckPutError(putAsset, "单卡图片");
-                        if (assetErr != null) return assetErr;
+                        if (assetErr != null) return (assetErr, createdCopies);
                     }
                     var revBytes = JsonSerializer.SerializeToUtf8Bytes(rev, SyncCanonical.JsonOptions);
                     var putRev = await cloud.PutImmutableAsync(CardRevPath(identity.VaultId, rev.EntityId, rev.RevisionId), revBytes, "application/json", ct);
                     var revErr = CheckPutError(putRev, "单卡修订");
-                    if (revErr != null) return revErr;
+                    if (revErr != null) return (revErr, createdCopies);
 
                     // 协议包内仅保留无正文/无标题/无附件清单的最小指针。
                     packEntries.Add(rev with { Card = null });
@@ -495,7 +498,7 @@ public sealed partial class SqliteSyncEngine
                     var last = chunk[^1];
                     chunk.RemoveAt(chunk.Count - 1);
                     var pErr = await UploadPackAsync(cloud, identity.VaultId, batch.BatchId, chunk, packRefs, ct);
-                    if (pErr != null) return pErr;
+                    if (pErr != null) return (pErr, createdCopies);
                     chunk.Clear();
                     chunk.Add(last);
                 }
@@ -503,7 +506,7 @@ public sealed partial class SqliteSyncEngine
             if (chunk.Count > 0)
             {
                 var pErr = await UploadPackAsync(cloud, identity.VaultId, batch.BatchId, chunk, packRefs, ct);
-                if (pErr != null) return pErr;
+                if (pErr != null) return (pErr, createdCopies);
             }
 
             // 3. 构造提交并标记 in-flight 后条件只创建。
@@ -529,32 +532,32 @@ public sealed partial class SqliteSyncEngine
                     _library.AcknowledgePublished(batch.LocalStoreId, batch.BatchId, targetSeq, commitHash, prevHash, revIds, markVerifiedTime: false);
                     continue;
                 }
-                return new(SyncResultKind.Offline, "上传结果不明（网络中断），已保留待发队列供下次核查", cp.VerifiedCursorSeq, _library.GetPendingOutbox().Length);
+                return (new(SyncResultKind.Offline, "上传结果不明（网络中断），已保留待发队列供下次核查", cp.VerifiedCursorSeq, _library.GetPendingOutbox().Length), createdCopies);
             }
 
-            // 竞争失败（另一台设备已抢先写入该槽位）：先拉取胜者并合并，再重试下一槽位！
+            // 竞争失败（另一台设备已抢先写入该槽位）：先拉取胜者并自动合并冲突，再重试下一槽位！
             if (putCommit.Status == CloudPutStatus.ConflictDifferent)
             {
                 var pullErr = await PullAndVerifyAsync(cloud, identity, vaultHash, ct);
-                if (pullErr != null) return pullErr;
-                if (_library.GetOpenConflicts().Length > 0)
-                    return new(SyncResultKind.NeedsReview, "竞争合并发现冲突，已保留两份版本等待确认", _library.GetCheckpoint().VerifiedCursorSeq, _library.GetPendingOutbox().Length, _library.GetOpenConflicts().Length);
+                if (pullErr != null) return (pullErr, createdCopies);
+                var merged = _library.AutoResolveConflicts();
+                createdCopies += merged.CreatedCopiesCount;
                 continue;
             }
 
             var cErr = CheckPutError(putCommit, "提交");
-            if (cErr != null) return cErr;
+            if (cErr != null) return (cErr, createdCopies);
 
             // 回读确认提交字节后才出队！
             var verifyGet = await cloud.GetAsync(commitPath, ct);
             if (verifyGet.Status != CloudGetStatus.Found || verifyGet.Content == null || !SyncCanonical.VerifySha256(verifyGet.Content, commitHash))
-                return new(SyncResultKind.IntegrityBlocked, "远端提交回读校验失败，未清空待发队列", cp.VerifiedCursorSeq, _library.GetPendingOutbox().Length, ErrorCode: "COMMIT_VERIFY_FAILED");
+                return (new(SyncResultKind.IntegrityBlocked, "远端提交回读校验失败，未清空待发队列", cp.VerifiedCursorSeq, _library.GetPendingOutbox().Length, ErrorCode: "COMMIT_VERIFY_FAILED"), createdCopies);
 
             _library.AcknowledgePublished(batch.LocalStoreId, batch.BatchId, targetSeq, commitHash, prevHash, revIds, markVerifiedTime: false);
         }
 
         var left = _library.GetPendingOutbox().Length;
-        return left == 0 ? null : new(SyncResultKind.Pending, $"本轮重试结束，尚有 {left} 条待上传", _library.GetCheckpoint().VerifiedCursorSeq, left);
+        return (left == 0 ? null : new(SyncResultKind.Pending, $"本轮重试结束，尚有 {left} 条待上传", _library.GetCheckpoint().VerifiedCursorSeq, left), createdCopies);
     }
 
     private async Task<SyncResult?> UploadPackAsync(ICloudNoteStore cloud, string vaultId, string batchId, List<SyncRevision> chunk, List<SyncPackRef> packRefs, CancellationToken ct)

@@ -264,8 +264,8 @@ internal sealed class NotesWorkbenchView : UserControl
         var rightTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _syncBadgeButton = NotesThemeHelpers.CreatePillButton("", () =>
         {
-            if (Window.GetWindow(this) is MainWindow main)
-                main.ExpandNotesToWorkbench();
+            // 2.1.8: 状态按钮直接复用统一同步入口，不跳转页面、不重置窗口或抢输入焦点。
+            _ = _service.RunConfiguredSyncAsync(System.Threading.CancellationToken.None);
         }, cornerRadius: 6);
         _syncBadgeButton.Focusable = false;
         _syncBadgeButton.FontSize = 11.5;

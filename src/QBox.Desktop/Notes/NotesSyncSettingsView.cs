@@ -287,7 +287,7 @@ internal sealed class NotesSyncSettingsView : Border
         _bodyHost.Children.Add(BuildMetaRow("当前设备", identity.DeviceAlias, extraControl: null));
         _bodyHost.Children.Add(BuildMetaRow("上次成功同步", FormatAbsoluteSyncTime(cp.LastVerifiedAt), extraControl: null));
 
-        if (_notes.UpgradePending || status.State is SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error or SyncStateKind.ConflictPending)
+        if (_notes.UpgradePending || status.State is SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error)
         {
             var alertBar = new Border
             {
