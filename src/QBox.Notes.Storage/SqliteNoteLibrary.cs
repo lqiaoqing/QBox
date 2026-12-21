@@ -800,12 +800,56 @@ public sealed class SqliteNoteLibrary : INoteLibrary
 
     public sealed record PendingCloudDeleteJob(string JobId, string CardId, string[] RemainingPaths, DateTimeOffset CreatedAt);
 
+    /// <summary>判断卡片当前是否已处于终态 Remove（唯一有效头为 Remove 且无未决冲突）。</summary>
+    public bool IsCardRemoved(string cardId)
+    {
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT COUNT(*) FROM Heads h
+                INNER JOIN Revisions r ON r.revision_id = h.revision_id
+                WHERE h.entity_type = 'Card' AND h.entity_id = $cid
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ConflictSets c
+                      WHERE c.entity_type = 'Card' AND c.entity_id = $cid
+                  )
+                  AND (SELECT COUNT(*) FROM Heads h2 WHERE h2.entity_type = 'Card' AND h2.entity_id = $cid) = 1
+                  AND r.kind = 'Remove';
+                """;
+            cmd.Parameters.AddWithValue("$cid", cardId);
+            return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+        }
+    }
+
+    /// <summary>获取卡片最近已发布（不在 Outbox 中）的修订 ID，用于彻底删除时合并未发布旧操作。</summary>
+    public string[] GetLastPublishedTipIds(string cardId)
+    {
+        lock (_writeGate)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT r.revision_id
+                FROM Revisions r
+                WHERE r.entity_type = 'Card' AND r.entity_id = $cid
+                  AND r.kind <> 'Remove'
+                  AND NOT EXISTS (SELECT 1 FROM Outbox o WHERE o.revision_id = r.revision_id)
+                ORDER BY r.created_at DESC
+                LIMIT 1;
+                """;
+            cmd.Parameters.AddWithValue("$cid", cardId);
+            var id = cmd.ExecuteScalar() as string;
+            return string.IsNullOrEmpty(id) ? [] : [id];
+        }
+    }
+
     /// <summary>
     /// 彻底删除本地清理与云端待删登记（单事务）：
-    /// 1. 清除 CurrentCards 中目标行；
-    /// 2. 抹除该卡所有历史修订的 payload_json 正文/附件清单（保留最小修订头与 Remove 删除标记防复活）；
-    /// 3. 删除不再被任何其他卡片/修订引用的孤儿 Blobs（共享图片严格保留！）；
-    /// 4. 将待清理云端对象路径持久化到 Quarantine(kind='pending-cloud-delete')，离线/重启后自动续做。
+    /// 1. 先移除同一卡片仍在 Outbox 中的未发布非 Remove 修订（防止连续删除损坏待发队列）；
+    /// 2. 清除 CurrentCards 中目标行；
+    /// 3. 抹除该卡历史修订的 payload_json 正文/附件清单（保留 Remove 终态元数据供 Outbox 上传）；
+    /// 4. 删除不再被任何其他卡片/修订引用的孤儿 Blobs（共享图片严格保留！）；
+    /// 5. 将已发布对象的待清理云端路径持久化到 Quarantine(kind='pending-cloud-delete')。
     /// </summary>
     public (int PurgedBlobs, string[] QueuedPaths) PurgeCardLocalContentAndQueueCloudCleanup(string cardId, IReadOnlyList<string>? extraCloudPaths = null)
     {
@@ -813,10 +857,24 @@ public sealed class SqliteNoteLibrary : INoteLibrary
         lock (_writeGate)
         {
             var revIds = new List<string>();
+            var unpublishedRevIds = new HashSet<string>(StringComparer.Ordinal);
             var assetShas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            using (var uCmd = _connection.CreateCommand())
+            {
+                uCmd.CommandText = """
+                    SELECT o.revision_id
+                    FROM Outbox o
+                    INNER JOIN Revisions r ON r.revision_id = o.revision_id
+                    WHERE r.entity_type = 'Card' AND r.entity_id = $cid AND r.kind <> 'Remove';
+                    """;
+                uCmd.Parameters.AddWithValue("$cid", cardId);
+                using var ur = uCmd.ExecuteReader();
+                while (ur.Read()) unpublishedRevIds.Add(ur.GetString(0));
+            }
             using (var rCmd = _connection.CreateCommand())
             {
-                rCmd.CommandText = "SELECT revision_id FROM Revisions WHERE entity_type = 'Card' AND entity_id = $cid;";
+                rCmd.CommandText = "SELECT revision_id FROM Revisions WHERE entity_type = 'Card' AND entity_id = $cid AND kind <> 'Remove';";
                 rCmd.Parameters.AddWithValue("$cid", cardId);
                 using var rr = rCmd.ExecuteReader();
                 while (rr.Read()) revIds.Add(rr.GetString(0));
@@ -834,17 +892,22 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 while (ar.Read()) assetShas.Add(ar.GetString(0));
             }
 
-            // 构造可确认归属的 v2 单卡云端对象路径集合（绝不含目录或通配符）。
+            // 仅对已发布（不在未发布集合中）的修订登记云端 v2 删除路径。
             var paths = new HashSet<string>(StringComparer.Ordinal);
             foreach (var rid in revIds)
             {
+                if (unpublishedRevIds.Contains(rid)) continue;
                 if (SyncCanonical.IsValidId(_identity.VaultId) && SyncCanonical.IsValidId(cardId) && SyncCanonical.IsValidId(rid))
                     paths.Add(SyncCanonical.BuildCardRevisionRemotePath(_identity.VaultId, cardId, rid));
             }
-            foreach (var sha in assetShas)
+            // 若该卡有已发布历史，也清理对应 v2 图片副本。
+            if (revIds.Any(id => !unpublishedRevIds.Contains(id)))
             {
-                if (SyncCanonical.IsValidId(_identity.VaultId) && SyncCanonical.IsValidId(cardId) && SyncCanonical.IsValidSha256Hex(sha))
-                    paths.Add(SyncCanonical.BuildCardAssetRemotePath(_identity.VaultId, cardId, sha));
+                foreach (var sha in assetShas)
+                {
+                    if (SyncCanonical.IsValidId(_identity.VaultId) && SyncCanonical.IsValidId(cardId) && SyncCanonical.IsValidSha256Hex(sha))
+                        paths.Add(SyncCanonical.BuildCardAssetRemotePath(_identity.VaultId, cardId, sha));
+                }
             }
             if (extraCloudPaths != null)
             {
@@ -856,6 +919,16 @@ public sealed class SqliteNoteLibrary : INoteLibrary
             }
 
             using var tx = _connection.BeginTransaction();
+
+            // 0. 原子移除被本次 Remove 取代的未发布非 Remove 待发修订，绝不让损坏 JSON 进入 Outbox。
+            foreach (var urid in unpublishedRevIds)
+            {
+                using var delOut = _connection.CreateCommand();
+                delOut.Transaction = tx;
+                delOut.CommandText = "DELETE FROM Outbox WHERE revision_id = $rid;";
+                delOut.Parameters.AddWithValue("$rid", urid);
+                delOut.ExecuteNonQuery();
+            }
 
             // 1. 删除 CurrentCards 残留行。
             using (var delCard = _connection.CreateCommand())
@@ -1119,11 +1192,13 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 throw new InvalidOperationException("远端批次所属账号或云库与当前资料库不匹配，已拒绝应用");
             }
 
-            // 预校验全部修订摘要与引用图片字节。
+            // 预校验全部修订摘要与引用图片字节（允许已彻底删除卡片的 v2 最小指针跳过正文校验）。
             foreach (var rev in revisions)
             {
                 if (!string.Equals(rev.VaultId, expectedVaultId, StringComparison.Ordinal))
                     throw new InvalidDataException($"远端修订 {rev.RevisionId} 的 vaultId 不匹配");
+                var isDeletedPointer = rev.EntityType == SyncEntityType.Card && rev.Kind != SyncRevisionKind.Remove && rev.Card == null;
+                if (isDeletedPointer) continue;
                 var computed = SyncCanonical.ComputePayloadHash(rev.Kind, rev.EntityType, rev.Card, rev.PinTag);
                 if (!string.Equals(computed, rev.PayloadHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"远端修订 {rev.RevisionId} 载荷摘要校验失败");
@@ -1187,7 +1262,9 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                     while (hr.Read()) currentHeads.Add(hr.GetString(0));
                 }
 
-                var isFastForward = currentHeads.Count == 0 || currentHeads.All(h => rev.ParentIds.Contains(h, StringComparer.Ordinal));
+                var isFastForward = currentHeads.Count == 0 ||
+                                    currentHeads.All(h => rev.ParentIds.Contains(h, StringComparer.Ordinal)) ||
+                                    (rev.EntityType == SyncEntityType.Card && rev.Kind != SyncRevisionKind.Remove && rev.Card == null && currentHeads.Count > 0);
                 // 写入原始修订与父关系（InsertRevisionAndProjectInternal 会写入 CurrentCards；若并发冲突我们手动控制投影）。
                 using (var rIns = _connection.CreateCommand())
                 {

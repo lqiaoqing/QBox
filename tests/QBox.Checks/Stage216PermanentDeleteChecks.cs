@@ -92,13 +92,17 @@ internal static class Stage216PermanentDeleteChecks
                         "A", now, now, false, false, false, null);
                     lib.ExecuteCommand(new NoteWriteCommand("op-c2", NoteCommandKind.PutCard, "c2", [], p2, null, SyncRevisionKind.Put, now));
 
-                    // 在模拟云端预先种下目标卡的 v2 对象（模拟已上传过的远端单卡文件）。
+                    // 真正通过 SqliteSyncEngine 上传 v2 单卡对象（禁止 SeedObject 假造！）。
+                    var engInit = new SqliteSyncEngine(lib);
+                    var upRes = engInit.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult();
+                    if (upRes.Kind != SyncResultKind.Verified)
+                        throw new InvalidOperationException($"初始 v2 上传失败：{upRes.Kind} {upRes.Message}");
+
                     var revPath = SyncCanonical.BuildCardRevisionRemotePath(vaultId, "c1", targetRevId);
                     var exPath = SyncCanonical.BuildCardAssetRemotePath(vaultId, "c1", exSha);
                     var shPath = SyncCanonical.BuildCardAssetRemotePath(vaultId, "c1", shSha);
-                    cloud.SeedObject(revPath, [1, 2, 3]);
-                    cloud.SeedObject(exPath, ExclusivePng);
-                    cloud.SeedObject(shPath, SharedPng);
+                    if (!cloud.ContainsObject(revPath) || !cloud.ContainsObject(exPath) || !cloud.ContainsObject(shPath))
+                        throw new InvalidOperationException("SqliteSyncEngine 必须实际上传 v2 单卡修订与单卡图片副本");
 
                     // 彻底删除 c1（写入无载荷 Remove 标记并清理本地正文/孤儿图，登记云端待删）。
                     lib.ExecuteCommand(new NoteWriteCommand("op-rem-c1", NoteCommandKind.RemoveCard, "c1", [targetRevId], null, null, SyncRevisionKind.Remove, now.AddSeconds(1)));

@@ -854,9 +854,9 @@ internal sealed class NotesService
         {
             var existing = _sqlite.GetById(id);
             if (existing == null) return false;
-            var tips = _sqlite.GetCurrentTipIds(id);
-            // 彻底删除只写入无正文/无标题/无附件清单的最小 Remove 标记，防止复活且不残留内容。
-            _sqlite.ExecuteCommand(new NoteWriteCommand(Guid.NewGuid().ToString("N"), NoteCommandKind.RemoveCard, id, tips, null, null, SyncRevisionKind.Remove, DateTimeOffset.UtcNow));
+            // 取最近已发布修订作为父节点（合并掉未发布的 Trash/Put，确保其他设备快进删除不产生冲突）。
+            var publishedTips = _sqlite.GetLastPublishedTipIds(id);
+            _sqlite.ExecuteCommand(new NoteWriteCommand(Guid.NewGuid().ToString("N"), NoteCommandKind.RemoveCard, id, publishedTips, null, null, SyncRevisionKind.Remove, DateTimeOffset.UtcNow));
             _sqlite.PurgeCardLocalContentAndQueueCloudCleanup(id);
             NotifyChanged();
             return true;
@@ -887,8 +887,8 @@ internal sealed class NotesService
             var now = DateTimeOffset.UtcNow;
             var commands = trashed.Select(card =>
             {
-                var tips = _sqlite.GetCurrentTipIds(card.Id);
-                return new NoteWriteCommand($"{batchId}:{card.Id}", NoteCommandKind.RemoveCard, card.Id, tips, null, null, SyncRevisionKind.Remove, now);
+                var publishedTips = _sqlite.GetLastPublishedTipIds(card.Id);
+                return new NoteWriteCommand($"{batchId}:{card.Id}", NoteCommandKind.RemoveCard, card.Id, publishedTips, null, null, SyncRevisionKind.Remove, now);
             }).ToArray();
             _sqlite.ExecuteBatch(commands);
             foreach (var card in trashed)
