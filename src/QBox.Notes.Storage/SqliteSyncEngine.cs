@@ -7,9 +7,11 @@ namespace QBox.Notes.Storage;
 /// QBox 2.1.4 第三阶段：基于 SqliteNoteLibrary 与 ICloudNoteStore 的最小可靠双向同步执行器。
 /// 严格复用 SyncCanonical 既有坚果云协议路径与提交摘要格式；不依赖 NotesStore 或旧 JSON 队列。
 /// </summary>
-public sealed class SqliteSyncEngine
+public sealed partial class SqliteSyncEngine
 {
     private readonly SqliteNoteLibrary _library;
+    public bool RequireUpgradeConfirmation { get; set; }
+    public const string UpgradeNotice = "升级前请先同步其他电脑的修改，并将各端更新到 2.1.7 或更高版本。升级会临时占用额外云空间，验证新副本后清理旧文件和已彻底删除的内容。升级后旧版不能继续同步。";
     private readonly SemaphoreSlim _roundGate = new(1, 1);
 
     public SqliteSyncEngine(SqliteNoteLibrary library)
@@ -18,12 +20,12 @@ public sealed class SqliteSyncEngine
     }
 
     private static string VaultManifestPath => SyncProtocolConstants.RemoteRootPrefix + SyncProtocolConstants.VaultManifestFileName;
-    private static string CommitBucketDir(string vaultId, long seq)
+    private string CommitBucketDir(string vaultId, long seq)
     {
         var bucket = (seq - 1) / SyncProtocolConstants.CommitsPerBucket;
-        return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/commits/{bucket:D6}/";
+        return $"{SyncProtocolConstants.RemoteRootPrefix}{vaultId}/{(_layout != null && seq > _layout.LegacyTail ? "v2/" : "")}commits/{bucket:D6}/";
     }
-    private static string CommitPath(string vaultId, long seq) => SyncCanonical.BuildCommitRemotePath(vaultId, seq);
+    private string CommitPath(string vaultId, long seq) => _layout!.CommitPath(seq);
     private static string PackPath(string vaultId, string sha) => SyncCanonical.BuildPackRemotePath(vaultId, sha);
     private static string BlobPath(string vaultId, string sha) => SyncCanonical.BuildAssetRemotePath(vaultId, sha);
     private static string CardRevPath(string vaultId, string cardId, string revId) => SyncCanonical.BuildCardRevisionRemotePath(vaultId, cardId, revId);
@@ -52,6 +54,17 @@ public sealed class SqliteSyncEngine
             // 1. 只读核对根、vault.json 与布局唯一性，严格区分新库、401/403/409 及双布局并存。
             var (vaultErr, vaultHash) = await EnsureOrVerifyVaultAsync(cloud, identity.VaultId, allowCreateVault, cancellationToken);
             if (vaultErr != null) return vaultErr;
+
+            try
+            {
+                if (!await EnsureLayoutAsync(cloud, identity.VaultId, vaultHash, cancellationToken))
+                    return new(SyncResultKind.Paused, UpgradeNotice, ErrorCode: "UPGRADE_REQUIRED");
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException)
+            {
+                return new(SyncResultKind.IntegrityBlocked, $"同步库升级校验未通过：{ex.Message}");
+            }
+            catch (IOException ex) { return new(SyncResultKind.Pending, ex.Message, ErrorCode: "UPGRADE_RETRY", PendingCount: _library.GetPendingOutbox().Length); }
 
             // 2. 先拉取并连续校验远端提交链（缺号、缺包、缺图、摘要篡改一律阻断并冻结成功时间）。
             var pullResult = await PullAndVerifyAsync(cloud, identity, vaultHash, cancellationToken);
@@ -195,12 +208,13 @@ public sealed class SqliteSyncEngine
 
         // 2. 预读连续提交链以确定已确认终态 Remove 的卡片 ID，避免拉取已物理删除的 v2 正文/图片。
         var pendingCommits = new List<(SyncCommit Commit, byte[] RawBytes, SyncRevision[] Revisions)>();
-        var confirmedRemovedCardIds = new HashSet<string>(StringComparer.Ordinal);
         while (true)
         {
-            var get = await cloud.GetAsync(CommitPath(identity.VaultId, nextSeq), ct);
+            var get = await CloudLayout.ReadOptionalAsync(cloud, CommitPath(identity.VaultId, nextSeq), ct);
             if (get.Status == CloudGetStatus.NotFound)
             {
+                if (nextSeq <= _layout!.LegacyTail)
+                    return new(SyncResultKind.IntegrityBlocked, "已迁移的旧提交缺失，已停止同步");
                 var gapErr = await CheckForSequenceGapAsync(cloud, identity.VaultId, nextSeq, ct);
                 if (gapErr != null) return gapErr;
                 break; // 已确认到达当前连续尾部。
@@ -229,7 +243,7 @@ public sealed class SqliteSyncEngine
             }
 
             var commitRevs = new List<SyncRevision>();
-            foreach (var pRef in commit.Packs)
+            foreach (var pRef in commit.Packs.Select(_layout!.Resolve))
             {
                 var pGet = await cloud.GetAsync(PackPath(identity.VaultId, pRef.Sha256), ct);
                 if (pGet.Status != CloudGetStatus.Found || pGet.Content == null || pGet.Content.Length != pRef.ByteLength || !SyncCanonical.VerifySha256(pGet.Content, pRef.Sha256))
@@ -245,8 +259,6 @@ public sealed class SqliteSyncEngine
                 }
                 foreach (var rev in pack.Revisions)
                 {
-                    if (rev.EntityType == SyncEntityType.Card && rev.Kind == SyncRevisionKind.Remove)
-                        confirmedRemovedCardIds.Add(rev.EntityId);
                     commitRevs.Add(rev);
                 }
             }
@@ -255,6 +267,8 @@ public sealed class SqliteSyncEngine
             prevHash = SyncCanonical.ComputeSha256Hex(get.Content);
             nextSeq++;
         }
+
+        var confirmedRemovedCardIds = TerminalRemovals(pendingCommits.SelectMany(c => c.Revisions));
 
         // 2.5 复核旧尾部提交的依赖完整性（跳过已被本轮或本地确认终态 Remove 的卡片 v2 对象）。
         if (tailCommitBytes != null)
@@ -290,7 +304,7 @@ public sealed class SqliteSyncEngine
                     SyncRevision? fullRev;
                     try { fullRev = JsonSerializer.Deserialize<SyncRevision>(revGet.Content, SyncCanonical.JsonOptions); }
                     catch { fullRev = null; }
-                    if (fullRev?.Card == null || !string.Equals(fullRev.PayloadHash, rawRev.PayloadHash, StringComparison.OrdinalIgnoreCase))
+                    if (fullRev?.Card == null || !CloudLayout.MatchesPointer(rawRev, fullRev))
                     {
                         _library.RecordIntegrityIssue(new($"rev-corrupt-{commit.Seq}-{rawRev.RevisionId[..Math.Min(8, rawRev.RevisionId.Length)]}", DateTimeOffset.UtcNow, "card-rev-corrupt", $"提交 #{commit.Seq} 单卡修订校验失败", commit.Seq, false));
                         return new(SyncResultKind.IntegrityBlocked, $"提交 #{commit.Seq} 单卡修订校验失败", _library.GetCheckpoint().VerifiedCursorSeq, ErrorCode: "CARD_REV_CORRUPT");
@@ -348,7 +362,7 @@ public sealed class SqliteSyncEngine
             return new(SyncResultKind.IntegrityBlocked, $"尾部提交 #{seq} 内容无效", seq, ErrorCode: "TAIL_INVALID");
         }
 
-        foreach (var pRef in commit.Packs)
+        foreach (var pRef in commit.Packs.Select(_layout!.Resolve))
         {
             var pGet = await cloud.GetAsync(PackPath(vaultId, pRef.Sha256), ct);
             if (pGet.Status != CloudGetStatus.Found || pGet.Content == null || pGet.Content.Length != pRef.ByteLength || !SyncCanonical.VerifySha256(pGet.Content, pRef.Sha256))
@@ -382,7 +396,7 @@ public sealed class SqliteSyncEngine
                     SyncRevision? fullRev;
                     try { fullRev = JsonSerializer.Deserialize<SyncRevision>(revGet.Content, SyncCanonical.JsonOptions); }
                     catch { fullRev = null; }
-                    if (fullRev?.Card == null)
+                    if (fullRev?.Card == null || !CloudLayout.MatchesPointer(rev, fullRev))
                     {
                         _library.RecordIntegrityIssue(new($"tail-rev-parse-{seq}", DateTimeOffset.UtcNow, "tail-rev-invalid", $"尾部提交 #{seq} 单卡修订损坏", seq, false));
                         return new(SyncResultKind.IntegrityBlocked, $"云端尾部提交 #{seq} 单卡修订损坏", seq, ErrorCode: "TAIL_REV_INVALID");

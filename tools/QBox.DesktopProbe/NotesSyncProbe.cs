@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows.Threading;
 using System.Reflection;
 using QBox.Core.Notes;
 using QBox.Core.Notes.Sync;
@@ -44,6 +45,9 @@ internal static class NotesSyncProbe
         var first = Open(a);
         var card = first.Create("original");
         await Connect(first, a);
+        Check(cloud.AllObjectPaths().Any(p => p.Contains($"/v2/cards/{card.Id}/revs/")) &&
+            !cloud.AllObjectPaths().Where(p => p.Contains("/packs/")).Any(p =>
+                System.Text.Encoding.UTF8.GetString(cloud.PeekObject(p)!).Contains("original")), "首轮正文只写 V2");
         first.Update(card.Id, "auto");
         await Task.Delay(4500);
         Check(first.ActiveSqliteLibrary!.GetPendingOutbox().Length == 0, "三秒防抖自动上传");
@@ -77,11 +81,16 @@ internal static class NotesSyncProbe
         var legacy = new NotesStore(Path.Combine(upgrade, "notes"));
         legacy.Load();
         legacy.Create("upgrade");
+        var removed = legacy.Create("old-removed");
         var previous = new SyncCoordinator(legacy, Path.Combine(upgrade, "notes-backups"));
         var oldCloud = new InMemoryCloudNoteStore();
         var initial = await previous.EnableAndInitialSyncAsync(oldCloud, account, "legacy",
             await previous.PreviewAsync(oldCloud, account, default), default);
         Check(initial.Success, "旧版云库准备");
+        var heads = previous.GetCurrentTipIds(removed.Id);
+        legacy.RemoveCardMarkerFromSync(removed.Id);
+        previous.RecordLocalCardChange(removed with { IsDeleted = true }, SyncRevisionKind.Remove, heads);
+        Check((await previous.SyncOnceAsync(default)).Success, "旧版删除记录准备");
         previous.RecordLocalCardChange(legacy.Create("queued"), SyncRevisionKind.Put);
         var credentials = new NoteSyncCredentialStore(upgrade);
         credentials.Save(account, "probe-only");
@@ -89,10 +98,16 @@ internal static class NotesSyncProbe
         var connected = upgraded.IsSqliteActive && upgraded.IsSyncEnabled;
         upgraded.ConfigureSync(Path.Combine(upgrade, "notes-backups"), oldCloud, account);
         credentials.Clear();
+        upgraded.SqliteSyncEngine!.RequireUpgradeConfirmation = true;
+        await upgraded.RunConfiguredSyncAsync(default);
+        Check(upgraded.UpgradePending && oldCloud.DeleteRequests == 0, "后台启动等待旧库升级确认");
+        upgraded.SqliteSyncEngine.RequireUpgradeConfirmation = false;
         Check(connected && upgraded.Query().Length == 2, "旧版启动自动迁移");
         await Task.Delay(5000);
         Check(upgraded.ActiveSqliteLibrary!.GetPendingOutbox().Length == 0 &&
             upgraded.SyncStatus.State == SyncStateKind.Synced, "启动自动补传");
+        Check(upgraded.GetById(removed.Id) == null && !oldCloud.AllObjectPaths().Any(p =>
+            System.Text.Encoding.UTF8.GetString(oldCloud.PeekObject(p)!).Contains("old-removed")), "旧版含正文删除标记转换后不复活");
         upgraded.ShutdownSync();
 
         // A01/A02: A 创建 → B 读取 → A 移入回收站并彻底删除 → B 同步 → A 断开重连 → 全新 C 首次连接不得复活！
@@ -142,5 +157,72 @@ internal static class NotesSyncProbe
         nA.ShutdownSync();
         nB.ShutdownSync();
         nC.ShutdownSync();
+        await VerifyLegacyMigrationAsync(root, account, Check);
+    }
+
+    private static async Task VerifyLegacyMigrationAsync(string root, string account, Action<bool, string> check)
+    {
+        // 用原协议实际上传同包两卡和共享图，不能预造新版目录来替代迁移测试。
+        var cloud = new InMemoryCloudNoteStore();
+        var old = new NotesStore(Path.Combine(root, "v1-source"));
+        old.Load();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=");
+        var image = old.SaveAttachment(png);
+        var first = old.Create("v1-private", attachments: [image]);
+        var keep = old.Create("v1-keep", attachments: [image]);
+        var coordinator = new SyncCoordinator(old, Path.Combine(root, "v1-backup"));
+        var initial = await coordinator.EnableAndInitialSyncAsync(cloud, account, "old",
+            await coordinator.PreviewAsync(cloud, account, default), default);
+        var vault = coordinator.Binding!.VaultId;
+        var oldPack = cloud.AllObjectPaths().Single(p => p.Contains("/packs/"));
+        var oldImage = cloud.AllObjectPaths().Single(p => p.Contains("/assets/"));
+        check(initial.Success && !cloud.AllObjectPaths().Any(p => p.Contains("/v2/")), "真实旧协议混合包");
+        var readerRoot = Path.Combine(root, "migrate");
+        var entry = new QBox.Notes.Storage.LibraryRegistry(readerRoot).CreateOrGetForAccount(account, vault, "reader");
+        using (var db = new QBox.Notes.Storage.SqliteNoteLibrary(entry.LibraryDirectory))
+        {
+            var engine = new QBox.Notes.Storage.SqliteSyncEngine(db);
+            cloud.OnPutFault = (_, p, _) => p.Contains("/revs/") ? new CloudPutResult(CloudPutStatus.NetworkError, 0) : null;
+            var failed = await engine.RunRoundAsync(cloud, account);
+            check(!failed.IsFullyVerified && cloud.ContainsObject(oldPack) && cloud.ContainsObject(oldImage)
+                && !cloud.ContainsObject(SyncCanonical.BuildV2ReadyRemotePath(vault)), "迁移写入中断保留原件");
+            cloud.OnPutFault = (_, p, _) => p.EndsWith("/ready.json") ? new CloudPutResult(CloudPutStatus.RateLimited, 429) : null;
+            failed = await engine.RunRoundAsync(cloud, account);
+            check(!failed.IsFullyVerified && cloud.DeleteRequests == 0 && cloud.ContainsObject(oldPack), "切换记录未发布时不清理");
+            cloud.OnPutFault = null;
+            cloud.OnDeleteFault = p => p == oldImage ? new CloudDeleteResult(CloudDeleteStatus.RateLimited, 429) : null;
+            failed = await engine.RunRoundAsync(cloud, account);
+            check(!failed.IsFullyVerified && !cloud.ContainsObject(oldPack) && cloud.ContainsObject(oldImage), "旧图清理限流不报成功");
+            cloud.OnDeleteFault = null;
+        }
+
+        // 在新进程等价的全新引擎中继续未完成的清理。检查实际字节和未删除卡片。
+        using (var db = new QBox.Notes.Storage.SqliteNoteLibrary(entry.LibraryDirectory))
+        {
+            var engine = new QBox.Notes.Storage.SqliteSyncEngine(db);
+            var result = await engine.RunRoundAsync(cloud, account);
+            check(result.IsFullyVerified && !cloud.ContainsObject(oldImage) &&
+                db.GetById(first.Id)?.Content == "v1-private" && db.GetById(keep.Id)?.Content == "v1-keep",
+                "重开续迁并读回旧包两卡 " + result.Message);
+            db.ExecuteCommand(new QBox.Core.Notes.Sync.NoteWriteCommand("delete", NoteCommandKind.RemoveCard, first.Id,
+                db.GetLastPublishedTipIds(first.Id), null, null, SyncRevisionKind.Remove, DateTimeOffset.UtcNow));
+            db.PurgeCardLocalContentAndQueueCloudCleanup(first.Id);
+            result = await engine.RunRoundAsync(cloud, account);
+            check(result.IsFullyVerified && !cloud.AllObjectPaths().Any(p => p.Contains($"/cards/{first.Id}/") ||
+                System.Text.Encoding.UTF8.GetString(cloud.PeekObject(p)!).Contains("v1-private")), "删除迁移卡的所有远端内容");
+        }
+        var stale = await coordinator.SyncOnceAsync(default);
+        check(!stale.Success, "旧客户端不能继续写入已升级的库");
+        var next = new NotesService(Path.Combine(root, "fresh", "notes"), Dispatcher.CurrentDispatcher,
+            Console.Error.WriteLine, null, _ => { }, _ => { }, _ => Task.FromResult<string?>(null));
+        next.ConfigureSync(Path.Combine(root, "fresh", "backup"));
+        var preview = await next.PreviewConnectionAsync(cloud, account, default);
+        check(preview.IsComplete && preview.RemoteActiveCount == 1, "新版空设备预览保留卡");
+        await next.ConnectAsync(Path.Combine(root, "fresh"), cloud, account, "fresh", preview, default);
+        check(next.SyncStatus.State == SyncStateKind.Synced && next.GetById(first.Id) == null &&
+            next.GetById(keep.Id)?.Content == "v1-keep" &&
+            next.ActiveSqliteLibrary!.GetVerifiedBlob(SyncCanonical.ComputeSha256Hex(png))!.SequenceEqual(png),
+            "空设备独立重建共享原图，目标不复活");
+        next.ShutdownSync();
     }
 }

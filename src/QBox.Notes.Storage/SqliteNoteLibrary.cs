@@ -1245,7 +1245,14 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 if (existingHash != null)
                 {
                     if (!string.Equals(existingHash, rev.PayloadHash, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException($"远端修订 ID 冲突且摘要不同：{rev.RevisionId}");
+                    {
+                        // 已导入旧 SQLite 的删除记录可能仍有正文，仅接受同一条 Remove 去除正文后的摘要变化。
+                        var old = ReadRevisionInternal(rev.RevisionId, tx);
+                        if (old?.Kind != SyncRevisionKind.Remove || rev.Kind != SyncRevisionKind.Remove ||
+                            old.EntityId != rev.EntityId || old.VaultId != rev.VaultId ||
+                            CloudLayout.NormalizeRemoval(old).PayloadHash != rev.PayloadHash)
+                            throw new InvalidOperationException($"远端修订 ID 冲突且摘要不同：{rev.RevisionId}");
+                    }
                     // 重复投递幂等跳过，绝不重新入队。
                     continue;
                 }

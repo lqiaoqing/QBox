@@ -121,8 +121,9 @@ public static class LegacyMigrator
                             .OrderBy(r => r.CreatedAt)
                             .ToArray();
 
-                        foreach (var rev in allLegacyRevs)
+                        foreach (var legacyRevision in allLegacyRevs)
                         {
+                            var rev = CloudLayout.NormalizeRemoval(legacyRevision);
                             if (!string.Equals(rev.VaultId, vaultId, StringComparison.Ordinal))
                             {
                                 target.RecordQuarantine($"q-vault-{rev.RevisionId}", "foreign-vault-revision", "旧修订所属 vaultId 不匹配，已隔离未导入 Outbox");

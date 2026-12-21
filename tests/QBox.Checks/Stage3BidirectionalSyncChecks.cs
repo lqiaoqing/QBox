@@ -159,7 +159,7 @@ internal static class Stage3BidirectionalSyncChecks
                 var lostOnce = true;
                 cloud.LoseResponseAfterPut = path =>
                 {
-                    if (lostOnce && path.Contains("/commits/", StringComparison.Ordinal)) { lostOnce = false; return true; }
+                    if (lostOnce && path.Contains("/v2/commits/", StringComparison.Ordinal)) { lostOnce = false; return true; }
                     return false;
                 };
                 var resLost = engA.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult();
@@ -168,7 +168,7 @@ internal static class Stage3BidirectionalSyncChecks
                 var savedVerifiedAt = libA.GetCheckpoint().LastVerifiedAt;
 
                 // 3-06: 删除远端尾部提交 → 必须返回 IntegrityBlocked 且冻结 LastVerifiedAt。
-                var commit1 = cloud.AllObjectPaths().First(p => p.Contains("/commits/", StringComparison.Ordinal));
+                var commit1 = cloud.AllObjectPaths().First(p => p.Contains("/v2/commits/", StringComparison.Ordinal));
                 var commit1Bytes = cloud.PeekObject(commit1)!;
                 cloud.DeleteObjectForFaultTest(commit1);
                 var blocked = engA.RunRoundAsync(cloud, acct).GetAwaiter().GetResult();

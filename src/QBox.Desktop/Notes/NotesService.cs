@@ -168,6 +168,7 @@ internal sealed class NotesService
     public NoteDraft CurrentDraft => _draft;
     public SyncCoordinator? SyncCoordinator => _sync;
     public SqliteSyncEngine? SqliteSyncEngine => _sqliteSync;
+    internal bool UpgradePending { get; private set; }
     public bool IsSyncEnabled => _sync?.IsEnabled == true || (_sqliteSync != null && _sqliteCloud != null);
     public string? WriteLockError => _writeLockError;
     public SyncStatusSnapshot SyncStatus => _sqlite != null ? _sqliteSyncStatus : (_sync?.Status ?? SyncStatusSnapshot.Disabled);
@@ -177,6 +178,7 @@ internal sealed class NotesService
         _sqliteRound?.Cancel();
         if (!ReferenceEquals(_sqliteCloud, cloudClient)) (_sqliteCloud as IDisposable)?.Dispose();
         _syncAccount = account;
+        UpgradePending = false;
         _syncBackupDirectory = Path.GetFullPath(backupRootDirectory);
         // SQLite 不可用或已打开时，严禁构建旧 JSON SyncCoordinator 接管！
         if (_sqliteBlocked)
@@ -261,6 +263,7 @@ internal sealed class NotesService
     {
         if (!preview.IsComplete || preview.CapturedAccountFingerprint != SyncCanonical.ComputeAccountFingerprint(account))
             throw new InvalidOperationException("请重新预览当前账号。");
+        string? preparedVault = null;
         if (_sqlite != null)
         {
             if (_sqlite.Identity.VaultId != preview.RemoteVaultId || _sqlite.Identity.AccountFingerprint != preview.CapturedAccountFingerprint)
@@ -270,32 +273,37 @@ internal sealed class NotesService
         }
         else
         {
-            // 沿用原有的预览复核、首次建库和合并，不让两个引擎同时写入。
+            // 旧协调器只做只读预览、备份和创建清单。所有内容从首轮起都由同一个 SQLite 引擎发布。
             var coordinator = _sync ?? throw new InvalidOperationException("请重新打开速记库。");
-            var initial = await coordinator.EnableAndInitialSyncAsync(cloud, account, alias, preview, ct);
+            if (!coordinator.CanImportLocalCards(account))
+                throw new InvalidOperationException("本地资料属于其他账号，已停止自动导入。");
+            var initial = await coordinator.PrepareVaultAsync(cloud, account, preview, ct);
             if (!initial.Success) throw new InvalidOperationException(initial.Message);
+            preparedVault = initial.VaultId;
         }
-        if (!ActivateBoundLibrary(stateDirectory, account, cloud, out var error))
+        if (!ActivateBoundLibrary(stateDirectory, account, cloud, out var error, preparedVault, alias, upgradeConfirmed: true))
             throw new InvalidOperationException(error);
         await SyncSqliteNowAsync(account, ct: ct);
     }
 
     // 只迁移已确认归属的旧库。迁移器先备份和校验，切换成功后才由 SQLite 接管。
-    internal bool ActivateBoundLibrary(string stateDirectory, string account, ICloudNoteStore cloud, out string? error)
+    internal bool ActivateBoundLibrary(string stateDirectory, string account, ICloudNoteStore cloud, out string? error,
+        string? preparedVault = null, string? alias = null, bool upgradeConfirmed = false)
     {
         error = null;
         if (_sqlite == null)
         {
             var binding = _sync?.Binding;
-            if (binding == null || binding.SuppressAutoImport ||
-                binding.AccountFingerprint != SyncCanonical.ComputeAccountFingerprint(account))
+            var vault = preparedVault ?? binding?.VaultId;
+            if (vault == null || binding is { SuppressAutoImport: true } ||
+                (binding != null && (binding.VaultId != vault || binding.AccountFingerprint != SyncCanonical.ComputeAccountFingerprint(account))))
             {
                 error = "当前目录与账号归属不一致，已保留原库。";
                 return false;
             }
             FlushDraft();
             var result = LegacyMigrator.MigrateLegacyStoreToSqlite(StorageDirectory, _syncBackupDirectory,
-                new LibraryRegistry(stateDirectory), account, binding.VaultId, binding.DeviceAlias);
+                new LibraryRegistry(stateDirectory), account, vault, alias ?? binding!.DeviceAlias);
             if (!result.Success || result.Entry == null)
             {
                 error = result.Message;
@@ -309,6 +317,8 @@ internal sealed class NotesService
             return false;
         }
         ConfigureSync(_syncBackupDirectory, cloud, account);
+        // 后台启动不能替用户确认旧设备将停止同步。首次连接和重连由预览页明确提示。
+        _sqliteSync!.RequireUpgradeConfirmation = !upgradeConfirmed;
         return true;
     }
 
@@ -351,8 +361,11 @@ internal sealed class NotesService
             return new(SyncResultKind.Detached, "连接已断开");
         var cp = _sqlite.GetCheckpoint();
         var pending = _sqlite.GetPendingOutbox().Length;
+        UpgradePending = result.ErrorCode == "UPGRADE_REQUIRED";
         _sqliteSyncStatus = result.Kind switch
         {
+            _ when UpgradePending => new(SyncStateKind.Paused, "请在速记设置中升级同步库", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
+            _ when result.ErrorCode == "UPGRADE_RETRY" => new(SyncStateKind.Error, "同步库升级待继续", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),
             SyncResultKind.Verified => new SyncStatusSnapshot(SyncStateKind.Synced, "已同步", result.Message, _sqlite.Identity.MaskedAccount, 0, LastSuccessAt: cp.LastVerifiedAt),
             SyncResultKind.NeedsReview => new SyncStatusSnapshot(SyncStateKind.ConflictPending, $"{result.ConflictCount} 条需要确认", result.Message, _sqlite.Identity.MaskedAccount, pending, ConflictCount: result.ConflictCount, LastSuccessAt: cp.LastVerifiedAt),
             SyncResultKind.IntegrityBlocked => new SyncStatusSnapshot(SyncStateKind.IntegrityError, "无法核实云端，已暂停上传", result.Message, _sqlite.Identity.MaskedAccount, pending, LastSuccessAt: cp.LastVerifiedAt),

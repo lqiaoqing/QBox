@@ -287,7 +287,7 @@ internal sealed class NotesSyncSettingsView : Border
         _bodyHost.Children.Add(BuildMetaRow("当前设备", identity.DeviceAlias, extraControl: null));
         _bodyHost.Children.Add(BuildMetaRow("上次成功同步", FormatAbsoluteSyncTime(cp.LastVerifiedAt), extraControl: null));
 
-        if (status.State is SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error or SyncStateKind.ConflictPending)
+        if (_notes.UpgradePending || status.State is SyncStateKind.AuthError or SyncStateKind.IntegrityError or SyncStateKind.Error or SyncStateKind.ConflictPending)
         {
             var alertBar = new Border
             {
@@ -315,13 +315,23 @@ internal sealed class NotesSyncSettingsView : Border
         actionBar.SetResourceReference(BorderBrushProperty, "WarmBorder");
 
         var leftRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var syncBtn = MakeButton("立即同步", primary: true, async (_, _) =>
+        var syncBtn = MakeButton(_notes.UpgradePending ? "备份并升级同步库" : "立即同步", primary: true, async (_, _) =>
         {
             var saved = _credentialStore.Load();
             if (saved == null || string.IsNullOrWhiteSpace(saved.Account))
             {
                 MessageBox.Show("当前尚未保存坚果云账号凭据，请先完成连接授权。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
+            }
+            if (_notes.UpgradePending)
+            {
+                var backup = lib.CreateOnlineBackupBundle(Path.Combine(lib.LibraryDirectory, "..", "backups"), "upgrade", isProtected: true);
+                if (!backup.Success)
+                {
+                    MessageBox.Show(backup.ErrorMessage ?? "未能备份，已停止升级。", "升级同步库");
+                    return;
+                }
+                _notes.SqliteSyncEngine!.RequireUpgradeConfirmation = false;
             }
             await _notes.SyncSqliteNowAsync(saved.Account, allowCreateVault: false);
             Render();
@@ -764,6 +774,8 @@ internal sealed class NotesSyncSettingsView : Border
 
         if (_notes.IsSqliteActive)
             summaryText = $"已核对原云库（{preview.MaskedAccount}）\n本机 {preview.LocalActiveCount} 条有效、{preview.LocalTrashCount} 条回收站、{preview.EstimatedUploadCount} 条待上传。备份后将同步两端修改。";
+        if (preview.RemoteVaultExists)
+            summaryText += "\n若当前为旧版同步库，将在确认后升级。" + QBox.Notes.Storage.SqliteSyncEngine.UpgradeNotice;
         var summary = new TextBlock { Text = summaryText, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) };
         summary.SetResourceReference(TextBlock.ForegroundProperty, "WarmInk");
         sp.Children.Add(summary);
