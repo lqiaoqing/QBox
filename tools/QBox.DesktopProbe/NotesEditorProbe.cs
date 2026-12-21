@@ -44,7 +44,7 @@ internal static class NotesEditorProbe
             !Merge(500,33554432,false,16000) || Merge(9999,0,false,60000))
             throw new InvalidOperationException("压力退让或恢复阈值异常");
         var service = Activator.CreateInstance(assembly.GetType("QBox.Desktop.Notes.NotesService")!,
-            [Path.Combine(root, "notes"), app.Dispatcher, (Action<Exception>)Console.Error.WriteLine, null, null, null, null])!;
+            [Path.Combine(root, "notes"), app.Dispatcher, (Action<Exception>)Console.Error.WriteLine, null, null, null, null, false])!;
         var composer = (FrameworkElement)Activator.CreateInstance(assembly.GetType("QBox.Desktop.Notes.NoteComposerControl")!,
             [service, false, false, null, null])!;
         var editor = Field(composer, "_editor");
@@ -420,6 +420,78 @@ internal static class NotesEditorProbe
             await Send("imeSetComposition",new {text="zhongwen",selectionStart=8,selectionEnd=8});
             await Type("中文");
             await Expect("plain中文");
+
+            // 待办末字删除与退级/嵌套回归（真实 WebView2 按键）
+            async Task AssertTodoDomClean(string label)
+            {
+                var bad = await Js("""
+                    const issues=[];
+                    for(const li of ed.querySelectorAll('.todo-item')){
+                      const boxes=li.querySelectorAll(':scope > input[type="checkbox"]').length;
+                      if(boxes!==1) issues.push(`todo直属框数=${boxes}`);
+                      const body=li.querySelector(':scope > .list-text');
+                      if(!body) issues.push('todo缺少.list-text');
+                      else if(body.querySelector('input[type="checkbox"],ul,ol')) issues.push('todo正文内混入复选框或子列表');
+                    }
+                    for(const p of ed.querySelectorAll('p')){
+                      if(p.querySelector('input[type="checkbox"]')) issues.push('普通段落残留复选框');
+                    }
+                    return issues;
+                    """);
+                if (bad.GetArrayLength() > 0)
+                    throw new InvalidDataException($"[{label}] 待办DOM异常: {bad}");
+            }
+            Task DeleteKey() => Send("dispatchKeyEvent",
+                new { type = "keyDown", key = "Delete", code = "Delete", windowsVirtualKeyCode = 46 });
+
+            // 1. 两条同级待办，第二条只有一个字：首次退格保留空待办，再退格退出为无框段落。
+            await Set("- [ ] 甲\n- [ ] 乙");
+            await Js("const b=ed.querySelectorAll('.todo-item .list-text')[1]; s.collapse(b.firstChild,1);");
+            await Key("Backspace");
+            await AssertTodoDomClean("同级末字首次退格");
+            await Expect("- [ ] 甲\n- [ ] ");
+            await Key("Backspace");
+            await AssertTodoDomClean("同级空待办二次退格退出");
+            await Expect("- [ ] 甲\n");
+
+            // 2. 第二条为缩进子项：清空 -> 退一级（单框） -> 退出为无框段落。
+            await Set("- [ ] 父\n  - [ ] 子");
+            await Js("const b=ed.querySelectorAll('.todo-item .list-text')[1]; s.collapse(b.firstChild,1);");
+            await Key("Backspace");
+            await AssertTodoDomClean("子项末字首次退格");
+            await Expect("- [ ] 父\n  - [ ] ");
+            await Key("Backspace");
+            await AssertTodoDomClean("子项退级后单框");
+            await Expect("- [ ] 父\n- [ ] ");
+            await Key("Backspace");
+            await AssertTodoDomClean("子项顶层退出无框");
+            await Expect("- [ ] 父\n");
+
+            // 3. 清空带子项的父待办：子项只出现一次且勾选状态保持，可继续输入。
+            await Set("- [ ] 父\n  - [x] 子");
+            await Js("const b=ed.querySelectorAll('.todo-item .list-text')[0]; s.collapse(b.firstChild,1);");
+            await Key("Backspace");
+            await AssertTodoDomClean("父项清空保留子项");
+            await Expect("- [ ] \n  - [x] 子");
+            await Type("新");
+            await AssertTodoDomClean("清空后继续输入");
+            await Expect("- [ ] 新\n  - [x] 子");
+
+            // 4. Delete 键删除末字 & 撤销/重做。
+            await Js("const b=ed.querySelectorAll('.todo-item .list-text')[0]; s.collapse(b.firstChild,0);");
+            await DeleteKey();
+            await AssertTodoDomClean("Delete删除末字");
+            await Expect("- [ ] \n  - [x] 子");
+            await Key("z", 2);
+            await AssertTodoDomClean("撤销恢复父项");
+            await Expect("- [ ] 新\n  - [x] 子");
+
+            // 5. 选中本行文字删除 & 普通无序列表复查。
+            await Js("const b=ed.querySelectorAll('.todo-item .list-text')[0]; const r=document.createRange(); r.selectNodeContents(b); s.removeAllRanges(); s.addRange(r);");
+            await Key("Backspace");
+            await AssertTodoDomClean("选中行内文字删除");
+            await Expect("- [ ] \n  - [x] 子");
+
             Console.WriteLine("列表、表格拖动、双视图、粘贴、撤销、组合输入及文件回读通过");
         }
         finally { Call(composer, "Detach"); window.Close(); }

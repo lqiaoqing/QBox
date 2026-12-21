@@ -1712,6 +1712,46 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     return row;
   }
 
+  // 删除末字后 Chromium 可能移除 .list-text 容器，只留下复选框和 <br>；
+  // 仅修复当前受影响的单个待办行，保留勾选状态、子列表与输入法组词过程。
+  function repairTodoBody(row) {
+    if (!row || !row.matches('.todo-item')) return null;
+    let body = row.querySelector(':scope > .list-text');
+    if (body) {
+      if (!body.firstChild) body.innerHTML = '<br>';
+      return body;
+    }
+    body = document.createElement('span');
+    body.className = 'list-text todo-text';
+    const checkbox = row.querySelector(':scope > input[type="checkbox"]');
+    for (const node of Array.from(row.childNodes)) {
+      if (node === checkbox || (node.nodeType === Node.ELEMENT_NODE && node.matches('input[type="checkbox"], ul, ol'))) continue;
+      body.appendChild(node);
+    }
+    if (!body.firstChild) body.innerHTML = '<br>';
+    if (checkbox && checkbox.nextSibling) row.insertBefore(body, checkbox.nextSibling);
+    else if (checkbox) row.appendChild(body);
+    else row.insertBefore(body, row.firstChild);
+    const range = document.createRange();
+    range.setStart(body, 0);
+    range.collapse(true);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return body;
+  }
+
+  // 读取列表行正文 HTML 时确保绝不把待办直属复选框或子列表当作正文复制。
+  function rowBodyHtml(row) {
+    const body = row.querySelector(':scope > .list-text');
+    if (body) return body.innerHTML;
+    if (!row.matches('.todo-item')) return bodyOf(row).innerHTML;
+    const clone = row.cloneNode(true);
+    for (const child of Array.from(clone.querySelectorAll(':scope > input[type="checkbox"], :scope > ul, :scope > ol')))
+      child.remove();
+    return clone.innerHTML || '<br>';
+  }
+
   function selectionAt(ed = activeEditor()) {
     const sel = getSelection();
     if (!sel.rangeCount || !ed.contains(sel.anchorNode) || !ed.contains(sel.focusNode)) return null;
@@ -2172,7 +2212,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (!listKind(kind)) return {kind, node:row.cloneNode(true), depth:0};
     let depth = 0;
     for (let list = row.parentElement; list.parentElement?.matches('li'); list = list.parentElement.parentElement) depth++;
-    return {kind,depth,start:row.parentElement.start, node:makeRow(kind,bodyOf(row).innerHTML,row.dataset.checked==='true')};
+    return {kind,depth,start:row.parentElement.start, node:makeRow(kind,rowBodyHtml(row),row.dataset.checked==='true')};
   }
 
   // 只替换与选区接壤的列表，不重建正文里的图片、表格和其它无关节点。
@@ -2210,7 +2250,7 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
     if (!out && (!rows[first-1]?.matches('li') || describeRow(rows[first-1]).depth<base)) return true;
     if (out && !base && !exit) return true;
     const next = items.map(x => out && !x.depth
-      ? ['p',makeRow('p',bodyOf(x.node).innerHTML)]
+      ? ['p',makeRow('p',rowBodyHtml(x.node))]
       : [x.kind,x.node,x.depth+(out?-1:1),x.depth===base?1:x.start]);
     replaceRows(first,last,next,points);
     return true;
@@ -3477,6 +3517,12 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       if (isSourceMode) {
         refreshSourceHighlightPreservingCaret();
       } else {
+        if (e.inputType && e.inputType.startsWith('delete')) {
+          const sel = getSelection();
+          const anchor = sel.rangeCount ? sel.anchorNode : null;
+          const row = anchor && (anchor.nodeType === Node.ELEMENT_NODE ? anchor : anchor.parentElement)?.closest?.('.todo-item');
+          if (row && wysiwyg.contains(row)) repairTodoBody(row);
+        }
         if (pendingHighlightColor && e.data && e.inputType === 'insertText') {
           applyPendingHighlightToInsertedText(e.data);
         }
