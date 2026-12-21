@@ -85,6 +85,7 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
     private bool _closing;
     private bool _placing;
     private bool _geometryChanged;
+    private bool _wasMoving;
     private bool _menuOpen;
     private (Point ScreenCursor, FenceBounds StartRect)? _moveDrag;
     private readonly DesktopClickGesture _itemClick = new();
@@ -300,12 +301,15 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
 
     private void EndMoveDrag()
     {
-        if (_moveDrag == null) return;
+        if (_moveDrag is not { } drag) return;
         _moveDrag = null;
         _guides.Clear();
         if (_captionGrid?.IsMouseCaptured == true) _captionGrid.ReleaseMouseCapture();
         _setInteracting(_fence.Id, false);
-        SavePlacementSilent();
+        var current = DesktopDisplay.Bounds(Handle);
+        // 仅在实际发生位移时更新屏幕绑定，单纯点击标题栏不补绑旧格子。
+        var moved = current.Left != drag.StartRect.Left || current.Top != drag.StartRect.Top;
+        if (moved) SavePlacementSilent(updateScreenBinding: true);
     }
 
     private void InitializeListInteraction(Func<DesktopDrop, Guid, nint, string?, bool, bool> drop, Action<Guid, string[]> release)
@@ -1021,6 +1025,7 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
             _renamedSelection.Remove(before);
         }
         var move = _fence.Monitor != fence.Monitor ||
+            !string.Equals(_fence.MonitorDeviceId, fence.MonitorDeviceId, StringComparison.OrdinalIgnoreCase) ||
             Math.Abs(_fence.Left - fence.Left) > 1.2 || Math.Abs(_fence.Top - fence.Top) > 1.2 ||
             Math.Abs(_fence.Width - fence.Width) > 1.2 || Math.Abs(_fence.Height - fence.Height) > 1.2 ||
             _fence.Collapsed != fence.Collapsed;
@@ -1415,6 +1420,7 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
                 Marshal.StructureToPtr(new NativeBounds(snapped.Left, snapped.Top, snapped.Right, snapped.Bottom), lp, false);
                 _guides.ShowGuides(screen, guides);
                 _geometryChanged = true;
+                if (message == 0x0216) _wasMoving = true;
                 handled = true;
                 return 1;
             case 0x0232:
@@ -1422,8 +1428,10 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
                 _setInteracting(_fence.Id, false);
                 if (_geometryChanged)
                 {
+                    var moved = _wasMoving;
                     _geometryChanged = false;
-                    SavePlacementSilent();
+                    _wasMoving = false;
+                    SavePlacementSilent(updateScreenBinding: moved);
                 }
                 break;
         }
@@ -1432,14 +1440,16 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
         static nint lParamOrLp(nint value) => value;
     }
 
-    private void SavePlacementSilent()
+    private void SavePlacementSilent(bool updateScreenBinding)
     {
         var screen = Screen.FromHandle(Handle);
         var dpi = DesktopDisplay.Dpi(screen);
         var rect = DesktopDisplay.Bounds(Handle);
+        // 单纯缩放窗口不借机改写旧格子的原屏绑定或补绑物理身份。
         var updated = _fence with
         {
-            Monitor = screen.DeviceName,
+            Monitor = updateScreenBinding ? screen.DeviceName : _fence.Monitor,
+            MonitorDeviceId = updateScreenBinding ? DesktopDisplay.DeviceIdFor(screen) : _fence.MonitorDeviceId,
             Left = (rect.Left - screen.WorkingArea.Left) / dpi,
             Top = (rect.Top - screen.WorkingArea.Top) / dpi,
             Width = rect.Width / dpi,
@@ -1449,11 +1459,14 @@ internal sealed class DesktopBoxWindow : Window, IDesktopRenameHost
         _saveSilent(updated);
     }
 
-    private void Place()
+    internal void Place(DesktopDisplaySnapshot? displays = null)
     {
         if (Handle == 0) return;
-        var screen = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == _fence.Monitor) ?? Screen.PrimaryScreen!;
-        var dpi = DesktopDisplay.Dpi(screen);
+        var snapshot = displays ?? DesktopDisplay.CaptureSnapshot();
+        var entry = snapshot.Match(_fence.Monitor, _fence.MonitorDeviceId, out _);
+        if (entry == null) return;
+        var screen = entry.Screen;
+        var dpi = entry.Scale;
         var area = screen.WorkingArea;
         var width = (int)Math.Round(Math.Min(_fence.Width * dpi, area.Width));
         var height = (int)Math.Round(Math.Min((_fence.Collapsed ? CollapsedHeight : _fence.Height) * dpi, area.Height));

@@ -70,9 +70,11 @@ internal sealed partial class DesktopOrganizer
 
     private static DesktopWidgetPlacement DefaultPlacement(int width, int height)
     {
-        var screen = Screen.PrimaryScreen!;
-        var left = screen.WorkingArea.Width / DesktopDisplay.Dpi(screen) - width - 376;
-        return new(screen.DeviceName, Math.Max(0, left), 40, width, height);
+        var displays = DesktopDisplay.CaptureSnapshot();
+        var screen = displays.Primary?.Screen ?? Screen.PrimaryScreen!;
+        var scale = displays.Primary?.Scale ?? DesktopDisplay.Dpi(screen);
+        var left = screen.WorkingArea.Width / scale - width - 376;
+        return new(screen.DeviceName, Math.Max(0, left), 40, width, height, MonitorDeviceId: displays.Primary?.DeviceId);
     }
 
     private DesktopWidgetPlacement? PlaceWidget(int width, int height)
@@ -87,17 +89,16 @@ internal sealed partial class DesktopOrganizer
 
     private DesktopWidgetPlacement? FindProjectPlacement(DesktopOrganizerState state, Screen screen, int width = 0, int height = 0)
     {
+        var displays = DesktopDisplay.CaptureSnapshot();
         var dpi = DesktopDisplay.Dpi(screen);
         var area = screen.WorkingArea;
         var workWidth = (int)(area.Width / dpi);
         var workHeight = (int)(area.Height / dpi);
-        var displays = Screen.AllScreens.Select(item => item.DeviceName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var primary = Screen.PrimaryScreen!.DeviceName;
 
-        // 按窗口显示时的屏幕回退和工作区夹取规则投影已有位置。
-        bool OnScreen(string? monitor) => string.Equals(
-            monitor is not null && displays.Contains(monitor) ? monitor : primary,
-            screen.DeviceName, StringComparison.OrdinalIgnoreCase);
+        // 按窗口显示时的统一屏幕匹配和工作区夹取规则投影已有位置。
+        bool OnScreen(string? monitor, string? deviceId) =>
+            displays.Match(monitor, deviceId, out _) is { } matched &&
+            string.Equals(matched.Screen.DeviceName, screen.DeviceName, StringComparison.OrdinalIgnoreCase);
         FenceBounds Bounds(double left, double top, double w, double h)
         {
             w = Math.Min(w, workWidth);
@@ -108,7 +109,7 @@ internal sealed partial class DesktopOrganizer
         }
 
         var config = state.Widgets ?? DesktopWidgetsConfig.Empty;
-        var fences = state.Enabled ? state.Fences.Where(fence => OnScreen(fence.Monitor)).ToArray() : [];
+        var fences = state.Enabled ? state.Fences.Where(fence => OnScreen(fence.Monitor, fence.MonitorDeviceId)).ToArray() : [];
         var occupied = fences.Select(fence => Bounds(fence.Left, fence.Top, fence.Width,
             fence.Collapsed ? DesktopBoxWindow.CollapsedHeight : fence.Height)).ToList();
         var placements = config.Notes.Select(note => note.Placement)
@@ -116,14 +117,15 @@ internal sealed partial class DesktopOrganizer
         if (state.AssistantVisible)
             placements = placements.Append(config.AssistantPlacement ?? DefaultPlacement(
                 DesktopAssistantLayoutDefaults.DefaultWidth, DesktopAssistantLayoutDefaults.DefaultHeight));
-        occupied.AddRange(placements.Where(item => OnScreen(item.Monitor))
+        occupied.AddRange(placements.Where(item => OnScreen(item.Monitor, item.MonitorDeviceId))
             .Select(item => Bounds(item.Left, item.Top, item.Width, item.Collapsed ? DesktopWidgetWindow.CollapsedTitleHeight : item.Height)));
 
         var recent = fences.FirstOrDefault(fence => fence.Kind == DesktopFenceKind.RecentFiles);
         int? recentLeft = recent is null ? null : Bounds(recent.Left, recent.Top, recent.Width, recent.Height).Left;
         var slot = width == 0 ? DesktopBoxLayout.FindSlot(workWidth, workHeight, occupied, fileBox: false, recentLeft)
             : DesktopBoxLayout.FindWidgetSlot(workWidth, workHeight, occupied, width, height, recentLeft);
-        return slot is { } bounds ? new(screen.DeviceName, bounds.Left, bounds.Top, bounds.Width, bounds.Height) : null;
+        return slot is { } bounds ? new(screen.DeviceName, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+            MonitorDeviceId: displays.DeviceIdFor(screen)) : null;
     }
 
     private void AddNote()

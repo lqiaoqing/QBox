@@ -927,5 +927,203 @@ internal static class DesktopOrganizationChecks
             // 不静默 Trim 用户输入的尾部空格
             Equal("abc ", DesktopRenamePolicy.ResolveTargetFileName(txtShown, "abc ", hideKnownExtensions: false));
         });
+
+        checks.Run("屏幕身份匹配基线：旧布局沿用 DISPLAYx 且不自动补绑，新布局跟随物理身份，缺失与歧义临时回退主屏", () =>
+        {
+            const string devInternal = @"\\?\DISPLAY#INTERNAL#001";
+            const string devExternalA = @"\\?\DISPLAY#EXTERNAL_A#002";
+
+            // 初始拓扑：内屏 DISPLAY2（主屏），外接屏 A 占 DISPLAY1（负坐标副屏）。
+            var beforeInternal = new DesktopMonitorGeometry(@"\\.\DISPLAY2", new(0, 0, 1920, 1040), 1.0, devInternal, new(0, 0, 1920, 1080), IsPrimary: true);
+            var beforeExternalA = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(-1920, 0, 0, 1040), 1.0, devExternalA, new(-1920, 0, 0, 1080), IsPrimary: false);
+
+            // 交换后拓扑：A 变成 DISPLAY5，内屏占用了 DISPLAY1（并成为主屏）。
+            var afterInternal = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 1920, 1040), 1.0, devInternal, new(0, 0, 1920, 1080), IsPrimary: true);
+            var afterExternalA = new DesktopMonitorGeometry(@"\\.\DISPLAY5", new(-1920, 0, 0, 1040), 1.0, devExternalA, new(-1920, 0, 0, 1080), IsPrimary: false);
+            var swapped = new[] { afterInternal, afterExternalA };
+
+            // 旧布局样本（无 MonitorDeviceId）
+            var legacyFenceJson = """{"id":"11111111-1111-1111-1111-111111111111","name":"旧格子","monitor":"\\\\.\\DISPLAY1","left":24,"top":40,"width":280,"height":260}""";
+            var legacyFence = JsonSerializer.Deserialize<DesktopFence>(legacyFenceJson, Json)!;
+            Equal(null, legacyFence.MonitorDeviceId);
+            var legacyAnchor = new DesktopAnchor(@"\\.\DISPLAY1", 100, 120);
+            var legacyLoose = new DesktopLoosePosition("legacy.txt", @"\\.\DISPLAY1", 1, 1, -1820, 120, legacyAnchor);
+
+            // 交换后旧对象沿用旧规则命中 DISPLAY1（内屏），且 ResolveKnown 不自动补绑物理身份。
+            var legacyMatch = DesktopPlacement.MatchMonitor(swapped, legacyFence.Monitor, legacyFence.MonitorDeviceId);
+            Equal(@"\\.\DISPLAY1", legacyMatch.Monitor?.Name);
+            Equal(DesktopMonitorMatchReason.LegacyNameMatched, legacyMatch.Reason);
+            True(!legacyMatch.IsTemporaryFallback);
+
+            var legacyProjected = DesktopPlacement.ResolveKnown(legacyLoose, swapped, legacyMatch.Monitor!, 15, 2, 96, 96, 48, []);
+            Equal(null, legacyProjected.Anchor?.MonitorDeviceId);
+
+            // 旧快照往返序列化不新增设备绑定。
+            var legacyRoundTrip = JsonSerializer.Deserialize<DesktopFence>(JsonSerializer.Serialize(legacyFence, Json), Json)!;
+            Equal(null, legacyRoundTrip.MonitorDeviceId);
+
+            // 新布局样本（已绑定外接屏身份 A）。
+            var boundFence = new DesktopFence(Guid.NewGuid(), "新格子", Monitor: @"\\.\DISPLAY1", Left: 24, Top: 40, MonitorDeviceId: devExternalA);
+            var boundLoose = DesktopPlacement.Capture("bound.txt", beforeExternalA, 1, 1, -1824, 96);
+            Equal(devExternalA, boundLoose.Anchor?.MonitorDeviceId);
+
+            // 交换后新对象跟随物理身份 A（DISPLAY5）。
+            var boundMatch = DesktopPlacement.MatchMonitor(swapped, boundFence.Monitor, boundFence.MonitorDeviceId);
+            Equal(@"\\.\DISPLAY5", boundMatch.Monitor?.Name);
+            Equal(DesktopMonitorMatchReason.DeviceIdMatched, boundMatch.Reason);
+            True(!boundMatch.IsTemporaryFallback);
+
+            var looseMatch = DesktopPlacement.MatchMonitor(swapped, boundLoose.Anchor!.Monitor, boundLoose.Anchor.MonitorDeviceId);
+            Equal(@"\\.\DISPLAY5", looseMatch.Monitor?.Name);
+            var boundResolved = DesktopPlacement.ResolveKnown(boundLoose, swapped, looseMatch.Monitor!, -1905, 2, 96, 96, 48, []);
+            Equal(@"\\.\DISPLAY5", boundResolved.Monitor);
+            Equal(devExternalA, boundResolved.Anchor?.MonitorDeviceId);
+            Equal(boundLoose.Anchor.OffsetX, boundResolved.Anchor?.OffsetX);
+            Equal(boundLoose.Anchor.OffsetY, boundResolved.Anchor?.OffsetY);
+
+            // 设备缺失：临时回退主屏，但保留原身份和偏移。
+            var missingMatch = DesktopPlacement.MatchMonitor([afterInternal], boundLoose.Anchor.Monitor, boundLoose.Anchor.MonitorDeviceId);
+            Equal(afterInternal.Name, missingMatch.Monitor?.Name);
+            Equal(DesktopMonitorMatchReason.DeviceIdMissingFallbackPrimary, missingMatch.Reason);
+            True(missingMatch.IsTemporaryFallback);
+            var missingResolved = DesktopPlacement.ResolveKnown(boundLoose, [afterInternal], missingMatch.Monitor!, 15, 2, 96, 96, 48, []);
+            Equal(devExternalA, missingResolved.Anchor?.MonitorDeviceId);
+            Equal(boundLoose.Anchor.OffsetX, missingResolved.Anchor?.OffsetX);
+            Equal(boundLoose.Anchor.OffsetY, missingResolved.Anchor?.OffsetY);
+
+            // 设备身份重复（歧义）：临时回退主屏，但保留原身份和偏移。
+            var dupA1 = afterExternalA with { Name = @"\\.\DISPLAY5" };
+            var dupA2 = afterExternalA with { Name = @"\\.\DISPLAY6", WorkArea = new(-3840, 0, -1920, 1040) };
+            var dupMatch = DesktopPlacement.MatchMonitor([afterInternal, dupA1, dupA2], boundFence.Monitor, boundFence.MonitorDeviceId);
+            Equal(afterInternal.Name, dupMatch.Monitor?.Name);
+            Equal(DesktopMonitorMatchReason.DeviceIdAmbiguousFallbackPrimary, dupMatch.Reason);
+            True(dupMatch.IsTemporaryFallback);
+
+            // 即使旧名称在当前拓扑中存在（DISPLAY1），已绑定缺失设备仍绝不误命中旧名称。
+            var conflictMatch = DesktopPlacement.MatchMonitor([afterInternal], @"\\.\DISPLAY1", devExternalA);
+            Equal(DesktopMonitorMatchReason.DeviceIdMissingFallbackPrimary, conflictMatch.Reason);
+            True(conflictMatch.IsTemporaryFallback);
+
+            // 无任何可用屏幕。
+            var noneMatch = DesktopPlacement.MatchMonitor([], boundFence.Monitor, boundFence.MonitorDeviceId);
+            Equal(null, noneMatch.Monitor);
+            Equal(DesktopMonitorMatchReason.NoMonitorAvailable, noneMatch.Reason);
+        });
+
+        checks.Run("移至主显示器：3 格 + 17 散放图标 + 助手（含负坐标副屏），重复执行无重复快照，恢复快照完整还原", () =>
+        {
+            const string devLeft = @"\\?\DISPLAY#LEFT_NEG#001";
+            const string devPrimary = @"\\?\DISPLAY#PRIMARY#002";
+            var left = new DesktopMonitorGeometry(@"\\.\DISPLAY2", new(-1920, 0, 0, 1040), 1.0, devLeft, new(-1920, 0, 0, 1080), IsPrimary: false);
+            var primary = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 1920, 1040), 1.0, devPrimary, new(0, 0, 1920, 1080), IsPrimary: true);
+            var monitors = new[] { left, primary };
+
+            var f1 = new DesktopFence(Guid.NewGuid(), "最近", DesktopFenceKind.RecentFiles, left.Name, 20, 40, 280, 260, MonitorDeviceId: devLeft);
+            var f2 = new DesktopFence(Guid.NewGuid(), "工作", DesktopFenceKind.Custom, left.Name, 340, 40, 280, 260, MonitorDeviceId: devLeft);
+            var f3 = new DesktopFence(Guid.NewGuid(), "工具", DesktopFenceKind.Custom, primary.Name, 1600, 40, 280, 260, MonitorDeviceId: devPrimary);
+            var assignment = new DesktopIconAssignment("doc1.txt", f1.Id);
+
+            var loose = Enumerable.Range(1, 17).Select(i =>
+            {
+                var src = i <= 10 ? left : primary;
+                var col = (i - 1) % 5;
+                var row = (i - 1) / 5;
+                return DesktopPlacement.Capture($"loose-{i}.txt", src, col, row, src.WorkArea.Left + 15 + col * 96, src.WorkArea.Top + 2 + row * 96);
+            }).ToArray();
+            // 加入一条未在当前桌面出现的历史散放条目，验证迁移不改动它。
+            var historical = DesktopPlacement.Capture("history.txt", left, 0, 5, -1905, 482);
+            var liveLoose = loose.Select(l => l.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var noteId = Guid.NewGuid();
+            var todoId = Guid.NewGuid();
+            var notePlacement = new DesktopWidgetPlacement(left.Name, 40, 400, 240, 200, MonitorDeviceId: devLeft);
+            var todoPlacement = new DesktopWidgetPlacement(left.Name, 320, 400, 240, 200, MonitorDeviceId: devLeft);
+            var assistantPlacement = new DesktopWidgetPlacement(left.Name, 660, 40, 320, 354, Collapsed: true, Locked: true, MonitorDeviceId: devLeft);
+
+            var widgets = new DesktopWidgetsConfig(
+                ShowAssistant: false, // 隐藏助手也应保留显隐并迁移已有位置
+                ShowClockWeather: true,
+                WeatherEnabled: false,
+                AssistantPlacement: assistantPlacement,
+                ShowNotes: true,
+                ShowTodo: true,
+                Notes: [new DesktopStickyNote(noteId, "便签", "内容", NoteColor.Sand, notePlacement, DateTimeOffset.UtcNow)],
+                Todos: [new DesktopTodoList(todoId, "待办", [], todoPlacement)],
+                AssistantAppearance: new DesktopAssistantAppearance("112233", 0.8));
+
+            var state = DesktopOrganizerState.Empty with
+            {
+                Enabled = true,
+                HasLayout = true,
+                Fences = [f1, f2, f3],
+                Assignments = [assignment],
+                LooseLayout = [.. loose, historical],
+                Widgets = widgets
+            };
+
+            var plan = DesktopPrimaryMigration.Plan(state, monitors, primary, liveLoose, 15, 2, 96, 96, 48, "迁回主屏前 2026-12-21 11:20");
+            True(plan.Success);
+            True(plan.HasChanges);
+            True(!plan.LimitedProtection);
+            Equal("迁回主屏前 2026-12-21 11:20", plan.SnapshotName);
+
+            var migrated = plan.CandidateState!;
+            Equal(3, migrated.Fences.Length);
+            Equal(1, migrated.Assignments.Length);
+            Equal(assignment, migrated.Assignments[0]);
+            True(migrated.Fences.All(f => f.Monitor == primary.Name && f.MonitorDeviceId == devPrimary));
+            Equal(f1.Id, migrated.Fences[0].Id);
+            Equal(f2.Id, migrated.Fences[1].Id);
+            Equal(f3.Id, migrated.Fences[2].Id);
+
+            // 助手保留显隐、锁定、折叠、外观，仅位置和绑定迁至主屏。
+            Equal(false, migrated.Widgets!.ShowAssistant);
+            Equal(true, migrated.Widgets.AssistantPlacement!.Collapsed);
+            Equal(true, migrated.Widgets.AssistantPlacement.Locked);
+            Equal("112233", migrated.Widgets.AssistantAppearance!.ColorHex);
+            Equal(primary.Name, migrated.Widgets.AssistantPlacement.Monitor);
+            Equal(devPrimary, migrated.Widgets.AssistantPlacement.MonitorDeviceId);
+
+            // 便签与待办保持原屏与原绑定不动。
+            Equal(left.Name, migrated.Widgets.Notes[0].Placement.Monitor);
+            Equal(devLeft, migrated.Widgets.Notes[0].Placement.MonitorDeviceId);
+            Equal(left.Name, migrated.Widgets.Todos[0].Placement.Monitor);
+            Equal(devLeft, migrated.Widgets.Todos[0].Placement.MonitorDeviceId);
+
+            // 17 个可见散放图标全部在主屏，历史条目保持原样。
+            Equal(17, migrated.LooseLayout.Count(l => liveLoose.Contains(l.Target) && l.Monitor == primary.Name && l.Anchor?.MonitorDeviceId == devPrimary));
+            var keptHistory = migrated.LooseLayout.Single(l => l.Target == "history.txt");
+            Equal(left.Name, keptHistory.Monitor);
+            Equal(devLeft, keptHistory.Anchor?.MonitorDeviceId);
+
+            // 重复执行：无变化，不新增快照。
+            var second = DesktopPrimaryMigration.Plan(migrated, monitors, primary, liveLoose, 15, 2, 96, 96, 48, "迁回主屏前 2026-12-21 11:20");
+            True(second.Success);
+            True(!second.HasChanges);
+            Equal(1, migrated.SavedLayouts.Length);
+
+            // 通过快照恢复原布局。
+            var restored = migrated.WithLayout(migrated.SavedLayouts[0]);
+            Equal(left.Name, restored.Fences[0].Monitor);
+            Equal(devLeft, restored.Fences[0].MonitorDeviceId);
+            Equal(left.Name, restored.Widgets!.AssistantPlacement!.Monitor);
+            Equal(devLeft, restored.Widgets.AssistantPlacement.MonitorDeviceId);
+            Equal(10, restored.LooseLayout.Count(l => liveLoose.Contains(l.Target) && l.Monitor == left.Name));
+
+            // 小工作区无法容纳：整体取消，不产生部分迁移。
+            var tinyPrimary = new DesktopMonitorGeometry(@"\\.\DISPLAY1", new(0, 0, 200, 150), 1.0, devPrimary, new(0, 0, 200, 150), IsPrimary: true);
+            var tinyResult = DesktopPrimaryMigration.Plan(state, [left, tinyPrimary], tinyPrimary, liveLoose, 15, 2, 96, 96, 48, "迁回主屏前");
+            True(!tinyResult.Success);
+            Equal(null, tinyResult.CandidateState);
+
+            // 目标主屏缺少物理身份：允许迁移，提示保护有限，并清除指向旧屏的冲突身份。
+            var primaryNoId = primary with { DeviceId = null };
+            var noIdResult = DesktopPrimaryMigration.Plan(state, [left, primaryNoId], primaryNoId, liveLoose, 15, 2, 96, 96, 48, "迁回主屏前");
+            True(noIdResult.Success);
+            True(noIdResult.LimitedProtection);
+            True(noIdResult.CandidateState!.Fences.All(f => f.Monitor == primary.Name && f.MonitorDeviceId == null));
+            Equal(null, noIdResult.CandidateState.Widgets!.AssistantPlacement!.MonitorDeviceId);
+            True(noIdResult.CandidateState.LooseLayout.Where(l => liveLoose.Contains(l.Target)).All(l => l.Anchor?.MonitorDeviceId == null));
+        });
     }
 }

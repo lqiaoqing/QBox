@@ -15,7 +15,8 @@ public sealed record DesktopFence(Guid Id, string Name, DesktopFenceKind Kind = 
     bool Collapsed = false, bool Locked = false, DesktopFenceViewMode ViewMode = DesktopFenceViewMode.CompactList,
     DesktopFenceSortMode SortMode = DesktopFenceSortMode.Manual, bool ShowCategoryTabs = true,
     DesktopRecentCategoryFilter CategoryFilter = DesktopRecentCategoryFilter.All, DesktopFenceSurface Surface = DesktopFenceSurface.GlassDark,
-    double Opacity = .68, string[]? ManualOrder = null, string[]? PinnedTargets = null, string? ColorHex = null);
+    double Opacity = .68, string[]? ManualOrder = null, string[]? PinnedTargets = null, string? ColorHex = null,
+    string? MonitorDeviceId = null);
 
 public sealed record DesktopIconAssignment(string Target, Guid BoxId);
 public sealed record DesktopIconPosition(int X, int Y, int CellWidth, int CellHeight, int IconSize);

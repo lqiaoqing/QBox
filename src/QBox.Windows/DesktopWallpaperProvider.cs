@@ -22,6 +22,8 @@ public readonly record struct WallpaperRect(int Left, int Top, int Right, int Bo
 
 public readonly record struct WallpaperPlacement(double Left, double Top, double Width, double Height);
 
+public sealed record DesktopMonitorDevice(string DeviceId, WallpaperRect Bounds);
+
 public sealed record DesktopMonitorWallpaper(string MonitorId, WallpaperRect Bounds, string? ImagePath);
 
 public sealed record DesktopWallpaperSnapshot(
@@ -68,6 +70,40 @@ public static class DesktopWallpaperProvider
     private const uint SpiGetDeskWallpaper = 0x0073;
     private static readonly Guid ClsidDesktopWallpaper = new("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD");
 
+    /// <summary>
+    /// 仅枚举各显示器的设备路径与物理矩形，不读取壁纸文件或触发背景加载。
+    /// </summary>
+    public static IReadOnlyList<DesktopMonitorDevice> EnumerateMonitorDevices()
+    {
+        IDesktopWallpaper? com = null;
+        try
+        {
+            var type = Type.GetTypeFromCLSID(ClsidDesktopWallpaper);
+            if (type != null) com = Activator.CreateInstance(type) as IDesktopWallpaper;
+            return com == null ? [] : EnumerateDevices(com);
+        }
+        catch (COMException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
+        catch (InvalidCastException) { return []; }
+        finally
+        {
+            if (com != null) Marshal.ReleaseComObject(com);
+        }
+    }
+
+    private static List<DesktopMonitorDevice> EnumerateDevices(IDesktopWallpaper com)
+    {
+        var devices = new List<DesktopMonitorDevice>();
+        if (com.GetMonitorDevicePathCount(out var count) < 0) return devices;
+        for (uint i = 0; i < count; i++)
+        {
+            if (com.GetMonitorDevicePathAt(i, out var id) < 0 || string.IsNullOrEmpty(id)) continue;
+            if (com.GetMonitorRECT(id, out var rect) < 0) continue;
+            devices.Add(new DesktopMonitorDevice(id, new(rect.Left, rect.Top, rect.Right, rect.Bottom)));
+        }
+        return devices;
+    }
+
     public static DesktopWallpaperSnapshot Capture()
     {
         var monitors = new List<DesktopMonitorWallpaper>();
@@ -82,17 +118,12 @@ public static class DesktopWallpaperProvider
             {
                 if (com.GetPosition(out var pos) >= 0) position = pos;
                 if (com.GetBackgroundColor(out var color) >= 0) bgColor = color;
-                if (com.GetMonitorDevicePathCount(out var count) >= 0)
+                foreach (var device in EnumerateDevices(com))
                 {
-                    for (uint i = 0; i < count; i++)
-                    {
-                        if (com.GetMonitorDevicePathAt(i, out var id) < 0 || string.IsNullOrEmpty(id)) continue;
-                        if (com.GetMonitorRECT(id, out var rect) < 0) continue;
-                        string? path = null;
-                        if (com.GetWallpaper(id, out var wp) >= 0 && !string.IsNullOrWhiteSpace(wp) && File.Exists(wp))
-                            path = wp;
-                        monitors.Add(new DesktopMonitorWallpaper(id, new(rect.Left, rect.Top, rect.Right, rect.Bottom), path));
-                    }
+                    string? path = null;
+                    if (com.GetWallpaper(device.DeviceId, out var wp) >= 0 && !string.IsNullOrWhiteSpace(wp) && File.Exists(wp))
+                        path = wp;
+                    monitors.Add(new DesktopMonitorWallpaper(device.DeviceId, device.Bounds, path));
                 }
                 if (monitors.Count == 0 && com.GetWallpaper(null, out var single) >= 0 &&
                     !string.IsNullOrWhiteSpace(single) && File.Exists(single))
