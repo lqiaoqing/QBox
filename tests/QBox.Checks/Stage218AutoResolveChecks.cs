@@ -131,6 +131,81 @@ internal static class Stage218AutoResolveChecks
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });
 
+        // 2.1.8 复验回归：跨设备不重复生成副本 + 新设备 C 在并发彻底删除后完整同步（不报 IntegrityBlocked）。
+        checks.Run("stage218-abc-no-duplicate-copy-and-fresh-device-after-delete-conflicts", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-218-abc-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var acct = "abc@example.invalid";
+                var now = DateTimeOffset.UtcNow;
+
+                // 场景 1: A 离线彻删，B 修改并先同步 → A 上线 → B 再同步 → C 全新接入。
+                // 断言：A/B/C 三端均 Verified、原卡消失、“edited-by-B” 恰好 1 份！
+                {
+                    var cloud = new InMemoryCloudNoteStore();
+                    var vid = "v-abc-1";
+                    using var a = new SqliteNoteLibrary(Path.Combine(root, "s1a"), MakeIdentity("s1a", acct, vid, "devA"));
+                    using var b = new SqliteNoteLibrary(Path.Combine(root, "s1b"), MakeIdentity("s1b", acct, vid, "devB"));
+                    using var c = new SqliteNoteLibrary(Path.Combine(root, "s1c"), MakeIdentity("s1c", acct, vid, "devC"));
+                    var ea = new SqliteSyncEngine(a);
+                    var eb = new SqliteSyncEngine(b);
+                    var ec = new SqliteSyncEngine(c);
+
+                    var p0 = new CardSyncPayload("base", [], [], "src", now, now, false, false, false, null);
+                    var r0 = a.ExecuteCommand(new NoteWriteCommand("op0", NoteCommandKind.PutCard, "c1", [], p0, null, SyncRevisionKind.Put, now));
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult().Kind, "s1 A init");
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s1 B init");
+
+                    // A 离线彻删并清理 v2 正文；B 修改并先推。
+                    a.ExecuteCommand(new NoteWriteCommand("op-a-rem", NoteCommandKind.RemoveCard, "c1", [r0.RevisionId], null, null, SyncRevisionKind.Remove, now.AddSeconds(1)));
+                    a.PurgeCardLocalContentAndQueueCloudCleanup("c1");
+                    b.ExecuteCommand(new NoteWriteCommand("op-b-edit", NoteCommandKind.PutCard, "c1", [r0.RevisionId], p0 with { Content = "edited-by-B", UpdatedAt = now.AddSeconds(2) }, null, SyncRevisionKind.Put, now.AddSeconds(2)));
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s1 B push edit");
+
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s1 A sync after B");
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s1 B resync");
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s1 A resync");
+                    CheckSuite.Equal(SyncResultKind.Verified, ec.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s1 C fresh sync");
+
+                    CheckSuite.Equal(1, a.GetCurrentCards().Count(x => x.Content == "edited-by-B"), "A 端独立修改必须恰好 1 份");
+                    CheckSuite.Equal(1, b.GetCurrentCards().Count(x => x.Content == "edited-by-B"), "B 端独立修改必须恰好 1 份");
+                    CheckSuite.Equal(1, c.GetCurrentCards().Count(x => x.Content == "edited-by-B"), "C 端独立修改必须恰好 1 份");
+                    if (a.GetById("c1") != null || b.GetById("c1") != null || c.GetById("c1") != null)
+                        throw new InvalidOperationException("原卡 c1 已被彻删，A/B/C 均不得出现");
+                }
+
+                // 场景 2: 两台电脑同时彻底删除 → C 全新接入必须 Verified 且 0 卡 0 冲突！
+                {
+                    var cloud = new InMemoryCloudNoteStore();
+                    var vid = "v-abc-2";
+                    using var a = new SqliteNoteLibrary(Path.Combine(root, "s2a"), MakeIdentity("s2a", acct, vid, "devA"));
+                    using var b = new SqliteNoteLibrary(Path.Combine(root, "s2b"), MakeIdentity("s2b", acct, vid, "devB"));
+                    using var c = new SqliteNoteLibrary(Path.Combine(root, "s2c"), MakeIdentity("s2c", acct, vid, "devC"));
+                    var ea = new SqliteSyncEngine(a);
+                    var eb = new SqliteSyncEngine(b);
+                    var ec = new SqliteSyncEngine(c);
+
+                    var p0 = new CardSyncPayload("both-del", [], [], "src", now, now, false, false, false, null);
+                    var r0 = a.ExecuteCommand(new NoteWriteCommand("op0", NoteCommandKind.PutCard, "c2", [], p0, null, SyncRevisionKind.Put, now));
+                    ea.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult();
+                    eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult();
+
+                    a.ExecuteCommand(new NoteWriteCommand("op-a-del", NoteCommandKind.RemoveCard, "c2", [r0.RevisionId], null, null, SyncRevisionKind.Remove, now.AddSeconds(1)));
+                    a.PurgeCardLocalContentAndQueueCloudCleanup("c2");
+                    b.ExecuteCommand(new NoteWriteCommand("op-b-del", NoteCommandKind.RemoveCard, "c2", [r0.RevisionId], null, null, SyncRevisionKind.Remove, now.AddSeconds(2)));
+                    b.PurgeCardLocalContentAndQueueCloudCleanup("c2");
+
+                    CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s2 A del");
+                    CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s2 B del");
+                    CheckSuite.Equal(SyncResultKind.Verified, ec.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "s2 C fresh sync");
+                    CheckSuite.Equal(0, c.GetCurrentCards().Length, "s2 C 必须为 0 卡");
+                    CheckSuite.Equal(0, c.GetOpenConflicts().Length, "s2 C 必须为 0 冲突");
+                }
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
+
         await Task.CompletedTask;
     }
 }

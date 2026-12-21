@@ -1250,7 +1250,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 foreach (var src in branchesToCopy)
                 {
                     if (src.Card == null) continue;
-                    var copyId = SyncCanonical.ComputeSha256Hex($"{_identity.LocalStoreId}|{entityId}|{src.RevisionId}")[..12];
+                    var copyId = SyncCanonical.ComputeSha256Hex($"{_identity.VaultId}|{entityId}|{src.RevisionId}")[..12];
                     if (RevisionEntityExistsNoLock(copyId, tx)) continue;
 
                     var copyPayload = src.Card with
@@ -1259,7 +1259,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                         DeletedAt = null,
                         UpdatedAt = now
                     };
-                    var copyRevId = SyncCanonical.ComputeSha256Hex($"copy-rev|{_identity.LocalStoreId}|{entityId}|{src.RevisionId}")[..32];
+                    var copyRevId = SyncCanonical.ComputeSha256Hex($"copy-rev|{_identity.VaultId}|{entityId}|{src.RevisionId}")[..32];
                     var copyHash = SyncCanonical.ComputePayloadHash(SyncRevisionKind.Put, SyncEntityType.Card, copyPayload, null);
                     var copyRev = new SyncRevision(
                         SyncProtocolConstants.SchemaVersion,
@@ -1333,6 +1333,66 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                     }
                     ProjectRevisionNoLock(copyRev, tx);
                     createdIds.Add(copyId);
+                }
+
+                // 若 Remove 遇到多分支（编辑+删除、双端同时删除等），生成覆盖全部有效分支的确定性合并 Remove 修订并发布，确保新设备 C 仅凭云端即可收敛到单一 Remove 头。
+                if (removes.Count > 0 && effectiveRevs.Count > 1 && string.Equals(entityType, SyncEntityType.Card.ToString(), StringComparison.Ordinal))
+                {
+                    var allParents = effectiveRevs.Select(r => r.RevisionId).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                    var mergeRevId = SyncCanonical.ComputeSha256Hex($"merge-rem|{_identity.VaultId}|{entityId}|{string.Join(",", allParents)}")[..32];
+                    var mergeHash = SyncCanonical.ComputePayloadHash(SyncRevisionKind.Remove, SyncEntityType.Card, null, null);
+                    var mergeRev = new SyncRevision(
+                        SyncProtocolConstants.SchemaVersion,
+                        _identity.VaultId,
+                        SyncEntityType.Card,
+                        entityId,
+                        mergeRevId,
+                        allParents,
+                        $"auto-merge-rem-{mergeRevId[..12]}",
+                        _identity.DeviceId,
+                        now,
+                        SyncRevisionKind.Remove,
+                        null,
+                        null,
+                        mergeHash);
+
+                    using (var rIns = _connection.CreateCommand())
+                    {
+                        rIns.Transaction = tx;
+                        rIns.CommandText = """
+                            INSERT OR IGNORE INTO Revisions (revision_id, vault_id, entity_type, entity_id, operation_id, device_id, kind, payload_json, payload_hash, created_at)
+                            VALUES ($rid, $vid, $et, $eid, $op, $dev, $kind, $json, $hash, $cat);
+                            """;
+                        rIns.Parameters.AddWithValue("$rid", mergeRev.RevisionId);
+                        rIns.Parameters.AddWithValue("$vid", mergeRev.VaultId);
+                        rIns.Parameters.AddWithValue("$et", mergeRev.EntityType.ToString());
+                        rIns.Parameters.AddWithValue("$eid", mergeRev.EntityId);
+                        rIns.Parameters.AddWithValue("$op", mergeRev.OperationId);
+                        rIns.Parameters.AddWithValue("$dev", mergeRev.DeviceId);
+                        rIns.Parameters.AddWithValue("$kind", mergeRev.Kind.ToString());
+                        rIns.Parameters.AddWithValue("$json", JsonSerializer.Serialize(mergeRev, SyncCanonical.JsonOptions));
+                        rIns.Parameters.AddWithValue("$hash", mergeRev.PayloadHash);
+                        rIns.Parameters.AddWithValue("$cat", mergeRev.CreatedAt.ToUniversalTime().ToString("O"));
+                        rIns.ExecuteNonQuery();
+                    }
+                    foreach (var pid in allParents)
+                    {
+                        using var pIns = _connection.CreateCommand();
+                        pIns.Transaction = tx;
+                        pIns.CommandText = "INSERT OR IGNORE INTO Parents (revision_id, parent_id) VALUES ($rid, $pid);";
+                        pIns.Parameters.AddWithValue("$rid", mergeRev.RevisionId);
+                        pIns.Parameters.AddWithValue("$pid", pid);
+                        pIns.ExecuteNonQuery();
+                    }
+                    using (var oIns = _connection.CreateCommand())
+                    {
+                        oIns.Transaction = tx;
+                        oIns.CommandText = "INSERT OR IGNORE INTO Outbox (revision_id, stage, enqueued_at) VALUES ($rid, 'queued', $at);";
+                        oIns.Parameters.AddWithValue("$rid", mergeRev.RevisionId);
+                        oIns.Parameters.AddWithValue("$at", now.ToUniversalTime().ToString("O"));
+                        oIns.ExecuteNonQuery();
+                    }
+                    primaryWinner = mergeRev;
                 }
 
                 // 若被选为副本或被 Remove/Trash 取代的本机未发修订仍在 Outbox，移出以免再次对原卡产生冲突。

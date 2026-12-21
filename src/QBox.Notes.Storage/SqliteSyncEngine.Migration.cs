@@ -119,12 +119,11 @@ public sealed partial class SqliteSyncEngine
 
     private static HashSet<string> TerminalRemovals(IEnumerable<SyncRevision> revisions)
     {
-        var result = new HashSet<string>();
+        var result = new HashSet<string>(StringComparer.Ordinal);
         foreach (var group in revisions.Where(r => r.EntityType == SyncEntityType.Card).GroupBy(r => r.EntityId))
         {
-            var parents = group.SelectMany(r => r.ParentIds).ToHashSet();
-            var heads = group.Where(r => !parents.Contains(r.RevisionId)).DistinctBy(r => r.RevisionId).ToArray();
-            if (heads.Length == 1 && heads[0].Kind == SyncRevisionKind.Remove) result.Add(group.Key);
+            // 2.1.8: Remove 对原卡 ID 为终态；即使存在并发分支（编辑+删除或双端同时删除），新设备也应跳过拉取已物理删除的正文。
+            if (group.Any(r => r.Kind == SyncRevisionKind.Remove)) result.Add(group.Key);
         }
         return result;
     }
