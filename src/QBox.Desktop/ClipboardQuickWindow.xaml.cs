@@ -35,6 +35,7 @@ public partial class ClipboardQuickWindow : Window
     private bool _dragging, _closing, _suppressHideOnDeactivate, _stayOpen, _contextMenuOpen;
     private string? _selectedId, _editingId;
     private readonly LatestQueryGate _queries = new();
+    private readonly ClipboardPasteQueue _pasteQueue = new();
     private (int Index, bool Plain)? _pendingPaste;
     private int _pasteGeneration;
 
@@ -78,6 +79,7 @@ public partial class ClipboardQuickWindow : Window
     public void ShutdownClose()
     {
         _closing = true;
+        _pasteQueue.Clear();
         System.Threading.Interlocked.Increment(ref _pasteGeneration);
         UninstallMouseHook();
         _service.Changed -= OnServiceChanged;
@@ -91,6 +93,8 @@ public partial class ClipboardQuickWindow : Window
         if (IsVisible) InstallMouseHook();
         else
         {
+            _pasteQueue.Clear();
+            UpdateQueueBar();
             System.Threading.Interlocked.Increment(ref _pasteGeneration);
             _queries.Cancel();
             UninstallMouseHook();
@@ -269,6 +273,8 @@ public partial class ClipboardQuickWindow : Window
         }
         Add("粘贴到原窗口 (Enter)", () => PasteEntry(row.Entry, plainTextOnly: false));
         if (NativeClipboard.CanWriteAsPlainText(row.Entry)) Add("纯文本粘贴 (Shift+Enter)", () => PasteEntry(row.Entry, plainTextOnly: true));
+        Add(_pasteQueue.Contains(row.Id) ? "移出连续粘贴队列 (Ctrl+Space)" : "加入连续粘贴队列 (Ctrl+Space)",
+            () => ToggleQueueEntry(row.Id));
         menu.Items.Add(new Separator());
         Add(row.IsPinned ? "取消置顶 (Ctrl+P)" : "置顶 (Ctrl+P)", () => { _selectedId = row.Id; _service.TogglePin(row.Id); });
         Add("上移 (Ctrl+↑)", () => MoveRow(row.Id, -1));
@@ -316,6 +322,12 @@ public partial class ClipboardQuickWindow : Window
         if (key == Key.Escape)
         {
             e.Handled = true;
+            if (_pasteQueue.IsActive)
+            {
+                _pasteQueue.Clear();
+                UpdateQueueBar();
+                return;
+            }
             CloseAndRestoreFocus();
             return;
         }
@@ -332,7 +344,15 @@ public partial class ClipboardQuickWindow : Window
         if (key == Key.Enter)
         {
             e.Handled = true;
-            PasteSelected(plainTextOnly: (modifiers & ModifierKeys.Shift) != 0);
+            var plain = (modifiers & ModifierKeys.Shift) != 0;
+            if (_pasteQueue.IsActive) PasteCurrentQueueEntry(plain);
+            else PasteSelected(plainTextOnly: plain);
+            return;
+        }
+        if (modifiers == ModifierKeys.Control && key == Key.Space && HistoryList.SelectedItem is ClipboardItemRow queueRow)
+        {
+            e.Handled = true;
+            ToggleQueueEntry(queueRow.Id);
             return;
         }
         if (modifiers == ModifierKeys.Alt && key >= Key.D1 && key <= Key.D9)
@@ -534,6 +554,113 @@ public partial class ClipboardQuickWindow : Window
     {
         CloseOverlay();
         FocusSearchBox();
+    }
+
+    private void ToggleQueueEntry(string id)
+    {
+        _pasteQueue.ToggleEnqueue(id, entryId => _service.Store.FindById(entryId)?.CreatedAt ?? DateTimeOffset.MinValue);
+        UpdateQueueBar();
+        FocusSearchBox();
+    }
+
+    private void UpdateQueueBar()
+    {
+        if (!_pasteQueue.IsActive)
+        {
+            QueueBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var total = _pasteQueue.EntryIds.Count;
+        var done = _pasteQueue.CurrentIndex;
+        var next = _pasteQueue.CurrentEntryId != null ? _service.Store.FindById(_pasteQueue.CurrentEntryId) : null;
+        var nextLabel = next?.Summary ?? "（条目已删除）";
+        QueueStatusText.Text = $"队列 {done + 1}/{total} · 下一项：{nextLabel}";
+        QueueOrderBtn.Content = _pasteQueue.OrderMode == ClipboardQueueOrderMode.SelectionOrder ? "按选择" : "按时间";
+        QueueBar.Visibility = Visibility.Visible;
+    }
+
+    private void OnQueueOrderToggle(object sender, RoutedEventArgs e)
+    {
+        var next = _pasteQueue.OrderMode == ClipboardQueueOrderMode.SelectionOrder
+            ? ClipboardQueueOrderMode.CopyTimeOrder
+            : ClipboardQueueOrderMode.SelectionOrder;
+        _pasteQueue.SetOrderMode(next, entryId => _service.Store.FindById(entryId)?.CreatedAt ?? DateTimeOffset.MinValue);
+        UpdateQueueBar();
+        FocusSearchBox();
+    }
+
+    private void OnQueueSkip(object sender, RoutedEventArgs e)
+    {
+        _pasteQueue.SkipCurrent();
+        UpdateQueueBar();
+        FocusSearchBox();
+    }
+
+    private void OnQueueClear(object sender, RoutedEventArgs e)
+    {
+        _pasteQueue.Clear();
+        UpdateQueueBar();
+        FocusSearchBox();
+    }
+
+    private async void OnQueueMergePaste(object sender, RoutedEventArgs e)
+    {
+        if (!_pasteQueue.IsActive) return;
+        var merged = _pasteQueue.BuildMergedText(id =>
+        {
+            var entry = _service.Store.FindById(id);
+            return entry != null && NativeClipboard.CanWriteAsPlainText(entry) ? _service.Store.ReadText(entry) : null;
+        }, Environment.NewLine);
+        if (string.IsNullOrEmpty(merged)) return;
+        var status = _service.PublishCapturedTextGuarded(merged, "QBox 队列合并", expectedSequence: null);
+        if (status != ClipboardWriteStatus.Written)
+        {
+            System.Windows.MessageBox.Show("无法写入系统剪贴板。", "QBox");
+            return;
+        }
+        var target = _target.WindowHandle;
+        var seq = NativeClipboard.GetSequenceNumber();
+        _pasteQueue.Clear();
+        UpdateQueueBar();
+        if (!_stayOpen) Hide();
+        await Task.Run(() => ClipboardTargetPaster.PasteToWindow(target, seq, null));
+    }
+
+    private async void PasteCurrentQueueEntry(bool plainTextOnly)
+    {
+        var currentId = _pasteQueue.CurrentEntryId;
+        if (currentId == null) return;
+        var current = _service.Store.FindById(currentId);
+        if (current == null)
+        {
+            System.Windows.MessageBox.Show("当前队列项已删除，未自动跳项；可点击「跳过」。", "QBox");
+            UpdateQueueBar();
+            return;
+        }
+        if (plainTextOnly && !NativeClipboard.CanWriteAsPlainText(current))
+        {
+            System.Windows.MessageBox.Show("图片条目不支持纯文本粘贴。", "QBox");
+            return;
+        }
+        if (!_service.TryCopyToClipboard(current, plainTextOnly, out var seq))
+        {
+            System.Windows.MessageBox.Show("无法写入系统剪贴板，队列保持在当前位置。", "QBox");
+            return;
+        }
+        var target = _target.WindowHandle;
+        var pasteGen = System.Threading.Interlocked.Increment(ref _pasteGeneration);
+        var status = await Task.Run(() => ClipboardTargetPaster.PasteToWindow(
+            target,
+            seq,
+            () => System.Threading.Volatile.Read(ref _pasteGeneration) == pasteGen));
+        if (status == ClipboardPasteStatus.Injected)
+        {
+            _pasteQueue.AdvanceOnSuccess();
+            UpdateQueueBar();
+            return;
+        }
+        if (status != ClipboardPasteStatus.Cancelled)
+            System.Windows.MessageBox.Show("目标窗口已切换或剪贴板已变化，已停在当前队列项。", "QBox");
     }
 
     private void PasteSelected(bool plainTextOnly)

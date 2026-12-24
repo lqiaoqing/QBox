@@ -196,7 +196,25 @@
           </Grid>
         </Border>
       </Grid>
-      <Border Grid.Row="3" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" Padding="12,6">
+      <StackPanel Grid.Row="3">
+        <Border x:Name="QueueBar" Visibility="Collapsed" BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0"
+                Background="{StaticResource WarmSurface}" Padding="10,5">
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="QueueOrderBtn" Content="按选择" Style="{StaticResource HeaderIconBtn}" Padding="6,2" Margin="0,0,4,0"
+                      Click="OnQueueOrderToggle" ToolTip="切换选择顺序 / 复制时间顺序"/>
+              <Button Content="合并粘贴" Style="{StaticResource HeaderIconBtn}" Padding="6,2" Margin="0,0,4,0"
+                      Click="OnQueueMergePaste" ToolTip="合并队列剩余文本并粘贴"/>
+              <Button Content="跳过" Style="{StaticResource HeaderIconBtn}" Padding="6,2" Margin="0,0,4,0"
+                      Click="OnQueueSkip" ToolTip="跳过当前队列项"/>
+              <Button Content="清空" Style="{StaticResource HeaderIconBtn}" Padding="6,2"
+                      Click="OnQueueClear" ToolTip="清空连续粘贴队列 (Esc)"/>
+            </StackPanel>
+            <TextBlock x:Name="QueueStatusText" FontSize="11.5" Foreground="{StaticResource WarmInk}"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
+          </DockPanel>
+        </Border>
+        <Border BorderBrush="{StaticResource WarmBorder}" BorderThickness="0,1,0,0" Background="{StaticResource WarmShell}" Padding="12,6">
         <WrapPanel TextElement.FontSize="11" TextElement.Foreground="{StaticResource WarmMuted}" ToolTip="右键查看更多操作">
           <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
             <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="Enter"/></Border>
@@ -214,8 +232,13 @@
             <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="F3"/></Border>
             <TextBlock Text="预览" Margin="4,0,0,0" VerticalAlignment="Center"/>
           </StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
+            <Border Style="{StaticResource ClipboardKeycap}"><TextBlock Text="Ctrl+Space"/></Border>
+            <TextBlock Text="入队" Margin="4,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
         </WrapPanel>
       </Border>
+      </StackPanel>
     </Grid>
   </Border>
 </Window>

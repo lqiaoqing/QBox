@@ -542,6 +542,46 @@ internal static class ClipboardChecks
             }
             finally { DeleteDir(root); }
         });
+
+        checks.Run("连续粘贴队列支持选择顺序、复制时间顺序、合并与清空", () =>
+        {
+            var baseTime = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+            var timestamps = new Dictionary<string, DateTimeOffset>
+            {
+                ["sn"] = baseTime.AddSeconds(3),
+                ["imei"] = baseTime.AddSeconds(1),
+                ["iccid"] = baseTime.AddSeconds(2)
+            };
+            var texts = new Dictionary<string, string?>
+            {
+                ["sn"] = "SN-001",
+                ["imei"] = "IMEI-002",
+                ["iccid"] = "ICCID-003"
+            };
+            var queue = new ClipboardPasteQueue();
+            True(queue.ToggleEnqueue("sn"));
+            True(queue.ToggleEnqueue("imei"));
+            True(queue.ToggleEnqueue("iccid"));
+            Equal("sn,imei,iccid", string.Join(",", queue.EntryIds));
+            Equal("sn", queue.CurrentEntryId);
+
+            // 失败时不调用 AdvanceOnSuccess，当前位置保持不变
+            Equal("sn", queue.CurrentEntryId);
+            Equal("SN-001|IMEI-002|ICCID-003", queue.BuildMergedText(id => texts[id], "|"));
+
+            // 切换为按复制时间顺序
+            queue.SetOrderMode(ClipboardQueueOrderMode.CopyTimeOrder, id => timestamps[id]);
+            Equal("imei,iccid,sn", string.Join(",", queue.EntryIds));
+            queue.SkipCurrent();
+            Equal("iccid", queue.CurrentEntryId);
+            queue.AdvanceOnSuccess();
+            Equal("sn", queue.CurrentEntryId);
+            queue.AdvanceOnSuccess();
+            True(!queue.IsActive);
+            queue.ToggleEnqueue("sn");
+            queue.Clear();
+            True(!queue.IsActive);
+        });
     }
 
     private static string CreateTempDir()
