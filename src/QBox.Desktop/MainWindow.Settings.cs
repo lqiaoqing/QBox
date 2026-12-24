@@ -47,9 +47,45 @@ public partial class MainWindow
         page.Resources[typeof(TextBox)] = FindResource("WarmSettingsTextBox");
         page.Resources[typeof(PasswordBox)] = FindResource("WarmSettingsPasswordBox");
         var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var titleRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 6) };
+        var searchBoxWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var settingsSearchBox = new TextBox
+        {
+            Width = 220,
+            FontSize = 12.5,
+            Padding = new Thickness(8, 4, 8, 4),
+            ToolTip = "搜索设置项（仅匹配标签与别名，不读取密钥或正文）"
+        };
+        AutomationProperties.SetName(settingsSearchBox, "搜索设置项");
+        var clearSearchBtn = Button("×", (_, _) => { settingsSearchBox.Text = ""; settingsSearchBox.Focus(); });
+        clearSearchBtn.Padding = new Thickness(6, 2, 6, 2);
+        clearSearchBtn.Margin = new Thickness(4, 0, 0, 0);
+        clearSearchBtn.Visibility = Visibility.Collapsed;
+        clearSearchBtn.ToolTip = "清空搜索 (Esc)";
+        searchBoxWrap.Children.Add(settingsSearchBox);
+        searchBoxWrap.Children.Add(clearSearchBtn);
+        DockPanel.SetDock(searchBoxWrap, Dock.Right);
+        titleRow.Children.Add(searchBoxWrap);
+
         var title = Text("设置", 24, (Brush)FindResource("WarmInk"));
         title.FontWeight = FontWeights.SemiBold;
-        header.Children.Add(title);
+        titleRow.Children.Add(title);
+        header.Children.Add(titleRow);
+
+        var searchResultsBorder = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            Background = (Brush)FindResource("WarmSurface"),
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(0, 0, 0, 8),
+            Padding = new Thickness(6)
+        };
+        var searchResultsList = new StackPanel();
+        searchResultsBorder.Child = searchResultsList;
+        header.Children.Add(searchResultsBorder);
+
         var tabs = new WrapPanel();
         header.Children.Add(new Border
         {
@@ -74,6 +110,7 @@ public partial class MainWindow
         };
         // 同一次打开设置时保留已编辑但尚未保存的内容，切换分类只更换显示区域。
         var sections = new Dictionary<SettingsCategory, Panel>();
+        var tabButtons = new Dictionary<SettingsCategory, RadioButton>();
 
         void Select(SettingsCategory category, Action<Panel> build)
         {
@@ -102,8 +139,120 @@ public partial class MainWindow
             AutomationProperties.SetName(button, label);
             button.Checked += (_, _) => Select(category, build);
             tabs.Children.Add(button);
+            tabButtons[category] = button;
             button.IsChecked = category == _settingsCategory;
         }
+
+        // 仅索引设置项标题、分类与别名，不读取任何密钥或用户正文。
+        var searchIndex = new (SettingsCategory Category, string CategoryLabel, string GroupHeading, string Title, string Aliases)[]
+        {
+            (SettingsCategory.General, "通用", "外观", "主题", "外观 深色 浅色 朱砂白 跟随系统"),
+            (SettingsCategory.General, "通用", "快捷轮盘", "快捷轮盘", "轮盘 手势 长按 Ctrl 右键 菜单"),
+            (SettingsCategory.General, "通用", "快捷键总览与冲突排查", "快捷键总览与冲突排查", "热键 快捷键 冲突 注册 恢复默认"),
+            (SettingsCategory.General, "通用", "通用与数据", "登录 Windows 时启动 QBox", "开机启动 自启 数据目录 退出"),
+            (SettingsCategory.General, "通用", "通用与数据", "检查更新", "版本 更新 升级"),
+            (SettingsCategory.Search, "搜索", "快捷键", "搜索唤起热键", "热键 快捷键 双击 Ctrl 搜索"),
+            (SettingsCategory.Search, "搜索", "文件对话框跳转", "文件对话框快速跳转", "对话框 跳转 Ctrl+G 打开 另存为"),
+            (SettingsCategory.Search, "搜索", "结果", "搜索结果快捷键与索引", "索引 排序 预览 路径 编辑器"),
+            (SettingsCategory.Clipboard, "剪贴板", "快捷键", "剪贴板热键", "热键 快捷键 剪贴板 历史"),
+            (SettingsCategory.Clipboard, "剪贴板", "保留策略", "最大保留条数与保留天数", "历史 容量 保留 清理"),
+            (SettingsCategory.Clipboard, "剪贴板", "备份与恢复", "导入与导出剪贴板数据", "备份 恢复 导入 导出 qboxclip"),
+            (SettingsCategory.Capture, "截图与贴图", "快捷键", "截图与贴图热键", "热键 快捷键 截图 贴图 Shift+C"),
+            (SettingsCategory.Capture, "截图与贴图", "保存与历史", "截图历史与保存目录", "截图历史 保存 目录 OCR 识字"),
+            (SettingsCategory.Translation, "翻译", "快捷键", "划词翻译热键", "热键 快捷键 划词 翻译"),
+            (SettingsCategory.Translation, "翻译", "翻译引擎", "主引擎与对比引擎", "翻译 离线 在线 DeepL Bing"),
+            (SettingsCategory.Notes, "速记", "快捷键", "速记热键", "热键 快捷键 速记 笔记"),
+            (SettingsCategory.Notes, "速记", "云同步", "坚果云同步", "同步 坚果云 备份 恢复 云端"),
+            (SettingsCategory.Desktop, "桌面整理", "整理", "整理快捷键", "热键 快捷键 桌面整理 格子"),
+            (SettingsCategory.Desktop, "桌面整理", "整理", "桌面助手与天气", "桌面助手 天气 布局 备份")
+        };
+
+        void HighlightGroup(Panel section, string groupHeading)
+        {
+            foreach (var child in section.Children)
+            {
+                if (child is not Border border || border.Child is not StackPanel group || group.Children.Count == 0) continue;
+                var headerBorder = group.Children[0] as Border;
+                var headerDock = headerBorder?.Child as DockPanel;
+                var headerText = headerDock?.Children.OfType<TextBlock>().FirstOrDefault()?.Text;
+                if (headerText != null && headerText.Contains(groupHeading, StringComparison.OrdinalIgnoreCase))
+                {
+                    border.BringIntoView();
+                    var oldBrush = border.BorderBrush;
+                    var oldThickness = border.BorderThickness;
+                    border.BorderBrush = Accent;
+                    border.BorderThickness = new Thickness(2);
+                    var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+                    timer.Tick += (_, _) =>
+                    {
+                        timer.Stop();
+                        border.BorderBrush = oldBrush;
+                        border.BorderThickness = oldThickness;
+                    };
+                    timer.Start();
+                    return;
+                }
+            }
+        }
+
+        void UpdateSettingsSearch()
+        {
+            var q = settingsSearchBox.Text.Trim();
+            clearSearchBtn.Visibility = q.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            searchResultsList.Children.Clear();
+            if (q.Length == 0)
+            {
+                searchResultsBorder.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var matcher = new QBox.Core.Matching.FuzzyMatcher().Prepare(q);
+            var matches = searchIndex
+                .Where(item =>
+                    item.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    item.GroupHeading.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    item.Aliases.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    matcher.Score(item.Title + " " + item.Aliases) > 0)
+                .Take(8)
+                .ToArray();
+            if (matches.Length == 0)
+            {
+                searchResultsList.Children.Add(Text("未找到匹配的设置项", 12, Muted));
+            }
+            else
+            {
+                foreach (var match in matches)
+                {
+                    var captured = match;
+                    var itemBtn = new Button
+                    {
+                        Content = $"{captured.CategoryLabel} · {captured.Title}",
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Margin = new Thickness(0, 1, 0, 1),
+                        Padding = new Thickness(8, 4, 8, 4)
+                    };
+                    itemBtn.Click += (_, _) =>
+                    {
+                        if (tabButtons.TryGetValue(captured.Category, out var tab))
+                            tab.IsChecked = true;
+                        if (sections.TryGetValue(captured.Category, out var section))
+                            Dispatcher.BeginInvoke(() => HighlightGroup(section, captured.GroupHeading));
+                        searchResultsBorder.Visibility = Visibility.Collapsed;
+                    };
+                    searchResultsList.Children.Add(itemBtn);
+                }
+            }
+            searchResultsBorder.Visibility = Visibility.Visible;
+        }
+
+        settingsSearchBox.TextChanged += (_, _) => UpdateSettingsSearch();
+        settingsSearchBox.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape && settingsSearchBox.Text.Length > 0)
+            {
+                e.Handled = true;
+                settingsSearchBox.Text = "";
+            }
+        };
         return page;
     }
 
