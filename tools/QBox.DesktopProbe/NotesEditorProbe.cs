@@ -532,6 +532,20 @@ internal static class NotesEditorProbe
             await Expect("源码 2026-12-24");
 
             Console.WriteLine("列表、表格拖动、双视图、粘贴、撤销、组合输入及文件回读通过");
+
+            // 7. 基础编辑器降级路径：保留草稿、输入文本并插入日期后内容完整。
+            var activateFallback = editor.GetType().GetMethod("ActivateFallbackTextBox", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            activateFallback.Invoke(editor, [Enum.Parse(editor.GetType().Assembly.GetType("QBox.Desktop.Notes.NoteWebEditorFailureReason")!, "ReadyTimeout"), "模拟超时"]);
+            var isFallback = (bool)editor.GetType().GetProperty("IsFallbackActive")!.GetValue(editor)!;
+            if (!isFallback) throw new InvalidDataException("降级后未进入基础编辑器模式");
+            Call(editor, "SetMarkdown", "设备A ");
+            var fallbackBox = (TextBox)Field(editor, "_fallbackBox");
+            fallbackBox.CaretIndex = fallbackBox.Text.Length;
+            Call(editor, "ExecuteCommand", "date", "2026-12-24");
+            var fallbackText = (string)Call(editor, "get_CurrentMarkdown")!;
+            if (fallbackText != "设备A 2026-12-24")
+                throw new InvalidDataException($"基础编辑器插入日期结果异常：{fallbackText}");
+            Console.WriteLine("基础编辑器降级、草稿保留与插入日期通过");
         }
         finally { Call(composer, "Detach"); window.Close(); }
     }

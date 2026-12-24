@@ -75,11 +75,19 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     private bool _suspended;
     private bool _disposed;
     private bool _initializing;
+    private int _initEpoch;
+    private System.Threading.CancellationTokenSource? _initCts;
+    private EventHandler<CoreWebView2WebMessageReceivedEventArgs>? _webMessageHandler;
+    private EventHandler<CoreWebView2NavigationCompletedEventArgs>? _navigationCompletedHandler;
+    private EventHandler<CoreWebView2ProcessFailedEventArgs>? _processFailedHandler;
     private bool _pendingFocus;
     private bool _pendingFocusToEnd;
     private bool _isSourceMode;
     private bool _expanded;
     private string _currentMarkdown = "";
+
+    /// <summary>富文本编辑器等待 ready 的默认超时，超时自动降级到基础文本框。</summary>
+    internal static TimeSpan ReadyTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     public NoteWebEditorHost(string storageDirectory, bool compact, bool inline)
     {
@@ -103,6 +111,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     }
 
     public event Action<bool>? ReadyChanged;
+    public event Action<bool, NoteWebEditorFailureReason, string?>? FallbackStateChanged;
     public event Action<string, int>? MarkdownChanged;
     public event Action<int>? LiveWordCountChanged;
     public event Action<NoteEditorFormatState>? ActiveFormatChanged;
@@ -118,6 +127,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     public event Action? SearchRequested;
 
     public bool IsSourceMode => _isSourceMode;
+    public bool IsFallbackActive => _fallbackBox != null;
     public string CurrentMarkdown => _fallbackBox != null ? _fallbackBox.Text : _currentMarkdown;
 
     public void SetDirectory(string directory)
@@ -417,31 +427,58 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         catch { }
     }
 
-    private async void OnHostLoaded(object sender, RoutedEventArgs e)
+    private void OnHostLoaded(object sender, RoutedEventArgs e)
     {
         if (_disposed || _initializing || _webView != null || _fallbackBox != null) return;
+        StartInitialize(forceRetry: false);
+    }
+
+    public void RetryWebEditor()
+    {
+        if (_disposed || _initializing) return;
+        if (_fallbackBox != null)
+        {
+            _currentMarkdown = _fallbackBox.Text;
+            _fallbackBox = null;
+        }
+        Children.Clear();
+        FallbackStateChanged?.Invoke(false, NoteWebEditorFailureReason.None, null);
+        StartInitialize(forceRetry: true);
+    }
+
+    private async void StartInitialize(bool forceRetry)
+    {
+        if (_disposed || _initializing) return;
         _initializing = true;
+        var epoch = System.Threading.Interlocked.Increment(ref _initEpoch);
+        CancelInitTimeout();
+        var cts = new System.Threading.CancellationTokenSource();
+        _initCts = cts;
         try
         {
-            await InitializeWebViewAsync();
+            await InitializeWebViewAsync(epoch, forceRetry, cts.Token);
         }
-        catch
+        catch (OperationCanceledException) when (cts.IsCancellationRequested || _disposed || epoch != _initEpoch)
         {
-            if (!_disposed) ActivateFallbackTextBox();
+        }
+        catch (Exception error)
+        {
+            if (!_disposed && epoch == _initEpoch)
+                ActivateFallbackTextBox(NoteWebEditorFailureReason.EnvironmentCreateFailed, error.Message);
         }
         finally
         {
-            _initializing = false;
+            if (epoch == _initEpoch) _initializing = false;
         }
     }
 
-    private async Task InitializeWebViewAsync()
+    private async Task InitializeWebViewAsync(int epoch, bool forceRetry, System.Threading.CancellationToken token)
     {
-        var env = await NoteWebEditorEnvironment.GetOrCreateAsync(_storageDirectory);
-        if (_disposed) return;
-        if (env == null)
+        var envResult = await NoteWebEditorEnvironment.TryGetOrCreateAsync(_storageDirectory, forceRetry);
+        if (_disposed || epoch != _initEpoch || token.IsCancellationRequested) return;
+        if (envResult.Environment == null)
         {
-            ActivateFallbackTextBox();
+            ActivateFallbackTextBox(envResult.FailureReason, envResult.Detail);
             return;
         }
 
@@ -456,8 +493,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         Children.Clear();
         Children.Add(wv);
 
-        await wv.EnsureCoreWebView2Async(env);
-        if (_disposed || wv.CoreWebView2 == null) return;
+        await wv.EnsureCoreWebView2Async(envResult.Environment);
+        if (_disposed || epoch != _initEpoch || token.IsCancellationRequested || wv.CoreWebView2 == null) return;
 
         // 启用低内存目标级别，显著降低速记编辑器的 Chromium 渲染进程常驻占用。
         wv.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
@@ -475,16 +512,83 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         // 映射本地 assets 目录至离线虚拟域名，使正文任意位置插入的图片可直接零拷贝渲染。
         MapAssets(wv.CoreWebView2);
 
-        wv.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+        _webMessageHandler = (s, args) => OnWebMessageReceived(s, args, epoch);
+        _navigationCompletedHandler = (_, args) =>
+        {
+            if (_disposed || epoch != _initEpoch || _webReady || args.IsSuccess) return;
+            ActivateFallbackTextBox(NoteWebEditorFailureReason.NavigationFailed, args.WebErrorStatus.ToString());
+        };
+        _processFailedHandler = (_, args) =>
+        {
+            if (_disposed || epoch != _initEpoch) return;
+            ActivateFallbackTextBox(NoteWebEditorFailureReason.ProcessExited, args.ProcessFailedKind.ToString());
+        };
+
+        wv.CoreWebView2.WebMessageReceived += _webMessageHandler;
+        wv.CoreWebView2.NavigationCompleted += _navigationCompletedHandler;
+        wv.CoreWebView2.ProcessFailed += _processFailedHandler;
         wv.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
         wv.NavigateToString(NoteEditorHtml.Document);
         if (_clipScrollViewer != null)
             _ = Dispatcher.BeginInvoke(UpdateScrollClipRegion);
+
+        _ = WaitForReadyTimeoutAsync(epoch, token);
     }
 
-    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    private async Task WaitForReadyTimeoutAsync(int epoch, System.Threading.CancellationToken token)
     {
-        if (_disposed) return;
+        try
+        {
+            await Task.Delay(ReadyTimeout, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (_disposed || epoch != _initEpoch || _webReady || _fallbackBox != null) return;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed || epoch != _initEpoch || _webReady || _fallbackBox != null) return;
+            ActivateFallbackTextBox(NoteWebEditorFailureReason.ReadyTimeout, "富文本编辑器未在预期时间内就绪");
+        });
+    }
+
+    private void CancelInitTimeout()
+    {
+        var cts = _initCts;
+        _initCts = null;
+        if (cts == null) return;
+        try { cts.Cancel(); } catch { }
+        try { cts.Dispose(); } catch { }
+    }
+
+    private void DetachAndDisposeWebView()
+    {
+        if (_webView == null) return;
+        var wv = _webView;
+        _webView = null;
+        try
+        {
+            if (wv.CoreWebView2 != null)
+            {
+                if (_webMessageHandler != null) wv.CoreWebView2.WebMessageReceived -= _webMessageHandler;
+                if (_navigationCompletedHandler != null) wv.CoreWebView2.NavigationCompleted -= _navigationCompletedHandler;
+                if (_processFailedHandler != null) wv.CoreWebView2.ProcessFailed -= _processFailedHandler;
+            }
+            wv.Dispose();
+        }
+        catch { }
+        _webMessageHandler = null;
+        _navigationCompletedHandler = null;
+        _processFailedHandler = null;
+        ActiveViews--;
+    }
+
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e, int epoch)
+    {
+        // 严格按初始化轮次与当前宿主实例隔离，避免降级或切换后的迟到消息覆盖用户草稿。
+        if (_disposed || _fallbackBox != null || epoch != _initEpoch || !ReferenceEquals(sender, _webView?.CoreWebView2))
+            return;
         try
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
@@ -498,6 +602,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             {
                 case "ready":
                     _webReady = true;
+                    CancelInitTimeout();
                     _lastClip = null;
                     UpdateScrollClipRegion();
                     PushThemeToWeb();
@@ -685,9 +790,15 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         }
     }
 
-    private void ActivateFallbackTextBox()
+    internal void ActivateFallbackTextBox(
+        NoteWebEditorFailureReason reason = NoteWebEditorFailureReason.EnvironmentCreateFailed,
+        string? detail = null)
     {
         if (_fallbackBox != null) return;
+        System.Threading.Interlocked.Increment(ref _initEpoch);
+        CancelInitTimeout();
+        _webReady = false;
+        DetachAndDisposeWebView();
         var tb = new TextBox
         {
             Text = _currentMarkdown,
@@ -731,6 +842,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         tb.LostKeyboardFocus += (_, _) => EditorFocusChanged?.Invoke(false);
 
         _fallbackBox = tb;
+        FallbackStateChanged?.Invoke(true, reason, detail);
         ReadyChanged?.Invoke(true);
         Children.Clear();
         Children.Add(tb);
@@ -786,21 +898,12 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         if (_disposed) return;
         _disposed = true;
         _webReady = false;
+        System.Threading.Interlocked.Increment(ref _initEpoch);
+        CancelInitTimeout();
         DetachScrollClip();
         QBoxTheme.Current.PropertyChanged -= OnThemeChanged;
         Loaded -= OnHostLoaded;
-        if (_webView != null)
-        {
-            try
-            {
-                if (_webView.CoreWebView2 != null)
-                    _webView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
-                _webView.Dispose();
-            }
-            catch { }
-            _webView = null;
-            ActiveViews--;
-        }
+        DetachAndDisposeWebView();
     }
 
     private static bool GetBool(JsonElement root, string name) =>

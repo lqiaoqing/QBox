@@ -114,8 +114,56 @@ internal sealed class NoteComposerControl : UserControl
         _editor.PreviewImageRequested += path => _service.PreviewAttachmentAsPin(path);
         _editor.ExpandToggleRequested += ToggleExpandedMode;
         _editor.SearchRequested += () => SearchRequested?.Invoke();
-        Grid.SetRow(_editor, 0);
-        root.Children.Add(_editor);
+        var fallbackBanner = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 4, 8, 4),
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        fallbackBanner.SetResourceReference(Border.BackgroundProperty, "WarmCanvas");
+        var fallbackRow = new DockPanel { LastChildFill = true };
+        var retryButton = NotesThemeHelpers.CreatePillButton("重试富文本", () => _editor.RetryWebEditor(), cornerRadius: 5, focusable: false);
+        retryButton.Padding = new Thickness(7, 2, 7, 2);
+        retryButton.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(retryButton, Dock.Right);
+        fallbackRow.Children.Add(retryButton);
+        var fallbackText = new TextBlock
+        {
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        fallbackText.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        fallbackRow.Children.Add(fallbackText);
+        fallbackBanner.Child = fallbackRow;
+
+        var editorStack = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(fallbackBanner, Dock.Top);
+        editorStack.Children.Add(fallbackBanner);
+        editorStack.Children.Add(_editor);
+        Grid.SetRow(editorStack, 0);
+        root.Children.Add(editorStack);
+
+        _editor.FallbackStateChanged += (active, reason, _) =>
+        {
+            if (!active)
+            {
+                fallbackBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var label = reason switch
+            {
+                NoteWebEditorFailureReason.RuntimeMissing => "未检测到 WebView2 运行时，已启用基础编辑器",
+                NoteWebEditorFailureReason.ReadyTimeout => "富文本编辑器加载超时，已启用基础编辑器",
+                NoteWebEditorFailureReason.NavigationFailed => "富文本编辑器页面加载失败，已启用基础编辑器",
+                NoteWebEditorFailureReason.ProcessExited => "富文本编辑器进程已退出，已启用基础编辑器",
+                _ => "富文本编辑器暂不可用，已启用基础编辑器"
+            };
+            fallbackText.Text = label;
+            retryButton.Visibility = reason == NoteWebEditorFailureReason.RuntimeMissing ? Visibility.Collapsed : Visibility.Visible;
+            fallbackBanner.Visibility = Visibility.Visible;
+        };
 
         _attachmentStrip = new WrapPanel { Margin = new Thickness(0, 7, 0, 2), Visibility = Visibility.Collapsed };
         Grid.SetRow(_attachmentStrip, 1);
