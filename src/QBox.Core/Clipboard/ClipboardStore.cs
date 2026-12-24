@@ -26,6 +26,7 @@ public sealed class ClipboardStore
     private readonly bool _policyAvailable;
     private int _maxEntries;
     private int _retentionDays;
+    private int _imageRetentionDays;
 
     public ClipboardStore(
         string directory,
@@ -131,13 +132,39 @@ public sealed class ClipboardStore
         }
     }
 
-    public void UpdatePolicy(int maxEntries, int retentionDays)
+    public void UpdatePolicy(int maxEntries, int retentionDays, int imageRetentionDays = 0)
     {
         lock (_gate)
         {
             _maxEntries = Math.Clamp(maxEntries, 10, 5000);
             _retentionDays = Math.Clamp(retentionDays, 1, 3650);
+            _imageRetentionDays = imageRetentionDays <= 0 ? 0 : Math.Clamp(imageRetentionDays, 1, 3650);
             PruneExpiredAndExcess(_time.GetUtcNow());
+        }
+    }
+
+    /// <summary>
+    /// 按时间范围预览或清理剪贴板记录，默认保留置顶条目。
+    /// </summary>
+    public (int Count, long Bytes) PruneByTimeRange(
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        bool keepPinned = true,
+        bool dryRun = false)
+    {
+        lock (_gate)
+        {
+            var matched = _entries.Where(e =>
+                (!keepPinned || !e.IsPinned) &&
+                e.UpdatedAt >= fromUtc &&
+                e.UpdatedAt <= toUtc).ToArray();
+            var totalBytes = matched.Sum(e => e.ByteSize);
+            if (!dryRun && matched.Length > 0)
+            {
+                var ids = matched.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+                _entries.RemoveAll(e => ids.Contains(e.Id));
+            }
+            return (matched.Length, totalBytes);
         }
     }
 
@@ -875,7 +902,10 @@ public sealed class ClipboardStore
     {
         if (!_policyAvailable || _loadBlocked) return false;
         var cutoff = now.AddDays(-_retentionDays);
-        var changed = _entries.RemoveAll(entry => !entry.IsPinned && entry.UpdatedAt < cutoff) > 0;
+        var imageCutoff = _imageRetentionDays > 0 ? now.AddDays(-_imageRetentionDays) : cutoff;
+        var changed = _entries.RemoveAll(entry =>
+            !entry.IsPinned &&
+            entry.UpdatedAt < (entry.Kind == ClipboardEntryKind.Image ? imageCutoff : cutoff)) > 0;
         var unpinnedCount = _entries.Count(entry => !entry.IsPinned);
         if (unpinnedCount <= _maxEntries) return changed;
 

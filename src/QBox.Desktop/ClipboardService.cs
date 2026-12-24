@@ -18,6 +18,7 @@ internal sealed class ClipboardService : IDisposable
     private const int MaxPendingCaptureCount = 16;
     private const long MaxPendingCaptureBytes = 64L * 1024 * 1024;
     private readonly ClipboardStore _store;
+    private readonly ClipboardPrivacyPolicy _privacyPolicy = new();
     private readonly Action<Exception> _log;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _saveTimer;
@@ -80,12 +81,17 @@ internal sealed class ClipboardService : IDisposable
         }
     }
 
-    public void UpdatePolicy(int maxEntries, int retentionDays)
+    public void UpdatePolicy(int maxEntries, int retentionDays, int imageRetentionDays = 0)
     {
-        _store.UpdatePolicy(maxEntries, retentionDays);
+        _store.UpdatePolicy(maxEntries, retentionDays, imageRetentionDays);
         ScheduleSave();
         Changed?.Invoke();
     }
+
+    public void UpdateExcludedApps(IEnumerable<string>? apps) => _privacyPolicy.SetExcludedApps(apps);
+    public void PauseCapture(TimeSpan duration) => _privacyPolicy.Pause(duration, DateTimeOffset.UtcNow);
+    public void ResumeCapture() => _privacyPolicy.Resume();
+    public TimeSpan GetRemainingPause() => _privacyPolicy.RemainingPause(DateTimeOffset.UtcNow);
 
     public IReadOnlyList<ClipboardEntry> Query(string? query, ClipboardFilterKind filter = ClipboardFilterKind.All, int limit = 200)
     {
@@ -210,6 +216,20 @@ internal sealed class ClipboardService : IDisposable
     /// </summary>
     public bool PublishCapturedImage(byte[] pngBytes, BitmapSource source, string sourceApp = "QBox 截图")
     {
+        var tempEntry = new ClipboardEntry
+        {
+            Id = "temp",
+            Kind = ClipboardEntryKind.Image,
+            Hash = "temp",
+            Summary = "图片"
+        };
+        if (_privacyPolicy.ShouldSkipHistory(sourceApp, DateTimeOffset.UtcNow))
+        {
+            var dibOnly = EncodeDib(source);
+            var skipWritten = NativeClipboard.WriteEntry(tempEntry, _store, false, out var skipSeq, _ => dibOnly, _hwnd, pngBytes);
+            if (skipWritten) _lastObservedSequence = _suppressedSequence = skipSeq;
+            return skipWritten;
+        }
         var entry = _store.Add(new ClipboardCapture(
             ClipboardEntryKind.Image,
             ImageBytes: pngBytes,
@@ -242,6 +262,8 @@ internal sealed class ClipboardService : IDisposable
         if (status != ClipboardWriteStatus.Written) return status;
         _suppressedSequence = seq;
         _lastObservedSequence = seq;
+        if (_privacyPolicy.ShouldSkipHistory(sourceApp, DateTimeOffset.UtcNow))
+            return ClipboardWriteStatus.Written;
         var entry = _store.Add(new ClipboardCapture(
             ClipboardEntryKind.Text,
             Text: text,
@@ -417,6 +439,8 @@ internal sealed class ClipboardService : IDisposable
             }
             try
             {
+                if (_privacyPolicy.ShouldSkipHistory(raw.SourceApp, DateTimeOffset.UtcNow))
+                    continue;
                 var capture = ConvertSnapshot(raw);
                 if (capture != null && _store.Add(capture) != null)
                 {

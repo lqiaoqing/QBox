@@ -618,6 +618,51 @@ internal static class ClipboardChecks
             }
             finally { DeleteDir(root); }
         });
+
+        checks.Run("剪贴板隐私策略支持应用排除、限时暂停、图片独立保留期与时间范围清理", () =>
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 25, 0, 0, 0, TimeSpan.Zero));
+            var policy = new ClipboardPrivacyPolicy();
+            policy.SetExcludedApps(["KeePass.exe", "1Password"]);
+            True(policy.ShouldSkipHistory("keepass", clock.GetUtcNow()));
+            True(policy.ShouldSkipHistory("1password.exe", clock.GetUtcNow()));
+            True(!policy.ShouldSkipHistory("notepad", clock.GetUtcNow()));
+
+            policy.Pause(TimeSpan.FromMinutes(15), clock.GetUtcNow());
+            True(policy.IsPaused(clock.GetUtcNow()));
+            True(policy.ShouldSkipHistory("notepad", clock.GetUtcNow()));
+            clock.Advance(TimeSpan.FromMinutes(16));
+            True(!policy.IsPaused(clock.GetUtcNow()));
+            policy.Pause(TimeSpan.FromMinutes(10), clock.GetUtcNow());
+            policy.Resume();
+            True(!policy.IsPaused(clock.GetUtcNow()));
+
+            True(ClipboardPrivacyPolicy.IsLikelySensitive("Bearer eyJhbGciOiJIUzI1NiJ9"));
+            True(!ClipboardPrivacyPolicy.IsLikelySensitive("普通备忘文字"));
+
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root, maxEntries: 100, retentionDays: 30, timeProvider: clock);
+                store.UpdatePolicy(100, retentionDays: 30, imageRetentionDays: 2);
+                var pinned = store.Add(new(ClipboardEntryKind.Text, Text: "置顶保留"))!;
+                store.TogglePin(pinned.Id);
+                store.Add(new(ClipboardEntryKind.Text, Text: "普通文本"));
+                store.Add(new(ClipboardEntryKind.Image, ImageBytes: [137, 80, 78, 71, 1, 2, 3, 4], ImageWidth: 2, ImageHeight: 2));
+
+                // 预览时间范围清理不实际删除且保留置顶
+                var dry = store.PruneByTimeRange(clock.GetUtcNow().AddMinutes(-1), clock.GetUtcNow().AddMinutes(1), keepPinned: true, dryRun: true);
+                Equal(2, dry.Count);
+                Equal(3, store.Count);
+
+                // 3 天后图片按独立保留期淘汰，普通文本仍在
+                clock.Advance(TimeSpan.FromDays(3));
+                True(store.PruneExpired());
+                Equal(2, store.Count);
+                Equal(0, store.Query(null, ClipboardFilterKind.Image).Count);
+            }
+            finally { DeleteDir(root); }
+        });
     }
 
     private static string CreateTempDir()
