@@ -41,6 +41,76 @@ public static class NativeClipboard
 
     public static uint GetSequenceNumber() => GetClipboardSequenceNumber();
 
+    /// <summary>
+    /// 锁内快速拷贝的系统剪贴板原始载荷，便于在释放系统剪贴板锁后于后台线程执行图像编码。
+    /// </summary>
+    public sealed record RawClipboardSnapshot(
+        ClipboardEntryKind Kind,
+        string? Text = null,
+        byte[]? HtmlBytes = null,
+        byte[]? PngBytes = null,
+        byte[]? DibBytes = null,
+        string[]? Files = null,
+        string? SourceApp = null)
+    {
+        public long EstimatedBytes =>
+            (HtmlBytes?.LongLength ?? 0) +
+            (PngBytes?.LongLength ?? 0) +
+            (DibBytes?.LongLength ?? 0) +
+            (Text != null ? Text.Length * 2L : 0);
+    }
+
+    /// <summary>
+    /// 仅在系统剪贴板锁内读取原始字节并立刻释放锁，避免大图编解码阻塞系统剪贴板或其他应用。
+    /// </summary>
+    public static RawClipboardSnapshot? ReadRawSnapshot()
+    {
+        if (!TryOpenClipboard()) return null;
+        try
+        {
+            if (IsIgnoredSnapshot()) return null;
+
+            var sourceApp = TryGetSourceAppName();
+            if (IsClipboardFormatAvailable(CfHDrop))
+            {
+                var files = ReadDropFiles();
+                if (files is { Length: > 0 })
+                    return new(ClipboardEntryKind.Files, Files: files, SourceApp: sourceApp);
+            }
+
+            if (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
+            {
+                var pngBytes = ReadGlobalBytes(CfPng);
+                if (pngBytes is { Length: > 24 })
+                    return new(ClipboardEntryKind.Image, PngBytes: pngBytes, SourceApp: sourceApp);
+            }
+
+            if (IsClipboardFormatAvailable(CfDib) || IsClipboardFormatAvailable(CfDibV5))
+            {
+                var dibBytes = ReadGlobalBytes(IsClipboardFormatAvailable(CfDib) ? CfDib : CfDibV5);
+                if (dibBytes is { Length: > 0 })
+                    return new(ClipboardEntryKind.Image, DibBytes: dibBytes, SourceApp: sourceApp);
+            }
+
+            var plainText = IsClipboardFormatAvailable(CfUnicodeText) ? ReadUnicodeText() : null;
+            if (CfHtml != 0 && IsClipboardFormatAvailable(CfHtml))
+            {
+                var htmlBytes = ReadGlobalBytes(CfHtml, trimNullTerminator: true);
+                if (htmlBytes is { Length: > 0 })
+                    return new(ClipboardEntryKind.Html, Text: plainText, HtmlBytes: htmlBytes, SourceApp: sourceApp);
+            }
+
+            if (!string.IsNullOrWhiteSpace(plainText))
+                return new(ClipboardEntryKind.Text, Text: plainText, SourceApp: sourceApp);
+
+            return null;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
     public static ClipboardCapture? ReadCapture(Func<byte[], (byte[] Png, int Width, int Height)?>? dibToPng = null)
     {
         if (!TryOpenClipboard()) return null;

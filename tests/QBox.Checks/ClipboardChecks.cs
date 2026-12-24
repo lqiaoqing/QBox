@@ -582,6 +582,42 @@ internal static class ClipboardChecks
             queue.Clear();
             True(!queue.IsActive);
         });
+
+        checks.Run("剪贴板30轮混合长文本与图片按采集顺序入库并重启一致", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 24, 0, 0, 0, TimeSpan.Zero));
+                var store = new ClipboardStore(root, maxEntries: 200, retentionDays: 30, timeProvider: clock);
+                var expectedLast = "";
+                for (var i = 0; i < 30; i++)
+                {
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    var text = i % 3 == 0 ? $"LONG-{i}-" + new string('X', 8000) : $"ITEM-{i}";
+                    store.Add(new(ClipboardEntryKind.Text, Text: text));
+                    expectedLast = text;
+                    if (i % 5 == 0)
+                    {
+                        clock.Advance(TimeSpan.FromMilliseconds(100));
+                        var img = new byte[1024];
+                        img[0] = 0x89; img[1] = 0x50; img[2] = 0x4E; img[3] = 0x47;
+                        img[16] = (byte)(i + 1);
+                        store.Add(new(ClipboardEntryKind.Image, ImageBytes: img, ImageWidth: 64, ImageHeight: 64));
+                        expectedLast = "";
+                    }
+                }
+                store.Save();
+
+                var reopened = new ClipboardStore(root, maxEntries: 200, retentionDays: 30, timeProvider: clock);
+                reopened.Load();
+                Equal(36, reopened.Count);
+                var top = reopened.Query(null)[0];
+                if (expectedLast.Length == 0) Equal(ClipboardEntryKind.Image, top.Kind);
+                else Equal(expectedLast, reopened.ReadText(top));
+            }
+            finally { DeleteDir(root); }
+        });
     }
 
     private static string CreateTempDir()

@@ -15,12 +15,18 @@ namespace QBox.Desktop;
 internal sealed class ClipboardService : IDisposable
 {
     private const int ThumbnailCacheLimit = 64;
+    private const int MaxPendingCaptureCount = 16;
+    private const long MaxPendingCaptureBytes = 64L * 1024 * 1024;
     private readonly ClipboardStore _store;
     private readonly Action<Exception> _log;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _pruneTimer;
     private readonly Lock _cacheGate = new();
+    private readonly Lock _captureQueueGate = new();
+    private readonly Queue<NativeClipboard.RawClipboardSnapshot> _pendingCaptures = new();
+    private long _pendingCaptureBytes;
+    private Task? _captureWorker;
     private readonly Dictionary<string, ImageSource> _thumbnails = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _thumbnailOrder = [];
     private HwndSource? _hwndSource;
@@ -162,12 +168,14 @@ internal sealed class ClipboardService : IDisposable
 
     public async Task<ClipboardExportResult> ExportArchiveAsync(string archivePath, bool pinnedOnly = false)
     {
+        await DrainPendingCapturesAsync();
         FlushSave();
         return await Task.Run(() => _store.ExportArchive(archivePath, pinnedOnly));
     }
 
     public async Task<ClipboardImportResult> ImportArchiveAsync(string archivePath)
     {
+        await DrainPendingCapturesAsync();
         FlushSave();
         var result = await Task.Run(() => _store.ImportArchive(archivePath));
         ReleaseIdleCache();
@@ -373,18 +381,95 @@ internal sealed class ClipboardService : IDisposable
     {
         try
         {
-            var capture = NativeClipboard.ReadCapture(DibToPng);
-            if (capture == null) return;
-            // 图片编码已在读取时完成，文本直接入库、落盘在后台防抖执行，避免阻塞消息循环。
-            if (_store.Add(capture) != null)
+            // 仅在系统剪贴板锁内快速读取原始字节，图像编解码与入库按采集顺序在后台单线程完成。
+            var raw = NativeClipboard.ReadRawSnapshot();
+            if (raw == null) return;
+            var estimated = raw.EstimatedBytes;
+            lock (_captureQueueGate)
             {
-                ScheduleSave();
-                Changed?.Invoke();
+                if (_pendingCaptures.Count >= MaxPendingCaptureCount || _pendingCaptureBytes + estimated > MaxPendingCaptureBytes)
+                {
+                    _log(new InvalidOperationException("剪贴板后台处理队列已满，已跳过当前采集以控制内存占用。"));
+                    return;
+                }
+                _pendingCaptures.Enqueue(raw);
+                _pendingCaptureBytes += estimated;
+                if (_captureWorker == null || _captureWorker.IsCompleted)
+                    _captureWorker = Task.Run(ProcessPendingCaptures);
             }
         }
         catch (Exception error)
         {
             _log(error);
+        }
+    }
+
+    private void ProcessPendingCaptures()
+    {
+        while (true)
+        {
+            NativeClipboard.RawClipboardSnapshot raw;
+            lock (_captureQueueGate)
+            {
+                if (_pendingCaptures.Count == 0) return;
+                raw = _pendingCaptures.Dequeue();
+                _pendingCaptureBytes = Math.Max(0, _pendingCaptureBytes - raw.EstimatedBytes);
+            }
+            try
+            {
+                var capture = ConvertSnapshot(raw);
+                if (capture != null && _store.Add(capture) != null)
+                {
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        ScheduleSave();
+                        Changed?.Invoke();
+                    });
+                }
+            }
+            catch (Exception error)
+            {
+                _log(error);
+            }
+        }
+    }
+
+    private static ClipboardCapture? ConvertSnapshot(NativeClipboard.RawClipboardSnapshot raw)
+    {
+        switch (raw.Kind)
+        {
+            case ClipboardEntryKind.Files when raw.Files is { Length: > 0 }:
+                return new(ClipboardEntryKind.Files, Files: raw.Files, SourceApp: raw.SourceApp);
+            case ClipboardEntryKind.Html when raw.HtmlBytes is { Length: > 0 }:
+                return new(ClipboardEntryKind.Html, Text: raw.Text, HtmlBytes: raw.HtmlBytes, SourceApp: raw.SourceApp);
+            case ClipboardEntryKind.Text when !string.IsNullOrWhiteSpace(raw.Text):
+                return new(ClipboardEntryKind.Text, Text: raw.Text, SourceApp: raw.SourceApp);
+            case ClipboardEntryKind.Image when raw.PngBytes is { Length: > 24 }:
+                if (raw.PngBytes[0] == 0x89 && raw.PngBytes[1] == 0x50 && raw.PngBytes[2] == 0x4E && raw.PngBytes[3] == 0x47)
+                {
+                    var w = BinaryPrimitives.ReadInt32BigEndian(raw.PngBytes.AsSpan(16, 4));
+                    var h = BinaryPrimitives.ReadInt32BigEndian(raw.PngBytes.AsSpan(20, 4));
+                    if (w > 0 && h > 0)
+                        return new(ClipboardEntryKind.Image, ImageBytes: raw.PngBytes, ImageWidth: w, ImageHeight: h, SourceApp: raw.SourceApp);
+                }
+                return null;
+            case ClipboardEntryKind.Image when raw.DibBytes is { Length: > 0 }:
+                if (DibToPng(raw.DibBytes) is { Png.Length: > 0 } converted)
+                    return new(ClipboardEntryKind.Image, ImageBytes: converted.Png, ImageWidth: converted.Width, ImageHeight: converted.Height, SourceApp: raw.SourceApp);
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    private async Task DrainPendingCapturesAsync()
+    {
+        Task? worker;
+        lock (_captureQueueGate) worker = _captureWorker;
+        if (worker != null && !worker.IsCompleted)
+        {
+            try { await worker.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { }
         }
     }
 
@@ -491,6 +576,14 @@ internal sealed class ClipboardService : IDisposable
     public void Dispose()
     {
         _pruneTimer.Stop();
+        Task? worker;
+        lock (_captureQueueGate) worker = _captureWorker;
+        if (worker != null && !worker.IsCompleted)
+        {
+            try { worker.Wait(TimeSpan.FromSeconds(5)); }
+            catch (AggregateException) { }
+            _dirty = true;
+        }
         FlushSave();
         _saveTimer.Stop();
         if (_listening && _hwnd != 0)
