@@ -509,6 +509,92 @@ public sealed class ClipboardStore
         return File.Exists(path) ? path : null;
     }
 
+    /// <summary>
+    /// 只读导出剪贴板归档：直接读取磁盘 index.json 与 blobs，绝不触发裁剪、回写或孤儿清理，用于统一备份与恢复点。
+    /// </summary>
+    public static ClipboardExportResult ExportArchiveReadOnly(string clipboardDirectory, string archivePath, bool pinnedOnly = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(clipboardDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
+
+        var dir = Path.GetFullPath(clipboardDirectory);
+        var indexPath = Path.Combine(dir, "index.json");
+        var blobsDir = Path.Combine(dir, "blobs");
+        ClipboardEntry[] entries;
+        if (!File.Exists(indexPath))
+        {
+            entries = [];
+        }
+        else
+        {
+            var snapshot = JsonSerializer.Deserialize<ClipboardIndexSnapshot>(File.ReadAllBytes(indexPath), JsonOptions);
+            if (snapshot is not { Version: 1, Entries: not null } ||
+                snapshot.Entries.Any(entry => entry == null || !IsValidEntry(entry) || entry.Summary == null))
+                throw new InvalidDataException("剪贴板索引无效，已中止只读导出。");
+            entries = (pinnedOnly ? snapshot.Entries.Where(e => e.IsPinned) : snapshot.Entries).ToArray();
+        }
+
+        var missingCount = 0;
+        foreach (var item in entries)
+        {
+            if (item.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html)
+            {
+                if (item.InlineText == null && !IsBlobPresentAt(blobsDir, item.TextBlobName)) missingCount++;
+                else if (item.Kind == ClipboardEntryKind.Html && !IsBlobPresentAt(blobsDir, item.PayloadBlobName)) missingCount++;
+            }
+            else if (item.Kind == ClipboardEntryKind.Image && !IsBlobPresentAt(blobsDir, item.PayloadBlobName)) missingCount++;
+            else if (item.Kind == ClipboardEntryKind.Files && (item.Files == null || item.Files.Length == 0)) missingCount++;
+        }
+        if (missingCount > 0)
+            throw new InvalidDataException($"只读导出中止：有 {missingCount} 条记录缺少正文或附件文件，已保留原备份。");
+
+        var fullTarget = Path.GetFullPath(archivePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullTarget)!);
+        var temporary = fullTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                var indexEntry = zip.CreateEntry("index.json", CompressionLevel.Optimal);
+                using (var entryStream = indexEntry.Open())
+                    JsonSerializer.Serialize(entryStream, new ClipboardIndexSnapshot(1, entries), JsonOptions);
+
+                var writtenBlobs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in entries)
+                {
+                    AddBlobFromDirectory(zip, blobsDir, item.TextBlobName, writtenBlobs);
+                    AddBlobFromDirectory(zip, blobsDir, item.PayloadBlobName, writtenBlobs);
+                }
+            }
+            VerifyArchiveFile(temporary, entries.Length);
+            File.Move(temporary, fullTarget, overwrite: true);
+            return new(entries.Length, entries.Count(e => e.IsPinned));
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+            {
+                try { File.Delete(temporary); } catch (IOException) { }
+            }
+        }
+    }
+
+    private static bool IsBlobPresentAt(string blobsDirectory, string? blobName) =>
+        IsSafeBlobName(blobName) && File.Exists(Path.Combine(blobsDirectory, blobName!));
+
+    private static void AddBlobFromDirectory(ZipArchive zip, string blobsDirectory, string? blobName, HashSet<string> writtenBlobs)
+    {
+        if (!IsSafeBlobName(blobName) || !writtenBlobs.Add(blobName!)) return;
+        var path = Path.Combine(blobsDirectory, blobName!);
+        if (!File.Exists(path))
+            throw new InvalidDataException($"缺少正文或附件文件：{blobName}");
+        var entry = zip.CreateEntry("blobs/" + blobName, CompressionLevel.Optimal);
+        using var source = File.OpenRead(path);
+        using var dest = entry.Open();
+        source.CopyTo(dest);
+    }
+
     public ClipboardExportResult ExportArchive(string archivePath, bool pinnedOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);

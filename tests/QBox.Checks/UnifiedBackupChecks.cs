@@ -80,5 +80,74 @@ internal static class UnifiedBackupChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("统一备份只读导出520条不修改源库，设置双向白名单合并且无执行项不报成功", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-ubackup-r2-" + Guid.NewGuid().ToString("N"));
+            var srcClip = Path.Combine(root, "src-clip");
+            var archive = Path.Combine(root, "backup-520.qboxbak");
+            var recovery = Path.Combine(root, "recovery");
+            var settingsTarget = Path.Combine(root, "target-settings.json");
+            Directory.CreateDirectory(root);
+            try
+            {
+                // F03/R2：以 1000 条、365 天策略写入 520 条唯一文本
+                var store = new ClipboardStore(srcClip, maxEntries: 1000, retentionDays: 365);
+                for (var i = 0; i < 520; i++)
+                    store.Add(new(ClipboardEntryKind.Text, Text: $"ENTRY-{i:D4}"));
+                store.Save();
+
+                var indexPath = Path.Combine(srcClip, "index.json");
+                var hashBefore = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(indexPath)));
+                using (var docBefore = JsonDocument.Parse(File.ReadAllBytes(indexPath)))
+                    Equal(520, docBefore.RootElement.GetProperty("entries").GetArrayLength());
+
+                var rawSettings = new Dictionary<string, JsonElement>
+                {
+                    ["appearance"] = JsonSerializer.SerializeToElement("dark"),
+                    ["notesDraft"] = JsonSerializer.SerializeToElement("私密草稿"),
+                    ["notesStorageDirectory"] = JsonSerializer.SerializeToElement(@"D:\SecretNotes"),
+                    ["notesSyncEnabled"] = JsonSerializer.SerializeToElement(true),
+                    ["unknownCustomKey"] = JsonSerializer.SerializeToElement("should-not-export")
+                };
+                var manifest = UnifiedBackupCenter.ExportBackup(archive, new("2.5.1", srcClip, null, rawSettings));
+                Equal(520, manifest.Modules.Single(m => m.ModuleId == "clipboard").RecordCount);
+
+                // 源 index.json 字节摘要与条数必须完全不变
+                var hashAfter = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(indexPath)));
+                Equal(hashBefore, hashAfter);
+
+                // F04/R2：无任何目标路径时不得报成功
+                var noTarget = UnifiedBackupCenter.RestoreBackup(archive, new(null, null, null, recovery));
+                True(!noTarget.Succeeded);
+
+                // F04/R2：合并恢复保留目标机 API Key、索引目录、设备别名与未知键
+                File.WriteAllText(settingsTarget, """
+                {
+                  "appearance": "light",
+                  "translateDeepLApiKey": "LOCAL-KEY-999",
+                  "indexDirectory": "D:\\LocalIndex",
+                  "notesSyncDeviceAlias": "本机B",
+                  "localUnknownField": "keep-me"
+                }
+                """);
+                var merged = UnifiedBackupCenter.RestoreBackup(archive, new(null, null, settingsTarget, recovery));
+                True(merged.Succeeded);
+                using var mergedDoc = JsonDocument.Parse(File.ReadAllBytes(settingsTarget));
+                var mRoot = mergedDoc.RootElement;
+                Equal("dark", mRoot.GetProperty("appearance").GetString());
+                Equal("LOCAL-KEY-999", mRoot.GetProperty("translateDeepLApiKey").GetString());
+                Equal(@"D:\LocalIndex", mRoot.GetProperty("indexDirectory").GetString());
+                Equal("本机B", mRoot.GetProperty("notesSyncDeviceAlias").GetString());
+                Equal("keep-me", mRoot.GetProperty("localUnknownField").GetString());
+                True(!mRoot.TryGetProperty("notesDraft", out _));
+                True(!mRoot.TryGetProperty("notesStorageDirectory", out _));
+                True(!mRoot.TryGetProperty("unknownCustomKey", out _));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

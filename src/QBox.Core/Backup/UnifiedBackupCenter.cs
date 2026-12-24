@@ -73,18 +73,37 @@ public static class UnifiedBackupCenter
         "运行日志"
     ];
 
-    private static readonly HashSet<string> ForbiddenSettingsKeys = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// 双向严格白名单：仅允许可跨设备安全迁移的外观与交互偏好，导出与导入均强制过滤。
+    /// </summary>
+    private static readonly HashSet<string> AllowedPortableSettingsKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "translateDeepLApiKey",
-        "translateOpenAiApiKey",
-        "notesSyncDeviceAlias",
-        "indexDirectory",
-        "clipboardQuickLeft",
-        "clipboardQuickTop",
-        "translateQuickLeft",
-        "translateQuickTop",
-        "notesQuickLeft",
-        "notesQuickTop"
+        "appearance",
+        "resultShortcuts",
+        "clipboardMaxEntries",
+        "clipboardRetentionDays",
+        "clipboardImageRetentionDays",
+        "clipboardExcludedApps",
+        "captureHistoryMaxEntries",
+        "useEnhancedOcrEngine",
+        "translateGrabSelection",
+        "translateAllowOnline",
+        "translatePrimaryEngine",
+        "translateCompareEngine",
+        "translateCompareEnabled",
+        "translateIdleMinutes",
+        "translateOfflineBackend",
+        "dialogJumpEnabled",
+        "dialogJumpShowBar",
+        "dialogJumpFileAction",
+        "radialMenuEnabled",
+        "radialMenuControlKey",
+        "radialMenuHoldMilliseconds",
+        "radialMenuAnimationEnabled",
+        "radialMenuOrder",
+        "radialMenuHidden",
+        "notesSidebarCollapsed",
+        "pinnedToolCommands"
     };
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -94,7 +113,7 @@ public static class UnifiedBackupCenter
         var result = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in rawSettings)
         {
-            if (ForbiddenSettingsKeys.Contains(key)) continue;
+            if (!AllowedPortableSettingsKeys.Contains(key)) continue;
             result[key] = value.Clone();
         }
         return result;
@@ -118,9 +137,8 @@ public static class UnifiedBackupCenter
             if (!string.IsNullOrWhiteSpace(request.ClipboardDir) && Directory.Exists(request.ClipboardDir))
             {
                 var clipZip = Path.Combine(staging, "clipboard.qboxclip");
-                var store = new ClipboardStore(request.ClipboardDir);
-                store.Load();
-                var exported = store.ExportArchive(clipZip, pinnedOnly: false);
+                // 使用只读快照导出，绝不触发默认策略裁剪或修改源库 index.json / blobs。
+                var exported = ClipboardStore.ExportArchiveReadOnly(request.ClipboardDir, clipZip, pinnedOnly: false);
                 var bytes = File.ReadAllBytes(clipZip);
                 modules.Add(new("clipboard", "clipboard.qboxclip", exported.TotalCount, bytes.LongLength, Sha256Hex(bytes)));
             }
@@ -264,9 +282,8 @@ public static class UnifiedBackupCenter
                             if (Directory.Exists(request.ClipboardTargetDir))
                             {
                                 var bak = Path.Combine(recoveryDir, "clipboard-before.qboxclip");
-                                var oldStore = new ClipboardStore(request.ClipboardTargetDir);
-                                oldStore.Load();
-                                oldStore.ExportArchive(bak);
+                                // 恢复点同样使用只读导出，禁止破坏现有源库。
+                                ClipboardStore.ExportArchiveReadOnly(request.ClipboardTargetDir, bak);
                             }
                             var targetStore = new ClipboardStore(request.ClipboardTargetDir);
                             targetStore.Load();
@@ -283,8 +300,8 @@ public static class UnifiedBackupCenter
 
                         case "settings" when !string.IsNullOrWhiteSpace(request.SettingsTargetPath):
                             BackupFileIfExists(request.SettingsTargetPath, Path.Combine(recoveryDir, "settings.before.json"));
-                            CopyAtomic(stagedFile, request.SettingsTargetPath);
-                            reports.Add(new(mod.ModuleId, UnifiedRestoreModuleStatus.Succeeded, "可移植设置已恢复（凭据与设备身份已保留）"));
+                            MergePortableSettingsFile(stagedFile, request.SettingsTargetPath);
+                            reports.Add(new(mod.ModuleId, UnifiedRestoreModuleStatus.Succeeded, "可移植设置已按白名单合并（本机凭据、设备身份与未知字段已保留）"));
                             break;
 
                         default:
@@ -299,11 +316,52 @@ public static class UnifiedBackupCenter
             }
 
             var anyFailed = reports.Any(r => r.Status == UnifiedRestoreModuleStatus.Failed);
-            return new(!anyFailed, recoveryDir, reports.ToArray(), anyFailed ? "部分模块恢复失败，未成功模块保留原数据。" : null);
+            var anySucceeded = reports.Any(r => r.Status == UnifiedRestoreModuleStatus.Succeeded);
+            var overallOk = !anyFailed && anySucceeded;
+            var errorMessage = anyFailed
+                ? "部分模块恢复失败，未成功模块保留原数据。"
+                : (!anySucceeded ? "未实际执行任何模块恢复（请确认已勾选模块并提供目标路径）。" : null);
+            return new(overallOk, recoveryDir, reports.ToArray(), errorMessage);
         }
         finally
         {
             if (Directory.Exists(staging)) try { Directory.Delete(staging, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static void MergePortableSettingsFile(string stagedSettingsPath, string targetSettingsPath)
+    {
+        var incomingRaw = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllBytes(stagedSettingsPath), JsonOptions) ?? [];
+        // 导入旧包或外部包时再次执行白名单过滤，防止非可移植字段混入本机配置。
+        var incoming = FilterPortableSettings(incomingRaw);
+
+        var merged = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (File.Exists(targetSettingsPath))
+        {
+            var existing = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllBytes(targetSettingsPath), JsonOptions);
+            if (existing != null)
+            {
+                foreach (var (k, v) in existing)
+                    merged[k] = v.Clone();
+            }
+        }
+        foreach (var (k, v) in incoming)
+            merged[k] = v.Clone();
+
+        var fullTarget = Path.GetFullPath(targetSettingsPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullTarget)!);
+        var temp = fullTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(merged, JsonOptions);
+            File.WriteAllBytes(temp, bytes);
+            // 读回校验 JSON 合法性后再原子替换本机配置文件。
+            using var _ = JsonDocument.Parse(File.ReadAllBytes(temp));
+            File.Move(temp, fullTarget, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) try { File.Delete(temp); } catch (IOException) { }
         }
     }
 
