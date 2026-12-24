@@ -137,7 +137,20 @@ public partial class MainWindow
             }
             else
             {
-                emptyMessage = "将在下一步接入工具命令检索";
+                var pinned = _settings.PinnedToolCommands;
+                var cmds = ToolCommandCatalog.Search(query, pinned);
+                var pinnedSet = pinned is { Length: > 0 } ? new HashSet<string>(pinned, StringComparer.Ordinal) : null;
+                foreach (var cmd in cmds)
+                {
+                    var label = pinnedSet != null && pinnedSet.Contains(cmd.Id) ? $"★ {cmd.Title}" : cmd.Title;
+                    var candidate = new SearchCandidate(
+                        "cmd:" + cmd.Id,
+                        label,
+                        cmd.Id,
+                        SearchItemKind.Application);
+                    items.Add(new SearchHit(candidate, new MatchResult(true, 100, []), RankGroup.Ordinary, default));
+                }
+                if (items.Count == 0) emptyMessage = "未找到匹配的工具命令";
             }
         }
         catch (OperationCanceledException) { return; }
@@ -193,6 +206,17 @@ public partial class MainWindow
                 new("复制速记正文", valid, () => CopyUnifiedNoteContent(storageDir, cardId))
             ];
         }
+        if (candidate.Id.StartsWith("cmd:", StringComparison.Ordinal))
+        {
+            var cmdId = candidate.Target;
+            var registered = ToolCommandCatalog.IsRegistered(cmdId);
+            var isPinned = _settings.PinnedToolCommands?.Contains(cmdId, StringComparer.Ordinal) == true;
+            return
+            [
+                new("运行工具命令 (Enter)", registered, () => ExecuteToolCommand(cmdId)),
+                new(isPinned ? "取消固定常用" : "固定为常用", registered, () => TogglePinToolCommand(cmdId))
+            ];
+        }
         return null;
     }
 
@@ -207,6 +231,11 @@ public partial class MainWindow
         {
             var (storageDir, cardId) = SplitNoteTarget(candidate.Target);
             OpenUnifiedNoteCard(storageDir, cardId);
+            return true;
+        }
+        if (candidate.Id.StartsWith("cmd:", StringComparison.Ordinal))
+        {
+            ExecuteToolCommand(candidate.Target);
             return true;
         }
         return false;
@@ -262,6 +291,67 @@ public partial class MainWindow
             return;
         }
         CopyTextNotice(card.Content, "已复制速记正文");
+    }
+
+    private void ExecuteToolCommand(string commandId)
+    {
+        if (!ToolCommandCatalog.IsRegistered(commandId))
+        {
+            _notice = "未注册的工具命令，已拒绝执行";
+            RefreshStatus();
+            return;
+        }
+        switch (commandId)
+        {
+            case "capture":
+                if (_capture == null) { _notice = "截图服务不可用"; RefreshStatus(); return; }
+                _capture.StartCapture();
+                break;
+            case "pin-clipboard":
+                if (_capture == null) { _notice = "贴图服务不可用"; RefreshStatus(); return; }
+                _capture.PinFromClipboard();
+                break;
+            case "clipboard":
+                if (_clipboard == null) { _notice = "剪贴板服务不可用"; RefreshStatus(); return; }
+                ToggleClipboard();
+                break;
+            case "translate":
+                OpenTranslateWithText("");
+                break;
+            case "notes":
+                if (_notes == null) { _notice = "速记服务不可用"; RefreshStatus(); return; }
+                ToggleNotes();
+                break;
+            case "desktop-organize":
+                if (_desktopOrganizer == null) { _notice = "桌面整理服务不可用"; RefreshStatus(); return; }
+                _desktopOrganizer.ToggleArrangement();
+                break;
+            case "settings":
+                ExpandSettingsToWorkbench();
+                break;
+        }
+    }
+
+    private void TogglePinToolCommand(string commandId)
+    {
+        if (!ToolCommandCatalog.IsRegistered(commandId)) return;
+        var current = (_settings.PinnedToolCommands ?? []).ToList();
+        if (!current.Remove(commandId)) current.Insert(0, commandId);
+        _settings = _settings with { PinnedToolCommands = current.ToArray() };
+        SaveSettings();
+        _ = SearchAsync();
+    }
+
+    private void ExpandSettingsToWorkbench()
+    {
+        var wasVisible = IsVisible;
+        if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
+        _chrome.TryExpandToFull();
+        SetPage("Settings");
+        ApplyChromeAfterKindChange();
+        if (!wasVisible) PlaceWindow(true);
+        WindowState = WindowState.Normal;
+        ActivateWindow();
     }
 
     private static (string StorageDir, string CardId) SplitNoteTarget(string target)

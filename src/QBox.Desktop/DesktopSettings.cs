@@ -85,7 +85,8 @@ public sealed record DesktopSettings(
     string? LastPromptedUpdateVersion = null,
     bool NotesSyncEnabled = false,
     string NotesSyncDeviceAlias = "电脑 A",
-    string? PreferredEditorPath = null);
+    string? PreferredEditorPath = null,
+    string[]? PinnedToolCommands = null);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null,
