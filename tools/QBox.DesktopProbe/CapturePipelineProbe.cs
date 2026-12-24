@@ -104,6 +104,18 @@ internal static class CapturePipelineProbe
             }
             finally { saveDir.Delete(recursive: true); }
 
+            // 验证受保护 OCR 复制在序列号不一致时返回 SkippedConflict 且不覆盖系统剪贴板。
+            using (var guardService = (CaptureService)Activator.CreateInstance(type, [null, (Func<string?>)(() => null),
+                (Action<Exception>)errors.Add, 30, root.FullName, null, null, null])!)
+            {
+                var wrongSeq = unchecked(QBox.Windows.Clipboard.NativeClipboard.GetSequenceNumber() + 12345u);
+                var conflict = guardService.CopyOcrTextGuarded("不应覆盖", wrongSeq);
+                if (conflict != QBox.Windows.Clipboard.ClipboardWriteStatus.SkippedConflict)
+                    throw new InvalidDataException($"预期 SkippedConflict，实际 {conflict}");
+                if (guardService.CopyOcrTextGuarded("   ", null) != QBox.Windows.Clipboard.ClipboardWriteStatus.Failed)
+                    throw new InvalidDataException("空 OCR 文本不应返回成功");
+            }
+
             Console.WriteLine("Capture pipeline and OCR selection checks passed");
         }
         finally { root.Delete(recursive: true); }

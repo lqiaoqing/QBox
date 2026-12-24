@@ -7,6 +7,16 @@ using QBox.Core.Clipboard;
 namespace QBox.Windows.Clipboard;
 
 /// <summary>
+/// 剪贴板受保护写入结果，用于避免 OCR 等异步结果覆盖用户新复制的内容或误报成功。
+/// </summary>
+public enum ClipboardWriteStatus
+{
+    Written = 0,
+    SkippedConflict = 1,
+    Failed = 2
+}
+
+/// <summary>
 /// 封装 Win32 剪贴板监听、隐私格式过滤、内容采集与回放写入。
 /// </summary>
 public static class NativeClipboard
@@ -72,6 +82,33 @@ public static class NativeClipboard
                 return new(ClipboardEntryKind.Text, Text: plainText, SourceApp: sourceApp);
 
             return null;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    /// <summary>
+    /// 在同一次剪贴板锁内核对序列号并写入纯文本；若序列号已变化则不清空原内容并返回 SkippedConflict。
+    /// </summary>
+    public static ClipboardWriteStatus TryWriteText(
+        string text,
+        nint ownerHwnd,
+        out uint sequenceAfterWrite,
+        uint? expectedSequence = null)
+    {
+        sequenceAfterWrite = 0;
+        if (string.IsNullOrEmpty(text) || ownerHwnd == 0 || !TryOpenClipboard(ownerHwnd))
+            return ClipboardWriteStatus.Failed;
+        try
+        {
+            if (expectedSequence.HasValue && GetClipboardSequenceNumber() != expectedSequence.Value)
+                return ClipboardWriteStatus.SkippedConflict;
+            if (!EmptyClipboard() || !SetUnicodeText(text))
+                return ClipboardWriteStatus.Failed;
+            sequenceAfterWrite = GetClipboardSequenceNumber();
+            return sequenceAfterWrite != 0 ? ClipboardWriteStatus.Written : ClipboardWriteStatus.Failed;
         }
         finally
         {

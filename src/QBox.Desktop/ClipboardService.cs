@@ -216,17 +216,29 @@ internal sealed class ClipboardService : IDisposable
     /// <summary>
     /// 将取色器等内部模块产出的文本直接入库并写入系统剪贴板。
     /// </summary>
-    public bool PublishCapturedText(string text, string sourceApp = "QBox 取色")
+    public bool PublishCapturedText(string text, string sourceApp = "QBox 取色") =>
+        PublishCapturedTextGuarded(text, sourceApp, expectedSequence: null) == ClipboardWriteStatus.Written;
+
+    /// <summary>
+    /// 受剪贴板序列号保护的文本写入：若指定 expectedSequence 且期间剪贴板已变化，则跳过写入并保留原内容。
+    /// </summary>
+    public ClipboardWriteStatus PublishCapturedTextGuarded(string text, string sourceApp = "QBox OCR", uint? expectedSequence = null)
     {
+        if (string.IsNullOrWhiteSpace(text)) return ClipboardWriteStatus.Failed;
+        var status = NativeClipboard.TryWriteText(text, _hwnd, out var seq, expectedSequence);
+        if (status != ClipboardWriteStatus.Written) return status;
+        _suppressedSequence = seq;
+        _lastObservedSequence = seq;
         var entry = _store.Add(new ClipboardCapture(
             ClipboardEntryKind.Text,
             Text: text,
             SourceApp: sourceApp));
-        if (entry == null) return false;
-        ScheduleSave();
-        var written = CopyToClipboard(entry, plainTextOnly: true);
-        Changed?.Invoke();
-        return written;
+        if (entry != null)
+        {
+            ScheduleSave();
+            Changed?.Invoke();
+        }
+        return ClipboardWriteStatus.Written;
     }
 
     internal int ThumbnailCount { get { lock (_cacheGate) return _thumbnails.Count; } }

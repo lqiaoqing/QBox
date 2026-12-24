@@ -12,6 +12,7 @@ namespace QBox.Desktop.Capture;
 internal sealed partial class CaptureService
 {
     private NativeCanvas? _native;
+    private int _quickOcrGeneration;
     internal CaptureRegionHistory Regions => _regionHistory;
     internal CapturedScreen? LoadSnapshot(CaptureHistoryEntry entry) => TryLoadHistoryScreen(entry);
     internal void LogNative(Exception error) => _log(error);
@@ -83,8 +84,19 @@ internal sealed partial class CaptureService
                     break;
                 case NativeCanvas.ActionKind.Copy: CopyBitmap(image); break;
                 case NativeCanvas.ActionKind.Quick when !_preferOpenOcrPanelOnShiftC:
+                    var startSeq = QBox.Windows.Clipboard.NativeClipboard.GetSequenceNumber();
+                    var generation = System.Threading.Interlocked.Increment(ref _quickOcrGeneration);
                     var recognized = await NativeWinRtOcr.RecognizeAsync(image);
-                    if (!_disposed && !recognized.IsEmpty) CopyOcrText(recognized.FullText);
+                    // 仅允许最新一次快速识字结果响应，避免逆序返回覆盖剪贴板。
+                    if (_disposed || generation != _quickOcrGeneration || recognized.IsEmpty) break;
+                    var writeStatus = CopyOcrTextGuarded(recognized.FullText, startSeq);
+                    if (writeStatus != QBox.Windows.Clipboard.ClipboardWriteStatus.Written)
+                    {
+                        var notice = writeStatus == QBox.Windows.Clipboard.ClipboardWriteStatus.SkippedConflict
+                            ? "剪贴板已变化，未自动覆盖，请手动复制"
+                            : "剪贴板正忙，未自动复制，请手动复制";
+                        OpenOcrWorkbench(image, recognized, autoCopyWhenReady: false, initialStatusNotice: notice);
+                    }
                     break;
                 case NativeCanvas.ActionKind.Quick or NativeCanvas.ActionKind.Panel:
                     OpenOcrWorkbench(image, result, autoCopyWhenReady: result == null);

@@ -7,6 +7,7 @@ using Microsoft.Win32;
 using QBox.Core.Capture;
 using QBox.Core.Clipboard;
 using QBox.Windows.Capture;
+using QBox.Windows.Clipboard;
 
 namespace QBox.Desktop.Capture;
 
@@ -125,7 +126,8 @@ internal sealed partial class CaptureService : IDisposable
         }
     }
 
-    public void OpenOcrWorkbench(BitmapSource source, CaptureOcrResult? precomputed = null, bool autoCopyWhenReady = false)
+    public void OpenOcrWorkbench(BitmapSource source, CaptureOcrResult? precomputed = null, bool autoCopyWhenReady = false,
+        string? initialStatusNotice = null)
     {
         _ = Application.Current.Dispatcher.InvokeAsync(() =>
         {
@@ -135,13 +137,14 @@ internal sealed partial class CaptureService : IDisposable
                 var win = new OcrWorkbenchWindow(
                     source,
                     precomputed,
-                    CopyOcrText,
+                    CopyOcrTextGuarded,
                     CopyBitmap,
                     _openTranslate,
                     _preferOpenOcrPanelOnShiftC,
                     prefer => _preferOpenOcrPanelOnShiftC = prefer,
                     autoCopyWhenReady,
-                    _onEnhancedEngineChanged);
+                    _onEnhancedEngineChanged,
+                    initialStatusNotice);
                 win.Show();
                 win.Activate();
             }
@@ -301,18 +304,27 @@ internal sealed partial class CaptureService : IDisposable
         }
     }
 
-    public void CopyOcrText(string ocrText)
+    public void CopyOcrText(string ocrText) => _ = CopyOcrTextGuarded(ocrText, expectedSequence: null);
+
+    /// <summary>
+    /// 复制 OCR 文本并返回真实写入状态；受保护检查失败或跳过冲突时严禁走无条件覆盖的备用路径。
+    /// </summary>
+    public ClipboardWriteStatus CopyOcrTextGuarded(string ocrText, uint? expectedSequence = null)
     {
-        if (string.IsNullOrWhiteSpace(ocrText)) return;
+        if (string.IsNullOrWhiteSpace(ocrText)) return ClipboardWriteStatus.Failed;
         try
         {
-            var published = _clipboard?.PublishCapturedText(ocrText, "QBox OCR") ?? false;
-            if (!published)
-                Clipboard.SetText(ocrText);
+            if (_clipboard != null)
+                return _clipboard.PublishCapturedTextGuarded(ocrText, "QBox OCR", expectedSequence);
+            if (expectedSequence.HasValue && QBox.Windows.Clipboard.NativeClipboard.GetSequenceNumber() != expectedSequence.Value)
+                return ClipboardWriteStatus.SkippedConflict;
+            Clipboard.SetText(ocrText);
+            return ClipboardWriteStatus.Written;
         }
         catch (Exception error)
         {
             _log(error);
+            return ClipboardWriteStatus.Failed;
         }
     }
 

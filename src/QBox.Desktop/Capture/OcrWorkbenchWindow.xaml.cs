@@ -6,6 +6,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shell;
 using QBox.Core.Capture;
 using QBox.Core.Search;
+using QBox.Windows.Clipboard;
 
 namespace QBox.Desktop.Capture;
 
@@ -16,12 +17,13 @@ public partial class OcrWorkbenchWindow : Window
 {
     private readonly BitmapSource _source;
     private CaptureOcrResult? _ocrResult;
-    private readonly Action<string> _copyText;
+    private readonly Func<string, uint?, ClipboardWriteStatus> _copyText;
     private readonly Action<BitmapSource> _copyImage;
     private readonly Action<string>? _openTranslate;
     private readonly Action<bool>? _onPreferPanelChanged;
     private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly bool _autoCopyWhenReady;
+    private readonly string? _initialStatusNotice;
 
     private double _zoom = 1.0;
     private double _dpiToDipX = 1.0;
@@ -36,13 +38,14 @@ public partial class OcrWorkbenchWindow : Window
     internal OcrWorkbenchWindow(
         BitmapSource source,
         CaptureOcrResult? ocrResult,
-        Action<string> copyText,
+        Func<string, uint?, ClipboardWriteStatus> copyText,
         Action<BitmapSource> copyImage,
         Action<string>? openTranslate,
         bool preferOpenPanelOnShiftC,
         Action<bool>? onPreferPanelChanged = null,
         bool autoCopyWhenReady = false,
-        Action<bool>? onEnhancedEngineChanged = null)
+        Action<bool>? onEnhancedEngineChanged = null,
+        string? initialStatusNotice = null)
     {
         _source = source;
         _ocrResult = ocrResult;
@@ -52,6 +55,7 @@ public partial class OcrWorkbenchWindow : Window
         _onPreferPanelChanged = onPreferPanelChanged;
         _autoCopyWhenReady = autoCopyWhenReady;
         _onEnhancedEngineChanged = onEnhancedEngineChanged;
+        _initialStatusNotice = initialStatusNotice;
 
         InitializeComponent();
         Icon = WindowIconHelper.TaskbarIcon;
@@ -97,6 +101,8 @@ public partial class OcrWorkbenchWindow : Window
             else
             {
                 RegenerateFormattedText();
+                if (!string.IsNullOrWhiteSpace(_initialStatusNotice))
+                    StatusSummaryText.Text = _initialStatusNotice;
                 RebuildImageHighlightBoxes();
             }
             ResultTextBox.Focus();
@@ -189,9 +195,11 @@ public partial class OcrWorkbenchWindow : Window
             box.MouseLeftButtonDown += (_, e) =>
             {
                 e.Handled = true;
-                _copyText(lineText);
+                var status = _copyText(lineText, null);
                 SelectSubstringInEditor(lineText);
-                StatusSummaryText.Text = $"已复制单行文本（{lineText.Length} 字）";
+                StatusSummaryText.Text = status == ClipboardWriteStatus.Written
+                    ? $"已复制单行文本（{lineText.Length} 字）"
+                    : "剪贴板正忙，未能复制单行文本";
             };
             OcrBoxesCanvas.Children.Add(box);
         }
@@ -339,15 +347,17 @@ public partial class OcrWorkbenchWindow : Window
     {
         var text = ResultTextBox.SelectedText.Length > 0 ? ResultTextBox.SelectedText : ResultTextBox.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
-        _copyText(text);
-        StatusSummaryText.Text = $"已复制文本到剪贴板（{text.Length} 字）";
+        var status = _copyText(text, null);
+        StatusSummaryText.Text = status == ClipboardWriteStatus.Written
+            ? $"已复制文本到剪贴板（{text.Length} 字）"
+            : "剪贴板正忙，复制失败，请重试";
     }
 
     private void OnTranslateClick(object sender, RoutedEventArgs e)
     {
         var text = ResultTextBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(text)) return;
-        _copyText(text);
+        _ = _copyText(text, null);
         _openTranslate?.Invoke(text);
     }
 
@@ -392,15 +402,25 @@ public partial class OcrWorkbenchWindow : Window
     {
         // 连续切换语言时取消旧进程，只有最新选择可以刷新界面和剪贴板。
         using var request = _recognition.Begin();
+        var startSeq = NativeClipboard.GetSequenceNumber();
         CaptureOcrResult res;
         try { res = await NativeWinRtOcr.RecognizeForLanguageAsync(_source, null, _selectedLanguage, request.Token); }
         catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { return; }
         if (!IsLoaded || !_recognition.IsCurrent(request)) return;
         _ocrResult = res;
         var shouldCopy = autoCopy && !res.IsEmpty;
-        RegenerateFormattedText(shouldCopy ? "识别完成并已自动复制" : null);
+        RegenerateFormattedText(null);
         RebuildImageHighlightBoxes();
-        if (shouldCopy && !string.IsNullOrWhiteSpace(ResultTextBox.Text)) _copyText(ResultTextBox.Text);
+        if (shouldCopy && !string.IsNullOrWhiteSpace(ResultTextBox.Text))
+        {
+            var status = _copyText(ResultTextBox.Text, startSeq);
+            StatusSummaryText.Text = status switch
+            {
+                ClipboardWriteStatus.Written => "识别完成并已自动复制 · " + StatusSummaryText.Text,
+                ClipboardWriteStatus.SkippedConflict => "识别完成（剪贴板已变化，未自动覆盖） · " + StatusSummaryText.Text,
+                _ => "识别完成（剪贴板正忙，请手动复制） · " + StatusSummaryText.Text
+            };
+        }
     }
 
     private async void OnConfigureEngineClick(object sender, RoutedEventArgs e) => await ConfigureEngineAsync();
