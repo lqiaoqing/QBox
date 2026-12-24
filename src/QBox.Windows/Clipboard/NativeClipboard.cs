@@ -116,6 +116,12 @@ public static class NativeClipboard
         }
     }
 
+    /// <summary>
+    /// 统一判断条目是否支持纯文本粘贴：文本、HTML 与文件（转为路径）允许，图片不允许发送摘要文字。
+    /// </summary>
+    public static bool CanWriteAsPlainText(ClipboardEntry entry) =>
+        entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html or ClipboardEntryKind.Files;
+
     public static bool WriteEntry(
         ClipboardEntry entry,
         ClipboardStore store,
@@ -129,10 +135,31 @@ public static class NativeClipboard
         ArgumentNullException.ThrowIfNull(store);
         sequenceAfterWrite = 0;
 
-        // 长文本正文缺失时保留现有系统剪贴板，不能把摘要或空串当作完整内容粘贴。
+        if (plainTextOnly && !CanWriteAsPlainText(entry)) return false;
+
+        // 锁定与清空系统剪贴板之前完成所有磁盘读取和编码，避免缺图/缺正文时误清空现有剪贴板。
         var text = plainTextOnly || entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html
             ? store.ReadText(entry) : null;
         if (text is { Length: 0 }) return false;
+
+        byte[]? htmlBytes = null;
+        if (!plainTextOnly && entry.Kind == ClipboardEntryKind.Html)
+            htmlBytes = store.ReadHtmlBytes(entry);
+
+        byte[]? pngBytes = null;
+        byte[]? dibBytes = null;
+        if (!plainTextOnly && entry.Kind == ClipboardEntryKind.Image)
+        {
+            pngBytes = preparedPng;
+            if (pngBytes == null)
+            {
+                var path = store.GetImageBlobPath(entry);
+                if (path == null) return false;
+                pngBytes = File.ReadAllBytes(path);
+            }
+            if (pngBytes.Length == 0) return false;
+            dibBytes = pngToDib?.Invoke(pngBytes);
+        }
 
         // 写入时必须指定所有者窗口，否则清空后无法登记剪贴板数据。
         if (ownerHwnd == 0 || !TryOpenClipboard(ownerHwnd)) return false;
@@ -148,7 +175,6 @@ public static class NativeClipboard
             else if (entry.Kind == ClipboardEntryKind.Html)
             {
                 written = SetUnicodeText(text!);
-                var htmlBytes = store.ReadHtmlBytes(entry);
                 if (CfHtml != 0 && htmlBytes is { Length: > 0 })
                     written |= SetBytes(CfHtml, htmlBytes, appendNullByte: true);
             }
@@ -158,18 +184,10 @@ public static class NativeClipboard
             }
             else if (entry.Kind == ClipboardEntryKind.Image)
             {
-                var pngBytes = preparedPng;
-                if (pngBytes == null)
-                {
-                    var path = store.GetImageBlobPath(entry);
-                    if (path == null) return false;
-                    pngBytes = File.ReadAllBytes(path);
-                }
-                if (CfPng != 0 && pngBytes.Length > 0)
+                if (CfPng != 0 && pngBytes is { Length: > 0 })
                     written = SetBytes(CfPng, pngBytes, appendNullByte: false);
-                var dib = pngToDib?.Invoke(pngBytes);
-                if (dib is { Length: > 0 })
-                    written |= SetBytes(CfDib, dib, appendNullByte: false);
+                if (dibBytes is { Length: > 0 })
+                    written |= SetBytes(CfDib, dibBytes, appendNullByte: false);
             }
 
             if (!written) return false;

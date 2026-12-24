@@ -3,6 +3,20 @@ using System.Runtime.InteropServices;
 namespace QBox.Windows.Clipboard;
 
 /// <summary>
+/// 快捷粘贴注入结果，便于上层区分目标失效、剪贴板变更与取消。
+/// </summary>
+public enum ClipboardPasteStatus
+{
+    Injected = 0,
+    TargetUnavailable = 1,
+    ClipboardChanged = 2,
+    Cancelled = 3,
+    FocusFailed = 4,
+    ModifiersHeld = 5,
+    InputFailed = 6
+}
+
+/// <summary>
 /// 记录唤起剪贴板面板前的前台窗口与输入光标坐标，并在选择条目后归还焦点与注入粘贴快捷键。
 /// </summary>
 public static class ClipboardTargetPaster
@@ -56,10 +70,28 @@ public static class ClipboardTargetPaster
         return GetForegroundWindow() == targetWindow;
     }
 
-    public static bool PasteToWindow(nint targetWindow)
+    public static bool PasteToWindow(nint targetWindow) =>
+        PasteToWindow(targetWindow, expectedClipboardSequence: 0, shouldContinue: null) == ClipboardPasteStatus.Injected;
+
+    /// <summary>
+    /// 恢复目标窗口焦点并等待修饰键释放后，在注入 Ctrl+V 前再次核对目标窗口、剪贴板序列号与取消标记。
+    /// </summary>
+    public static ClipboardPasteStatus PasteToWindow(
+        nint targetWindow,
+        uint expectedClipboardSequence,
+        Func<bool>? shouldContinue = null)
     {
-        if (!RestoreFocus(targetWindow)) return false;
-        return WaitModifiersReleased() && GetForegroundWindow() == targetWindow && SendControlKey(0x56);
+        if (shouldContinue?.Invoke() == false) return ClipboardPasteStatus.Cancelled;
+        if (targetWindow == 0 || !IsWindow(targetWindow) || !IsWindowVisible(targetWindow) || IsIconic(targetWindow))
+            return ClipboardPasteStatus.TargetUnavailable;
+        if (!RestoreFocus(targetWindow)) return ClipboardPasteStatus.FocusFailed;
+        if (!WaitModifiersReleased()) return ClipboardPasteStatus.ModifiersHeld;
+        if (shouldContinue?.Invoke() == false) return ClipboardPasteStatus.Cancelled;
+        if (!IsWindow(targetWindow) || GetForegroundWindow() != targetWindow)
+            return ClipboardPasteStatus.TargetUnavailable;
+        if (expectedClipboardSequence != 0 && NativeClipboard.GetSequenceNumber() != expectedClipboardSequence)
+            return ClipboardPasteStatus.ClipboardChanged;
+        return SendControlKey(0x56) ? ClipboardPasteStatus.Injected : ClipboardPasteStatus.InputFailed;
     }
 
     internal static bool IsForeground(nint window) => GetForegroundWindow() == window;

@@ -175,14 +175,19 @@ internal sealed class ClipboardService : IDisposable
         return result;
     }
 
-    public bool CopyToClipboard(ClipboardEntry entry, bool plainTextOnly)
+    public bool CopyToClipboard(ClipboardEntry entry, bool plainTextOnly) =>
+        TryCopyToClipboard(entry, plainTextOnly, out _);
+
+    public bool TryCopyToClipboard(ClipboardEntry entry, bool plainTextOnly, out uint sequenceAfterWrite)
     {
+        sequenceAfterWrite = 0;
         try
         {
             if (!NativeClipboard.WriteEntry(entry, _store, plainTextOnly, out var seq, PngToDib, _hwnd))
                 return false;
             _suppressedSequence = seq;
             _lastObservedSequence = seq;
+            sequenceAfterWrite = seq;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

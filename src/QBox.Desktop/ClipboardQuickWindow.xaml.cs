@@ -36,6 +36,7 @@ public partial class ClipboardQuickWindow : Window
     private string? _selectedId, _editingId;
     private readonly LatestQueryGate _queries = new();
     private (int Index, bool Plain)? _pendingPaste;
+    private int _pasteGeneration;
 
     internal ClipboardQuickWindow(
         ClipboardService service,
@@ -55,6 +56,7 @@ public partial class ClipboardQuickWindow : Window
 
     public void ShowAtTarget()
     {
+        System.Threading.Interlocked.Increment(ref _pasteGeneration);
         var cursor = System.Windows.Forms.Cursor.Position;
         _target = ClipboardTargetPaster.CaptureTarget();
         CloseOverlay();
@@ -76,6 +78,7 @@ public partial class ClipboardQuickWindow : Window
     public void ShutdownClose()
     {
         _closing = true;
+        System.Threading.Interlocked.Increment(ref _pasteGeneration);
         UninstallMouseHook();
         _service.Changed -= OnServiceChanged;
         _hwndSource?.RemoveHook(WndProc);
@@ -88,6 +91,7 @@ public partial class ClipboardQuickWindow : Window
         if (IsVisible) InstallMouseHook();
         else
         {
+            System.Threading.Interlocked.Increment(ref _pasteGeneration);
             _queries.Cancel();
             UninstallMouseHook();
         }
@@ -197,6 +201,7 @@ public partial class ClipboardQuickWindow : Window
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
     {
+        System.Threading.Interlocked.Increment(ref _pasteGeneration);
         _selectedId = null;
         RefreshList();
     }
@@ -204,6 +209,7 @@ public partial class ClipboardQuickWindow : Window
     private void OnFilterChanged(object sender, RoutedEventArgs e)
     {
         if (!IsInitialized || sender is not RadioButton { Tag: string tag }) return;
+        System.Threading.Interlocked.Increment(ref _pasteGeneration);
         _filter = Enum.TryParse<ClipboardFilterKind>(tag, out var parsed) ? parsed : ClipboardFilterKind.All;
         _selectedId = null;
         RefreshList();
@@ -262,7 +268,7 @@ public partial class ClipboardQuickWindow : Window
             menu.Items.Add(item);
         }
         Add("粘贴到原窗口 (Enter)", () => PasteEntry(row.Entry, plainTextOnly: false));
-        if (row.CanEdit) Add("纯文本粘贴 (Shift+Enter)", () => PasteEntry(row.Entry, plainTextOnly: true));
+        if (NativeClipboard.CanWriteAsPlainText(row.Entry)) Add("纯文本粘贴 (Shift+Enter)", () => PasteEntry(row.Entry, plainTextOnly: true));
         menu.Items.Add(new Separator());
         Add(row.IsPinned ? "取消置顶 (Ctrl+P)" : "置顶 (Ctrl+P)", () => { _selectedId = row.Id; _service.TogglePin(row.Id); });
         Add("上移 (Ctrl+↑)", () => MoveRow(row.Id, -1));
@@ -538,15 +544,39 @@ public partial class ClipboardQuickWindow : Window
 
     private async void PasteEntry(ClipboardEntry entry, bool plainTextOnly)
     {
-        if (!_service.CopyToClipboard(entry, plainTextOnly))
+        // 统一检查纯文本能力，避免图片在 Shift+Enter / 双击时发送摘要文字。
+        if (plainTextOnly && !NativeClipboard.CanWriteAsPlainText(entry))
         {
-            System.Windows.MessageBox.Show("无法写入系统剪贴板。", "QBox");
+            System.Windows.MessageBox.Show("图片条目不支持纯文本粘贴，请按 Enter 粘贴原图。", "QBox");
+            return;
+        }
+        // 按记录 ID 重新读取最新条目，确保未在查询期间被删除或变更。
+        var current = _service.Store.FindById(entry.Id);
+        if (current == null)
+        {
+            System.Windows.MessageBox.Show("该条记录已不存在。", "QBox");
+            return;
+        }
+        if (!_service.TryCopyToClipboard(current, plainTextOnly, out var seq))
+        {
+            System.Windows.MessageBox.Show("无法写入系统剪贴板（内容缺失或剪贴板正忙）。", "QBox");
             return;
         }
         var target = _target.WindowHandle;
+        var pasteGen = System.Threading.Interlocked.Increment(ref _pasteGeneration);
         if (!_stayOpen) Hide();
-        if (!await Task.Run(() => ClipboardTargetPaster.PasteToWindow(target)))
-            System.Windows.MessageBox.Show("已复制到剪贴板，请手动粘贴。", "QBox");
+        var status = await Task.Run(() => ClipboardTargetPaster.PasteToWindow(
+            target,
+            seq,
+            () => System.Threading.Volatile.Read(ref _pasteGeneration) == pasteGen));
+        if (status is ClipboardPasteStatus.Injected or ClipboardPasteStatus.Cancelled) return;
+        var message = status switch
+        {
+            ClipboardPasteStatus.ClipboardChanged => "剪贴板内容已变化，已取消自动粘贴。",
+            ClipboardPasteStatus.TargetUnavailable => "目标窗口已切换或关闭，已取消自动粘贴。",
+            _ => "已复制到剪贴板，请手动粘贴。"
+        };
+        System.Windows.MessageBox.Show(message, "QBox");
     }
 
     private void CloseAndRestoreFocus()

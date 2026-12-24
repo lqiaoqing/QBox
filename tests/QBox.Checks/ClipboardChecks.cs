@@ -515,6 +515,33 @@ internal static class ClipboardChecks
             }
             finally { DeleteDir(root); }
         });
+
+        checks.Run("快捷粘贴拒绝图片纯文本、缺图不误清空并支持取消保护", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                var text = store.Add(new(ClipboardEntryKind.Text, Text: "hello"))!;
+                var img = store.Add(new(ClipboardEntryKind.Image, ImageBytes: [137, 80, 78, 71, 1, 2, 3, 4], ImageWidth: 1, ImageHeight: 1))!;
+                var files = store.Add(new(ClipboardEntryKind.Files, Files: [@"C:\demo\a.txt"]));
+                True(QBox.Windows.Clipboard.NativeClipboard.CanWriteAsPlainText(text));
+                True(QBox.Windows.Clipboard.NativeClipboard.CanWriteAsPlainText(files!));
+                True(!QBox.Windows.Clipboard.NativeClipboard.CanWriteAsPlainText(img));
+                // 图片纯文本粘贴必须在打开剪贴板前直接拒绝。
+                True(!QBox.Windows.Clipboard.NativeClipboard.WriteEntry(img, store, plainTextOnly: true, out _));
+                // 删除图片 blob 后，即使无 ownerHwnd 也应在读取阶段失败。
+                File.Delete(store.GetImageBlobPath(img)!);
+                True(!QBox.Windows.Clipboard.NativeClipboard.WriteEntry(img, store, plainTextOnly: false, out _));
+                // 取消标记生效时直接返回 Cancelled。
+                Equal(QBox.Windows.Clipboard.ClipboardPasteStatus.Cancelled,
+                    QBox.Windows.Clipboard.ClipboardTargetPaster.PasteToWindow(1, 0, () => false));
+                // 目标窗口无效时返回 TargetUnavailable。
+                Equal(QBox.Windows.Clipboard.ClipboardPasteStatus.TargetUnavailable,
+                    QBox.Windows.Clipboard.ClipboardTargetPaster.PasteToWindow(0, 0));
+            }
+            finally { DeleteDir(root); }
+        });
     }
 
     private static string CreateTempDir()
