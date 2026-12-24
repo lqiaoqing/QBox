@@ -671,6 +671,37 @@ internal static class DesktopOrganizationChecks
             finally { directory.Delete(recursive: true); }
         });
 
+        checks.Run("桌面布局自动快照合并重复事件、保留手工快照并拦截损坏快照", () =>
+        {
+            var now = new DateTimeOffset(2026, 12, 25, 0, 0, 0, TimeSpan.Zero);
+            var fence = new DesktopFence(Guid.NewGuid(), "工作", Monitor: @"\\.\DISPLAY1");
+            var state = DesktopOrganizerState.Empty with { Enabled = true, HasLayout = true, Fences = [fence] };
+            var manual = state.CaptureLayout("手工基准");
+            state = state with { SavedLayouts = [manual] };
+
+            var first = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(state, "拓扑变化", now, TimeSpan.FromSeconds(30), maxAutoSnapshots: 2);
+            Equal(2, first.SavedLayouts.Length);
+
+            // 30 秒内重复触发应合并
+            var coalesced = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(first, "拓扑变化", now.AddSeconds(10), TimeSpan.FromSeconds(30), maxAutoSnapshots: 2);
+            Equal(2, coalesced.SavedLayouts.Length);
+
+            // 超过上限仅裁剪最旧自动快照，保留手工快照
+            var second = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(first, "导入前", now.AddMinutes(1), TimeSpan.FromSeconds(30), maxAutoSnapshots: 2);
+            var third = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(second, "切换前", now.AddMinutes(2), TimeSpan.FromSeconds(30), maxAutoSnapshots: 2);
+            Equal(3, third.SavedLayouts.Length);
+            True(third.SavedLayouts.Any(s => s.Name == "手工基准"));
+
+            // 损坏快照被拒绝
+            True(!DesktopAutoSnapshotPolicy.ValidateSnapshot(null));
+            True(!DesktopAutoSnapshotPolicy.ValidateSnapshot(manual with { Name = "" }));
+
+            // 恢复预检统计失联显示器
+            var preview = DesktopAutoSnapshotPolicy.BuildRestorePreview(manual, [@"\\.\DISPLAY2"]);
+            Equal(1, preview.MissingScreens);
+            Equal(0, preview.MatchedScreens);
+        });
+
         checks.Run("便签和待办使用同一列并复用空位", () =>
         {
             var recent = DesktopBoxLayout.FindSlot(1300, 830, [], fileBox: true)!.Value;

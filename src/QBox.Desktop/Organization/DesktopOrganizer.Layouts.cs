@@ -56,10 +56,18 @@ internal sealed partial class DesktopOrganizer
 
     private void ApplySavedLayout(DesktopSavedSnapshot layout)
     {
-        if (!CanApplyLayout() || !_state.SavedLayouts.Contains(layout) ||
-            !Save(WithLivePositions(_state.WithLayout(layout)))) return;
+        if (!CanApplyLayout() || !_state.SavedLayouts.Contains(layout)) return;
+        if (!DesktopAutoSnapshotPolicy.ValidateSnapshot(layout))
+        {
+            Report("该布局快照已损坏，已中止恢复并保留当前布局。");
+            return;
+        }
+        var activeMonitors = System.Windows.Forms.Screen.AllScreens.Select(s => s.DeviceName).ToArray();
+        var preview = DesktopAutoSnapshotPolicy.BuildRestorePreview(layout, activeMonitors);
+        var withBackup = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(_state, "切换布局前", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5));
+        if (!Save(WithLivePositions(withBackup.WithLayout(layout)))) return;
         _ = ApplyDesktopPresentationAsync();
-        Report($"已切换到「{layout.Name}」。");
+        Report($"已切换到「{layout.Name}」：{preview.Summary}。");
     }
 
     private async void MoveToPrimaryMonitor()
@@ -144,9 +152,13 @@ internal sealed partial class DesktopOrganizer
 
     private void ResetInitialLayout()
     {
-        if (MessageBox.Show(_owner, "恢复初始格子会替换当前格子和文件归属。继续？", "恢复初始格子",
+        if (MessageBox.Show(_owner, "恢复初始格子会替换当前格子和文件归属（自动保留恢复前快照）。继续？", "恢复初始格子",
             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+        {
+            var backedUp = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(_state, "恢复初始前", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5));
+            if (!ReferenceEquals(backedUp, _state)) Save(backedUp);
             _ = RunCommandAsync(DesktopAction.ResetInitial);
+        }
     }
 
     private void ExportLayout()
@@ -176,8 +188,17 @@ internal sealed partial class DesktopOrganizer
         try
         {
             var imported = DesktopOrganizerStateFile.ReadExport(dialog.FileName);
-            // 布局文件只有桌面视图数据，保留当前电脑的登录启动、快捷键和自动整理开关。
-            if (!Save(WithLivePositions(_state.WithLayout(imported.Current)) with { SavedLayouts = imported.SavedLayouts })) return false;
+            if (!DesktopAutoSnapshotPolicy.ValidateSnapshot(imported.Current))
+            {
+                Report("导入的布局文件无效或已损坏，未覆盖当前布局。");
+                return false;
+            }
+            var backedUp = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(_state, "导入布局前", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5));
+            // 布局文件只有桌面视图数据，保留当前电脑的登录启动、快捷键和自动整理开关，并保留导入前自动快照。
+            var mergedLayouts = backedUp.SavedLayouts.Concat(imported.SavedLayouts)
+                .DistinctBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (!Save(WithLivePositions(backedUp.WithLayout(imported.Current)) with { SavedLayouts = mergedLayouts })) return false;
             _ = ApplyDesktopPresentationAsync();
             Report("已导入格子、图标归属、散放位置和助手布局。");
             return true;
