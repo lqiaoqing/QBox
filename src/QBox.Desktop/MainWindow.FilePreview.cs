@@ -120,17 +120,15 @@ public partial class MainWindow
         if (directory)
             return (stamp, meta, null, string.Join(Environment.NewLine,
                 Directory.EnumerateFileSystemEntries(path).Take(12).Select(Path.GetFileName)));
+        if (SearchCategories.IsPreviewableTextFile(path))
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var (text, truncated, encodingName) = TextPreviewReader.ReadBoundedTextPreview(stream, maxBytes: 16384, maxChars: 2048);
+            var previewMeta = truncated ? $"{meta} · {encodingName} · 已截断" : meta;
+            return (stamp, previewMeta, null, text);
+        }
         switch (info.Extension.ToLowerInvariant())
         {
-            case ".txt" or ".log" or ".md" or ".csv" or ".json" or ".xml" or ".ini" or ".yaml" or ".yml"
-                or ".cs" or ".py" or ".js" or ".ts" or ".css" or ".html" or ".sql" or ".ps1":
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var reader = new StreamReader(stream, Encoding.UTF8, true))
-                {
-                    var chars = new char[2048];
-                    var text = new string(chars, 0, reader.ReadBlock(chars, 0, chars.Length));
-                    return (stamp, meta, null, text.Contains('\0') ? "" : text);
-                }
             case ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".webp" or ".tif" or ".tiff"
                 or ".pdf" or ".docx" or ".pptx" or ".xlsx":
                 var thumbnail = ShellIconLoader.PreviewThumbnail(path);

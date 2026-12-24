@@ -61,6 +61,7 @@ LauncherOrderingChecks.Run(checks);
 ShortcutChecks.Run(checks);
 await ApplicationChecks.Run(checks);
 PinyinChecks.Run(checks);
+SearchPreviewChecks.Run(checks);
 LiveWorkerReliabilityChecks.Run(checks);
 RustEngineChecks.Run(checks);
 Console.WriteLine($"行为检查：{checks.Total - checks.Failed}/{checks.Total} 通过");

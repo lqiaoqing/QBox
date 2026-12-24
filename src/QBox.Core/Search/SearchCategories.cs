@@ -10,6 +10,41 @@ public sealed class SearchCategories(SearchCategory selected)
 
     private static readonly Dictionary<string, SearchCategory> Extensions = CreateExtensions();
 
+    private static readonly HashSet<string> PreviewableTextExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl",
+        ".rs", ".go", ".java", ".kt", ".kts", ".cs", ".fs", ".vb",
+        ".py", ".pyw", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+        ".html", ".htm", ".css", ".scss", ".less", ".vue", ".svelte",
+        ".php", ".rb", ".swift", ".lua", ".dart",
+        ".s", ".asm", ".ld", ".lds", ".icf", ".sct",
+        ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".psm1",
+        ".sql", ".json", ".jsonc", ".xml", ".xaml",
+        ".csproj", ".vbproj", ".fsproj", ".props", ".targets", ".slnx", ".sln",
+        ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties",
+        ".gradle", ".cmake", ".mk", ".mak",
+        ".txt", ".log", ".md", ".markdown", ".csv", ".tsv",
+        ".gitignore", ".gitattributes", ".editorconfig", ".dockerignore"
+    };
+
+    private static readonly HashSet<string> PreviewableTextFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Makefile", "GNUmakefile", "CMakeLists.txt", "Dockerfile",
+        "Kconfig", "README", "LICENSE", "CHANGELOG"
+    };
+
+    /// <summary>
+    /// 统一判断开发源码与配置文件是否支持纯文本预览；不影响搜索分类与排序统计。
+    /// </summary>
+    public static bool IsPreviewableTextFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var fileName = Path.GetFileName(path);
+        if (PreviewableTextFileNames.Contains(fileName)) return true;
+        var ext = Path.GetExtension(fileName);
+        return ext.Length > 0 && PreviewableTextExtensions.Contains(ext);
+    }
+
     private static Dictionary<string, SearchCategory> CreateExtensions()
     {
         var map = new Dictionary<string, SearchCategory>(StringComparer.OrdinalIgnoreCase);
