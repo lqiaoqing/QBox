@@ -24,8 +24,9 @@ public static class SelectionTextGrabber
             await Task.Delay(12, token);
         }
         token.ThrowIfCancellationRequested();
-        var hasBackup = NativeClipboard.TryBackupClipboard(out var original);
-        var sequenceBefore = hasBackup ? original.Sequence : NativeClipboard.GetSequenceNumber();
+        // 无法安全备份或存在不可保真还原的格式（如 Excel 专用格式/OLE）时直接放弃临时取词，交由用户手动输入。
+        if (!NativeClipboard.TryBackupClipboard(out var original)) return null;
+        var sequenceBefore = original.Sequence;
 
         using var suspension = suspendClipboardMonitor();
         if (!ClipboardTargetPaster.TryCopyToClipboard(targetWindow, hotkey)) return null;
@@ -37,11 +38,15 @@ public static class SelectionTextGrabber
             await Task.Delay(15);
             var current = NativeClipboard.GetSequenceNumber();
             if (current == 0 || current == sequenceBefore) continue;
-            if (!NativeClipboard.TryReadCopiedText(current, out var selected, out var copiedSequence))
-                continue;
+            if (!NativeClipboard.TryReadCopiedText(current, out var selected, out var copiedSequence, targetWindow))
+            {
+                // 无法确认归属时不做自动恢复与翻译，避免覆盖用户新复制的内容。
+                if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+                return null;
+            }
 
             suppressSequence(copiedSequence);
-            if (hasBackup && NativeClipboard.TryRestoreClipboard(original, copiedSequence, clipboardOwner, out var restored))
+            if (NativeClipboard.TryRestoreClipboard(original, copiedSequence, clipboardOwner, out var restored))
                 suppressSequence(restored);
 
             token.ThrowIfCancellationRequested();

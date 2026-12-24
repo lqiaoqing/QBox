@@ -146,7 +146,31 @@ public static class NativeClipboard
     }
 
     internal readonly record struct RestorableClipboardSnapshot(
-        uint Sequence, string? Text, byte[]? HtmlBytes, byte[]? PngBytes, byte[]? DibBytes, string[]? Files, bool IsEmpty);
+        uint Sequence,
+        string? Text,
+        byte[]? HtmlBytes,
+        byte[]? PngBytes,
+        byte[]? DibBytes,
+        byte[]? DibV5Bytes,
+        string[]? Files,
+        bool HasExcludeMonitor,
+        bool HasViewerIgnore,
+        byte[]? CanIncludeHistoryBytes,
+        bool IsEmpty);
+
+    private static bool IsRestorableFormat(uint format)
+    {
+        // 仅允许能无损读写的标准文本/图片/文件及隐私标记格式，遇到 Excel/OLE/自定义格式时放弃临时取词。
+        if (format is 1 /* CF_TEXT */ or 7 /* CF_OEMTEXT */ or CfUnicodeText or 16 /* CF_LOCALE */
+            or 2 /* CF_BITMAP */ or CfDib or CfDibV5 or CfHDrop)
+            return true;
+        if (CfHtml != 0 && format == CfHtml) return true;
+        if (CfPng != 0 && format == CfPng) return true;
+        if (CfExcludeMonitor != 0 && format == CfExcludeMonitor) return true;
+        if (CfViewerIgnore != 0 && format == CfViewerIgnore) return true;
+        if (CfCanIncludeHistory != 0 && format == CfCanIncludeHistory) return true;
+        return false;
+    }
 
     internal static bool TryBackupClipboard(out RestorableClipboardSnapshot snapshot)
     {
@@ -155,24 +179,78 @@ public static class NativeClipboard
         try
         {
             var seq = GetClipboardSequenceNumber();
-            var isEmpty = EnumClipboardFormats(0) == 0;
-            if (isEmpty)
+            var hasBitmap = false;
+            var hasAnyFormat = false;
+            uint format = 0;
+            while ((format = EnumClipboardFormats(format)) != 0)
             {
-                snapshot = new(seq, null, null, null, null, null, IsEmpty: true);
+                hasAnyFormat = true;
+                if (format == 2 /* CF_BITMAP */) hasBitmap = true;
+                if (!IsRestorableFormat(format)) return false;
+            }
+            if (!hasAnyFormat)
+            {
+                snapshot = new(seq, null, null, null, null, null, null, false, false, null, IsEmpty: true);
                 return true;
             }
-            var files = IsClipboardFormatAvailable(CfHDrop) ? ReadDropFiles() : null;
-            var png = CfPng != 0 && IsClipboardFormatAvailable(CfPng) ? ReadGlobalBytes(CfPng) : null;
-            var dib = IsClipboardFormatAvailable(CfDib) ? ReadGlobalBytes(CfDib) : null;
-            var html = CfHtml != 0 && IsClipboardFormatAvailable(CfHtml) ? ReadGlobalBytes(CfHtml, trimNullTerminator: true) : null;
-            var text = IsClipboardFormatAvailable(CfUnicodeText) ? ReadUnicodeText() : null;
-            snapshot = new(seq, text, html, png, dib, files, IsEmpty: false);
+
+            string[]? files = null;
+            if (IsClipboardFormatAvailable(CfHDrop))
+            {
+                files = ReadDropFiles();
+                if (files is not { Length: > 0 }) return false;
+            }
+            byte[]? png = null;
+            if (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
+            {
+                png = ReadGlobalBytes(CfPng);
+                if (png is not { Length: > 0 }) return false;
+            }
+            byte[]? dib = null;
+            if (IsClipboardFormatAvailable(CfDib))
+            {
+                dib = ReadGlobalBytes(CfDib);
+                if (dib is not { Length: > 0 }) return false;
+            }
+            byte[]? dibV5 = null;
+            if (IsClipboardFormatAvailable(CfDibV5))
+            {
+                dibV5 = ReadGlobalBytes(CfDibV5);
+                if (dibV5 is not { Length: > 0 }) return false;
+            }
+            // 若仅有 CF_BITMAP 而没有可保真还原的 PNG/DIB/DIBV5，则拒绝临时覆盖。
+            if (hasBitmap && png == null && dib == null && dibV5 == null) return false;
+
+            byte[]? html = null;
+            if (CfHtml != 0 && IsClipboardFormatAvailable(CfHtml))
+            {
+                html = ReadGlobalBytes(CfHtml, trimNullTerminator: true);
+                if (html is not { Length: > 0 }) return false;
+            }
+            string? text = null;
+            if (IsClipboardFormatAvailable(CfUnicodeText))
+            {
+                text = ReadUnicodeText();
+                if (text == null) return false;
+            }
+
+            var hasExclude = CfExcludeMonitor != 0 && IsClipboardFormatAvailable(CfExcludeMonitor);
+            var hasIgnore = CfViewerIgnore != 0 && IsClipboardFormatAvailable(CfViewerIgnore);
+            byte[]? canInclude = null;
+            if (CfCanIncludeHistory != 0 && IsClipboardFormatAvailable(CfCanIncludeHistory))
+            {
+                canInclude = ReadGlobalBytes(CfCanIncludeHistory);
+                if (canInclude is not { Length: >= 4 }) return false;
+            }
+
+            snapshot = new(seq, text, html, png, dib, dibV5, files, hasExclude, hasIgnore, canInclude, IsEmpty: false);
             return true;
         }
         finally { CloseClipboard(); }
     }
 
-    internal static bool TryReadCopiedText(uint expectedSequence, out string? text, out uint copiedSequence)
+    internal static bool TryReadCopiedText(uint expectedSequence, out string? text, out uint copiedSequence,
+        nint expectedOwnerWindow = 0)
     {
         text = null;
         copiedSequence = 0;
@@ -180,6 +258,18 @@ public static class NativeClipboard
         try
         {
             if (GetClipboardSequenceNumber() != expectedSequence) return false;
+            // 若能取得剪贴板所有者窗口且其进程与划词目标进程不一致，视作中途第三方复制，不自动恢复与翻译。
+            if (expectedOwnerWindow != 0)
+            {
+                var owner = GetClipboardOwner();
+                if (owner != 0)
+                {
+                    _ = GetWindowThreadProcessId(expectedOwnerWindow, out var targetPid);
+                    _ = GetWindowThreadProcessId(owner, out var ownerPid);
+                    if (targetPid != 0 && ownerPid != 0 && targetPid != ownerPid)
+                        return false;
+                }
+            }
             if (!IsIgnoredSnapshot() && IsClipboardFormatAvailable(CfUnicodeText))
                 text = ReadUnicodeText();
             copiedSequence = GetClipboardSequenceNumber();
@@ -192,22 +282,31 @@ public static class NativeClipboard
     {
         sequence = 0;
         if (!TryOpenClipboard(owner)) return false;
+        var ok = true;
         try
         {
             // 在同一次锁定内校验序列号并写回，避免覆盖抓取后到达的用户新内容。
             if (GetClipboardSequenceNumber() != expected || !EmptyClipboard()) return false;
             if (!original.IsEmpty)
             {
-                if (original.Files is { Length: > 0 }) SetDropFiles(original.Files);
-                if (original.PngBytes is { Length: > 0 } && CfPng != 0) SetBytes(CfPng, original.PngBytes, appendNullByte: false);
-                if (original.DibBytes is { Length: > 0 }) SetBytes(CfDib, original.DibBytes, appendNullByte: false);
-                if (original.HtmlBytes is { Length: > 0 } && CfHtml != 0) SetBytes(CfHtml, original.HtmlBytes, appendNullByte: true);
-                if (original.Text != null) SetUnicodeText(original.Text);
+                if (original.Files is { Length: > 0 }) ok &= SetDropFiles(original.Files);
+                if (original.PngBytes is { Length: > 0 } && CfPng != 0) ok &= SetBytes(CfPng, original.PngBytes, appendNullByte: false);
+                if (original.DibBytes is { Length: > 0 }) ok &= SetBytes(CfDib, original.DibBytes, appendNullByte: false);
+                if (original.DibV5Bytes is { Length: > 0 }) ok &= SetBytes(CfDibV5, original.DibV5Bytes, appendNullByte: false);
+                if (original.HtmlBytes is { Length: > 0 } && CfHtml != 0) ok &= SetBytes(CfHtml, original.HtmlBytes, appendNullByte: true);
+                if (original.Text != null) ok &= SetUnicodeText(original.Text);
+                // 写回隐私标记，避免临时取词恢复后使敏感内容暴露给历史采集器。
+                if (original.HasExcludeMonitor && CfExcludeMonitor != 0)
+                    ok &= SetBytes(CfExcludeMonitor, new byte[4], appendNullByte: false);
+                if (original.HasViewerIgnore && CfViewerIgnore != 0)
+                    ok &= SetBytes(CfViewerIgnore, new byte[4], appendNullByte: false);
+                if (original.CanIncludeHistoryBytes is { Length: >= 4 } && CfCanIncludeHistory != 0)
+                    ok &= SetBytes(CfCanIncludeHistory, original.CanIncludeHistoryBytes, appendNullByte: false);
             }
         }
         finally { CloseClipboard(); }
         sequence = GetClipboardSequenceNumber();
-        return sequence != 0;
+        return ok && sequence != 0;
     }
 
     [DllImport("user32.dll", SetLastError = true)]
