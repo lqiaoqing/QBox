@@ -1040,6 +1040,8 @@ public partial class MainWindow : Window
         else if (_chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
         else if (key == Key.F4 && modifiers == ModifierKeys.None)
         { e.Handled = true; ToggleFilePreview(); }
+        else if (modifiers == ModifierKeys.Control && key == Key.K && CurrentResults && Results.SelectedItem is ResultRow actionRow)
+        { e.Handled = true; ShowResultActionPanel(actionRow.Hit.Candidate, _resultQuery, _resultVersion); }
         else if (modifiers == ModifierKeys.Control && key == Key.R) { e.Handled = true; await ReloadAsync(); }
         // 本机数字组合键已与截图工具冲突；只有用户启用后才提供 Alt 数字入口。
         else if (_settings.ResultShortcuts && modifiers == ModifierKeys.Alt && key >= Key.D1 && key <= Key.D9)
@@ -1119,6 +1121,49 @@ public partial class MainWindow : Window
         }
     }
 
+    private sealed record ResultActionItem(string Label, bool Enabled, Action Execute, bool SeparatorBefore = false);
+    private System.Windows.Controls.Primitives.Popup? _resultActionPopup;
+
+    private List<ResultActionItem> BuildResultActions(SearchCandidate candidate, string query)
+    {
+        var actions = new List<ResultActionItem>(12);
+        var target = candidate.Target;
+        var isApp = candidate.AppUserModelId != null;
+        var isExistingFile = !isApp && File.Exists(target);
+        var isExistingDir = !isApp && Directory.Exists(target);
+
+        actions.Add(new("打开 (Enter)", true, () => _ = OpenCandidateAsync(candidate, query)));
+        actions.Add(new(FilePreviewEnabled ? "关闭预览 (F4)" : "预览 (F4)", true, ToggleFilePreview));
+        actions.Add(new("打开所在文件夹", !isApp && (isExistingFile || isExistingDir), () => RevealResultInExplorer(target)));
+        if (!isApp && (isExistingFile || isExistingDir))
+        {
+            var folder = isExistingDir ? target : Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(folder))
+                actions.Add(new("在终端中打开", true, () => OpenInTerminal(folder)));
+        }
+
+        var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
+        if (ext is ".exe" or ".lnk" or ".bat" or ".cmd" or ".ps1")
+            actions.Add(new("以管理员身份运行", isExistingFile, () => RunResultAsAdmin(target)));
+
+        if (isExistingFile || isExistingDir)
+            actions.Add(new("复制文件", true, () => CopyFileToClipboard(target), SeparatorBefore: true));
+        actions.Add(new(isApp ? "复制应用入口" : "复制完整路径 (Ctrl+Shift+C)", true,
+            () => CopyTextNotice(target, isApp ? "已复制应用入口" : "已复制路径"),
+            SeparatorBefore: !(isExistingFile || isExistingDir)));
+        actions.Add(new("复制名称", true, () => CopyTextNotice(candidate.Name, "已复制名称")));
+
+        if (isExistingFile)
+        {
+            actions.Add(new("使用记事本编辑", true, () => LaunchWithEditor("notepad.exe", target), SeparatorBefore: true));
+            var codeExe = FindVsCodeExecutable();
+            if (codeExe != null)
+                actions.Add(new("使用 VS Code 编辑", true, () => LaunchWithEditor(codeExe, target)));
+            actions.Add(new("属性", true, () => ShowShellProperties(target)));
+        }
+        return actions;
+    }
+
     private void OnResultContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (!CurrentResults || Results.SelectedItem is not ResultRow row || Results.ContextMenu is not { } menu)
@@ -1128,44 +1173,121 @@ public partial class MainWindow : Window
         }
 
         menu.Items.Clear();
-        var candidate = row.Hit.Candidate;
-        var target = candidate.Target;
-        var isApp = candidate.AppUserModelId != null;
-        var isExistingFile = !isApp && File.Exists(target);
-        var isExistingDir = !isApp && Directory.Exists(target);
-        var query = _resultQuery;
-
-        void AddItem(string header, Action action, bool enabled = true)
+        foreach (var action in BuildResultActions(row.Hit.Candidate, _resultQuery))
         {
-            var mi = new MenuItem { Header = header, IsEnabled = enabled };
-            mi.Click += (_, _) => action();
+            if (action.SeparatorBefore && menu.Items.Count > 0) menu.Items.Add(new Separator());
+            var mi = new MenuItem { Header = action.Label, IsEnabled = action.Enabled };
+            mi.Click += (_, _) => action.Execute();
             menu.Items.Add(mi);
         }
+    }
 
-        AddItem("打开 (Enter)", () => _ = OpenCandidateAsync(candidate, query));
-        AddItem(FilePreviewEnabled ? "关闭预览 (F4)" : "预览 (F4)", ToggleFilePreview);
-        AddItem("打开所在文件夹", () => RevealResultInExplorer(target), enabled: !isApp && (isExistingFile || isExistingDir));
+    /// <summary>
+    /// Ctrl+K 键盘结果操作面板：与右键菜单共用动作定义，执行前复核结果版本与目标身份。
+    /// </summary>
+    private void ShowResultActionPanel(SearchCandidate candidate, string query, long version)
+    {
+        if (_resultActionPopup != null) _resultActionPopup.IsOpen = false;
+        var actions = BuildResultActions(candidate, query).Where(a => a.Enabled).ToList();
+        if (actions.Count == 0) return;
 
-        var ext = isApp ? "" : Path.GetExtension(target).ToLowerInvariant();
-        if (ext is ".exe" or ".lnk" or ".bat" or ".cmd" or ".ps1")
-            AddItem("以管理员身份运行", () => RunResultAsAdmin(target), enabled: isExistingFile);
-
-        menu.Items.Add(new Separator());
-        if (isExistingFile || isExistingDir)
+        var list = new ListBox
         {
-            AddItem("复制文件", () => CopyFileToClipboard(target));
+            MinWidth = 240,
+            MaxHeight = 320,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            DisplayMemberPath = nameof(ResultActionItem.Label),
+            ItemsSource = actions,
+            SelectedIndex = 0
+        };
+        var border = new Border
+        {
+            Background = (Brush)FindResource("WarmSurface"),
+            BorderBrush = (Brush)FindResource("WarmBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(6),
+            Child = list
+        };
+        var popup = new System.Windows.Controls.Primitives.Popup
+        {
+            PlacementTarget = Results,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Center,
+            StaysOpen = false,
+            AllowsTransparency = true,
+            PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.Fade,
+            Child = border
+        };
+        _resultActionPopup = popup;
+
+        void ExecuteSelected()
+        {
+            if (list.SelectedItem is not ResultActionItem chosen) return;
+            popup.IsOpen = false;
+            // 结果已刷新或目标变化时放弃执行，避免对错误行触发操作。
+            if (_resultVersion != version || !CurrentResults ||
+                Results.SelectedItem is not ResultRow current || current.Hit.Candidate.Id != candidate.Id)
+            {
+                _notice = "搜索结果已更新，请重新选择后再操作";
+                RefreshStatus();
+                return;
+            }
+            if (candidate.AppUserModelId == null && !File.Exists(candidate.Target) && !Directory.Exists(candidate.Target))
+            {
+                _notice = "目标已移动或删除，无法执行操作";
+                RefreshStatus();
+                return;
+            }
+            chosen.Execute();
         }
-        AddItem(isApp ? "复制应用入口" : "复制完整路径 (Ctrl+Shift+C)", () => CopyTextNotice(target, isApp ? "已复制应用入口" : "已复制路径"));
-        AddItem("复制名称", () => CopyTextNotice(candidate.Name, "已复制名称"));
 
-        if (isExistingFile)
+        list.PreviewKeyDown += (_, e) =>
         {
-            menu.Items.Add(new Separator());
-            AddItem("使用记事本编辑", () => LaunchWithEditor("notepad.exe", target));
-            var codeExe = FindVsCodeExecutable();
-            if (codeExe != null)
-                AddItem("使用 VS Code 编辑", () => LaunchWithEditor(codeExe, target));
-            AddItem("属性", () => ShowShellProperties(target));
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                popup.IsOpen = false;
+                FocusQueryBox();
+            }
+            else if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                ExecuteSelected();
+            }
+        };
+        list.MouseDoubleClick += (_, _) => ExecuteSelected();
+        popup.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_resultActionPopup, popup)) _resultActionPopup = null;
+            if (IsVisible) FocusQueryBox();
+        };
+        popup.IsOpen = true;
+        Dispatcher.BeginInvoke(() => list.Focus());
+    }
+
+    private void OpenInTerminal(string directory)
+    {
+        try
+        {
+            var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "WindowsApps", "wt.exe");
+            var hasWt = File.Exists(wt);
+            var psi = hasWt
+                ? new ProcessStartInfo(wt) { UseShellExecute = false }
+                : new ProcessStartInfo("powershell.exe") { UseShellExecute = true, WorkingDirectory = directory };
+            if (hasWt)
+            {
+                psi.ArgumentList.Add("-d");
+                psi.ArgumentList.Add(directory);
+            }
+            using var p = Process.Start(psi);
+        }
+        catch (Exception error)
+        {
+            _store.Log(error);
+            _notice = "打开终端失败：" + error.Message;
+            RefreshStatus();
         }
     }
 
