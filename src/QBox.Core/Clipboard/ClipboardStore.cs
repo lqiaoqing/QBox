@@ -154,11 +154,28 @@ public sealed class ClipboardStore
             if (existingIndex >= 0)
             {
                 var existing = _entries[existingIndex];
+                string? updatedTextBlob = existing.TextBlobName;
                 string? updatedPayloadBlob = existing.PayloadBlobName;
                 var updatedKind = existing.Kind;
                 var updatedByteSize = existing.ByteSize;
-                if (normalized.PayloadBytes is { } newPayload && normalized.PayloadExtension is { } newExt &&
-                    capture.Kind == ClipboardEntryKind.Html)
+
+                // 重复采集同一内容时补齐磁盘上缺失的正文或图片附件，避免索引与 blobs 长期不一致。
+                if (normalized.Text is { } existingText &&
+                    normalized.TextBytes.Length > ClipboardLimits.InlineTextThresholdBytes)
+                {
+                    Directory.CreateDirectory(_blobsDirectory);
+                    updatedTextBlob = existing.TextBlobName ?? normalized.Hash + ".txt";
+                    WriteBlobIfMissing(updatedTextBlob, normalized.TextBytes);
+                }
+
+                if (existing.Kind == ClipboardEntryKind.Image && normalized.PayloadBytes is { } imageBytes)
+                {
+                    Directory.CreateDirectory(_blobsDirectory);
+                    updatedPayloadBlob = existing.PayloadBlobName ?? normalized.Hash + ".png";
+                    WriteBlobIfMissing(updatedPayloadBlob, imageBytes);
+                }
+                else if (normalized.PayloadBytes is { } newPayload && normalized.PayloadExtension is { } newExt &&
+                         capture.Kind == ClipboardEntryKind.Html)
                 {
                     Directory.CreateDirectory(_blobsDirectory);
                     // HTML 的去重键只包含纯文本，新格式需另写文件，避免改动已提交的载荷。
@@ -170,6 +187,7 @@ public sealed class ClipboardStore
                 var updated = existing with
                 {
                     Kind = updatedKind,
+                    TextBlobName = updatedTextBlob,
                     PayloadBlobName = updatedPayloadBlob,
                     ByteSize = updatedByteSize,
                     UpdatedAt = now,
@@ -342,6 +360,55 @@ public sealed class ClipboardStore
                 WriteBlobIfMissing(textBlobName, textBytes);
             }
 
+            var duplicateIndex = _entries.FindIndex(i => i != current && i.Hash == hash);
+            if (duplicateIndex >= 0)
+            {
+                var other = _entries[duplicateIndex];
+                // 编辑导致与已有条目同内容时合并为一条，保留置顶与仍有效的富文本载荷。
+                var keepHtml = other.Kind == ClipboardEntryKind.Html &&
+                    IsSafeBlobName(other.PayloadBlobName) &&
+                    File.Exists(Path.Combine(_blobsDirectory, other.PayloadBlobName!));
+                var merged = other with
+                {
+                    Kind = keepHtml ? ClipboardEntryKind.Html : ClipboardEntryKind.Text,
+                    Summary = keepHtml ? other.Summary : summary,
+                    InlineText = keepHtml && other.InlineText != null ? other.InlineText : inlineText,
+                    TextBlobName = keepHtml && other.TextBlobName != null &&
+                                   File.Exists(Path.Combine(_blobsDirectory, other.TextBlobName))
+                        ? other.TextBlobName
+                        : textBlobName,
+                    PayloadBlobName = keepHtml ? other.PayloadBlobName : null,
+                    ByteSize = keepHtml ? other.ByteSize : textBytes.Length,
+                    IsPinned = current.IsPinned || other.IsPinned,
+                    UpdatedAt = _time.GetUtcNow()
+                };
+
+                // 先移除索引较大者，保证另一索引不发生偏移。
+                if (duplicateIndex > index)
+                {
+                    _entries.RemoveAt(duplicateIndex);
+                    _entries.RemoveAt(index);
+                }
+                else
+                {
+                    _entries.RemoveAt(index);
+                    _entries.RemoveAt(duplicateIndex);
+                }
+
+                if (merged.IsPinned)
+                {
+                    var insertAt = other.IsPinned ? duplicateIndex : index;
+                    if (other.IsPinned && duplicateIndex > index) insertAt--;
+                    _entries.Insert(Math.Clamp(insertAt, 0, CountPinned()), merged);
+                }
+                else
+                {
+                    _entries.Insert(CountPinned(), merged);
+                }
+                PartitionPinnedInPlace();
+                return merged;
+            }
+
             // 编辑纯文本后退化为 Text 类型，避免粘贴时仍回放编辑前的旧 HTML 片段。
             var updated = current with
             {
@@ -424,6 +491,15 @@ public sealed class ClipboardStore
             exported = (pinnedOnly ? _entries.Where(e => e.IsPinned) : _entries).ToArray();
         }
 
+        // 写包前先核对所有必要正文与附件均存在，避免静默生成损坏备份覆盖旧好包。
+        var missingCount = 0;
+        foreach (var item in exported)
+        {
+            if (HasMissingRequiredBlob(item)) missingCount++;
+        }
+        if (missingCount > 0)
+            throw new InvalidDataException($"导出中止：有 {missingCount} 条记录缺少正文或附件文件，已保留原备份。");
+
         var fullTarget = Path.GetFullPath(archivePath);
         Directory.CreateDirectory(Path.GetDirectoryName(fullTarget)!);
         var temporary = fullTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -443,6 +519,7 @@ public sealed class ClipboardStore
                     AddBlobToZip(zip, item.PayloadBlobName, writtenBlobs);
                 }
             }
+            VerifyArchiveFile(temporary, exported.Length);
             File.Move(temporary, fullTarget, overwrite: true);
             return new(exported.Length, exported.Count(e => e.IsPinned));
         }
@@ -473,22 +550,35 @@ public sealed class ClipboardStore
 
             foreach (var item in snapshot.Entries)
             {
-                if (!IsValidEntry(item)) continue;
+                if (item == null || !IsValidEntry(item)) continue;
                 ReadBlobFromZip(zip, item.TextBlobName, ClipboardLimits.MaxTextBytes, stagedBlobs);
                 ReadBlobFromZip(zip, item.PayloadBlobName, ClipboardLimits.MaxImageBytes, stagedBlobs);
             }
         }
 
+        // 在暂存区先区分有效条目与损坏条目，损坏项绝不进入可粘贴历史。
+        var validEntries = new List<ClipboardEntry>(snapshot.Entries!.Length);
+        var corrupted = 0;
+        foreach (var raw in snapshot.Entries!)
+        {
+            if (IsArchiveEntryHealthy(raw, stagedBlobs)) validEntries.Add(raw);
+            else corrupted++;
+        }
+
         var added = 0;
         var merged = 0;
+        var pruned = 0;
         var total = 0;
         lock (_gate)
         {
-            if (stagedBlobs.Count > 0) Directory.CreateDirectory(_blobsDirectory);
+            var wasEmpty = _entries.Count == 0;
+            if (stagedBlobs.Count > 0 && validEntries.Count > 0) Directory.CreateDirectory(_blobsDirectory);
 
-            foreach (var raw in snapshot.Entries!)
+            var newlyPinnedFromArchive = new List<ClipboardEntry>();
+            var addedUnpinnedFromArchive = new List<ClipboardEntry>();
+
+            foreach (var raw in validEntries)
             {
-                if (!IsValidEntry(raw)) continue;
                 // 过滤非法或含路径穿越字符的 blob 名，避免写入外部目录。
                 var textBlob = IsSafeBlobName(raw.TextBlobName) && stagedBlobs.ContainsKey(raw.TextBlobName!) ? raw.TextBlobName : null;
                 var payloadBlob = IsSafeBlobName(raw.PayloadBlobName) && stagedBlobs.ContainsKey(raw.PayloadBlobName!) ? raw.PayloadBlobName : null;
@@ -524,36 +614,135 @@ public sealed class ClipboardStore
                     if (textBlob != null) WriteBlobIfMissing(textBlob, stagedBlobs[textBlob]);
                     if (payloadBlob != null) WriteBlobIfMissing(payloadBlob, stagedBlobs[payloadBlob]);
 
-                    _entries.Add(raw with
+                    var created = raw with
                     {
                         Id = Guid.NewGuid().ToString("N"),
                         TextBlobName = textBlob,
                         PayloadBlobName = payloadBlob
-                    });
+                    };
+                    if (wasEmpty)
+                    {
+                        // 空库恢复保留备份原始顺序（含置顶与未置顶）。
+                        _entries.Add(created);
+                    }
+                    else if (created.IsPinned)
+                    {
+                        newlyPinnedFromArchive.Add(created);
+                    }
+                    else
+                    {
+                        addedUnpinnedFromArchive.Add(created);
+                    }
                     added++;
                 }
             }
 
-            // 合并后按置顶在前 + 时间降序规范排列，并按当前保留策略裁剪未置顶溢出项。
-            var normalized = _entries
-                .OrderByDescending(e => e.IsPinned)
-                .ThenByDescending(e => e.UpdatedAt)
-                .ToList();
-            _entries.Clear();
-            _entries.AddRange(normalized);
+            if (wasEmpty)
+            {
+                PartitionPinnedInPlace();
+            }
+            else
+            {
+                // 合并时保留本地已有置顶顺序，新增置顶按备份顺序追加在后；未置顶按时间降序。
+                var localPinned = _entries.Where(e => e.IsPinned).ToList();
+                var unpinned = _entries.Where(e => !e.IsPinned).Concat(addedUnpinnedFromArchive)
+                    .OrderByDescending(e => e.UpdatedAt)
+                    .ToList();
+                _entries.Clear();
+                _entries.AddRange(localPinned);
+                _entries.AddRange(newlyPinnedFromArchive);
+                _entries.AddRange(unpinned);
+            }
+
+            var beforePrune = _entries.Count;
             PruneExpiredAndExcess(_time.GetUtcNow());
+            pruned = Math.Max(0, beforePrune - _entries.Count);
             total = _entries.Count;
         }
 
         Save();
-        return new(added, merged, total);
+        return new(added, merged, total, corrupted, pruned);
+    }
+
+    private bool HasMissingRequiredBlob(ClipboardEntry entry)
+    {
+        if (entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html)
+        {
+            if (entry.InlineText == null && !IsLocalBlobPresent(entry.TextBlobName))
+                return true;
+            if (entry.Kind == ClipboardEntryKind.Html && !IsLocalBlobPresent(entry.PayloadBlobName))
+                return true;
+            return false;
+        }
+        if (entry.Kind == ClipboardEntryKind.Image)
+            return !IsLocalBlobPresent(entry.PayloadBlobName);
+        if (entry.Kind == ClipboardEntryKind.Files)
+            return entry.Files == null || entry.Files.Length == 0;
+        return false;
+    }
+
+    private bool IsLocalBlobPresent(string? blobName)
+    {
+        if (!IsSafeBlobName(blobName)) return false;
+        var path = Path.Combine(_blobsDirectory, blobName!);
+        return File.Exists(path);
+    }
+
+    private static bool IsArchiveEntryHealthy(ClipboardEntry? entry, Dictionary<string, byte[]> stagedBlobs)
+    {
+        if (entry == null || !IsValidEntry(entry) || entry.Summary == null) return false;
+        if (entry.Kind == ClipboardEntryKind.Image)
+        {
+            return IsSafeBlobName(entry.PayloadBlobName) &&
+                   stagedBlobs.TryGetValue(entry.PayloadBlobName!, out var img) && img.Length > 0;
+        }
+        if (entry.Kind == ClipboardEntryKind.Files)
+            return entry.Files is { Length: > 0 };
+        if (entry.Kind is ClipboardEntryKind.Text or ClipboardEntryKind.Html)
+        {
+            if (entry.InlineText == null)
+            {
+                if (!IsSafeBlobName(entry.TextBlobName) || !stagedBlobs.ContainsKey(entry.TextBlobName!))
+                    return false;
+            }
+            if (entry.Kind == ClipboardEntryKind.Html && entry.PayloadBlobName != null)
+            {
+                if (!IsSafeBlobName(entry.PayloadBlobName) ||
+                    !stagedBlobs.TryGetValue(entry.PayloadBlobName, out var html) || html.Length == 0)
+                    return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static void VerifyArchiveFile(string archivePath, int expectedCount)
+    {
+        using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        var indexEntry = zip.GetEntry("index.json") ?? throw new InvalidDataException("临时备份包缺少 index.json，已中止覆盖。");
+        ClipboardIndexSnapshot? snapshot;
+        using (var indexStream = indexEntry.Open())
+            snapshot = JsonSerializer.Deserialize<ClipboardIndexSnapshot>(indexStream, JsonOptions);
+        if (snapshot is not { Version: 1, Entries: not null } || snapshot.Entries.Length != expectedCount)
+            throw new InvalidDataException("临时备份包校验失败：记录数不一致，已中止覆盖。");
+
+        var missing = 0;
+        foreach (var entry in snapshot.Entries)
+        {
+            if (entry.TextBlobName != null && zip.GetEntry("blobs/" + entry.TextBlobName) == null) missing++;
+            else if (entry.PayloadBlobName != null && zip.GetEntry("blobs/" + entry.PayloadBlobName) == null) missing++;
+        }
+        if (missing > 0)
+            throw new InvalidDataException($"临时备份包校验失败：缺少 {missing} 个正文或附件文件，已中止覆盖。");
     }
 
     private void AddBlobToZip(ZipArchive zip, string? blobName, HashSet<string> writtenBlobs)
     {
         if (!IsSafeBlobName(blobName) || !writtenBlobs.Add(blobName!)) return;
         var path = Path.Combine(_blobsDirectory, blobName!);
-        if (!File.Exists(path)) return;
+        if (!File.Exists(path))
+            throw new InvalidDataException($"缺少正文或附件文件：{blobName}");
         var entry = zip.CreateEntry("blobs/" + blobName, CompressionLevel.Optimal);
         using var source = File.OpenRead(path);
         using var dest = entry.Open();

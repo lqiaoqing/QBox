@@ -80,4 +80,9 @@ public readonly record struct ClipboardExportResult(int TotalCount, int PinnedCo
 /// <summary>
 /// 剪贴板备份合并导入结果统计。
 /// </summary>
-public readonly record struct ClipboardImportResult(int AddedCount, int MergedCount, int TotalCount);
+public readonly record struct ClipboardImportResult(
+    int AddedCount,
+    int MergedCount,
+    int TotalCount,
+    int CorruptedCount = 0,
+    int PrunedCount = 0);

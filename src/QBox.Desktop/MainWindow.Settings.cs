@@ -1014,8 +1014,11 @@ public partial class MainWindow
             try
             {
                 var result = await _clipboard.ImportArchiveAsync(picker.FileName);
-                backupMessage.Foreground = Accent;
-                backupMessage.Text = $"导入完成：新增 {result.AddedCount} 条，合并 {result.MergedCount} 条（当前共 {result.TotalCount} 条）";
+                var details = new List<string> { $"新增 {result.AddedCount} 条", $"合并 {result.MergedCount} 条" };
+                if (result.CorruptedCount > 0) details.Add($"跳过损坏 {result.CorruptedCount} 条");
+                if (result.PrunedCount > 0) details.Add($"按策略裁剪 {result.PrunedCount} 条");
+                backupMessage.Foreground = result.CorruptedCount > 0 ? (Brush)FindResource("WarmDanger") : Accent;
+                backupMessage.Text = $"导入完成：{string.Join("，", details)}（当前共 {result.TotalCount} 条）";
             }
             catch (Exception error)
             {

@@ -372,6 +372,149 @@ internal static class ClipboardChecks
                 DeleteDir(dstDir);
             }
         });
+
+        checks.Run("剪贴板长文本72000字与PNG往返一致，缺正文导出中止并保留旧好包", () =>
+        {
+            var srcDir = CreateTempDir();
+            var restoreDir = CreateTempDir();
+            var archive = Path.Combine(srcDir, "good.qboxclip");
+            try
+            {
+                var src = new ClipboardStore(srcDir);
+                var longText = string.Concat(Enumerable.Repeat("ABC123", 12000));
+                Equal(72000, longText.Length);
+                var pngBytes = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4, 5, 6, 7, 8 };
+                var textEntry = src.Add(new(ClipboardEntryKind.Text, Text: longText))!;
+                var imgEntry = src.Add(new(ClipboardEntryKind.Image, ImageBytes: pngBytes, ImageWidth: 32, ImageHeight: 32))!;
+                src.Save();
+
+                src.ExportArchive(archive);
+
+                // 空库恢复逐字、逐字节一致
+                var restored = new ClipboardStore(restoreDir);
+                var imp = restored.ImportArchive(archive);
+                Equal(2, imp.AddedCount);
+                Equal(0, imp.CorruptedCount);
+                var rText = restored.Query(null, ClipboardFilterKind.Text).Single();
+                Equal(longText, restored.ReadText(rText));
+                var rImg = restored.Query(null, ClipboardFilterKind.Image).Single();
+                True(pngBytes.SequenceEqual(File.ReadAllBytes(restored.GetImageBlobPath(rImg)!)));
+
+                // 移开 blobs 后覆盖导出应失败，旧好包仍完整可读
+                var blobsDir = Path.Combine(srcDir, "blobs");
+                var movedBlobsDir = Path.Combine(srcDir, "blobs.moved");
+                Directory.Move(blobsDir, movedBlobsDir);
+                var oldArchiveBytes = File.ReadAllBytes(archive);
+                InvalidDataException? error = null;
+                try { src.ExportArchive(archive); }
+                catch (InvalidDataException ex) { error = ex; }
+                True(error != null && error.Message.Contains("2 条", StringComparison.Ordinal));
+                True(oldArchiveBytes.SequenceEqual(File.ReadAllBytes(archive)));
+
+                // 重复采集同一长文本与 PNG 后应自修复缺失正文文件
+                True(src.ReadText(textEntry).Length == 0);
+                True(src.GetImageBlobPath(imgEntry) == null);
+                src.Add(new(ClipboardEntryKind.Text, Text: longText));
+                src.Add(new(ClipboardEntryKind.Image, ImageBytes: pngBytes, ImageWidth: 32, ImageHeight: 32));
+                src.Save();
+                Equal(longText, src.ReadText(src.FindById(textEntry.Id)!));
+                True(pngBytes.SequenceEqual(File.ReadAllBytes(src.GetImageBlobPath(src.FindById(imgEntry.Id)!)!)));
+            }
+            finally
+            {
+                DeleteDir(srcDir);
+                DeleteDir(restoreDir);
+            }
+        });
+
+        checks.Run("剪贴板导入损坏包隔离缺失项并保留置顶手动顺序B、C、A", () =>
+        {
+            var srcDir = CreateTempDir();
+            var emptyDstDir = CreateTempDir();
+            var mergeDstDir = CreateTempDir();
+            var brokenArchive = Path.Combine(srcDir, "broken.qboxclip");
+            var orderArchive = Path.Combine(srcDir, "order.qboxclip");
+            try
+            {
+                var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+                var src = new ClipboardStore(srcDir, timeProvider: clock);
+                var a = src.Add(new(ClipboardEntryKind.Text, Text: "A"))!;
+                clock.Advance(TimeSpan.FromMinutes(1));
+                var b = src.Add(new(ClipboardEntryKind.Text, Text: "B"))!;
+                clock.Advance(TimeSpan.FromMinutes(1));
+                var c = src.Add(new(ClipboardEntryKind.Text, Text: "C"))!;
+                src.TogglePin(a.Id);
+                src.TogglePin(b.Id);
+                src.TogglePin(c.Id);
+                // 调整为 B, C, A 手动顺序
+                True(src.Move(b.Id, -1));
+                Equal("B,C,A", string.Join(",", src.Query(null).Select(e => e.Summary)));
+                src.ExportArchive(orderArchive);
+
+                // 空库恢复应保留 B, C, A 顺序
+                var emptyDst = new ClipboardStore(emptyDstDir);
+                var emptyImp = emptyDst.ImportArchive(orderArchive);
+                Equal(3, emptyImp.AddedCount);
+                Equal("B,C,A", string.Join(",", emptyDst.Query(null).Select(e => e.Summary)));
+
+                // 合并到已有本地置顶库时，本地置顶顺序保持在前，新增置顶按备份顺序追加
+                var mergeDst = new ClipboardStore(mergeDstDir);
+                var x = mergeDst.Add(new(ClipboardEntryKind.Text, Text: "X"))!;
+                var y = mergeDst.Add(new(ClipboardEntryKind.Text, Text: "Y"))!;
+                mergeDst.TogglePin(x.Id);
+                mergeDst.TogglePin(y.Id);
+                Equal("Y,X", string.Join(",", mergeDst.Query(null).Select(e => e.Summary)));
+                mergeDst.ImportArchive(orderArchive);
+                Equal("Y,X,B,C,A", string.Join(",", mergeDst.Query(null).Select(e => e.Summary)));
+
+                // 构造缺正文的损坏旧包：损坏项不入库，有效项正常导入
+                var good = src.Add(new(ClipboardEntryKind.Text, Text: "有效短文本"))!;
+                var missingLong = src.Add(new(ClipboardEntryKind.Text, Text: new string('M', 6000)))!;
+                src.ExportArchive(brokenArchive);
+                using (var fs = new FileStream(brokenArchive, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                using (var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Update))
+                {
+                    zip.GetEntry("blobs/" + missingLong.TextBlobName)?.Delete();
+                }
+
+                var target = new ClipboardStore(CreateTempDir());
+                try
+                {
+                    var brokenImp = target.ImportArchive(brokenArchive);
+                    Equal(1, brokenImp.CorruptedCount);
+                    True(target.Query(null).Any(e => e.Summary == good.Summary));
+                    True(!target.Query(null).Any(e => e.Summary.StartsWith("MMM", StringComparison.Ordinal)));
+                }
+                finally { DeleteDir(target.DirectoryPath); }
+            }
+            finally
+            {
+                DeleteDir(srcDir);
+                DeleteDir(emptyDstDir);
+                DeleteDir(mergeDstDir);
+            }
+        });
+
+        checks.Run("剪贴板编辑def为abc时合并重复项并保留置顶与HTML载荷", () =>
+        {
+            var root = CreateTempDir();
+            try
+            {
+                var store = new ClipboardStore(root);
+                var html = Encoding.UTF8.GetBytes("<b>abc</b>");
+                var abc = store.Add(new(ClipboardEntryKind.Html, Text: "abc", HtmlBytes: html))!;
+                var def = store.Add(new(ClipboardEntryKind.Text, Text: "def"))!;
+                store.TogglePin(def.Id);
+
+                var merged = store.UpdateText(def.Id, "abc")!;
+                Equal(1, store.Count);
+                True(merged.IsPinned);
+                Equal(ClipboardEntryKind.Html, merged.Kind);
+                True(html.SequenceEqual(store.ReadHtmlBytes(merged)!));
+                Equal(abc.Id, merged.Id);
+            }
+            finally { DeleteDir(root); }
+        });
     }
 
     private static string CreateTempDir()
