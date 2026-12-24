@@ -1145,6 +1145,31 @@ public partial class MainWindow
         indexActions.Children.Add(cancelUpdateBtn);
         indexActions.Children.Add(Button("重新载入索引 (Ctrl+R)", async (_, _) => await ReloadAsync()));
         AddSettingsRow(p, "索引管理", indexActions);
+        var editorGroup = AddSettingsGroup(page, "编辑器定位");
+        var editorPathText = SettingsValue(string.IsNullOrWhiteSpace(_settings.PreferredEditorPath) ? "自动检测 VS Code（未检测到时普通打开）" : _settings.PreferredEditorPath);
+        editorPathText.TextTrimming = TextTrimming.CharacterEllipsis;
+        var editorActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        editorActions.Children.Add(Button("选择编辑器…", (_, _) =>
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择代码编辑器可执行文件",
+                Filter = "可执行文件 (*.exe)|*.exe"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            _settings = _settings with { PreferredEditorPath = picker.FileName };
+            SaveSettings();
+            editorPathText.Text = picker.FileName;
+        }));
+        editorActions.Children.Add(Button("清除", (_, _) =>
+        {
+            _settings = _settings with { PreferredEditorPath = null };
+            SaveSettings();
+            editorPathText.Text = "自动检测 VS Code（未检测到时普通打开）";
+        }));
+        AddSettingsRow(editorGroup, "代码编辑器", editorActions, "用于路径导航中的 文件:行号 定位");
+        editorPathText.Margin = new Thickness(14, 0, 14, 10);
+        editorGroup.Children.Add(editorPathText);
     }
 
     private void AddClipboardSettings(Panel page)

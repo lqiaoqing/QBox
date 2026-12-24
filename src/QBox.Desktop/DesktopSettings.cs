@@ -84,7 +84,8 @@ public sealed record DesktopSettings(
     bool RadialMenuCtrlDefaultMigrated = false,
     string? LastPromptedUpdateVersion = null,
     bool NotesSyncEnabled = false,
-    string NotesSyncDeviceAlias = "电脑 A");
+    string NotesSyncDeviceAlias = "电脑 A",
+    string? PreferredEditorPath = null);
 
 public sealed record DesktopOptions(string StateDirectory, string? IndexDirectory, bool StartHidden, string? WorkerJob,
     bool WatchWorker = false, string SearchEngine = DesktopDefaults.SearchEngine, DesktopAction? OrganizerAction = null,

@@ -55,6 +55,7 @@ public partial class MainWindow : Window
     private int _limit = SearchChromeLayout.QuickResultCap, _total;
     private TimeSpan _searchElapsed;
     private bool _loading, _searching, _silentRefresh, _loaded, _quitting, _opening;
+    private PathNavigationTarget _activePathTarget = PathNavigationTarget.NotPath;
     private Action<System.Windows.Input.KeyEventArgs>? _hotkeyCaptureHandler;
     private bool _dragging, _activating;
     private nint _outsideMouseHook;
@@ -798,6 +799,7 @@ public partial class MainWindow : Window
         { _searching = false; _silentRefresh = false; return; }
         if (query.Length == 0)
         {
+            _activePathTarget = PathNavigationTarget.NotPath;
             _rows = [];
             _total = 0;
             Results.ItemsSource = _rows;
@@ -805,6 +807,13 @@ public partial class MainWindow : Window
             _silentRefresh = false;
             SetEmpty("输入名称，开始搜索", "支持名称片段、首字母和大小写混合输入。", false);
             RefreshStatus();
+            return;
+        }
+        var pathTarget = PathNavigationParser.TryParse(query);
+        _activePathTarget = pathTarget;
+        if (pathTarget.IsPathQuery)
+        {
+            await SearchPathModeAsync(pathTarget, query, request.Version, request.Token);
             return;
         }
         _searching = true;
@@ -1005,6 +1014,15 @@ public partial class MainWindow : Window
                 }
                 return;
             }
+            if (_activePathTarget is { IsPathQuery: true, LineNumber: > 0 } && candidate.Kind == SearchItemKind.File)
+            {
+                var line = _activePathTarget.LineNumber!.Value;
+                if (TryOpenFileAtLine(candidate.Target, line, _activePathTarget.ColumnNumber))
+                {
+                    _notice = null;
+                    return;
+                }
+            }
             var result = await new SearchActions(_history).ActivateAsync(candidate, query,
                 (target, token) => Task.Run(() => ShellTargetLauncher.OpenIndexed(target, token), token), _lifetime.Token);
             if (!result.Opened)
@@ -1051,6 +1069,27 @@ public partial class MainWindow : Window
             try { System.Windows.Clipboard.SetText(selected.Hit.Candidate.Target); _notice = selected.Hit.Candidate.AppUserModelId == null ? "已复制路径" : "已复制应用入口"; RefreshStatus(); }
             catch (System.Runtime.InteropServices.COMException error) { _store.Log(error); _notice = "剪贴板暂时不可用"; RefreshStatus(); }
             e.Handled = true;
+        }
+        else if (key == Key.Tab && modifiers == ModifierKeys.None && _activePathTarget.IsPathQuery && CurrentResults && Results.SelectedItem is ResultRow pathRow)
+        {
+            e.Handled = true;
+            var completed = pathRow.Hit.Candidate.Kind == SearchItemKind.Directory && !pathRow.Target.EndsWith('\\')
+                ? pathRow.Target + "\\"
+                : pathRow.Target;
+            QueryBox.Text = completed;
+            QueryBox.CaretIndex = completed.Length;
+        }
+        else if (key == Key.Back && modifiers == ModifierKeys.None && _activePathTarget.IsPathQuery &&
+                 QueryBox.SelectionLength == 0 && QueryBox.CaretIndex == QueryBox.Text.Length &&
+                 QueryBox.Text.EndsWith('\\'))
+        {
+            var parent = PathNavigationParser.GetParentDirectory(QueryBox.Text);
+            if (parent != null)
+            {
+                e.Handled = true;
+                QueryBox.Text = parent;
+                QueryBox.CaretIndex = parent.Length;
+            }
         }
         else if (key == Key.Enter && modifiers == ModifierKeys.None) { e.Handled = true; await OpenAsync(Results.SelectedIndex); }
         else if ((key == Key.Down || key == Key.Up) && modifiers == ModifierKeys.None && QueryBox.Text.Length != 0 && _rows.Length != 0)
@@ -1345,6 +1384,102 @@ public partial class MainWindow : Window
             using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "runas" });
         }
         catch (Exception error) { _store.Log(error); _notice = "管理员启动失败：" + error.Message; RefreshStatus(); }
+    }
+
+    private async Task SearchPathModeAsync(PathNavigationTarget target, string query, long version, CancellationToken token)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var items = new List<SearchHit>();
+        string? emptyMessage = null;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (target.ExistsAsFile)
+                {
+                    var name = Path.GetFileName(target.ExpandedPath);
+                    var candidate = new SearchCandidate("path:" + target.ExpandedPath, name, target.ExpandedPath, SearchItemKind.File);
+                    items.Add(new SearchHit(candidate, new QBox.Core.Matching.MatchResult(true, 1000, []), RankGroup.Ordinary, default));
+                    return;
+                }
+                if (target.DirectoryToList == null)
+                {
+                    emptyMessage = "路径不存在";
+                    return;
+                }
+                var prefix = target.FilterPrefix ?? "";
+                foreach (var entry in Directory.EnumerateFileSystemEntries(target.DirectoryToList))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(entry);
+                    if (prefix.Length > 0 && !name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    var isDir = Directory.Exists(entry);
+                    var candidate = new SearchCandidate("path:" + entry, name, entry,
+                        isDir ? SearchItemKind.Directory : SearchItemKind.File);
+                    items.Add(new SearchHit(candidate, new QBox.Core.Matching.MatchResult(true, 100, []), RankGroup.Ordinary, default));
+                    if (items.Count >= 200) break;
+                }
+            }, token);
+        }
+        catch (OperationCanceledException) { return; }
+        catch (UnauthorizedAccessException) { emptyMessage = "无权限访问该目录"; }
+        catch (IOException ex) { emptyMessage = "无法读取目录：" + ex.Message; }
+
+        if (version != _inputVersion || token.IsCancellationRequested) return;
+        _resultVersion = version;
+        _resultQuery = query;
+        _searchElapsed = Stopwatch.GetElapsedTime(started);
+        _total = items.Count;
+        _rows = items.Select((hit, i) =>
+        {
+            var placeholder = (ImageSource)FindResource(hit.Candidate.Kind == SearchItemKind.Directory ? "FolderIcon" : "FileIcon");
+            return new ResultRow(hit, i, placeholder, _settings.ResultShortcuts);
+        }).ToArray();
+        _searching = false;
+        _silentRefresh = false;
+        _notice = target.LineNumber is > 0 && target.ExistsAsFile
+            ? $"Enter 使用编辑器定位至第 {target.LineNumber} 行（未配置时普通打开）"
+            : null;
+        PublishSearchRows();
+        EmptyPanel.Visibility = _rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_rows.Length == 0) SetEmpty(emptyMessage ?? "当前目录为空", "支持 Tab 补全，尾部为空时 Backspace 返回上一层。", false);
+        for (var i = 0; i < Math.Min(_rows.Length, 16); i++) RequestRowIcon(_rows[i], _resultVersion);
+        if (_chrome.Kind != SearchChromeKind.Compact) ApplyChrome();
+        RefreshStatus();
+    }
+
+    private bool TryOpenFileAtLine(string filePath, int line, int? column)
+    {
+        var editor = !string.IsNullOrWhiteSpace(_settings.PreferredEditorPath) && File.Exists(_settings.PreferredEditorPath)
+            ? _settings.PreferredEditorPath
+            : FindVsCodeExecutable();
+        if (string.IsNullOrWhiteSpace(editor)) return false;
+        try
+        {
+            var psi = new ProcessStartInfo(editor) { UseShellExecute = false };
+            var name = Path.GetFileNameWithoutExtension(editor);
+            if (name.Contains("code", StringComparison.OrdinalIgnoreCase) || name.Contains("cursor", StringComparison.OrdinalIgnoreCase))
+            {
+                psi.ArgumentList.Add("-g");
+                psi.ArgumentList.Add(column is > 0 ? $"{filePath}:{line}:{column}" : $"{filePath}:{line}");
+            }
+            else if (name.Contains("notepad++", StringComparison.OrdinalIgnoreCase))
+            {
+                psi.ArgumentList.Add($"-n{line}");
+                psi.ArgumentList.Add(filePath);
+            }
+            else
+            {
+                psi.ArgumentList.Add(filePath);
+            }
+            using var p = Process.Start(psi);
+            return true;
+        }
+        catch (Exception error)
+        {
+            _store.Log(error);
+            return false;
+        }
     }
 
     private void LaunchWithEditor(string editorExe, string filePath)
