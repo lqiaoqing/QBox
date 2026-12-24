@@ -232,6 +232,71 @@ public partial class MainWindow
 
         AddRadialMenuSettings(page);
 
+        var hkGroup = AddSettingsGroup(page, "快捷键总览与冲突排查");
+        var hkList = new StackPanel { Margin = new Thickness(14, 4, 14, 8) };
+        void RenderHotkeyOverview()
+        {
+            hkList.Children.Clear();
+            var entries = _hotkey?.GetOverview(_settings) ?? [];
+            foreach (var entry in entries)
+            {
+                var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var actionText = Text(entry.Action, 12.5, (Brush)FindResource("WarmInk"));
+                var bindingText = Text(entry.Binding, 12.5, entry.Enabled ? (Brush)FindResource("WarmInk") : Muted);
+                var scopeText = Text(entry.Scope, 12, Muted);
+                var statusBrush = entry.HasConflict
+                    ? (Brush)FindResource("WarmDanger")
+                    : entry.Registered
+                        ? Accent
+                        : Muted;
+                var statusText = Text(entry.StatusDetail, 12, statusBrush);
+                statusText.TextWrapping = TextWrapping.Wrap;
+
+                Grid.SetColumn(actionText, 0);
+                Grid.SetColumn(bindingText, 1);
+                Grid.SetColumn(scopeText, 2);
+                Grid.SetColumn(statusText, 3);
+                row.Children.Add(actionText);
+                row.Children.Add(bindingText);
+                row.Children.Add(scopeText);
+                row.Children.Add(statusText);
+                hkList.Children.Add(row);
+            }
+        }
+        RenderHotkeyOverview();
+        var hkActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        hkActions.Children.Add(Button("刷新状态", (_, _) => RenderHotkeyOverview()));
+        hkActions.Children.Add(Button("恢复默认热键", (_, _) =>
+        {
+            _hotkey?.Set(DesktopDefaults.Hotkey);
+            _hotkey?.SetClipboard(DesktopDefaults.ClipboardHotkey);
+            _hotkey?.SetCapture(DesktopDefaults.CaptureHotkey);
+            _hotkey?.SetPinClipboard(DesktopDefaults.PinClipboardHotkey);
+            _hotkey?.SetTranslate(DesktopDefaults.TranslateHotkey);
+            _hotkey?.SetNotes(DesktopDefaults.NotesHotkey);
+            if (_hotkey != null)
+            {
+                _settings = _settings with
+                {
+                    Hotkey = _hotkey.Setting,
+                    ClipboardHotkey = _hotkey.ClipboardSetting,
+                    CaptureHotkey = _hotkey.CaptureSetting,
+                    PinClipboardHotkey = _hotkey.PinClipboardSetting,
+                    TranslateHotkey = _hotkey.TranslateSetting,
+                    NotesHotkey = _hotkey.NotesSetting
+                };
+                SaveSettings();
+            }
+            RenderHotkeyOverview();
+        }));
+        AddSettingsRow(hkGroup, "操作", hkActions, "仅重置可配置全局热键，注册失败时保留旧绑定");
+        hkGroup.Children.Add(hkList);
+
         var p = AddSettingsGroup(page, "通用与数据");
         var startup = SettingsSwitch(DesktopOrganization.StartsWithWindows);
         var startupStatus = SettingsValue("");

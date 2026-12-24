@@ -9,6 +9,19 @@ using QBox.Windows.Input;
 namespace QBox.Desktop;
 
 /// <summary>
+/// 供设置页总览与冲突排查面板展示的单条快捷键状态记录。
+/// </summary>
+internal sealed record HotkeyOverviewEntry(
+    string Action,
+    string Binding,
+    string Scope,
+    string TriggerType,
+    bool Enabled,
+    bool Registered,
+    string StatusDetail,
+    bool HasConflict = false);
+
+/// <summary>
 /// 全局快捷键注册（RegisterHotKey）与轮盘输入协调器的界面入口；
 /// 低级键盘/鼠标钩子、候选计时与序列状态统一由独立线程的 <see cref="RadialInputCoordinator"/> 持有。
 /// </summary>
@@ -26,6 +39,8 @@ internal sealed class HotkeyRegistration : IDisposable
     private readonly Func<string, bool>? _captureRegisteredHotkey;
     private readonly RadialInputCoordinator _radial;
     private int _id, _clipboardId, _captureId, _pinClipboardId, _translateId, _desktopBoxesId, _notesId;
+    private readonly int[] _slotErrors = new int[7];
+    private readonly bool[] _slotRegistered = new bool[7];
     private int _nextId = 0x5140;
     public string Display { get; private set; } = "未注册快捷键";
     public string Setting { get; private set; } = "";
@@ -83,6 +98,8 @@ internal sealed class HotkeyRegistration : IDisposable
             Setting = setting;
             Display = "双击 Ctrl";
             LastError = 0;
+            _slotErrors[0] = 0;
+            _slotRegistered[0] = true;
             return true;
         }
         if (string.IsNullOrWhiteSpace(setting) || !TryParseHotkey(setting, out var modifiers, out var virtualKey, out var display))
@@ -93,12 +110,25 @@ internal sealed class HotkeyRegistration : IDisposable
         if (HasConflict(setting, excludeSlot: 0))
         {
             LastError = 1409;
+            _slotErrors[0] = 1409;
             return false;
         }
-        if (_id != 0 && string.Equals(Setting, setting, StringComparison.OrdinalIgnoreCase)) return true;
+        if (_id != 0 && string.Equals(Setting, setting, StringComparison.OrdinalIgnoreCase))
+        {
+            _slotErrors[0] = 0;
+            _slotRegistered[0] = true;
+            return true;
+        }
         var id = ++_nextId;
-        if (!RegisterHotKey(_handle, id, modifiers | 0x4000, virtualKey)) { LastError = Marshal.GetLastPInvokeError(); return false; }
+        if (!RegisterHotKey(_handle, id, modifiers | 0x4000, virtualKey))
+        {
+            LastError = Marshal.GetLastPInvokeError();
+            _slotErrors[0] = LastError;
+            return false;
+        }
         LastError = 0;
+        _slotErrors[0] = 0;
+        _slotRegistered[0] = true;
         // 新组合注册成功后再释放旧组合，注册失败时仍保留可用的唤起入口。
         if (_id != 0) UnregisterHotKey(_handle, _id);
         _id = id;
@@ -179,27 +209,38 @@ internal sealed class HotkeyRegistration : IDisposable
             setSetting("");
             setDisplay("已禁用");
             LastError = 0;
+            _slotErrors[slotIndex] = 0;
+            _slotRegistered[slotIndex] = false;
             return true;
         }
         if (HasConflict(setting, slotIndex))
         {
             LastError = 1409;
+            _slotErrors[slotIndex] = 1409;
             return false;
         }
         if (!TryParseHotkey(setting, out var modifiers, out var virtualKey, out var display))
         {
             LastError = 87;
+            _slotErrors[slotIndex] = 87;
             return false;
         }
         if (slotId != 0 && string.Equals(currentSetting, setting, StringComparison.OrdinalIgnoreCase))
+        {
+            _slotErrors[slotIndex] = 0;
+            _slotRegistered[slotIndex] = true;
             return true;
+        }
         var id = ++_nextId;
         if (!RegisterHotKey(_handle, id, modifiers | 0x4000, virtualKey))
         {
             LastError = Marshal.GetLastPInvokeError();
+            _slotErrors[slotIndex] = LastError;
             return false;
         }
         LastError = 0;
+        _slotErrors[slotIndex] = 0;
+        _slotRegistered[slotIndex] = true;
         if (slotId != 0) UnregisterHotKey(_handle, slotId);
         slotId = id;
         setSetting(setting);
@@ -223,6 +264,68 @@ internal sealed class HotkeyRegistration : IDisposable
                (excludeSlot != 4 && Same(TranslateSetting)) ||
                (excludeSlot != 5 && Same(DesktopBoxesSetting)) ||
                (excludeSlot != 6 && Same(NotesSetting));
+    }
+
+    /// <summary>
+    /// 汇总当前所有全局热键、手势与窗口内快捷键的实际注册状态及冲突说明。
+    /// </summary>
+    public IReadOnlyList<HotkeyOverviewEntry> GetOverview(DesktopSettings settings)
+    {
+        HotkeyOverviewEntry Slot(string action, string setting, string display, int slotIndex, string triggerType = "系统热键")
+        {
+            var enabled = !string.IsNullOrWhiteSpace(setting);
+            var err = _slotErrors[slotIndex];
+            var reg = _slotRegistered[slotIndex];
+            var internalConflict = enabled && HasConflict(setting, slotIndex);
+            var conflict = internalConflict || err == 1409;
+            var status = !enabled
+                ? "已禁用"
+                : internalConflict
+                    ? "内部冲突（与 QBox 其他动作重复）"
+                    : err == 1409
+                        ? "外部占用冲突（无法确定占用程序）"
+                        : err != 0
+                            ? $"注册失败（错误码 {err}）"
+                            : reg
+                                ? "已生效"
+                                : "未注册";
+            return new HotkeyOverviewEntry(action, enabled ? display : "已禁用", "全局", triggerType, enabled, reg && !conflict, status, conflict);
+        }
+
+        var list = new List<HotkeyOverviewEntry>(16)
+        {
+            Slot("搜索唤起", settings.Hotkey, Display, 0, settings.Hotkey == "DoubleCtrl" ? "双击修饰键" : "系统热键"),
+            Slot("剪贴板历史", settings.ClipboardHotkey, ClipboardDisplay, 1),
+            Slot("屏幕截图", settings.CaptureHotkey, CaptureDisplay, 2),
+            Slot("剪贴板贴图", settings.PinClipboardHotkey, PinClipboardDisplay, 3),
+            Slot("划词翻译", settings.TranslateHotkey, TranslateDisplay, 4),
+            Slot("桌面整理切换", DesktopBoxesSetting, FormatClipboardDisplay(DesktopBoxesSetting), 5),
+            Slot("速记窗口", settings.NotesHotkey, NotesDisplay, 6),
+            new(
+                "快捷轮盘",
+                settings.RadialMenuEnabled ? $"长按 {settings.RadialMenuControlKey}（{settings.RadialMenuHoldMilliseconds}ms）" : "已禁用",
+                "全局",
+                "长按手势",
+                settings.RadialMenuEnabled,
+                settings.RadialMenuEnabled && !RightTakeoverPaused,
+                !settings.RadialMenuEnabled ? "已禁用" : (RightTakeoverPaused ? (RightPauseNotice ?? "已暂停") : "已启用")),
+            new(
+                "文件对话框快速跳转",
+                settings.DialogJumpEnabled ? FormatClipboardDisplay(settings.DialogJumpHotkey) : "已禁用",
+                "文件对话框",
+                "窗口内热键",
+                settings.DialogJumpEnabled,
+                settings.DialogJumpEnabled,
+                settings.DialogJumpEnabled ? "仅在打开/另存为对话框生效" : "已禁用"),
+            new("结果操作面板", "Ctrl + K", "搜索窗口", "窗口内快捷键", true, true, "按能力展示打开、定位、终端、编辑器等动作"),
+            new("切换文件预览", "F4", "搜索窗口", "窗口内快捷键", true, true, "切换右侧预览面板"),
+            new("复制路径/入口", "Ctrl + Shift + C", "搜索窗口", "窗口内快捷键", true, true, "复制当前选中项路径或应用入口"),
+            new("刷新搜索索引", "Ctrl + R", "搜索窗口", "窗口内快捷键", true, true, "重新加载当前索引"),
+            new("纯文本粘贴", "Shift + Enter", "剪贴板浮窗", "窗口内快捷键", true, true, "仅对文本/HTML/文件生效"),
+            new("置顶剪贴板条目", "Ctrl + P", "剪贴板浮窗", "窗口内快捷键", true, true, "切换当前条目的置顶状态"),
+            new("预览剪贴板条目", "F3", "剪贴板浮窗", "窗口内快捷键", true, true, "打开完整内容预览")
+        };
+        return list;
     }
 
     public static string FormatSearchDisplay(string setting) =>
