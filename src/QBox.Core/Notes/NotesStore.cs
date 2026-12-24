@@ -1043,12 +1043,16 @@ public sealed class NotesStore
     private void CleanupOrphanAssetsLocked()
     {
         if (_loadBlocked || SyncProtectionEnabled || !Directory.Exists(_assetsDirectory)) return;
-        // 兼容旧版 card.Attachments 以及新版正文行内 ![](assets/...) 引用，同时保护草稿中的图片，避免孤儿清理误删。
+        // 历史修订读取失败时保守跳过清理，避免误删仍被历史版本引用的附件。
+        if (!new LocalNoteHistoryStore(_directory).TryGetAllReferencedAttachments(out var historyReferenced))
+            return;
+        // 兼容旧版 card.Attachments、新版正文行内 ![](assets/...) 引用、草稿及本地历史修订引用。
         var referenced = _cards
             .SelectMany(card => card.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(card.Content)))
             .Concat((PendingDrafts?.Invoke() ?? []).SelectMany(d => d.Attachments.Concat(NoteMarkdownParser.ExtractInlineImagePaths(d.Text))))
             .Concat(_draft.Attachments)
             .Concat(NoteMarkdownParser.ExtractInlineImagePaths(_draft.Text))
+            .Concat(historyReferenced)
             .Select(ResolveAttachmentPath)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

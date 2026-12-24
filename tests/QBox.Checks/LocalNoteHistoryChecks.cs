@@ -45,5 +45,35 @@ internal static class LocalNoteHistoryChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("非 SQLite NotesStore 清理孤儿附件时保留本地历史引用的旧图且损坏历史保守跳过", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-note-r3-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var store = new NotesStore(root);
+                store.Load();
+                var png = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4 };
+                var rel = store.SaveAttachment(png, ".png");
+                var history = new LocalNoteHistoryStore(root);
+
+                var v1 = store.Create("V1 带图", "测试", [rel]);
+                True(history.RecordIfChanged(v1));
+                var v2 = store.Update(v1.Id, "V2 改文", [rel])!;
+                True(history.RecordIfChanged(v2));
+                var v3 = store.Update(v1.Id, "V3 移图", [])!;
+                True(history.RecordIfChanged(v3));
+
+                var fullImg = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+                True(File.Exists(fullImg), "R3 复现：V3 移除附件后本地历史仍引用 V1 原图，不应被孤儿清理删除");
+                True(png.SequenceEqual(File.ReadAllBytes(fullImg)));
+                Equal(3, history.GetRevisions(v1.Id).Count);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

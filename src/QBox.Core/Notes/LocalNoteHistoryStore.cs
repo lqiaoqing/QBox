@@ -79,29 +79,47 @@ public sealed class LocalNoteHistoryStore
 
     public HashSet<string> GetAllReferencedAttachments()
     {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _ = TryGetAllReferencedAttachments(out var result);
+        return result;
+    }
+
+    /// <summary>
+    /// 读取全部本地修订引用的附件（含 Attachments 与正文行内图）；任一修订文件读取或解析失败时返回 false，
+    /// 供孤儿清理保守跳过删除。
+    /// </summary>
+    public bool TryGetAllReferencedAttachments(out HashSet<string> result)
+    {
+        result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         lock (_gate)
         {
-            if (!Directory.Exists(_directory)) return result;
-            foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
+            if (!Directory.Exists(_directory)) return true;
+            try
             {
-                try
+                foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
                 {
                     var items = JsonSerializer.Deserialize<List<NoteLocalRevision>>(File.ReadAllBytes(file), JsonOptions);
-                    if (items == null) continue;
+                    if (items == null) return false;
                     foreach (var rev in items)
                     {
-                        if (rev.Attachments == null) continue;
-                        foreach (var att in rev.Attachments)
-                            if (!string.IsNullOrWhiteSpace(att)) result.Add(att.Trim().Replace('\\', '/'));
+                        if (rev.Attachments != null)
+                        {
+                            foreach (var att in rev.Attachments)
+                                if (!string.IsNullOrWhiteSpace(att)) result.Add(att.Trim().Replace('\\', '/'));
+                        }
+                        if (!string.IsNullOrEmpty(rev.Content))
+                        {
+                            foreach (var inline in NoteMarkdownParser.ExtractInlineImagePaths(rev.Content))
+                                if (!string.IsNullOrWhiteSpace(inline)) result.Add(inline.Trim().Replace('\\', '/'));
+                        }
                     }
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-                {
-                }
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return false;
             }
         }
-        return result;
     }
 
     public static NoteRevisionDiff Compare(NoteLocalRevision older, NoteLocalRevision newer)

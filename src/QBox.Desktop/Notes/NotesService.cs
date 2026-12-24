@@ -746,7 +746,11 @@ internal sealed class NotesService
             return updated;
         }
         var oldTips = baseTipRevisionIds ?? _sync?.GetCurrentTipIds(id);
+        var previous = _store.GetById(id);
+        // 旧卡首次编辑前先保存原有状态为本地修订，避免无法回溯原版本与附件。
+        if (previous != null) LocalHistory.RecordIfChanged(previous);
         var card = _store.Update(id, content, attachments);
+        if (card != null) LocalHistory.RecordIfChanged(card);
         if (card != null) _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put, oldTips);
         if (card != null) beforeNotify?.Invoke();
         if (card != null) NotifyChanged();
