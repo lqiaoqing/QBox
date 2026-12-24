@@ -56,6 +56,7 @@ internal static class NotesThemeHelpers
 
     public const string SearchGlyph = "M7,2 A5,5 0 1 0 7,12 A5,5 0 1 0 7,2 M11,11 L15.5,15.5";
     public const string ImageGlyph = "M2.5,3.5 H15.5 Q16.5,3.5 16.5,4.5 V13.5 Q16.5,14.5 15.5,14.5 H2.5 Q1.5,14.5 1.5,13.5 V4.5 Q1.5,3.5 2.5,3.5 Z M6,7.2 A1.2,1.2 0 1 0 6,7.21 M2.5,13 L6.2,9.5 L9,12 L11.5,9.5 L15.5,13";
+    public const string DateGlyph = "M3,4.5 H15 Q16,4.5 16,5.5 V14.5 Q16,15.5 15,15.5 H3 Q2,15.5 2,14.5 V5.5 Q2,4.5 3,4.5 Z M2,8 H16 M6,2.5 V5.5 M12,2.5 V5.5";
     public const string BulletListGlyph = "M6.5,4.5 H15.5 M6.5,9 H15.5 M6.5,13.5 H15.5 M2.8,4.5 A0.8,0.8 0 1 0 2.8,4.51 M2.8,9 A0.8,0.8 0 1 0 2.8,9.01 M2.8,13.5 A0.8,0.8 0 1 0 2.8,13.51";
     // 有序列表清晰三行：左侧 1/2/3 简笔 + 右侧水平横线
     public const string OrderedListGlyph = "M7.5,4.5 H15.5 M7.5,9 H15.5 M7.5,13.5 H15.5 M3.3,3.2 V5.8 M2.4,8.2 C2.4,7.4 4.2,7.4 4.2,8.3 C4.2,9 2.4,9.6 2.4,10.3 H4.4 M2.4,12.5 H4.2 L3.1,13.6 C4.3,13.7 4.4,15 2.4,14.8";

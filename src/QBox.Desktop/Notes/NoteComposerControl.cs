@@ -217,7 +217,7 @@ internal sealed class NoteComposerControl : UserControl
             tools.Children.Add(sep);
         }
 
-        var insert = AddTool("M9,1 A8,8 0 1 1 9,17 A8,8 0 1 1 9,1 M9,5 V13 M5,9 H13", "插入表格、图片、代码块、分割线或引用", ToggleInsertPopup, 15);
+        var insert = AddTool("M9,1 A8,8 0 1 1 9,17 A8,8 0 1 1 9,1 M9,5 V13 M5,9 H13", "插入表格、图片、日期、代码块、分割线或引用", ToggleInsertPopup, 15);
         var insertGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var plus = (UIElement)insert.Content;
         insert.Content = insertGroup;
@@ -829,6 +829,7 @@ internal sealed class NoteComposerControl : UserControl
         }
         Row(menu, "M1,2 H17 V16 H1 Z M1,7 H17 M7,2 V16", "表格", () => ShowPicker(true), true);
         Row(menu, NotesThemeHelpers.ImageGlyph, "剪贴板图片", () => { popup.IsOpen = false; PasteImageFromClipboard(); });
+        Row(menu, NotesThemeHelpers.DateGlyph, "日期", () => Insert("date", DateTime.Now.ToString("yyyy-MM-dd")));
         var separator = new Border { Height = 1, Margin = new Thickness(9, 4, 9, 4) };
         separator.SetResourceReference(BackgroundProperty, "WarmBorder");
         menu.Children.Add(separator);

@@ -770,6 +770,7 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
             "todo" => $"- [ ] {sel}",
             "quote" => $"> {sel}",
             "codeblock" => $"\n```\n{sel}\n```\n",
+            "date" => string.IsNullOrEmpty(arg) ? DateTime.Now.ToString("yyyy-MM-dd") : arg,
             "tag" => "#",
             _ => null
         };

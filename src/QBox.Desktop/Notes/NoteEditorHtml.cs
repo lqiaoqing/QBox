@@ -2729,6 +2729,13 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
         notifyChange();
         break;
       }
+      case 'date':
+        if (arg) {
+          document.execCommand('insertText', false, arg);
+          refreshSourceHighlightPreservingCaret();
+          notifyChange();
+        }
+        break;
       case 'tag':
         requestTagPopup(false, '');
         break;
@@ -2799,6 +2806,9 @@ body.expanded-mode, body.expanded-mode #wysiwyg, body.expanded-mode #source {
       case 'todo': formatRows('todo'); break;
       case 'quote': formatRows('blockquote'); break;
       case 'codeblock': insertCodeBlockInWysiwyg(); break;
+      case 'date':
+        if (arg) document.execCommand('insertText', false, arg);
+        break;
       case 'tag': requestTagPopup(false, ''); return;
     }
     notifyChange();

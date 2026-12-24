@@ -492,6 +492,45 @@ internal static class NotesEditorProbe
             await AssertTodoDomClean("选中行内文字删除");
             await Expect("- [ ] \n  - [x] 子");
 
+            // 6. 插入日期（排版正文 / 待办 / 表格单元格 / 选区替换 / 源码模式 / 单步撤销重做）。
+            await Set("记录：");
+            await Js("const p=ed.querySelector('p'); s.collapse(p.firstChild,3);");
+            Call(editor, "ExecuteCommand", "date", "2026-12-24");
+            await Expect("记录：2026-12-24");
+            await Key("z", 2);
+            await Expect("记录：");
+            await Key("y", 2);
+            await Expect("记录：2026-12-24");
+
+            // 选区替换
+            await Js("const p=ed.querySelector('p'); const r=document.createRange(); r.setStart(p.firstChild,3); r.setEnd(p.firstChild,13); s.removeAllRanges(); s.addRange(r);");
+            Call(editor, "ExecuteCommand", "date", "2026-12-25");
+            await Expect("记录：2026-12-25");
+
+            // 待办内插入日期
+            await Set("- [ ] ");
+            await Js("const b=ed.querySelector('.todo-item .list-text'); s.collapse(b,0);");
+            Call(editor, "ExecuteCommand", "date", "2026-12-24");
+            await AssertTodoDomClean("待办内插入日期");
+            await Expect("- [ ] 2026-12-24");
+
+            // 表格单元格内插入日期
+            await Set("| A | B |\n| --- | --- |\n|  |  |");
+            await Js("s.collapse(ed.querySelectorAll('td')[0],0);");
+            Call(editor, "ExecuteCommand", "date", "2026-12-24");
+            await Expect("| A | B |\n| --- | --- |\n| 2026-12-24 |  |");
+
+            // 源码模式插入日期
+            await Set("源码 ");
+            Call(editor, "SetMode", true);
+            await Task.Delay(120);
+            await Js("const src=document.querySelector('#source'); const first=src.firstElementChild.firstChild; s.collapse(first,3);");
+            Call(editor, "ExecuteCommand", "date", "2026-12-24");
+            await Expect("源码 2026-12-24");
+            Call(editor, "SetMode", false);
+            await Task.Delay(120);
+            await Expect("源码 2026-12-24");
+
             Console.WriteLine("列表、表格拖动、双视图、粘贴、撤销、组合输入及文件回读通过");
         }
         finally { Call(composer, "Detach"); window.Close(); }
