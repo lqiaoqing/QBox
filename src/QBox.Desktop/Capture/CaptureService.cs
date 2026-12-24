@@ -451,7 +451,55 @@ internal sealed partial class CaptureService : IDisposable
         return ms.ToArray();
     }
 
-    public bool SaveBitmap(BitmapSource source)
+    internal enum CaptureSaveStatus { Saved, Cancelled, Failed }
+
+    internal readonly record struct CaptureSaveResult(CaptureSaveStatus Status, string? Path = null, string? ErrorMessage = null);
+
+    /// <summary>
+    /// 按目标扩展名选择编码器，先完整写入同目录临时文件再原子替换目标，避免失败时截断旧文件。
+    /// </summary>
+    internal static void SaveBitmapToFileAtomic(BitmapSource source, string targetPath)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+
+        var fullPath = Path.GetFullPath(targetPath);
+        var directory = Path.GetDirectoryName(fullPath)
+            ?? throw new ArgumentException("无效的保存路径。", nameof(targetPath));
+        Directory.CreateDirectory(directory);
+
+        var ext = Path.GetExtension(fullPath);
+        BitmapEncoder encoder = ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+            ? new JpegBitmapEncoder { QualityLevel = 95 }
+            : new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(source));
+
+        var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        var created = false;
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                encoder.Save(stream);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tempPath, fullPath, overwrite: true);
+            created = false;
+        }
+        finally
+        {
+            if (created)
+            {
+                try { File.Delete(tempPath); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    public CaptureSaveResult SaveBitmapWithResult(BitmapSource source)
     {
         try
         {
@@ -463,29 +511,24 @@ internal sealed partial class CaptureService : IDisposable
             var picker = new SaveFileDialog
             {
                 Title = "保存截图",
-                Filter = "PNG 图片 (*.png)|*.png|JPEG 图片 (*.jpg)|*.jpg",
+                Filter = "PNG 图片 (*.png)|*.png|JPEG 图片 (*.jpg;*.jpeg)|*.jpg;*.jpeg",
                 DefaultExt = ".png",
                 InitialDirectory = initialDir,
                 FileName = $"QBox-Capture-{DateTime.Now:yyyyMMdd-HHmmss}.png"
             };
-            if (picker.ShowDialog() != true) return false;
-            if (!Path.GetExtension(picker.FileName).Equals(".jpg", StringComparison.OrdinalIgnoreCase))
-            {
-                File.WriteAllBytes(picker.FileName, CropPng(source));
-                return true;
-            }
-            var encoder = new JpegBitmapEncoder { QualityLevel = 95 };
-            encoder.Frames.Add(BitmapFrame.Create(source));
-            using var fs = File.Create(picker.FileName);
-            encoder.Save(fs);
-            return true;
+            if (picker.ShowDialog() != true) return new(CaptureSaveStatus.Cancelled);
+            SaveBitmapToFileAtomic(source, picker.FileName);
+            return new(CaptureSaveStatus.Saved, picker.FileName);
         }
         catch (Exception error)
         {
             _log(error);
-            return false;
+            return new(CaptureSaveStatus.Failed, ErrorMessage: error.Message);
         }
     }
+
+    public bool SaveBitmap(BitmapSource source) =>
+        SaveBitmapWithResult(source).Status == CaptureSaveStatus.Saved;
 
     public void Dispose()
     {

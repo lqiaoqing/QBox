@@ -58,7 +58,22 @@ internal sealed partial class CaptureService
     {
         try
         {
-            if (kind == NativeCanvas.ActionKind.Save && !SaveBitmap(image)) return;
+            if (kind == NativeCanvas.ActionKind.Save)
+            {
+                while (true)
+                {
+                    var saveResult = SaveBitmapWithResult(image);
+                    if (saveResult.Status == CaptureSaveStatus.Saved) break;
+                    if (saveResult.Status == CaptureSaveStatus.Cancelled) return;
+                    // 画布已关闭，失败时提供重试另存为入口以保留当前已截取的图像。
+                    var retry = System.Windows.MessageBox.Show(
+                        $"保存失败：{saveResult.ErrorMessage}\n是否重新选择位置另存为？",
+                        "QBox 截图",
+                        System.Windows.MessageBoxButton.YesNo,
+                        System.Windows.MessageBoxImage.Warning);
+                    if (retry != System.Windows.MessageBoxResult.Yes) return;
+                }
+            }
             if (snapshot != null) RecordCaptureHistory(snapshot, rect, image, null);
             switch (kind)
             {

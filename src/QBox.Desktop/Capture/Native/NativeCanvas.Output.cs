@@ -49,7 +49,15 @@ internal sealed partial class NativeCanvas
             File.Move(temp, path, overwrite: true);
             created = false;
         }
-        finally { if (created) File.Delete(temp); }
+        finally
+        {
+            if (created)
+            {
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private void Output(bool save)

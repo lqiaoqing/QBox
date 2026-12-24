@@ -67,6 +67,43 @@ internal static class CapturePipelineProbe
                 Field("_latestOcrResult").GetValue(overlay) != null)
                 throw new InvalidDataException("重选后残留旧 OCR 请求或图文");
             overlay.Close();
+
+            // 验证 PNG 与 JPEG 原子覆盖保存、魔数一致以及目标被锁定时保留旧字节并清理临时文件。
+            var saveDir = Directory.CreateTempSubdirectory("QBox-AtomicSave-");
+            try
+            {
+                var pngPath = Path.Combine(saveDir.FullName, "out.png");
+                var jpgPath = Path.Combine(saveDir.FullName, "out.jpg");
+                var jpegPath = Path.Combine(saveDir.FullName, "out.jpeg");
+                CaptureService.SaveBitmapToFileAtomic(crop, pngPath);
+                CaptureService.SaveBitmapToFileAtomic(crop, jpgPath);
+                CaptureService.SaveBitmapToFileAtomic(crop, jpegPath);
+                var pngHead = File.ReadAllBytes(pngPath);
+                var jpgHead = File.ReadAllBytes(jpgPath);
+                var jpegHead = File.ReadAllBytes(jpegPath);
+                if (pngHead.Length < 4 || pngHead[0] != 0x89 || pngHead[1] != 0x50 || pngHead[2] != 0x4E || pngHead[3] != 0x47)
+                    throw new InvalidDataException("PNG 扩展名与实际编码不符");
+                if (jpgHead.Length < 3 || jpgHead[0] != 0xFF || jpgHead[1] != 0xD8 || jpgHead[2] != 0xFF ||
+                    jpegHead.Length < 3 || jpegHead[0] != 0xFF || jpegHead[1] != 0xD8 || jpegHead[2] != 0xFF)
+                    throw new InvalidDataException("JPEG 扩展名与实际编码不符");
+
+                // 覆盖保存并锁定目标：失败后旧字节不变，临时文件已清理。
+                var sentinel = "OLD-CONTENT"u8.ToArray();
+                File.WriteAllBytes(pngPath, sentinel);
+                using (var lockStream = new FileStream(pngPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var failed = false;
+                    try { CaptureService.SaveBitmapToFileAtomic(crop, pngPath); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
+                    if (!failed) throw new InvalidDataException("锁定目标不应被覆盖");
+                }
+                if (!File.ReadAllBytes(pngPath).SequenceEqual(sentinel))
+                    throw new InvalidDataException("覆盖失败时旧文件字节被修改");
+                if (Directory.GetFiles(saveDir.FullName, "*.tmp").Length != 0)
+                    throw new InvalidDataException("覆盖失败后残留临时文件");
+            }
+            finally { saveDir.Delete(recursive: true); }
+
             Console.WriteLine("Capture pipeline and OCR selection checks passed");
         }
         finally { root.Delete(recursive: true); }

@@ -298,17 +298,20 @@ public partial class PinImageWindow : Window
         var picker = new SaveFileDialog
         {
             Title = "保存贴图",
-            Filter = "PNG 图片 (*.png)|*.png|JPEG 图片 (*.jpg)|*.jpg",
+            Filter = "PNG 图片 (*.png)|*.png|JPEG 图片 (*.jpg;*.jpeg)|*.jpg;*.jpeg",
             DefaultExt = ".png",
             FileName = $"QBox-Pin-{DateTime.Now:yyyyMMdd-HHmmss}.png"
         };
         if (picker.ShowDialog(this) != true) return;
-        BitmapEncoder encoder = Path.GetExtension(picker.FileName).Equals(".jpg", StringComparison.OrdinalIgnoreCase)
-            ? new JpegBitmapEncoder { QualityLevel = 95 }
-            : new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(_source));
-        using var fs = File.Create(picker.FileName);
-        encoder.Save(fs);
+        try
+        {
+            CaptureService.SaveBitmapToFileAtomic(_source, picker.FileName);
+            ShowHud("已保存图片");
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, $"保存失败：{error.Message}\n原文件未被修改，可重新按 Ctrl+S 另存为。", "QBox 贴图", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void OnDrag(object sender, MouseButtonEventArgs e)
