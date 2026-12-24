@@ -201,7 +201,7 @@ internal static class DesktopProjectProbe
             var oldImage = new DrawingImage();
             images[target] = images[removed] = oldImage;
             sizes[target] = sizes[removed] = 32;
-            type.GetMethod("LoadMissingImages", members)!.Invoke(organizer, [true]);
+            type.GetMethod("LoadMissingImages", members)!.Invoke(organizer, [true, false]);
             Check(ReferenceEquals(images[target], oldImage) && !images.ContainsKey(removed), "刷新时应保留现有图标并移除失效项");
             var setImage = type.GetMethod("SetImage", members)!;
             setImage.Invoke(organizer, [target, null]);

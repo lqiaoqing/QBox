@@ -234,19 +234,32 @@ internal static class DesktopBoxProbe
         var savePlacement = ownType.GetMethod("SavePlacementSilent", local)!;
         for (var i = 0; i < 3; i++)
         {
-            savePlacement.Invoke(box, null);
+            savePlacement.Invoke(box, [false]);
             Click(collapse);
             Check(fence.Collapsed && Height() < originalHeight / 2 &&
                 Field<Grid>("_body").Visibility == Visibility.Collapsed &&
                 (string)collapse.ToolTip == "展开格子", "拖动后收起未同步实际窗口和内容");
             var collapsedRect = Bounds();
             Check(SendMessageW(handle, 0x0084, 0, PackPoint(collapsedRect.Left, collapsedRect.Top)) == 1, "收起时不能命中缩放边角");
-            savePlacement.Invoke(box, null);
+            savePlacement.Invoke(box, [false]);
             Click(collapse);
             Check(!fence.Collapsed && Height() == originalHeight &&
                 Field<Grid>("_body").Visibility == Visibility.Visible &&
                 (string)collapse.ToolTip == "收起格子", "拖动收起的格子后展开未还原");
         }
+        // 验证原屏绑定在 false 时不被改写，在 true（主动换屏）时更新为当前屏幕。
+        var originalMonitor = fence.Monitor;
+        var originalDeviceId = fence.MonitorDeviceId;
+        fence = fence with { Monitor = @"\\.\DISPLAY_PROBE_OLD", MonitorDeviceId = "probe-device-old" };
+        ownType.GetField("_fence", local)!.SetValue(box, fence);
+        savePlacement.Invoke(box, [false]);
+        Check(fence.Monitor == @"\\.\DISPLAY_PROBE_OLD" && fence.MonitorDeviceId == "probe-device-old",
+            "普通保存尺寸位置不应改写原屏绑定");
+        savePlacement.Invoke(box, [true]);
+        Check(!string.IsNullOrWhiteSpace(fence.Monitor) && fence.Monitor != @"\\.\DISPLAY_PROBE_OLD",
+            "主动换屏保存应更新原屏绑定");
+        fence = fence with { Monitor = originalMonitor, MonitorDeviceId = originalDeviceId };
+        ownType.GetField("_fence", local)!.SetValue(box, fence);
 
         var caption = Field<Grid>("_captionGrid");
         var title = Field<TextBlock>("_title");
