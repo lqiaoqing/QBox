@@ -83,6 +83,25 @@ internal static class CaptureChecks
             }
             finally { Directory.Delete(root, recursive: true); }
         });
+        checks.Run("OCR 速记组合支持英文断行整理、代码换行保留、双语与防重指纹", () =>
+        {
+            var raw = "This is a long\nwrapped sentence.\n    int x = 1;\nreturn x;";
+            var folded = OcrNoteComposer.Compose(raw, refoldEnglishLines: true, preserveCodeLines: true);
+            True(folded.Contains("This is a long wrapped sentence.", StringComparison.Ordinal));
+            True(folded.Contains("    int x = 1;\nreturn x;", StringComparison.Ordinal));
+
+            var bilingual = OcrNoteComposer.Compose("Hello world", "你好世界");
+            Equal("Hello world\n\n### 译文\n你好世界", bilingual);
+
+            // 断网无译文时仅保存原文
+            Equal("Only OCR", OcrNoteComposer.Compose("Only OCR", null));
+
+            // 相同内容与图片生成相同指纹用于防重
+            var img = new byte[] { 1, 2, 3 };
+            Equal(OcrNoteComposer.ComputeFingerprint(bilingual, img), OcrNoteComposer.ComputeFingerprint(bilingual, img));
+            True(OcrNoteComposer.ComputeFingerprint(bilingual, img) != OcrNoteComposer.ComputeFingerprint(bilingual, [1, 2, 4]));
+        });
+
         checks.Run("截图选区归一化、边界钳制、平移与并集", () =>
         {
             var rect = CaptureRect.FromPoints(200, 150, 50, 30);

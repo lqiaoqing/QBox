@@ -126,12 +126,31 @@ public partial class MainWindow
         ActivateWindow();
     }
 
-    internal void SaveToNotes(string? content, string sourceTitle, byte[]? imageBytes = null)
+    internal void SaveToNotes(string? content, string sourceTitle, byte[]? imageBytes = null) =>
+        _ = TrySaveToNotes(content, sourceTitle, imageBytes);
+
+    /// <summary>
+    /// 存入速记并校验卡片正文与附件文件均已落盘可读，确保调用方只在实际成功时提示成功。
+    /// </summary>
+    internal bool TrySaveToNotes(string? content, string sourceTitle, byte[]? imageBytes = null)
     {
-        if (_quitting || _notes == null) return;
+        if (_quitting || _notes == null) return false;
         var saved = _notes.SaveFromExternal(content, sourceTitle, imageBytes);
-        if (saved != null)
-            _tray?.ShowBalloonTip(2000, "QBox 速记", $"已存入速记（{sourceTitle}）", System.Windows.Forms.ToolTipIcon.Info);
+        if (saved == null) return false;
+        if (saved.Attachments is { Length: > 0 })
+        {
+            var assetsDir = Path.Combine(_notes.StorageDirectory, "assets");
+            foreach (var rel in saved.Attachments)
+            {
+                var full = Path.Combine(_notes.StorageDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(full))
+                    full = Path.Combine(assetsDir, Path.GetFileName(rel));
+                if (!File.Exists(full) || new FileInfo(full).Length == 0)
+                    return false;
+            }
+        }
+        _tray?.ShowBalloonTip(2000, "QBox 速记", $"已存入速记（{sourceTitle}）", System.Windows.Forms.ToolTipIcon.Info);
+        return true;
     }
 
     private void PinNoteToScreen(NoteCard card)

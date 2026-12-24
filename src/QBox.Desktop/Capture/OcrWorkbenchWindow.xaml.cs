@@ -24,6 +24,9 @@ public partial class OcrWorkbenchWindow : Window
     private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly bool _autoCopyWhenReady;
     private readonly string? _initialStatusNotice;
+    private readonly Func<string, byte[]?, bool>? _saveToNotes;
+    private string? _lastSavedFingerprint;
+    private bool _savingToNotes;
 
     private double _zoom = 1.0;
     private double _dpiToDipX = 1.0;
@@ -45,7 +48,8 @@ public partial class OcrWorkbenchWindow : Window
         Action<bool>? onPreferPanelChanged = null,
         bool autoCopyWhenReady = false,
         Action<bool>? onEnhancedEngineChanged = null,
-        string? initialStatusNotice = null)
+        string? initialStatusNotice = null,
+        Func<string, byte[]?, bool>? saveToNotes = null)
     {
         _source = source;
         _ocrResult = ocrResult;
@@ -56,6 +60,7 @@ public partial class OcrWorkbenchWindow : Window
         _autoCopyWhenReady = autoCopyWhenReady;
         _onEnhancedEngineChanged = onEnhancedEngineChanged;
         _initialStatusNotice = initialStatusNotice;
+        _saveToNotes = saveToNotes;
 
         InitializeComponent();
         Icon = WindowIconHelper.TaskbarIcon;
@@ -359,6 +364,50 @@ public partial class OcrWorkbenchWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return;
         _ = _copyText(text, null);
         _openTranslate?.Invoke(text);
+    }
+
+    private void OnSaveToNotesClick(object sender, RoutedEventArgs e)
+    {
+        if (_saveToNotes == null || _savingToNotes)
+        {
+            if (_saveToNotes == null) StatusSummaryText.Text = "速记服务未就绪";
+            return;
+        }
+        var rawText = ResultTextBox.Text.Trim();
+        var composed = OcrNoteComposer.Compose(rawText, translatedText: null, refoldEnglishLines: false, preserveCodeLines: true);
+        byte[]? pngBytes = null;
+        try
+        {
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(_source));
+            using var ms = new System.IO.MemoryStream();
+            encoder.Save(ms);
+            pngBytes = ms.ToArray();
+        }
+        catch
+        {
+            pngBytes = null;
+        }
+        var fingerprint = OcrNoteComposer.ComputeFingerprint(composed, pngBytes);
+        if (fingerprint == _lastSavedFingerprint)
+        {
+            StatusSummaryText.Text = "当前内容已存入速记，未重复建卡";
+            return;
+        }
+        _savingToNotes = true;
+        try
+        {
+            if (_saveToNotes(composed, pngBytes))
+            {
+                _lastSavedFingerprint = fingerprint;
+                StatusSummaryText.Text = "已将原图与识别文字存入速记";
+            }
+            else
+            {
+                StatusSummaryText.Text = "存入速记失败，当前内容已保留，请重试";
+            }
+        }
+        finally { _savingToNotes = false; }
     }
 
     private void OnAutoOpenPanelChanged(object sender, RoutedEventArgs e)

@@ -144,7 +144,14 @@ internal sealed partial class CaptureService : IDisposable
                     prefer => _preferOpenOcrPanelOnShiftC = prefer,
                     autoCopyWhenReady,
                     _onEnhancedEngineChanged,
-                    initialStatusNotice);
+                    initialStatusNotice,
+                    _saveToNotes == null
+                        ? null
+                        : (text, imageBytes) =>
+                        {
+                            try { _saveToNotes(text, "来自截图 OCR", imageBytes); return true; }
+                            catch (Exception ex) { _log(ex); return false; }
+                        });
                 win.Show();
                 win.Activate();
             }

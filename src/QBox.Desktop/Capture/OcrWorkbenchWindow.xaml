@@ -235,6 +235,9 @@
                 <TextBlock Text="转翻译" FontSize="13" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
+            <Button x:Name="BtnSaveToNotes" Style="{StaticResource TopBarBtn}" Height="30" Padding="10,0" Click="OnSaveToNotesClick" ToolTip="将原图与当前识别文字一键存入同一张速记卡片">
+              <TextBlock Text="存为速记" FontSize="13" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
+            </Button>
           </StackPanel>
 
           <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
