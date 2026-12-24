@@ -242,7 +242,7 @@ public partial class MainWindow : Window
     {
         if (_quitting) return;
         var wasVisible = IsVisible;
-        if (!wasVisible) _chrome.ShowFromHidden();
+        if (!wasVisible) { _chrome.ShowFromHidden(); ResetSearchSourceToDefault(); }
         var collapsed = _chrome.TryCollapseFromFull(QueryBox.Text);
         SetPage("Search");
         if (collapsed) ApplyChromeAfterKindChange();
@@ -771,7 +771,8 @@ public partial class MainWindow : Window
         _notice = null;
         _autoFillTimer.Stop();
         _limit = SearchChromeLayout.ResultLimit(_chrome.Kind);
-        if (QueryBox.Text.Length == 0) _category = SearchCategory.All;
+        if (QueryBox.Text.Length == 0) { _category = SearchCategory.All; ResetSearchSourceToDefault(); }
+        UpdateSourceBarVisibility();
         _categoryCounts = null;
         if (IsVisible && _chrome.OnQueryText(QueryBox.Text)) ApplyChrome();
         else RefreshCategories();
@@ -807,6 +808,12 @@ public partial class MainWindow : Window
             _silentRefresh = false;
             SetEmpty("输入名称，开始搜索", "支持名称片段、首字母和大小写混合输入。", false);
             RefreshStatus();
+            return;
+        }
+        if (_searchSource != SearchSourceKind.FilesAndApps)
+        {
+            _activePathTarget = PathNavigationTarget.NotPath;
+            await SearchUnifiedSourceAsync(query, _searchSource, request.Version, request.Token);
             return;
         }
         var pathTarget = PathNavigationParser.TryParse(query);
