@@ -1021,6 +1021,10 @@ public partial class MainWindow : Window
                 }
                 return;
             }
+            if (TryActivateUnifiedCandidate(candidate))
+            {
+                return;
+            }
             if (_activePathTarget is { IsPathQuery: true, LineNumber: > 0 } && candidate.Kind == SearchItemKind.File)
             {
                 var line = _activePathTarget.LineNumber!.Value;
@@ -1172,6 +1176,7 @@ public partial class MainWindow : Window
 
     private List<ResultActionItem> BuildResultActions(SearchCandidate candidate, string query)
     {
+        if (TryBuildUnifiedResultActions(candidate) is { } unifiedActions) return unifiedActions;
         var actions = new List<ResultActionItem>(12);
         var target = candidate.Target;
         var isApp = candidate.AppUserModelId != null;
@@ -1279,7 +1284,7 @@ public partial class MainWindow : Window
                 RefreshStatus();
                 return;
             }
-            if (candidate.AppUserModelId == null && !File.Exists(candidate.Target) && !Directory.Exists(candidate.Target))
+            if (!IsUnifiedCandidate(candidate) && candidate.AppUserModelId == null && !File.Exists(candidate.Target) && !Directory.Exists(candidate.Target))
             {
                 _notice = "目标已移动或删除，无法执行操作";
                 RefreshStatus();
