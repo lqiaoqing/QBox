@@ -1,0 +1,167 @@
+using System.Text.Json;
+
+namespace QBox.Core.Notes;
+
+/// <summary>
+/// 离线本地速记修订记录；草稿不进入修订历史，仅记录已保存且内容/附件实际变更的版本。
+/// </summary>
+public sealed record NoteLocalRevision(
+    string RevisionId,
+    string CardId,
+    string Content,
+    string[] Attachments,
+    DateTimeOffset RecordedAtUtc,
+    string Summary);
+
+public sealed record NoteRevisionDiff(int AddedLines, int RemovedLines, string Summary);
+
+/// <summary>
+/// 按卡保存离线本地修订历史（{notesDirectory}/local-history/{cardId}.json），支持对比与恢复为新卡。
+/// </summary>
+public sealed class LocalNoteHistoryStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private readonly string _directory;
+    private readonly Lock _gate = new();
+
+    public LocalNoteHistoryStore(string notesDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(notesDirectory);
+        _directory = Path.Combine(Path.GetFullPath(notesDirectory), "local-history");
+    }
+
+    public string HistoryDirectory => _directory;
+
+    public bool RecordIfChanged(NoteCard card, DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        if (string.IsNullOrWhiteSpace(card.Id)) return false;
+
+        lock (_gate)
+        {
+            var list = ReadList(card.Id);
+            var normalizedAtt = (card.Attachments ?? [])
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Select(a => a.Trim().Replace('\\', '/'))
+                .ToArray();
+
+            if (list.Count > 0)
+            {
+                var latest = list[0];
+                if (string.Equals(latest.Content, card.Content, StringComparison.Ordinal) &&
+                    latest.Attachments.SequenceEqual(normalizedAtt, StringComparer.OrdinalIgnoreCase))
+                {
+                    // 内容与附件均未变化时不生成重复版本。
+                    return false;
+                }
+            }
+
+            var summary = BuildSummary(card.Content, normalizedAtt.Length);
+            var rev = new NoteLocalRevision(
+                RevisionId: Guid.NewGuid().ToString("N")[..12],
+                CardId: card.Id,
+                Content: card.Content,
+                Attachments: normalizedAtt,
+                RecordedAtUtc: nowUtc ?? DateTimeOffset.UtcNow,
+                Summary: summary);
+            list.Insert(0, rev);
+            if (list.Count > 50) list.RemoveRange(50, list.Count - 50);
+            WriteList(card.Id, list);
+            return true;
+        }
+    }
+
+    public IReadOnlyList<NoteLocalRevision> GetRevisions(string cardId)
+    {
+        if (string.IsNullOrWhiteSpace(cardId)) return [];
+        lock (_gate) return ReadList(cardId);
+    }
+
+    public HashSet<string> GetAllReferencedAttachments()
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock (_gate)
+        {
+            if (!Directory.Exists(_directory)) return result;
+            foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
+            {
+                try
+                {
+                    var items = JsonSerializer.Deserialize<List<NoteLocalRevision>>(File.ReadAllBytes(file), JsonOptions);
+                    if (items == null) continue;
+                    foreach (var rev in items)
+                    {
+                        if (rev.Attachments == null) continue;
+                        foreach (var att in rev.Attachments)
+                            if (!string.IsNullOrWhiteSpace(att)) result.Add(att.Trim().Replace('\\', '/'));
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                {
+                }
+            }
+        }
+        return result;
+    }
+
+    public static NoteRevisionDiff Compare(NoteLocalRevision older, NoteLocalRevision newer)
+    {
+        ArgumentNullException.ThrowIfNull(older);
+        ArgumentNullException.ThrowIfNull(newer);
+        var oldLines = (older.Content ?? "").Replace("\r\n", "\n").Split('\n');
+        var newLines = (newer.Content ?? "").Replace("\r\n", "\n").Split('\n');
+        var oldSet = new HashSet<string>(oldLines, StringComparer.Ordinal);
+        var newSet = new HashSet<string>(newLines, StringComparer.Ordinal);
+        var added = newLines.Count(line => !oldSet.Contains(line));
+        var removed = oldLines.Count(line => !newSet.Contains(line));
+        return new(added, removed, $"+{added} 行 / -{removed} 行");
+    }
+
+    private string PathFor(string cardId)
+    {
+        var safe = Path.GetFileName(cardId);
+        return Path.Combine(_directory, safe + ".json");
+    }
+
+    private List<NoteLocalRevision> ReadList(string cardId)
+    {
+        var path = PathFor(cardId);
+        if (!File.Exists(path)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<NoteLocalRevision>>(File.ReadAllBytes(path), JsonOptions) ?? [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return [];
+        }
+    }
+
+    private void WriteList(string cardId, List<NoteLocalRevision> items)
+    {
+        Directory.CreateDirectory(_directory);
+        var target = PathFor(cardId);
+        var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(items, JsonOptions));
+            File.Move(temp, target, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); } catch (IOException) { }
+            }
+        }
+    }
+
+    private static string BuildSummary(string content, int attachmentCount)
+    {
+        var text = (content ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var snippet = text.Length > 48 ? text[..48] + "…" : text;
+        if (attachmentCount > 0)
+            return string.IsNullOrEmpty(snippet) ? $"[{attachmentCount} 个附件]" : $"{snippet} [{attachmentCount} 个附件]";
+        return string.IsNullOrEmpty(snippet) ? "（空正文）" : snippet;
+    }
+}

@@ -164,6 +164,37 @@ internal sealed class NotesService
     public event Action<SyncStatusSnapshot>? SyncStatusChanged;
 
     public string StorageDirectory => _store.DirectoryPath;
+
+    private LocalNoteHistoryStore LocalHistory => new(StorageDirectory);
+
+    public IReadOnlyList<NoteLocalRevision> GetLocalCardRevisions(string cardId) =>
+        LocalHistory.GetRevisions(cardId);
+
+    /// <summary>
+    /// 从离线本地修订恢复为新卡，保留当前版本不变，并在附件缺失时明确提示数量。
+    /// </summary>
+    public NoteCard? RestoreLocalRevisionAsNewCard(string cardId, string revisionId, out string message)
+    {
+        var rev = LocalHistory.GetRevisions(cardId).FirstOrDefault(r => r.RevisionId == revisionId);
+        if (rev == null)
+        {
+            message = "未找到对应的本地历史修订。";
+            return null;
+        }
+        var existingAtt = new List<string>();
+        var missingCount = 0;
+        foreach (var rel in rev.Attachments)
+        {
+            var full = Path.Combine(StorageDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(full)) existingAtt.Add(rel);
+            else missingCount++;
+        }
+        var created = Create(rev.Content, "从本地历史恢复", existingAtt);
+        message = missingCount > 0
+            ? $"已恢复为新卡（有 {missingCount} 个历史附件文件缺失，已跳过）。"
+            : "已从本地历史恢复为新卡，原当前版本未受影响。";
+        return created;
+    }
     public string? LoadWarning => _loadWarning;
     public NoteDraft CurrentDraft => _draft;
     public SyncCoordinator? SyncCoordinator => _sync;
@@ -683,10 +714,12 @@ internal sealed class NotesService
             var opId = string.IsNullOrWhiteSpace(operationId) ? Guid.NewGuid().ToString("N") : operationId;
             var payload = BuildSqliteCardPayload(normalized, cleanAtt, string.IsNullOrWhiteSpace(sourceTitle) ? "手动速记" : sourceTitle.Trim(), now, now, isPinned, false, false, null);
             var saved = ExecuteSqliteCardCommand(id, opId, NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, []);
+            LocalHistory.RecordIfChanged(saved);
             NotifyChanged();
             return saved;
         }
         var card = _store.Create(content, sourceTitle, attachments, isPinned);
+        LocalHistory.RecordIfChanged(card);
         _sync?.RecordLocalCardChange(card, SyncRevisionKind.Put);
         NotifyChanged();
         return card;
@@ -707,6 +740,7 @@ internal sealed class NotesService
             var opId = string.IsNullOrWhiteSpace(operationId) ? Guid.NewGuid().ToString("N") : operationId;
             var payload = BuildSqliteCardPayload(normalized, nextAtt, existing.SourceTitle, existing.CreatedAt, DateTimeOffset.UtcNow, existing.IsPinned, existing.IsArchived, existing.IsDeleted, existing.DeletedAt);
             var updated = ExecuteSqliteCardCommand(id, opId, NoteCommandKind.PutCard, SyncRevisionKind.Put, payload, tips);
+            LocalHistory.RecordIfChanged(updated);
             beforeNotify?.Invoke();
             NotifyChanged();
             return updated;
