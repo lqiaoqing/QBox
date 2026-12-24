@@ -255,11 +255,23 @@ internal sealed class ClipboardService : IDisposable
     /// <summary>
     /// 受剪贴板序列号保护的文本写入：若指定 expectedSequence 且期间剪贴板已变化，则跳过写入并保留原内容。
     /// </summary>
-    public ClipboardWriteStatus PublishCapturedTextGuarded(string text, string sourceApp = "QBox OCR", uint? expectedSequence = null)
+    public ClipboardWriteStatus PublishCapturedTextGuarded(string text, string sourceApp = "QBox OCR", uint? expectedSequence = null) =>
+        TryPublishCapturedTextGuarded(text, sourceApp, out _, expectedSequence);
+
+    /// <summary>
+    /// 受剪贴板序列号保护的文本写入，并返回本次写入后的精确序列号供后续粘贴校验复用。
+    /// </summary>
+    public ClipboardWriteStatus TryPublishCapturedTextGuarded(
+        string text,
+        string sourceApp,
+        out uint sequenceAfterWrite,
+        uint? expectedSequence = null)
     {
+        sequenceAfterWrite = 0;
         if (string.IsNullOrWhiteSpace(text)) return ClipboardWriteStatus.Failed;
         var status = NativeClipboard.TryWriteText(text, _hwnd, out var seq, expectedSequence);
         if (status != ClipboardWriteStatus.Written) return status;
+        sequenceAfterWrite = seq;
         _suppressedSequence = seq;
         _lastObservedSequence = seq;
         if (_privacyPolicy.ShouldSkipHistory(sourceApp, DateTimeOffset.UtcNow))

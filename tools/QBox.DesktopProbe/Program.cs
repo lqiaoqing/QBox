@@ -20,6 +20,7 @@ internal static class Program
     {
         AppContext.SetSwitch("Switch.System.Windows.Controls.Text.UseAdornerForTextboxSelectionRendering", false);
         if (args is ["--notes-editor-only"]) return NotesEditorProbe.Run();
+        if (args is ["--clipboard-paste-only"]) return ClipboardPasteProbe.Run();
         if (args.Length >= 1 && args[0] == "--jianguoyun-p0-probe") return QBox.DesktopProbe.JianguoyunP0Probe.RunAsync(args[1..]).GetAwaiter().GetResult();
         if (args is ["--stage1-crash-probe"]) return QBox.DesktopProbe.Stage1CrashProbe.RunParent();
         if (args.Length == 4 && args[0] == "--stage1-child") return QBox.DesktopProbe.Stage1CrashProbe.RunChild(args[1], args[2], args[3]);
