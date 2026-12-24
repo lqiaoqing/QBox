@@ -454,6 +454,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         CancelInitTimeout();
         var cts = new System.Threading.CancellationTokenSource();
         _initCts = cts;
+        // 从环境创建阶段起即启动就绪超时，避免创建悬挂导致永不降级。
+        _ = WaitForReadyTimeoutAsync(epoch, cts.Token);
         try
         {
             await InitializeWebViewAsync(epoch, forceRetry, cts.Token);
@@ -531,8 +533,6 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
         wv.NavigateToString(NoteEditorHtml.Document);
         if (_clipScrollViewer != null)
             _ = Dispatcher.BeginInvoke(UpdateScrollClipRegion);
-
-        _ = WaitForReadyTimeoutAsync(epoch, token);
     }
 
     private async Task WaitForReadyTimeoutAsync(int epoch, System.Threading.CancellationToken token)
@@ -796,6 +796,8 @@ internal sealed class NoteWebEditorHost : Grid, IDisposable
     {
         if (_fallbackBox != null) return;
         System.Threading.Interlocked.Increment(ref _initEpoch);
+        // 降级后立即释放初始化锁，确保用户点击「重试富文本」能启动新的初始化轮次。
+        _initializing = false;
         CancelInitTimeout();
         _webReady = false;
         DetachAndDisposeWebView();

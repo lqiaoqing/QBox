@@ -545,7 +545,19 @@ internal static class NotesEditorProbe
             var fallbackText = (string)Call(editor, "get_CurrentMarkdown")!;
             if (fallbackText != "设备A 2026-12-24")
                 throw new InvalidDataException($"基础编辑器插入日期结果异常：{fallbackText}");
-            Console.WriteLine("基础编辑器降级、草稿保留与插入日期通过");
+            // F06/R6：降级后调用 RetryWebEditor 必须实际递增初始化轮次并保留正文。
+            var epochField = editor.GetType().GetField("_initEpoch", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var initFlagField = editor.GetType().GetField("_initializing", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var epochBefore = (int)epochField.GetValue(editor)!;
+            if ((bool)initFlagField.GetValue(editor)!)
+                throw new InvalidDataException("R6 复现失败：降级后 _initializing 仍为 true");
+            Call(editor, "RetryWebEditor");
+            var epochAfter = (int)epochField.GetValue(editor)!;
+            if (epochAfter <= epochBefore)
+                throw new InvalidDataException($"R6 复现失败：RetryWebEditor 未递增初始化轮次（{epochBefore} -> {epochAfter}）");
+            if ((string)Call(editor, "get_CurrentMarkdown")! != "设备A 2026-12-24")
+                throw new InvalidDataException("重试富文本后丢失基础编辑器正文");
+            Console.WriteLine("基础编辑器降级、草稿保留、插入日期与重试轮次递增通过 (F06)");
         }
         finally { Call(composer, "Detach"); window.Close(); }
     }
