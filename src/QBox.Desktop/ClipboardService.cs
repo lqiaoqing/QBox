@@ -34,6 +34,8 @@ internal sealed class ClipboardService : IDisposable
     private nint _hwnd;
     private bool _listening;
     private bool _dirty;
+    private bool _disposed;
+    private long _changeVersion;
     private uint _suppressedSequence;
     private uint _lastObservedSequence;
     private int _captureSuspensionCount;
@@ -360,18 +362,29 @@ internal sealed class ClipboardService : IDisposable
     public void FlushSave()
     {
         _saveTimer.Stop();
-        if (!_dirty) return;
+        if (!Volatile.Read(ref _dirty)) return;
+        var targetVersion = Volatile.Read(ref _changeVersion);
         try
         {
             _store.Save();
-            _dirty = false;
+            // 仅当保存期间没有新增变更时才清除待写标志，避免并发入库被误判为已落盘。
+            if (Volatile.Read(ref _changeVersion) == targetVersion)
+                Volatile.Write(ref _dirty, false);
+            else if (!_disposed)
+            {
+                _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
+                _saveTimer.Start();
+            }
         }
         catch (Exception error)
         {
             // 不清除待写标志，临时占用解除后重试，退出时也可再次提交。
             _log(error);
-            _saveTimer.Interval = TimeSpan.FromSeconds(10);
-            _saveTimer.Start();
+            if (!_disposed)
+            {
+                _saveTimer.Interval = TimeSpan.FromSeconds(10);
+                _saveTimer.Start();
+            }
         }
     }
 
@@ -413,14 +426,17 @@ internal sealed class ClipboardService : IDisposable
 
     private void CaptureFromSystemClipboard()
     {
+        if (_disposed) return;
         try
         {
-            // 仅在系统剪贴板锁内快速读取原始字节，图像编解码与入库按采集顺序在后台单线程完成。
+            // 仅在系统剪贴板锁内快速读取原始字节，并在入队前执行隐私判定（防止暂停期间入队、恢复后漏入历史）。
             var raw = NativeClipboard.ReadRawSnapshot();
             if (raw == null) return;
+            if (_privacyPolicy.ShouldSkipHistory(raw.SourceApp, DateTimeOffset.UtcNow)) return;
             var estimated = raw.EstimatedBytes;
             lock (_captureQueueGate)
             {
+                if (_disposed) return;
                 if (_pendingCaptures.Count >= MaxPendingCaptureCount || _pendingCaptureBytes + estimated > MaxPendingCaptureBytes)
                 {
                     _log(new InvalidOperationException("剪贴板后台处理队列已满，已跳过当前采集以控制内存占用。"));
@@ -445,7 +461,12 @@ internal sealed class ClipboardService : IDisposable
             NativeClipboard.RawClipboardSnapshot raw;
             lock (_captureQueueGate)
             {
-                if (_pendingCaptures.Count == 0) return;
+                // 队列判空与清除工作任务引用在同一临界区完成，消除新任务入队时的唤醒竞态。
+                if (_pendingCaptures.Count == 0)
+                {
+                    _captureWorker = null;
+                    return;
+                }
                 raw = _pendingCaptures.Dequeue();
                 _pendingCaptureBytes = Math.Max(0, _pendingCaptureBytes - raw.EstimatedBytes);
             }
@@ -456,11 +477,22 @@ internal sealed class ClipboardService : IDisposable
                 var capture = ConvertSnapshot(raw);
                 if (capture != null && _store.Add(capture) != null)
                 {
-                    _dispatcher.BeginInvoke(() =>
+                    // 入库成功后同步置脏并递增变更代次，UI 回调仅负责防抖保存与刷新界面。
+                    Interlocked.Increment(ref _changeVersion);
+                    Volatile.Write(ref _dirty, true);
+                    if (!_disposed)
                     {
-                        ScheduleSave();
-                        Changed?.Invoke();
-                    });
+                        _dispatcher.BeginInvoke(() =>
+                        {
+                            if (!_disposed)
+                            {
+                                _saveTimer.Stop();
+                                _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
+                                _saveTimer.Start();
+                                Changed?.Invoke();
+                            }
+                        });
+                    }
                 }
             }
             catch (Exception error)
@@ -503,15 +535,14 @@ internal sealed class ClipboardService : IDisposable
         Task? worker;
         lock (_captureQueueGate) worker = _captureWorker;
         if (worker != null && !worker.IsCompleted)
-        {
-            try { await worker.WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (TimeoutException) { }
-        }
+            await worker.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     private void ScheduleSave()
     {
-        _dirty = true;
+        Interlocked.Increment(ref _changeVersion);
+        Volatile.Write(ref _dirty, true);
+        if (_disposed) return;
         _saveTimer.Stop();
         _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
         _saveTimer.Start();
@@ -611,17 +642,10 @@ internal sealed class ClipboardService : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _pruneTimer.Stop();
-        Task? worker;
-        lock (_captureQueueGate) worker = _captureWorker;
-        if (worker != null && !worker.IsCompleted)
-        {
-            try { worker.Wait(TimeSpan.FromSeconds(5)); }
-            catch (AggregateException) { }
-            _dirty = true;
-        }
-        FlushSave();
         _saveTimer.Stop();
+        // 先停止系统监听，再排空后台队列并同步落盘，确保退出前最后一条变更被提交。
         if (_listening && _hwnd != 0)
         {
             NativeClipboard.RemoveListener(_hwnd);
@@ -629,6 +653,15 @@ internal sealed class ClipboardService : IDisposable
         }
         _hwndSource?.RemoveHook(WndProc);
         _hwndSource = null;
+
+        Task? worker;
+        lock (_captureQueueGate) worker = _captureWorker;
+        if (worker != null && !worker.IsCompleted)
+        {
+            try { worker.Wait(TimeSpan.FromSeconds(5)); }
+            catch (AggregateException) { }
+        }
+        FlushSave();
         ReleaseIdleCache();
     }
 }

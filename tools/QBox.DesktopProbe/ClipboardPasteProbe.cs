@@ -65,6 +65,30 @@ internal static class ClipboardPasteProbe
             quick.ShutdownClose();
 
             Console.WriteLine("Clipboard paste & queue lifecycle probe passed (F01)");
+
+            // F02/R4：验证后台入库完成后、UI 派发 ScheduleSave 前直接 Dispose，最后一条不丢失。
+            var f02Dir = Directory.CreateTempSubdirectory("qbox-f02-probe-");
+            try
+            {
+                var svc = new ClipboardService(f02Dir.FullName, 100, 30, Dispatcher.CurrentDispatcher, _ => { });
+                var svcType = typeof(ClipboardService);
+                var queueObj = svcType.GetField("_pendingCaptures", Private)!.GetValue(svc)!;
+                var raw = new NativeClipboard.RawClipboardSnapshot(ClipboardEntryKind.Text, Text: "LAST-ITEM-R4");
+                ((Queue<NativeClipboard.RawClipboardSnapshot>)queueObj).Enqueue(raw);
+                // 直接执行真实后台处理函数，不 pump Dispatcher，模拟退出窗口期
+                svcType.GetMethod("ProcessPendingCaptures", Private)!.Invoke(svc, null);
+                svc.Dispose();
+
+                var reopened = new ClipboardStore(Path.Combine(f02Dir.FullName, "clipboard"));
+                reopened.Load();
+                if (reopened.Count != 1 || reopened.ReadText(reopened.Query(null)[0]) != "LAST-ITEM-R4")
+                    throw new InvalidDataException($"R4 复现失败：后台入库后未派发 UI 通知即退出，重开条数={reopened.Count}");
+                Console.WriteLine("Clipboard exit persistence probe passed (F02)");
+            }
+            finally
+            {
+                f02Dir.Delete(recursive: true);
+            }
             return 0;
         }
         finally
