@@ -13,6 +13,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using QBox.Core.Input;
+using QBox.Core.Storage;
 using QBox.Core.Updates;
 
 namespace QBox.Desktop;
@@ -483,6 +484,8 @@ public partial class MainWindow
         // 直接读取构建版本，保留预览版后缀并隐藏 Git 构建元数据。
         var assembly = typeof(MainWindow).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        AddStorageUsageSettings(page);
+
         var about = AddSettingsGroup(page, "关于 QBox");
         var introduction = new TextBlock
         {
@@ -506,6 +509,152 @@ public partial class MainWindow
         RadialMenuItems.NormalizeControlKey(controlKey) == RadialMenuItems.ControlCtrlOrRightMouse
             ? "单独长按 Ctrl 或鼠标右键均可打开快捷轮盘。组合操作不会触发轮盘。"
             : "Ctrl 两侧同时按下不触发；长按右键不改变普通右键单击、拖动与菜单";
+
+
+    private StorageScanPaths BuildStorageScanPaths()
+    {
+        var stateDir = _options.StateDirectory;
+        var notesDir = _notes?.StorageDirectory ?? Path.Combine(stateDir, "notes");
+        return new StorageScanPaths(
+            Path.Combine(stateDir, "clipboard"),
+            Path.Combine(stateDir, "capture-history"),
+            notesDir,
+            Path.Combine(stateDir, "desktop-organization.json"),
+            _indexDirectory,
+            Path.Combine(stateDir, "logs"));
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024):0.00} MB";
+        return $"{bytes / (1024.0 * 1024 * 1024):0.00} GB";
+    }
+
+    private void AddStorageUsageSettings(Panel page)
+    {
+        var group = AddSettingsGroup(page, "存储空间与清理");
+        var listPanel = new StackPanel { Margin = new Thickness(14, 4, 14, 8) };
+        var statusText = Text("点击「统计占用」查看各模块空间占用（仅日志目录中超过 7 天的旧 .log 文件可清理）。", 12, Muted);
+        statusText.TextWrapping = TextWrapping.Wrap;
+        statusText.Margin = new Thickness(14, 4, 14, 8);
+        CancellationTokenSource? scanCts = null;
+        IReadOnlyList<CleanableCandidate> lastCandidates = [];
+
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        var scanBtn = Button("统计占用", (_, _) => { });
+        var cancelBtn = Button("取消", (_, _) => { });
+        var cleanBtn = Button("预览并清理旧日志", (_, _) => { });
+        cancelBtn.IsEnabled = false;
+        cleanBtn.IsEnabled = false;
+
+        async Task RunScanAsync()
+        {
+            scanCts?.Cancel();
+            scanCts?.Dispose();
+            var cts = new CancellationTokenSource();
+            scanCts = cts;
+            scanBtn.IsEnabled = false;
+            cancelBtn.IsEnabled = true;
+            cleanBtn.IsEnabled = false;
+            statusText.Foreground = Muted;
+            statusText.Text = "正在统计存储占用…";
+            try
+            {
+                var paths = BuildStorageScanPaths();
+                var (reports, candidates) = await Task.Run(() =>
+                {
+                    var r = StorageUsageAnalyzer.Analyze(paths, cts.Token);
+                    var c = StorageUsageAnalyzer.FindCleanableCandidates(paths, cts.Token);
+                    return (r, c);
+                }, cts.Token);
+
+                lastCandidates = candidates;
+                listPanel.Children.Clear();
+                foreach (var r in reports)
+                {
+                    var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+                    var sizeStr = r.SizeUnknown
+                        ? "未知"
+                        : $"{FormatBytes(r.Bytes)}（{r.FileCount} 个文件" +
+                          (r.ReclaimableBytes > 0 ? $"，可回收 {FormatBytes(r.ReclaimableBytes)}" : "") + "）";
+                    var sizeText = Text(sizeStr, 12, r.SizeUnknown ? (Brush)FindResource("WarmDanger") : (Brush)FindResource("WarmInk"));
+                    DockPanel.SetDock(sizeText, Dock.Right);
+                    row.Children.Add(sizeText);
+                    var left = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+                    left.Children.Add(Text(r.Name, 12.5, (Brush)FindResource("WarmInk")));
+                    var meta = string.IsNullOrWhiteSpace(r.Note) ? r.Path : $"{r.Path} · {r.Note}";
+                    var metaText = Text(meta, 11, Muted);
+                    metaText.TextTrimming = TextTrimming.CharacterEllipsis;
+                    left.Children.Add(metaText);
+                    row.Children.Add(left);
+                    listPanel.Children.Add(row);
+                }
+
+                var measuredAt = reports.Count > 0 ? reports[0].MeasuredAtUtc.ToLocalTime().ToString("HH:mm:ss") : "";
+                var totalReclaim = candidates.Sum(c => c.Bytes);
+                cleanBtn.IsEnabled = candidates.Count > 0;
+                statusText.Foreground = Accent;
+                statusText.Text = candidates.Count > 0
+                    ? $"统计时间 {measuredAt}：发现 {candidates.Count} 个超过 7 天的旧日志文件（约 {FormatBytes(totalReclaim)}）可安全清理。"
+                    : $"统计时间 {measuredAt}：暂无可安全清理的旧日志文件。";
+            }
+            catch (OperationCanceledException)
+            {
+                statusText.Foreground = Muted;
+                statusText.Text = "已取消统计。";
+            }
+            catch (Exception error)
+            {
+                _store.Log(error);
+                statusText.Foreground = (Brush)FindResource("WarmDanger");
+                statusText.Text = "统计失败：" + error.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(scanCts, cts))
+                {
+                    scanBtn.IsEnabled = true;
+                    cancelBtn.IsEnabled = false;
+                }
+            }
+        }
+
+        scanBtn.Click += async (_, _) => await RunScanAsync();
+        cancelBtn.Click += (_, _) => scanCts?.Cancel();
+        cleanBtn.Click += async (_, _) =>
+        {
+            if (lastCandidates.Count == 0) return;
+            var totalBytes = lastCandidates.Sum(c => c.Bytes);
+            var previewLines = string.Join(Environment.NewLine, lastCandidates.Take(8).Select(c => $"· {Path.GetFileName(c.FullPath)} ({FormatBytes(c.Bytes)})"));
+            if (lastCandidates.Count > 8)
+                previewLines += $"{Environment.NewLine}… 以及其余 {lastCandidates.Count - 8} 个文件";
+            var confirm = MessageBox.Show(
+                this,
+                $"将清理以下 {lastCandidates.Count} 个超过 7 天的旧日志文件（约 {FormatBytes(totalBytes)}）：{Environment.NewLine}{Environment.NewLine}{previewLines}{Environment.NewLine}{Environment.NewLine}剪贴板、速记、索引和未知 .tmp 文件不会被删除。是否继续？",
+                "确认清理旧日志",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.OK) return;
+
+            var snapshot = lastCandidates.ToArray();
+            var result = await Task.Run(() => StorageUsageAnalyzer.CleanupCandidates(snapshot));
+            var summary = $"已清理 {result.DeletedFiles} 个旧日志文件，释放 {FormatBytes(result.FreedBytes)}。";
+            if (result.Failures.Length > 0)
+                summary += $" 失败 {result.Failures.Length} 项：{string.Join("；", result.Failures.Take(3))}";
+            await RunScanAsync();
+            statusText.Foreground = result.Failures.Length > 0 ? (Brush)FindResource("WarmDanger") : Accent;
+            statusText.Text = summary;
+        };
+
+        actions.Children.Add(scanBtn);
+        actions.Children.Add(cancelBtn);
+        actions.Children.Add(cleanBtn);
+        AddSettingsRow(group, "空间与安全清理", actions, "跳过未知 .tmp、近期写入文件、重解析点与共享附件");
+        group.Children.Add(listPanel);
+        group.Children.Add(statusText);
+    }
 
     private void AddRadialMenuSettings(Panel page)
     {
