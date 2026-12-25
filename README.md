@@ -10,7 +10,7 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **2.5.1（整改修复版：F01–F13）**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **2.5.2（精简与体验恢复版：T01–T11）**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
 
 **坚果云旧库升级**　先让各台电脑完成旧版同步，再把所有设备更新到 2.1.7 或更高版本。已连接的旧库在「设置 → 速记」选择「备份并升级同步库」，仅需一台设备确认。首次连接按预览页提示操作。转换期间需要额外的云端空间，校验新副本后清理旧文件。升级后旧客户端不能继续同步。中断后使用同一账号重试，切勿手工删除云库目录。
 
