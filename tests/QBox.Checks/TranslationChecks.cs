@@ -80,10 +80,13 @@ internal static partial class TranslationChecks
             True(!QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC125, "Rich Text Format"));
             // 真正不可通过 HGLOBAL 字节无损还原的 GDI/OLE/Excel 格式必须拒绝临时取词
             True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(14, null));
-            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC126, "DataObject"));
-            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC127, "Ole Private Data"));
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC126, "Embed Source"));
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC127, "Object Descriptor"));
             True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC128, "XML Spreadsheet"));
             True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC129, "Biff12"));
+            // OleSetClipboard 自动生成的包装标记不得阻塞普通文本取词
+            True(!QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC130, "DataObject"));
+            True(!QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC131, "Ole Private Data"));
 
             var diag = QBox.Windows.Translation.SelectionTextGrabber.GrabWithDiagnosticsAsync(
                 0, 0, 0,

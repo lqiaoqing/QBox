@@ -171,19 +171,22 @@ public static class NativeClipboard
         sequenceAfterWrite = 0;
         if (string.IsNullOrEmpty(text) || ownerHwnd == 0 || !TryOpenClipboard(ownerHwnd))
             return ClipboardWriteStatus.Failed;
+        var written = false;
         try
         {
             if (expectedSequence.HasValue && GetClipboardSequenceNumber() != expectedSequence.Value)
                 return ClipboardWriteStatus.SkippedConflict;
             if (!EmptyClipboard() || !SetUnicodeText(text))
                 return ClipboardWriteStatus.Failed;
-            sequenceAfterWrite = GetClipboardSequenceNumber();
-            return sequenceAfterWrite != 0 ? ClipboardWriteStatus.Written : ClipboardWriteStatus.Failed;
+            written = true;
         }
         finally
         {
             CloseClipboard();
         }
+        // CloseClipboard 会触发系统合成 CF_TEXT/CF_OEMTEXT 并递增序列号，必须在释放锁后再读取最终序列号。
+        sequenceAfterWrite = written ? GetClipboardSequenceNumber() : 0;
+        return written && sequenceAfterWrite != 0 ? ClipboardWriteStatus.Written : ClipboardWriteStatus.Failed;
     }
 
     /// <summary>
@@ -261,13 +264,14 @@ public static class NativeClipboard
             }
 
             if (!written) return false;
-            sequenceAfterWrite = GetClipboardSequenceNumber();
-            return true;
         }
         finally
         {
             CloseClipboard();
         }
+        // 必须在 CloseClipboard 之后读取最终序列号，避免因系统合成兼容格式导致粘贴校验误报 ClipboardChanged。
+        sequenceAfterWrite = GetClipboardSequenceNumber();
+        return sequenceAfterWrite != 0;
     }
 
     internal enum ClipboardBackupFailureReason
@@ -319,7 +323,7 @@ public static class NativeClipboard
 
     /// <summary>
     /// 识别真正不可通过 HGLOBAL 字节无损还原的 GDI/OLE/Excel 专用格式。
-    /// 其他常见应用附带格式（如 vscode-editor-data、Chromium MIME、RTF）按原始字节备份并写回。
+    /// "DataObject" 与 "Ole Private Data" 由 OleSetClipboard 自动生成，在普通复制中普遍存在，单独作为可忽略包装标记处理。
     /// </summary>
     public static bool IsStrictlyUnrestorableFormat(uint format, string? formatName)
     {
@@ -327,9 +331,7 @@ public static class NativeClipboard
             or 6 /* CF_TIFF */ or 9 /* CF_PALETTE */ or 14 /* CF_ENHMETAFILE */)
             return true;
         if (string.IsNullOrWhiteSpace(formatName)) return false;
-        return formatName.Equals("DataObject", StringComparison.OrdinalIgnoreCase)
-               || formatName.Equals("Ole Private Data", StringComparison.OrdinalIgnoreCase)
-               || formatName.Equals("Embed Source", StringComparison.OrdinalIgnoreCase)
+        return formatName.Equals("Embed Source", StringComparison.OrdinalIgnoreCase)
                || formatName.Equals("Embedded Object", StringComparison.OrdinalIgnoreCase)
                || formatName.Equals("Object Descriptor", StringComparison.OrdinalIgnoreCase)
                || formatName.Equals("Link Source", StringComparison.OrdinalIgnoreCase)
@@ -337,6 +339,11 @@ public static class NativeClipboard
                || formatName.Equals("XML Spreadsheet", StringComparison.OrdinalIgnoreCase)
                || formatName.StartsWith("Biff", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsIgnorableOleWrapperFormat(string? formatName) =>
+        !string.IsNullOrWhiteSpace(formatName) &&
+        (formatName.Equals("DataObject", StringComparison.OrdinalIgnoreCase)
+         || formatName.Equals("Ole Private Data", StringComparison.OrdinalIgnoreCase));
 
     private static string? GetFormatName(uint format)
     {
@@ -372,6 +379,7 @@ public static class NativeClipboard
                     failure = ClipboardBackupFailureReason.UnrestorableFormat;
                     return false;
                 }
+                if (IsIgnorableOleWrapperFormat(name)) continue;
                 if (format >= 0xC000) extraFormats.Add(format);
                 else
                 {
