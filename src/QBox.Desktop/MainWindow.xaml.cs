@@ -798,6 +798,23 @@ public partial class MainWindow : Window
             Results.IsEnabled = false;
             RefreshFilePreview();
         }
+        if (_searchSource != SearchSourceKind.FilesAndApps)
+        {
+            _activePathTarget = PathNavigationTarget.NotPath;
+            if (query.Length == 0)
+            {
+                _rows = [];
+                _total = 0;
+                Results.ItemsSource = _rows;
+                _searching = false;
+                _silentRefresh = false;
+                SetEmpty("输入名称，开始搜索", "支持名称片段、首字母和大小写混合输入。", false);
+                RefreshStatus();
+                return;
+            }
+            await SearchUnifiedSourceAsync(query, _searchSource, request.Version, request.Token);
+            return;
+        }
         if (_loading || _indexes.Length == 0 && _applications.Count == 0)
         { _searching = false; _silentRefresh = false; return; }
         if (query.Length == 0)
@@ -810,12 +827,6 @@ public partial class MainWindow : Window
             _silentRefresh = false;
             SetEmpty("输入名称，开始搜索", "支持名称片段、首字母和大小写混合输入。", false);
             RefreshStatus();
-            return;
-        }
-        if (_searchSource != SearchSourceKind.FilesAndApps)
-        {
-            _activePathTarget = PathNavigationTarget.NotPath;
-            await SearchUnifiedSourceAsync(query, _searchSource, request.Version, request.Token);
             return;
         }
         var pathTarget = PathNavigationParser.TryParse(query);

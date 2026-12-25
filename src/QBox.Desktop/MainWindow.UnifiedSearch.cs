@@ -47,18 +47,26 @@ public partial class MainWindow
         _updatingSourceUi = true;
         try
         {
-            SourceFilesBtn.IsChecked = _searchSource == SearchSourceKind.FilesAndApps;
-            SourceClipboardBtn.IsChecked = _searchSource == SearchSourceKind.Clipboard;
-            SourceNotesBtn.IsChecked = _searchSource == SearchSourceKind.Notes;
-            SourceCommandsBtn.IsChecked = _searchSource == SearchSourceKind.Commands;
+            if (SourceSelector == null) return;
+            var targetTag = _searchSource.ToString();
+            for (var i = 0; i < SourceSelector.Items.Count; i++)
+            {
+                if (SourceSelector.Items[i] is ComboBoxItem item &&
+                    string.Equals(item.Tag as string, targetTag, StringComparison.Ordinal))
+                {
+                    SourceSelector.SelectedIndex = i;
+                    break;
+                }
+            }
         }
         finally { _updatingSourceUi = false; }
     }
 
-    private async void OnSearchSourceChanged(object sender, RoutedEventArgs e)
+    private async void OnSearchSourceSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_updatingSourceUi || !_loaded || _quitting) return;
-        if (sender is not RadioButton { Tag: string tag } || !Enum.TryParse<SearchSourceKind>(tag, out var next))
+        if (SourceSelector?.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !Enum.TryParse<SearchSourceKind>(tag, out var next))
             return;
         await SwitchSearchSourceAsync(next);
     }

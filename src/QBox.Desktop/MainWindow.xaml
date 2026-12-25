@@ -252,15 +252,16 @@
               <Button x:Name="SourceResetBtn" DockPanel.Dock="Right" Content="返回文件与应用" FontSize="11.5"
                       Padding="7,2" Style="{StaticResource WarmButton}" Visibility="Collapsed"
                       Click="OnResetSearchSourceClick" ToolTip="切回默认文件与应用搜索"/>
-              <StackPanel Orientation="Horizontal">
-                <RadioButton x:Name="SourceFilesBtn" Content="文件与应用" Tag="FilesAndApps" IsChecked="True"
-                             Margin="0,0,8,0" FontSize="12" GroupName="UnifiedSearchSource" Checked="OnSearchSourceChanged"/>
-                <RadioButton x:Name="SourceClipboardBtn" Content="剪贴板" Tag="Clipboard"
-                             Margin="0,0,8,0" FontSize="12" GroupName="UnifiedSearchSource" Checked="OnSearchSourceChanged"/>
-                <RadioButton x:Name="SourceNotesBtn" Content="速记" Tag="Notes"
-                             Margin="0,0,8,0" FontSize="12" GroupName="UnifiedSearchSource" Checked="OnSearchSourceChanged"/>
-                <RadioButton x:Name="SourceCommandsBtn" Content="工具命令" Tag="Commands"
-                             FontSize="12" GroupName="UnifiedSearchSource" Checked="OnSearchSourceChanged"/>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="范围" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center"
+                           Foreground="{DynamicResource WarmMuted}"/>
+                <ComboBox x:Name="SourceSelector" Width="116" FontSize="12" SelectedIndex="0"
+                          Style="{StaticResource WarmComboBox}" SelectionChanged="OnSearchSourceSelectionChanged">
+                  <ComboBoxItem Content="文件与应用" Tag="FilesAndApps"/>
+                  <ComboBoxItem Content="剪贴板" Tag="Clipboard"/>
+                  <ComboBoxItem Content="速记" Tag="Notes"/>
+                  <ComboBoxItem Content="工具命令" Tag="Commands"/>
+                </ComboBox>
               </StackPanel>
             </DockPanel>
           </Border>
