@@ -67,6 +67,36 @@ public partial class MainWindow
             PreviewName.Text = PreviewPath.Text = PreviewInfo.Text = PreviewExcerpt.Text = "";
         }
         if (row == null) return;
+        if (IsUnifiedCandidate(row.Hit.Candidate))
+        {
+            PreviewName.Text = row.Name;
+            PreviewLocate.IsEnabled = false;
+            PreviewCopy.Content = "复制内容";
+            if (row.Hit.Candidate.Id.StartsWith("clip:", StringComparison.Ordinal))
+            {
+                var entry = _clipboard?.Store.FindById(row.Hit.Candidate.Target);
+                PreviewPath.Text = "剪贴板历史";
+                PreviewInfo.Text = entry == null ? "记录已删除" : $"{entry.Kind} · {entry.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+                PreviewExcerpt.Text = entry == null ? "" : (entry.Kind == QBox.Core.Clipboard.ClipboardEntryKind.Image ? "（图片条目，按 Enter 复制原图）" : (_clipboard?.Store.ReadText(entry) ?? entry.Summary));
+            }
+            else if (row.Hit.Candidate.Id.StartsWith("note:", StringComparison.Ordinal))
+            {
+                var (storageDir, cardId) = SplitNoteTarget(row.Hit.Candidate.Target);
+                var card = _notes != null && _notes.StorageDirectory == storageDir
+                    ? _notes.Query(new QBox.Core.Notes.NoteQuery()).FirstOrDefault(c => c.Id == cardId)
+                    : null;
+                PreviewPath.Text = "速记卡片";
+                PreviewInfo.Text = card == null ? "卡片已删除或已切库" : $"更新于 {card.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+                PreviewExcerpt.Text = card?.Content ?? "";
+            }
+            else
+            {
+                PreviewPath.Text = "工具命令";
+                PreviewInfo.Text = "按 Enter 执行命令";
+                PreviewExcerpt.Text = row.Name;
+            }
+            return;
+        }
         var app = row.Hit.Candidate.AppUserModelId != null;
         PreviewName.Text = row.Name;
         PreviewPath.Text = row.Target;

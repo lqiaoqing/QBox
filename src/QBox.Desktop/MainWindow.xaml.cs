@@ -801,17 +801,6 @@ public partial class MainWindow : Window
         if (_searchSource != SearchSourceKind.FilesAndApps)
         {
             _activePathTarget = PathNavigationTarget.NotPath;
-            if (query.Length == 0)
-            {
-                _rows = [];
-                _total = 0;
-                Results.ItemsSource = _rows;
-                _searching = false;
-                _silentRefresh = false;
-                SetEmpty("输入名称，开始搜索", "支持名称片段、首字母和大小写混合输入。", false);
-                RefreshStatus();
-                return;
-            }
             await SearchUnifiedSourceAsync(query, _searchSource, request.Version, request.Token);
             return;
         }
