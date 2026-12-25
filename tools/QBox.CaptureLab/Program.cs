@@ -277,7 +277,7 @@ internal static class Program
         var errors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
         string? note = null;
         using var owner = new CaptureService(null, () => root.FullName, errors.Enqueue, 4, root.FullName,
-            saveToNotes: (text, _, _) => note = text);
+            saveToNotes: (text, _, _) => { note = text; return true; });
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         owner.HistoryChanged += () => ready.TrySetResult();
         using var canvas = new NativeCanvas(true);
