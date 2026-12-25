@@ -34,6 +34,7 @@ public partial class MainWindow
     private Action? _refreshProductUpdateControls;
     private Action? _refreshProductUpdateMenu;
     private Action<SettingsCategory, string>? _navigateSettingsGroup;
+    private Action? _refreshHotkeyOverview;
 
     internal void OpenDesktopSettings()
     {
@@ -133,6 +134,7 @@ public partial class MainWindow
             {
                 content.Content = section;
                 content.ScrollToTop();
+                if (category == SettingsCategory.General) _refreshHotkeyOverview?.Invoke();
             }
         }
 
@@ -447,25 +449,31 @@ public partial class MainWindow
                 row.Children.Add(bindingText);
                 row.Children.Add(scopeText);
                 row.Children.Add(statusText);
-                var jumpTarget = entry.Action switch
+                (SettingsCategory, string)? jumpTarget = entry.Action switch
                 {
-                    var a when a.Contains("搜索") => (SettingsCategory.Search, "search.hotkeys"),
-                    var a when a.Contains("剪贴板") => (SettingsCategory.Clipboard, "clipboard.hotkeys"),
-                    var a when a.Contains("截图") || a.Contains("贴图") => (SettingsCategory.Capture, "capture.hotkeys"),
-                    var a when a.Contains("翻译") => (SettingsCategory.Translation, "translation.hotkeys"),
-                    var a when a.Contains("速记") => (SettingsCategory.Notes, "notes.sync"),
-                    var a when a.Contains("桌面") => (SettingsCategory.Desktop, "desktop.hotkeys"),
-                    _ => (SettingsCategory.Search, "search.hotkeys")
+                    var a when a.Contains("搜索唤起") => (SettingsCategory.Search, "search.hotkeys"),
+                    var a when a.Contains("剪贴板历史") => (SettingsCategory.Clipboard, "clipboard.hotkeys"),
+                    var a when a.Contains("屏幕截图") || a.Contains("剪贴板贴图") => (SettingsCategory.Capture, "capture.hotkeys"),
+                    var a when a.Contains("划词翻译") => (SettingsCategory.Translation, "translation.hotkeys"),
+                    var a when a.Contains("速记窗口") => (SettingsCategory.Notes, "notes.sync"),
+                    var a when a.Contains("桌面整理") => (SettingsCategory.Desktop, "desktop.hotkeys"),
+                    var a when a.Contains("快捷轮盘") => (SettingsCategory.General, "general.radial"),
+                    var a when a.Contains("文件对话框") => (SettingsCategory.Search, "search.dialogjump"),
+                    _ => null
                 };
-                var jumpBtn = Button("前往设置", (_, _) => _navigateSettingsGroup?.Invoke(jumpTarget.Item1, jumpTarget.Item2));
-                jumpBtn.FontSize = 11;
-                jumpBtn.Padding = new Thickness(7, 2, 7, 2);
-                jumpBtn.Margin = new Thickness(8, 0, 0, 0);
-                Grid.SetColumn(jumpBtn, 4);
-                row.Children.Add(jumpBtn);
+                if (jumpTarget is { } jt)
+                {
+                    var jumpBtn = Button("前往设置", (_, _) => _navigateSettingsGroup?.Invoke(jt.Item1, jt.Item2));
+                    jumpBtn.FontSize = 11;
+                    jumpBtn.Padding = new Thickness(7, 2, 7, 2);
+                    jumpBtn.Margin = new Thickness(8, 0, 0, 0);
+                    Grid.SetColumn(jumpBtn, 4);
+                    row.Children.Add(jumpBtn);
+                }
                 hkList.Children.Add(row);
             }
         }
+        _refreshHotkeyOverview = RenderHotkeyOverview;
         RenderHotkeyOverview();
         var hkActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         hkActions.Children.Add(Button("刷新状态", (_, _) => RenderHotkeyOverview()));
@@ -725,7 +733,14 @@ public partial class MainWindow
                 if (chkClipboard.IsChecked == true && _clipboard is { } clip) { await clip.DrainPendingCapturesAsync(); clip.FlushSave(); }
                 var manifest = await Task.Run(() => UnifiedBackupCenter.ExportBackup(picker.FileName, req));
                 statusText.Foreground = Accent;
-                statusText.Text = $"已导出 {manifest.Modules.Length} 个模块到 {Path.GetFileName(picker.FileName)}（已通过 SHA-256 校验）。";
+                var missingModules = new List<string>();
+                if (chkSettings.IsChecked == true && rawSettings == null) missingModules.Add("可移植设置");
+                if (chkClipboard.IsChecked == true && !Directory.Exists(paths.ClipboardDir)) missingModules.Add("剪贴板历史");
+                if (chkLayout.IsChecked == true && !File.Exists(paths.DesktopLayoutPath)) missingModules.Add("桌面布局");
+                if (chkCapture.IsChecked == true && !Directory.Exists(paths.CaptureHistoryDir)) missingModules.Add("截图历史");
+                statusText.Text = missingModules.Count > 0
+                    ? $"已导出 {manifest.Modules.Length} 个模块到 {Path.GetFileName(picker.FileName)}（跳过不存在模块：{string.Join("、", missingModules)}）。"
+                    : $"已导出 {manifest.Modules.Length} 个模块到 {Path.GetFileName(picker.FileName)}（已通过 SHA-256 校验）。";
             }
             catch (Exception error)
             {

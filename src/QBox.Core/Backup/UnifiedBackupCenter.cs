@@ -79,6 +79,7 @@ public static class UnifiedBackupCenter
     public static readonly string[] DefaultExcludedItems =
     [
         "凭据与 API Key",
+        "联网授权、排除应用与保留期策略",
         "设备身份",
         "搜索索引缓存",
         "运行日志"
@@ -180,6 +181,9 @@ public static class UnifiedBackupCenter
                 var bytes = File.ReadAllBytes(notesZip);
                 modules.Add(new("notes-local", "notes-local.zip", count, bytes.LongLength, Sha256Hex(bytes)));
             }
+
+            if (modules.Count == 0)
+                throw new InvalidOperationException("未找到任何可导出的有效模块数据（请确认所选模块路径存在）。");
 
             var manifest = new UnifiedBackupManifest(
                 FormatVersion: CurrentFormatVersion,
