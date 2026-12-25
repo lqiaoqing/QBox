@@ -149,5 +149,64 @@ internal static class UnifiedBackupChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("统一备份支持试还原报告、截图历史可选导出与速记本地隔离恢复 (F13)", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-ubackup-f13-" + Guid.NewGuid().ToString("N"));
+            var capSrc = Path.Combine(root, "cap-src");
+            var capDst = Path.Combine(root, "cap-dst");
+            var notesSrc = Path.Combine(root, "notes-src");
+            var notesLive = Path.Combine(root, "notes-live");
+            var notesRestoreParent = Path.Combine(root, "notes-restore");
+            var recovery = Path.Combine(root, "recovery");
+            var archive = Path.Combine(root, "backup-f13.qboxbak");
+            Directory.CreateDirectory(capSrc);
+            Directory.CreateDirectory(notesSrc);
+            Directory.CreateDirectory(notesLive);
+            try
+            {
+                File.WriteAllText(Path.Combine(capSrc, "shot1.png"), "PNG-DATA");
+                File.WriteAllText(Path.Combine(notesSrc, "notes.json"), "{\"cards\":[\"V1\"]}");
+                File.WriteAllText(Path.Combine(notesLive, "notes.json"), "{\"cards\":[\"ONLINE\"]}");
+
+                var manifest = UnifiedBackupCenter.ExportBackup(archive, new(
+                    SourceVersion: "2.5.1",
+                    ClipboardDir: null,
+                    DesktopLayoutPath: null,
+                    PortableSettings: null,
+                    IncludeCaptureHistory: true,
+                    CaptureHistoryDir: capSrc,
+                    IncludeNotesLocal: true,
+                    NotesLocalDir: notesSrc));
+                Equal(2, manifest.Modules.Length);
+
+                var req = new UnifiedBackupRestoreRequest(
+                    ClipboardTargetDir: null,
+                    DesktopLayoutTargetPath: null,
+                    SettingsTargetPath: null,
+                    RecoveryPointDir: recovery,
+                    CaptureHistoryTargetDir: capDst,
+                    NotesLocalRestoreParentDir: notesRestoreParent);
+
+                var dryRun = UnifiedBackupCenter.DryRunRestore(archive, req);
+                True(dryRun.Valid);
+                Equal(2, dryRun.IncludedModules.Length);
+                True(!string.IsNullOrWhiteSpace(dryRun.NotesIsolatedTargetDir));
+                True(dryRun.Warnings.Any(w => w.Contains("隔离目录", StringComparison.Ordinal)));
+
+                var res = UnifiedBackupCenter.RestoreBackup(archive, req);
+                True(res.Succeeded);
+                True(File.Exists(Path.Combine(capDst, "shot1.png")));
+                // 在线速记库内容必须未被覆盖
+                Equal("{\"cards\":[\"ONLINE\"]}", File.ReadAllText(Path.Combine(notesLive, "notes.json")));
+                // 快照必须落在隔离恢复父目录的子目录中
+                var restoredFile = Directory.EnumerateFiles(notesRestoreParent, "notes.json", SearchOption.AllDirectories).Single();
+                Equal("{\"cards\":[\"V1\"]}", File.ReadAllText(restoredFile));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

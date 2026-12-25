@@ -13,6 +13,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using QBox.Core.Input;
+using QBox.Core.Backup;
 using QBox.Core.Storage;
 using QBox.Core.Updates;
 
@@ -486,6 +487,7 @@ public partial class MainWindow
         var assembly = typeof(MainWindow).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         AddStorageUsageSettings(page);
+        AddUnifiedBackupSettings(page);
 
         var about = AddSettingsGroup(page, "关于 QBox", groupKey: "general.about");
         var introduction = new TextBlock
@@ -654,6 +656,129 @@ public partial class MainWindow
         actions.Children.Add(cleanBtn);
         AddSettingsRow(group, "空间与安全清理", actions, "跳过未知 .tmp、近期写入文件、重解析点与共享附件");
         group.Children.Add(listPanel);
+        group.Children.Add(statusText);
+    }
+
+
+    private void AddUnifiedBackupSettings(Panel page)
+    {
+        var group = AddSettingsGroup(page, "统一备份与恢复中心", groupKey: "general.backup");
+        var chkSettings = new CheckBox { Content = "可移植设置", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
+        var chkClipboard = new CheckBox { Content = "剪贴板历史", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
+        var chkLayout = new CheckBox { Content = "桌面布局", IsChecked = true, Margin = new Thickness(0, 0, 12, 0) };
+        var chkCapture = new CheckBox { Content = "截图历史（可选）", IsChecked = false, Margin = new Thickness(0, 0, 12, 0) };
+        var chkNotes = new CheckBox { Content = "速记本地快照（仅隔离恢复）", IsChecked = false };
+        var modulesPanel = new WrapPanel { Margin = new Thickness(14, 6, 14, 6) };
+        modulesPanel.Children.Add(chkSettings);
+        modulesPanel.Children.Add(chkClipboard);
+        modulesPanel.Children.Add(chkLayout);
+        modulesPanel.Children.Add(chkCapture);
+        modulesPanel.Children.Add(chkNotes);
+
+        var statusText = Text("导出默认排除 API Key、设备身份、搜索索引缓存和日志。恢复前会生成试还原报告并创建本机恢复点。", 12, Muted);
+        statusText.TextWrapping = TextWrapping.Wrap;
+        statusText.Margin = new Thickness(14, 4, 14, 8);
+
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        actions.Children.Add(Button("导出统一备份…", async (_, _) =>
+        {
+            var picker = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "导出 QBox 统一备份",
+                Filter = "QBox 统一备份 (*.qboxbak)|*.qboxbak|ZIP 归档 (*.zip)|*.zip",
+                DefaultExt = ".qboxbak",
+                FileName = $"QBox-Backup-{DateTime.Now:yyyyMMdd-HHmm}.qboxbak"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            statusText.Foreground = Muted;
+            statusText.Text = "正在导出只读快照并校验 SHA-256…";
+            try
+            {
+                var paths = BuildStorageScanPaths();
+                Dictionary<string, JsonElement>? rawSettings = null;
+                if (chkSettings.IsChecked == true)
+                {
+                    var settingsFile = Path.Combine(_options.StateDirectory, "settings.json");
+                    if (File.Exists(settingsFile))
+                        rawSettings = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllBytes(settingsFile));
+                }
+                var req = new UnifiedBackupExportRequest(
+                    SourceVersion: InstalledProductVersion.ToString(3),
+                    ClipboardDir: chkClipboard.IsChecked == true ? paths.ClipboardDir : null,
+                    DesktopLayoutPath: chkLayout.IsChecked == true ? paths.DesktopLayoutPath : null,
+                    PortableSettings: rawSettings,
+                    IncludeCaptureHistory: chkCapture.IsChecked == true,
+                    CaptureHistoryDir: paths.CaptureHistoryDir,
+                    IncludeNotesLocal: chkNotes.IsChecked == true,
+                    NotesLocalDir: paths.NotesDir);
+                if (chkClipboard.IsChecked == true && _clipboard is { } clip) { await clip.DrainPendingCapturesAsync(); clip.FlushSave(); }
+                var manifest = await Task.Run(() => UnifiedBackupCenter.ExportBackup(picker.FileName, req));
+                statusText.Foreground = Accent;
+                statusText.Text = $"已导出 {manifest.Modules.Length} 个模块到 {Path.GetFileName(picker.FileName)}（已通过 SHA-256 校验）。";
+            }
+            catch (Exception error)
+            {
+                _store.Log(error);
+                statusText.Foreground = (Brush)FindResource("WarmDanger");
+                statusText.Text = "导出失败：" + error.Message;
+            }
+        }));
+        actions.Children.Add(Button("校验并恢复备份…", async (_, _) =>
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择 QBox 统一备份包",
+                Filter = "QBox 统一备份 (*.qboxbak;*.zip)|*.qboxbak;*.zip"
+            };
+            if (picker.ShowDialog(this) != true) return;
+            var paths = BuildStorageScanPaths();
+            var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (chkSettings.IsChecked == true) selected.Add("settings");
+            if (chkClipboard.IsChecked == true) selected.Add("clipboard");
+            if (chkLayout.IsChecked == true) selected.Add("desktop-layout");
+            if (chkCapture.IsChecked == true) selected.Add("capture-history");
+            if (chkNotes.IsChecked == true) selected.Add("notes-local");
+            if (selected.Count == 0)
+            {
+                statusText.Foreground = (Brush)FindResource("WarmDanger");
+                statusText.Text = "请至少勾选一个要恢复的模块。";
+                return;
+            }
+            var req = new UnifiedBackupRestoreRequest(
+                ClipboardTargetDir: paths.ClipboardDir,
+                DesktopLayoutTargetPath: paths.DesktopLayoutPath,
+                SettingsTargetPath: Path.Combine(_options.StateDirectory, "settings.json"),
+                RecoveryPointDir: Path.Combine(_options.StateDirectory, "recovery-points"),
+                SelectedModules: selected,
+                CaptureHistoryTargetDir: paths.CaptureHistoryDir,
+                NotesLocalRestoreParentDir: Path.Combine(_options.StateDirectory, "notes-restored"));
+            var dryRun = await Task.Run(() => UnifiedBackupCenter.DryRunRestore(picker.FileName, req));
+            if (!dryRun.Valid)
+            {
+                statusText.Foreground = (Brush)FindResource("WarmDanger");
+                statusText.Text = "备份校验失败：" + dryRun.ErrorMessage;
+                return;
+            }
+            var summary = dryRun.IncludedModules.Length == 0
+                ? "当前勾选的模块在备份包中不存在。"
+                : $"将恢复模块：{string.Join("、", dryRun.IncludedModules)}";
+            if (dryRun.Warnings.Length > 0)
+                summary += $"{Environment.NewLine}{Environment.NewLine}提示：{Environment.NewLine}" + string.Join(Environment.NewLine, dryRun.Warnings);
+            var confirm = MessageBox.Show(this, summary + $"{Environment.NewLine}{Environment.NewLine}恢复前会自动创建本机恢复点。是否继续？", "确认恢复统一备份", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+            if (confirm != MessageBoxResult.OK)
+            {
+                statusText.Foreground = Muted;
+                statusText.Text = "已取消恢复。";
+                return;
+            }
+            var result = await Task.Run(() => UnifiedBackupCenter.RestoreBackup(picker.FileName, req));
+            var details = string.Join("；", result.Modules.Select(m => $"{m.ModuleId}: {m.Status} ({m.Message})"));
+            statusText.Foreground = result.Succeeded ? Accent : (Brush)FindResource("WarmDanger");
+            statusText.Text = (result.Succeeded ? "恢复完成：" : "恢复未完全成功：") + details;
+        }));
+
+        AddSettingsRow(group, "备份与恢复", actions, "独立暂存、只读快照与本机恢复点保护");
+        group.Children.Add(modulesPanel);
         group.Children.Add(statusText);
     }
 

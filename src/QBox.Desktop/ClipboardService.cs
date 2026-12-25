@@ -543,7 +543,7 @@ internal sealed class ClipboardService : IDisposable
         }
     }
 
-    private async Task DrainPendingCapturesAsync()
+    internal async Task DrainPendingCapturesAsync()
     {
         Task? worker;
         lock (_captureQueueGate) worker = _captureWorker;

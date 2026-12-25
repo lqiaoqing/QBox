@@ -32,7 +32,9 @@ public sealed record UnifiedBackupExportRequest(
     string? DesktopLayoutPath,
     Dictionary<string, JsonElement>? PortableSettings,
     bool IncludeCaptureHistory = false,
-    string? CaptureHistoryDir = null);
+    string? CaptureHistoryDir = null,
+    bool IncludeNotesLocal = false,
+    string? NotesLocalDir = null);
 
 public sealed record UnifiedBackupVerificationResult(
     bool Valid,
@@ -49,7 +51,16 @@ public sealed record UnifiedBackupRestoreRequest(
     string? DesktopLayoutTargetPath,
     string? SettingsTargetPath,
     string RecoveryPointDir,
-    HashSet<string>? SelectedModules = null);
+    HashSet<string>? SelectedModules = null,
+    string? CaptureHistoryTargetDir = null,
+    string? NotesLocalRestoreParentDir = null);
+
+public sealed record UnifiedBackupDryRunReport(
+    bool Valid,
+    string? ErrorMessage,
+    string[] IncludedModules,
+    string[] Warnings,
+    string? NotesIsolatedTargetDir);
 
 public sealed record UnifiedBackupRestoreResult(
     bool Succeeded,
@@ -160,6 +171,22 @@ public static class UnifiedBackupCenter
                 modules.Add(new("settings", "settings-portable.json", filtered.Count, bytes.LongLength, Sha256Hex(bytes)));
             }
 
+            if (request.IncludeCaptureHistory && !string.IsNullOrWhiteSpace(request.CaptureHistoryDir) && Directory.Exists(request.CaptureHistoryDir))
+            {
+                var capZip = Path.Combine(staging, "capture-history.zip");
+                var count = CreateDirectorySnapshotZip(request.CaptureHistoryDir, capZip);
+                var bytes = File.ReadAllBytes(capZip);
+                modules.Add(new("capture-history", "capture-history.zip", count, bytes.LongLength, Sha256Hex(bytes)));
+            }
+
+            if (request.IncludeNotesLocal && !string.IsNullOrWhiteSpace(request.NotesLocalDir) && Directory.Exists(request.NotesLocalDir))
+            {
+                var notesZip = Path.Combine(staging, "notes-local.zip");
+                var count = CreateDirectorySnapshotZip(request.NotesLocalDir, notesZip);
+                var bytes = File.ReadAllBytes(notesZip);
+                modules.Add(new("notes-local", "notes-local.zip", count, bytes.LongLength, Sha256Hex(bytes)));
+            }
+
             var manifest = new UnifiedBackupManifest(
                 FormatVersion: CurrentFormatVersion,
                 SourceVersion: request.SourceVersion,
@@ -235,6 +262,56 @@ public static class UnifiedBackupCenter
         }
     }
 
+    /// <summary>
+    /// 在正式写入前校验备份包并生成试还原报告，明确列出将应用的模块、孤立速记恢复目录及潜在风险提示。
+    /// </summary>
+    public static UnifiedBackupDryRunReport DryRunRestore(string archivePath, UnifiedBackupRestoreRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var verify = VerifyBackup(archivePath);
+        if (!verify.Valid || verify.Manifest == null)
+            return new(false, verify.ErrorMessage, [], [], null);
+
+        var included = new List<string>();
+        var warnings = new List<string>();
+        string? notesIsolated = null;
+
+        foreach (var mod in verify.Manifest.Modules)
+        {
+            if (request.SelectedModules != null && !request.SelectedModules.Contains(mod.ModuleId))
+                continue;
+            switch (mod.ModuleId)
+            {
+                case "clipboard":
+                    if (string.IsNullOrWhiteSpace(request.ClipboardTargetDir)) warnings.Add("剪贴板未提供目标目录，将跳过。");
+                    else included.Add($"clipboard ({mod.RecordCount} 条)");
+                    break;
+                case "desktop-layout":
+                    if (string.IsNullOrWhiteSpace(request.DesktopLayoutTargetPath)) warnings.Add("桌面布局未提供目标路径，将跳过。");
+                    else included.Add("desktop-layout");
+                    break;
+                case "settings":
+                    if (string.IsNullOrWhiteSpace(request.SettingsTargetPath)) warnings.Add("可移植设置未提供目标路径，将跳过。");
+                    else included.Add($"settings ({mod.RecordCount} 项偏好)");
+                    break;
+                case "capture-history":
+                    if (string.IsNullOrWhiteSpace(request.CaptureHistoryTargetDir)) warnings.Add("截图历史未提供目标目录，将跳过。");
+                    else included.Add($"capture-history ({mod.RecordCount} 个文件)");
+                    break;
+                case "notes-local":
+                    if (string.IsNullOrWhiteSpace(request.NotesLocalRestoreParentDir)) warnings.Add("速记本地快照未提供隔离恢复父目录，将跳过。");
+                    else
+                    {
+                        notesIsolated = Path.Combine(request.NotesLocalRestoreParentDir, "restored-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+                        included.Add($"notes-local ({mod.RecordCount} 个文件 → 隔离目录)");
+                        warnings.Add($"速记本地快照仅还原到隔离目录：{notesIsolated}，不会覆盖在线同步库。");
+                    }
+                    break;
+            }
+        }
+        return new(true, null, included.ToArray(), warnings.ToArray(), notesIsolated);
+    }
+
     public static UnifiedBackupRestoreResult RestoreBackup(string archivePath, UnifiedBackupRestoreRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -302,6 +379,17 @@ public static class UnifiedBackupCenter
                             BackupFileIfExists(request.SettingsTargetPath, Path.Combine(recoveryDir, "settings.before.json"));
                             MergePortableSettingsFile(stagedFile, request.SettingsTargetPath);
                             reports.Add(new(mod.ModuleId, UnifiedRestoreModuleStatus.Succeeded, "可移植设置已按白名单合并（本机凭据、设备身份与未知字段已保留）"));
+                            break;
+
+                        case "capture-history" when !string.IsNullOrWhiteSpace(request.CaptureHistoryTargetDir):
+                            ExtractZipSnapshotSafe(stagedFile, request.CaptureHistoryTargetDir, overwriteExisting: false);
+                            reports.Add(new(mod.ModuleId, UnifiedRestoreModuleStatus.Succeeded, "截图历史已补充还原（不覆盖现有同名文件）"));
+                            break;
+
+                        case "notes-local" when !string.IsNullOrWhiteSpace(request.NotesLocalRestoreParentDir):
+                            var isolatedDir = Path.Combine(request.NotesLocalRestoreParentDir, "restored-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+                            ExtractZipSnapshotSafe(stagedFile, isolatedDir, overwriteExisting: true);
+                            reports.Add(new(mod.ModuleId, UnifiedRestoreModuleStatus.Succeeded, $"已还原到隔离目录：{isolatedDir}（未覆盖在线速记库）"));
                             break;
 
                         default:
@@ -385,6 +473,58 @@ public static class UnifiedBackupCenter
         finally
         {
             if (File.Exists(temp)) try { File.Delete(temp); } catch (IOException) { }
+        }
+    }
+
+    private static int CreateDirectorySnapshotZip(string sourceDir, string zipPath)
+    {
+        var fullRoot = Path.GetFullPath(sourceDir);
+        var count = 0;
+        using var fs = new FileStream(zipPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+        var pending = new Stack<string>();
+        pending.Push(fullRoot);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            var dirInfo = new DirectoryInfo(current);
+            if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            foreach (var entry in dirInfo.EnumerateFileSystemInfos())
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if (entry is DirectoryInfo sub)
+                {
+                    pending.Push(sub.FullName);
+                }
+                else if (entry is FileInfo file && !file.Extension.Equals(".tmp", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rel = Path.GetRelativePath(fullRoot, file.FullName).Replace('\\', '/');
+                    var zEntry = zip.CreateEntry(rel, CompressionLevel.Optimal);
+                    using var src = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var dst = zEntry.Open();
+                    src.CopyTo(dst);
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static void ExtractZipSnapshotSafe(string zipPath, string targetDir, bool overwriteExisting)
+    {
+        var fullTarget = Path.GetFullPath(targetDir);
+        Directory.CreateDirectory(fullTarget);
+        using var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Read);
+        foreach (var entry in zip.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name)) continue;
+            var dest = Path.GetFullPath(Path.Combine(fullTarget, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
+            if (!dest.StartsWith(fullTarget + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            if (!overwriteExisting && File.Exists(dest)) continue;
+            entry.ExtractToFile(dest, overwriteExisting);
         }
     }
 
