@@ -35,6 +35,7 @@ public partial class ClipboardQuickWindow : Window
     private bool _dragging, _closing, _suppressHideOnDeactivate, _stayOpen, _contextMenuOpen;
     private bool _hidingForPaste, _pasteInFlight;
     private nint _queueTargetWindow;
+    private bool _queuePausedOnTargetChange;
     private string? _selectedId, _editingId;
     private readonly LatestQueryGate _queries = new();
     private readonly ClipboardPasteQueue _pasteQueue = new();
@@ -64,15 +65,23 @@ public partial class ClipboardQuickWindow : Window
         System.Threading.Interlocked.Increment(ref _pasteGeneration);
         var cursor = System.Windows.Forms.Cursor.Position;
         _target = newTarget;
-        if (!_pasteQueue.IsActive) _queueTargetWindow = newTarget.WindowHandle;
+        if (!_pasteQueue.IsActive)
+        {
+            _queueTargetWindow = newTarget.WindowHandle;
+            _queuePausedOnTargetChange = false;
+        }
+        else if (queueTargetChanged)
+        {
+            _queuePausedOnTargetChange = true;
+        }
         CloseOverlay();
         SearchBox.Text = "";
         _filter = ClipboardFilterKind.All;
         FilterAll.IsChecked = true;
         _selectedId = null;
         RefreshList();
-        if (queueTargetChanged)
-            QueueStatusText.Text = "目标窗口已切换，请按 Enter 确认发送或按 Esc 清空队列";
+        if (_queuePausedOnTargetChange)
+            QueueStatusText.Text = "目标窗口已切换，队列已暂停（点击「继续队列」或按 Esc 清空）";
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
         PositionWindow(hwnd, cursor);
         Show();
@@ -210,7 +219,11 @@ public partial class ClipboardQuickWindow : Window
         if (_pendingPaste is { } paste && IsVisible && IsActive)
         {
             _pendingPaste = null;
-            if (paste.Index < 0) PasteSelected(paste.Plain);
+            if (paste.Index < 0)
+            {
+                if (_pasteQueue.IsActive) PasteCurrentQueueEntry(paste.Plain);
+                else PasteSelected(paste.Plain);
+            }
             else if (paste.Index < rows.Length) PasteEntry(rows[paste.Index].Entry, paste.Plain);
         }
     }
@@ -582,9 +595,12 @@ public partial class ClipboardQuickWindow : Window
     {
         if (!_pasteQueue.IsActive)
         {
+            _queuePausedOnTargetChange = false;
+            QueueResumeBtn.Visibility = Visibility.Collapsed;
             QueueBar.Visibility = Visibility.Collapsed;
             return;
         }
+        QueueResumeBtn.Visibility = _queuePausedOnTargetChange ? Visibility.Visible : Visibility.Collapsed;
         var total = _pasteQueue.EntryIds.Count;
         var done = _pasteQueue.CurrentIndex;
         var next = _pasteQueue.CurrentEntryId != null ? _service.Store.FindById(_pasteQueue.CurrentEntryId) : null;
@@ -611,9 +627,20 @@ public partial class ClipboardQuickWindow : Window
         FocusSearchBox();
     }
 
+    private void OnQueueResumeNewTarget(object sender, RoutedEventArgs e)
+    {
+        if (!_pasteQueue.IsActive) return;
+        _queueTargetWindow = _target.WindowHandle;
+        _queuePausedOnTargetChange = false;
+        UpdateQueueBar();
+        FocusSearchBox();
+    }
+
     private void OnQueueClear(object sender, RoutedEventArgs e)
     {
         _pasteQueue.Clear();
+        _queueTargetWindow = 0;
+        _queuePausedOnTargetChange = false;
         UpdateQueueBar();
         FocusSearchBox();
     }
@@ -621,6 +648,11 @@ public partial class ClipboardQuickWindow : Window
     private async void OnQueueMergePaste(object sender, RoutedEventArgs e)
     {
         if (!_pasteQueue.IsActive || _pasteInFlight) return;
+        if (_queuePausedOnTargetChange)
+        {
+            QueueStatusText.Text = "目标窗口已切换，请先点击「继续队列」确认新目标或按 Esc 清空。";
+            return;
+        }
         var (merged, skippedIds) = _pasteQueue.InspectMerge(id =>
         {
             var entry = _service.Store.FindById(id);
@@ -673,6 +705,11 @@ public partial class ClipboardQuickWindow : Window
     private async void PasteCurrentQueueEntry(bool plainTextOnly)
     {
         if (_pasteInFlight) return;
+        if (_queuePausedOnTargetChange)
+        {
+            QueueStatusText.Text = "目标窗口已切换，队列已暂停（点击「继续队列」确认新目标或按 Esc 清空）。";
+            return;
+        }
         var currentId = _pasteQueue.CurrentEntryId;
         if (currentId == null) return;
         var current = _service.Store.FindById(currentId);
@@ -697,6 +734,12 @@ public partial class ClipboardQuickWindow : Window
         _pasteInFlight = true;
         try
         {
+            if (!_stayOpen)
+            {
+                _hidingForPaste = true;
+                try { Hide(); }
+                finally { _hidingForPaste = false; }
+            }
             var status = await Task.Run(() => ClipboardTargetPaster.PasteToWindow(
                 target,
                 seq,
@@ -779,6 +822,7 @@ public partial class ClipboardQuickWindow : Window
         var target = _target.WindowHandle;
         _pasteQueue.Clear();
         _queueTargetWindow = 0;
+        _queuePausedOnTargetChange = false;
         UpdateQueueBar();
         System.Threading.Interlocked.Increment(ref _pasteGeneration);
         Hide();

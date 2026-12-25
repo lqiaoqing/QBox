@@ -201,6 +201,8 @@
                 Background="{StaticResource WarmSurface}" Padding="10,5">
           <DockPanel LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="QueueResumeBtn" Content="继续队列" Style="{StaticResource HeaderIconBtn}" Padding="6,2" Margin="0,0,4,0"
+                      Visibility="Collapsed" Click="OnQueueResumeNewTarget" ToolTip="切换至当前目标窗口并继续连续粘贴"/>
               <Button x:Name="QueueOrderBtn" Content="按选择" Style="{StaticResource HeaderIconBtn}" Padding="6,2" Margin="0,0,4,0"
                       Click="OnQueueOrderToggle" ToolTip="切换选择顺序 / 复制时间顺序"/>
               <Button Content="合并粘贴" Style="{StaticResource HeaderIconBtn}" Padding="6,2" Margin="0,0,4,0"
