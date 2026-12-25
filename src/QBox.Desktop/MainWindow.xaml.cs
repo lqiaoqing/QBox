@@ -151,6 +151,8 @@ public partial class MainWindow : Window
         _loaded = true;
         _clipboard = new ClipboardService(_options.StateDirectory, _settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, Dispatcher, _store.Log,
             policyAvailable: !_store.SettingsUnavailable);
+        _clipboard.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, _settings.ClipboardImageRetentionDays);
+        _clipboard.UpdateExcludedApps(_settings.ClipboardExcludedApps);
         _clipboard.Initialize(new WindowInteropHelper(this).Handle);
         InitializeTranslation();
         InitializeNotes();

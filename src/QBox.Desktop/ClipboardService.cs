@@ -95,6 +95,19 @@ internal sealed class ClipboardService : IDisposable
     public void ResumeCapture() => _privacyPolicy.Resume();
     public TimeSpan GetRemainingPause() => _privacyPolicy.RemainingPause(DateTimeOffset.UtcNow);
 
+    public (int Count, long Bytes) PruneByTimeRange(DateTimeOffset fromUtc, DateTimeOffset toUtc, bool keepPinned = true, bool dryRun = false)
+    {
+        var result = _store.PruneByTimeRange(fromUtc, toUtc, keepPinned, dryRun);
+        if (!dryRun && result.Count > 0)
+        {
+            Interlocked.Increment(ref _changeVersion);
+            Volatile.Write(ref _dirty, true);
+            ScheduleSave();
+            Changed?.Invoke();
+        }
+        return result;
+    }
+
     public IReadOnlyList<ClipboardEntry> Query(string? query, ClipboardFilterKind filter = ClipboardFilterKind.All, int limit = 200)
     {
         PruneExpired();

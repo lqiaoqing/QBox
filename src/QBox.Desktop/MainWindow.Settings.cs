@@ -1348,7 +1348,7 @@ public partial class MainWindow
             {
                 _settings = _settings with { ClipboardMaxEntries = max };
                 SaveSettings();
-                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays);
+                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, _settings.ClipboardImageRetentionDays);
             }
         };
         daysCombo.SelectionChanged += (_, _) =>
@@ -1357,11 +1357,156 @@ public partial class MainWindow
             {
                 _settings = _settings with { ClipboardRetentionDays = days };
                 SaveSettings();
-                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays);
+                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, _settings.ClipboardImageRetentionDays);
+            }
+        };
+        var imageDaysChoices = new[]
+        {
+            new KeyValuePair<int, string>(0, "跟随总期限"),
+            new KeyValuePair<int, string>(7, "7 天"),
+            new KeyValuePair<int, string>(14, "14 天"),
+            new KeyValuePair<int, string>(30, "30 天"),
+            new KeyValuePair<int, string>(90, "90 天")
+        };
+        var imageDaysCombo = new ComboBox
+        {
+            Width = 110,
+            ItemsSource = imageDaysChoices,
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = _settings.ClipboardImageRetentionDays
+        };
+        imageDaysCombo.SelectionChanged += (_, _) =>
+        {
+            if (imageDaysCombo.SelectedValue is int imgDays)
+            {
+                var next = _settings with { ClipboardImageRetentionDays = imgDays };
+                try { _store.Save(next); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _store.Log(ex); return; }
+                _settings = next;
+                _clipboard?.UpdatePolicy(_settings.ClipboardMaxEntries, _settings.ClipboardRetentionDays, _settings.ClipboardImageRetentionDays);
             }
         };
         AddSettingsRow(p, "最大保留条数", maxCombo);
         AddSettingsRow(p, "保留天数", daysCombo);
+        AddSettingsRow(p, "图片独立保留天数", imageDaysCombo, "到期的非置顶图片会被单独回收，不影响文字历史");
+
+        var rangeCombo = new ComboBox
+        {
+            Width = 130,
+            ItemsSource = new[]
+            {
+                new KeyValuePair<string, string>("1h", "近 1 小时"),
+                new KeyValuePair<string, string>("24h", "近 24 小时"),
+                new KeyValuePair<string, string>("older7d", "7 天以前"),
+                new KeyValuePair<string, string>("older30d", "30 天以前")
+            },
+            DisplayMemberPath = "Value",
+            SelectedValuePath = "Key",
+            SelectedValue = "older7d"
+        };
+        var keepPinnedCheck = new CheckBox { Content = "保留置顶", IsChecked = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
+        var rangeStatus = Text("", 12, Muted);
+        rangeStatus.Margin = new Thickness(14, 0, 14, 8);
+        rangeStatus.Visibility = Visibility.Collapsed;
+        (DateTimeOffset From, DateTimeOffset To) GetRange(string key)
+        {
+            var now = DateTimeOffset.UtcNow;
+            return key switch
+            {
+                "1h" => (now.AddHours(-1), now),
+                "24h" => (now.AddHours(-24), now),
+                "older30d" => (DateTimeOffset.MinValue, now.AddDays(-30)),
+                _ => (DateTimeOffset.MinValue, now.AddDays(-7))
+            };
+        }
+        var rangeActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        rangeActions.Children.Add(rangeCombo);
+        rangeActions.Children.Add(keepPinnedCheck);
+        rangeActions.Children.Add(Button("预览清理", (_, _) =>
+        {
+            if (_clipboard == null || rangeCombo.SelectedValue is not string key) return;
+            var (from, to) = GetRange(key);
+            var (count, bytes) = _clipboard.PruneByTimeRange(from, to, keepPinnedCheck.IsChecked == true, dryRun: true);
+            rangeStatus.Visibility = Visibility.Visible;
+            rangeStatus.Foreground = Muted;
+            rangeStatus.Text = $"预览：将清理 {count} 条记录（约 {FormatBytes(bytes)}）。";
+        }));
+        rangeActions.Children.Add(Button("执行清理", (_, _) =>
+        {
+            if (_clipboard == null || rangeCombo.SelectedValue is not string key) return;
+            var (from, to) = GetRange(key);
+            var keepPinned = keepPinnedCheck.IsChecked == true;
+            var (count, bytes) = _clipboard.PruneByTimeRange(from, to, keepPinned, dryRun: true);
+            if (count == 0)
+            {
+                rangeStatus.Visibility = Visibility.Visible;
+                rangeStatus.Foreground = Muted;
+                rangeStatus.Text = "该时间范围内没有可清理的记录。";
+                return;
+            }
+            var confirm = MessageBox.Show(this, $"确认清理 {count} 条剪贴板记录（约 {FormatBytes(bytes)}）？{(keepPinned ? "置顶条目将保留。" : "包含置顶条目。")}", "确认清理剪贴板", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.OK) return;
+            var removed = _clipboard.PruneByTimeRange(from, to, keepPinned, dryRun: false);
+            rangeStatus.Visibility = Visibility.Visible;
+            rangeStatus.Foreground = Accent;
+            rangeStatus.Text = $"已清理 {removed.Count} 条记录，释放约 {FormatBytes(removed.Bytes)}。";
+        }));
+        AddSettingsRow(p, "按时间范围清理", rangeActions, "支持先预览条数与占用，再确认清理");
+        p.Children.Add(rangeStatus);
+
+        var privacyGroup = AddSettingsGroup(page, "隐私与排除应用");
+        var pauseStatus = Text("", 12, Muted);
+        void RefreshPauseStatus()
+        {
+            var rem = _clipboard?.GetRemainingPause() ?? TimeSpan.Zero;
+            pauseStatus.Text = rem > TimeSpan.Zero ? $"已暂停采集（剩余 {Math.Ceiling(rem.TotalMinutes)} 分钟）" : "当前正常采集";
+            pauseStatus.Foreground = rem > TimeSpan.Zero ? (Brush)FindResource("WarmDanger") : Muted;
+        }
+        RefreshPauseStatus();
+        var pauseActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        pauseActions.Children.Add(Button("暂停 15 分钟", (_, _) => { _clipboard?.PauseCapture(TimeSpan.FromMinutes(15)); RefreshPauseStatus(); }));
+        pauseActions.Children.Add(Button("暂停 1 小时", (_, _) => { _clipboard?.PauseCapture(TimeSpan.FromHours(1)); RefreshPauseStatus(); }));
+        pauseActions.Children.Add(Button("恢复采集", (_, _) => { _clipboard?.ResumeCapture(); RefreshPauseStatus(); }));
+        AddSettingsRow(privacyGroup, "临时暂停采集", pauseActions, "暂停期间复制的内容在采集入口直接丢弃，不写入磁盘");
+        pauseStatus.Margin = new Thickness(14, 0, 14, 8);
+        privacyGroup.Children.Add(pauseStatus);
+
+        var excludedBox = new TextBox
+        {
+            Width = 240,
+            FontSize = 12,
+            Text = string.Join(", ", _settings.ClipboardExcludedApps ?? []),
+            ToolTip = "填写进程名（不含或含 .exe），逗号分隔，如 KeePass, 1Password"
+        };
+        var excludedStatus = Text("", 12, Muted);
+        excludedStatus.Margin = new Thickness(14, 0, 14, 8);
+        excludedStatus.Visibility = Visibility.Collapsed;
+        var excludedActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        excludedActions.Children.Add(excludedBox);
+        excludedActions.Children.Add(Button("保存排除", (_, _) =>
+        {
+            var apps = excludedBox.Text.Split([',', ';', '，', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var next = _settings with { ClipboardExcludedApps = apps };
+            try { _store.Save(next); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _store.Log(ex);
+                excludedStatus.Visibility = Visibility.Visible;
+                excludedStatus.Foreground = (Brush)FindResource("WarmDanger");
+                excludedStatus.Text = "保存失败，未修改当前排除规则。";
+                return;
+            }
+            _settings = next;
+            _clipboard?.UpdateExcludedApps(apps);
+            excludedStatus.Visibility = Visibility.Visible;
+            excludedStatus.Foreground = Accent;
+            excludedStatus.Text = apps.Length == 0 ? "已清空排除应用列表。" : $"已保存 {apps.Length} 个排除应用。";
+        }));
+        AddSettingsRow(privacyGroup, "排除来源应用", excludedActions, "逗号分隔进程名，匹配的前台应用复制内容不会入库");
+        privacyGroup.Children.Add(excludedStatus);
 
         p = AddSettingsGroup(page, "备份与恢复");
         var backupMessage = Text("单文件 .qboxclip 包含文本、图片与置顶状态；导入将按哈希无损合并，不覆盖已有记录。", 12, Muted);
