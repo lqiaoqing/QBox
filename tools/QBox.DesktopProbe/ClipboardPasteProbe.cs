@@ -89,6 +89,35 @@ internal static class ClipboardPasteProbe
             {
                 f02Dir.Delete(recursive: true);
             }
+
+            // T05：模拟 Dispose 等待超时后后台线程才完成入库（_disposed=true 且无 UI 派发），验证退出前仍同步落盘
+            var t05Dir = Directory.CreateTempSubdirectory("qbox-t05-");
+            try
+            {
+                using var svc = new ClipboardService(t05Dir.FullName, 100, 30, Dispatcher.CurrentDispatcher, _ => { });
+                var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var disposedField = typeof(ClipboardService).GetField("_disposed", flags)!;
+                disposedField.SetValue(svc, true);
+
+                var pendingField = typeof(ClipboardService).GetField("_pendingCaptures", flags)!;
+                var pendingQueue = pendingField.GetValue(svc)!;
+                var raw = new QBox.Windows.Clipboard.NativeClipboard.RawClipboardSnapshot(
+                    Kind: ClipboardEntryKind.Text,
+                    Text: "POST-TIMEOUT-ITEM-T05",
+                    SourceApp: "Probe");
+                pendingQueue.GetType().GetMethod("Enqueue")!.Invoke(pendingQueue, [raw]);
+                typeof(ClipboardService).GetMethod("ProcessPendingCaptures", flags)!.Invoke(svc, null);
+
+                var reopened = new ClipboardStore(Path.Combine(t05Dir.FullName, "clipboard"));
+                reopened.Load();
+                if (reopened.Count != 1 || reopened.ReadText(reopened.Query(null)[0]) != "POST-TIMEOUT-ITEM-T05")
+                    throw new InvalidDataException($"T05 复现失败：Dispose 后完成的入库未落盘，重开条数={reopened.Count}");
+                Console.WriteLine("Clipboard post-timeout exit persistence probe passed (T05)");
+            }
+            finally
+            {
+                t05Dir.Delete(recursive: true);
+            }
             return 0;
         }
         finally

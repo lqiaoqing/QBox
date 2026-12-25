@@ -478,6 +478,9 @@ internal sealed class ClipboardService : IDisposable
                 if (_pendingCaptures.Count == 0)
                 {
                     _captureWorker = null;
+                    // 若 Dispose 等待超时后后台线程才完成入库，退出前必须同步落盘以防最后一条丢失。
+                    if (_disposed && Volatile.Read(ref _dirty))
+                        FlushSave();
                     return;
                 }
                 raw = _pendingCaptures.Dequeue();
@@ -505,6 +508,11 @@ internal sealed class ClipboardService : IDisposable
                                 Changed?.Invoke();
                             }
                         });
+                    }
+                    else
+                    {
+                        // 已进入退出流程时直接同步提交，确保最后一次复制不依赖 UI 派发。
+                        FlushSave();
                     }
                 }
             }
