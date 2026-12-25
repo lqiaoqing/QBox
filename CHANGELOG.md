@@ -1,5 +1,11 @@
 # 版本说明
 
+## 2.5.4（实测发现的两个 Win32 剪贴板关键修复 · 不含 Rust 引擎）
+
+- **修复真实粘贴 100% 误报 `ClipboardChanged`**：`NativeClipboard.TryWriteText` 与 `WriteEntry` 此前在 `CloseClipboard()` 前读取剪贴板序列号，而 Windows 在释放剪贴板锁时会合成 `CF_TEXT`/`CF_OEMTEXT`/`CF_LOCALE` 并递增序列号，导致粘贴前校验必然失效。现统一移至 `CloseClipboard()` 后读取最终序列号（真实双接收框实测：`SN-001IMEI-002ICCID-003` 全中，序列号冲突拦截使第二窗口实收为空）。
+- **修复 `OleSetClipboard` 普通文本复制导致 `Ctrl+2` 无法备份取词**：WinForms/WPF/VS Code/浏览器等调用 `OleSetClipboard` 时会自动附加 `DataObject` 与 `Ole Private Data` 包装标记。现将其作为可忽略包装标记放行（不误拒、不按原始字节重写），同时继续严格拒绝 `Embed Source`、`Object Descriptor`、`XML Spreadsheet`、`Biff*`、`CF_ENHMETAFILE` 等真正不可无损还原格式（实测纯文本与 `vscode-editor-data` 均可抓取并无损还原，`XML Spreadsheet` 拒绝且保留原内容）。
+- **打包说明**：本版明确**不包含 Rust 引擎（`qbox_engine.dll`）**，使用 `-SkipRust` 构建。
+
 ## 2.5.3（审查修复版 · 不含 Rust 引擎）
 
 - **剪贴板队列与保存线程安全**：队列切换目标窗口后强制暂停（需点击「继续队列」确认新目标或按 `Esc` 清空）；统一待查询回车与普通回车分发，未固定模式执行队列粘贴前先隐藏浮窗；拆分无 UI 依赖的 `FlushSaveCore` 并加锁消除跨线程定时器访问竞态。
