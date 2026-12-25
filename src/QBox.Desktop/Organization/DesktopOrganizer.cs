@@ -358,6 +358,8 @@ internal sealed partial class DesktopOrganizer : IDisposable
             }
             else if (collect)
             {
+                if (next.HasLayout)
+                    next = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(next, "整理前", DateTimeOffset.UtcNow, TimeSpan.FromMinutes(2));
                 next = CollectFiles(next, snapshot.Icons, screen, createEmpty: !next.HasLayout || next.Fences.Length == 0);
             }
             else if (action == DesktopAction.NewBox)
