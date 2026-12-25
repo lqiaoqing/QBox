@@ -205,7 +205,7 @@ public partial class MainWindow
 
     private void AddNotesSettings(Panel page)
     {
-        var group = AddSettingsGroup(page, "速记");
+        var group = AddSettingsGroup(page, "速记", groupKey: "notes.sync");
         AddSettingsRow(group, "速记浮窗快捷键", BuildHotkeySelector(
             [new(DesktopDefaults.NotesHotkey, "Ctrl + 3（默认）"), new("", "禁用")],
             _hotkey?.NotesSetting ?? _settings.NotesHotkey,

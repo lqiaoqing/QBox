@@ -145,38 +145,38 @@ public partial class MainWindow
         }
 
         // 仅索引设置项标题、分类与别名，不读取任何密钥或用户正文。
-        var searchIndex = new (SettingsCategory Category, string CategoryLabel, string GroupHeading, string Title, string Aliases)[]
+        var searchIndex = new (SettingsCategory Category, string CategoryLabel, string GroupKey, string Title, string Aliases)[]
         {
-            (SettingsCategory.General, "通用", "外观", "主题", "外观 深色 浅色 朱砂白 跟随系统"),
-            (SettingsCategory.General, "通用", "快捷轮盘", "快捷轮盘", "轮盘 手势 长按 Ctrl 右键 菜单"),
-            (SettingsCategory.General, "通用", "快捷键总览与冲突排查", "快捷键总览与冲突排查", "热键 快捷键 冲突 注册 恢复默认"),
-            (SettingsCategory.General, "通用", "通用与数据", "登录 Windows 时启动 QBox", "开机启动 自启 数据目录 退出"),
-            (SettingsCategory.General, "通用", "通用与数据", "检查更新", "版本 更新 升级"),
-            (SettingsCategory.Search, "搜索", "快捷键", "搜索唤起热键", "热键 快捷键 双击 Ctrl 搜索"),
-            (SettingsCategory.Search, "搜索", "文件对话框跳转", "文件对话框快速跳转", "对话框 跳转 Ctrl+G 打开 另存为"),
-            (SettingsCategory.Search, "搜索", "结果", "搜索结果快捷键与索引", "索引 排序 预览 路径 编辑器"),
-            (SettingsCategory.Clipboard, "剪贴板", "快捷键", "剪贴板热键", "热键 快捷键 剪贴板 历史"),
-            (SettingsCategory.Clipboard, "剪贴板", "保留策略", "最大保留条数与保留天数", "历史 容量 保留 清理"),
-            (SettingsCategory.Clipboard, "剪贴板", "备份与恢复", "导入与导出剪贴板数据", "备份 恢复 导入 导出 qboxclip"),
-            (SettingsCategory.Capture, "截图与贴图", "快捷键", "截图与贴图热键", "热键 快捷键 截图 贴图 Shift+C"),
-            (SettingsCategory.Capture, "截图与贴图", "保存与历史", "截图历史与保存目录", "截图历史 保存 目录 OCR 识字"),
-            (SettingsCategory.Translation, "翻译", "快捷键", "划词翻译热键", "热键 快捷键 划词 翻译"),
-            (SettingsCategory.Translation, "翻译", "翻译引擎", "主引擎与对比引擎", "翻译 离线 在线 DeepL Bing"),
-            (SettingsCategory.Notes, "速记", "快捷键", "速记热键", "热键 快捷键 速记 笔记"),
-            (SettingsCategory.Notes, "速记", "云同步", "坚果云同步", "同步 坚果云 备份 恢复 云端"),
-            (SettingsCategory.Desktop, "桌面整理", "整理", "整理快捷键", "热键 快捷键 桌面整理 格子"),
-            (SettingsCategory.Desktop, "桌面整理", "整理", "桌面助手与天气", "桌面助手 天气 布局 备份")
+            (SettingsCategory.General, "通用", "general.appearance", "主题", "外观 深色 浅色 朱砂白 跟随系统"),
+            (SettingsCategory.General, "通用", "general.radial", "快捷轮盘", "轮盘 手势 长按 Ctrl 右键 菜单"),
+            (SettingsCategory.General, "通用", "general.hotkeys", "快捷键总览与冲突排查", "热键 快捷键 冲突 注册 恢复默认"),
+            (SettingsCategory.General, "通用", "general.storage", "存储空间与清理", "存储 空间 清理 旧日志 缓存"),
+            (SettingsCategory.General, "通用", "general.backup", "统一备份与恢复中心", "统一备份 备份 恢复 恢复点"),
+            (SettingsCategory.General, "通用", "general.data", "登录 Windows 时启动 QBox", "开机启动 自启 数据目录 退出"),
+            (SettingsCategory.General, "通用", "general.about", "检查更新", "版本 更新 升级"),
+            (SettingsCategory.Search, "搜索", "search.hotkeys", "搜索唤起热键", "热键 快捷键 双击 Ctrl 搜索"),
+            (SettingsCategory.Search, "搜索", "search.dialogjump", "文件对话框快速跳转", "对话框 跳转 Ctrl+G 打开 另存为"),
+            (SettingsCategory.Search, "搜索", "search.index", "搜索结果快捷键与索引", "索引 排序 预览 路径"),
+            (SettingsCategory.Search, "搜索", "search.editor", "编辑器定位", "编辑器 vscode 行号 路径定位"),
+            (SettingsCategory.Clipboard, "剪贴板", "clipboard.hotkeys", "剪贴板热键", "热键 快捷键 剪贴板 历史"),
+            (SettingsCategory.Clipboard, "剪贴板", "clipboard.retention", "最大保留条数与保留天数", "历史 容量 保留 图片期限 清理"),
+            (SettingsCategory.Clipboard, "剪贴板", "clipboard.privacy", "隐私与排除应用", "隐私 暂停 排除应用 密码"),
+            (SettingsCategory.Clipboard, "剪贴板", "clipboard.backup", "导入与导出剪贴板数据", "备份 恢复 导入 导出 qboxclip"),
+            (SettingsCategory.Capture, "截图与贴图", "capture.hotkeys", "截图与贴图热键", "热键 快捷键 截图 贴图 Shift+C"),
+            (SettingsCategory.Capture, "截图与贴图", "capture.save", "截图保存目录", "保存 目录 OCR 识字"),
+            (SettingsCategory.Capture, "截图与贴图", "capture.history", "截图历史保留条数", "截图历史 历史 保留条数"),
+            (SettingsCategory.Translation, "翻译", "translation.hotkeys", "划词翻译热键", "热键 快捷键 划词 翻译"),
+            (SettingsCategory.Translation, "翻译", "translation.engines", "主引擎与对比引擎", "翻译 离线 在线 DeepL Bing"),
+            (SettingsCategory.Notes, "速记", "notes.sync", "速记与坚果云同步", "同步 坚果云 速记 笔记 热键 备份 恢复 云端"),
+            (SettingsCategory.Desktop, "桌面整理", "desktop.hotkeys", "整理快捷键", "热键 快捷键 桌面整理 格子 桌面助手")
         };
 
-        void HighlightGroup(Panel section, string groupHeading)
+        void HighlightGroup(Panel section, string groupKey)
         {
             foreach (var child in section.Children)
             {
                 if (child is not Border border || border.Child is not StackPanel group || group.Children.Count == 0) continue;
-                var headerBorder = group.Children[0] as Border;
-                var headerDock = headerBorder?.Child as DockPanel;
-                var headerText = headerDock?.Children.OfType<TextBlock>().FirstOrDefault()?.Text;
-                if (headerText != null && headerText.Contains(groupHeading, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(border.Tag as string, groupKey, StringComparison.Ordinal))
                 {
                     border.BringIntoView();
                     var oldBrush = border.BorderBrush;
@@ -210,7 +210,7 @@ public partial class MainWindow
             var matches = searchIndex
                 .Where(item =>
                     item.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    item.GroupHeading.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    item.GroupKey.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                     item.Aliases.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                     matcher.Score(item.Title + " " + item.Aliases) > 0)
                 .Take(8)
@@ -236,7 +236,7 @@ public partial class MainWindow
                         if (tabButtons.TryGetValue(captured.Category, out var tab))
                             tab.IsChecked = true;
                         if (sections.TryGetValue(captured.Category, out var section))
-                            Dispatcher.BeginInvoke(() => HighlightGroup(section, captured.GroupHeading));
+                            Dispatcher.BeginInvoke(() => HighlightGroup(section, captured.GroupKey));
                         searchResultsBorder.Visibility = Visibility.Collapsed;
                     };
                     searchResultsList.Children.Add(itemBtn);
@@ -257,7 +257,7 @@ public partial class MainWindow
         return page;
     }
 
-    internal StackPanel AddSettingsGroup(Panel page, string heading, FrameworkElement? summary = null)
+    internal StackPanel AddSettingsGroup(Panel page, string heading, FrameworkElement? summary = null, string? groupKey = null)
     {
         var group = new StackPanel();
         var title = Text(heading, 15, (Brush)FindResource("WarmInk"));
@@ -280,6 +280,7 @@ public partial class MainWindow
         });
         page.Children.Add(new Border
         {
+            Tag = groupKey ?? heading,
             Child = group,
             Background = (Brush)FindResource("WarmSurface"),
             BorderBrush = (Brush)FindResource("WarmBorder"),
@@ -348,7 +349,7 @@ public partial class MainWindow
 
     private void AddGeneralSettings(Panel page)
     {
-        var appearance = AddSettingsGroup(page, "外观");
+        var appearance = AddSettingsGroup(page, "外观", groupKey: "general.appearance");
         var options = new WrapPanel { Orientation = Orientation.Horizontal };
         var choices = new Border
         {
@@ -382,7 +383,7 @@ public partial class MainWindow
 
         AddRadialMenuSettings(page);
 
-        var hkGroup = AddSettingsGroup(page, "快捷键总览与冲突排查");
+        var hkGroup = AddSettingsGroup(page, "快捷键总览与冲突排查", groupKey: "general.hotkeys");
         var hkList = new StackPanel { Margin = new Thickness(14, 4, 14, 8) };
         void RenderHotkeyOverview()
         {
@@ -447,7 +448,7 @@ public partial class MainWindow
         AddSettingsRow(hkGroup, "操作", hkActions, "仅重置可配置全局热键，注册失败时保留旧绑定");
         hkGroup.Children.Add(hkList);
 
-        var p = AddSettingsGroup(page, "通用与数据");
+        var p = AddSettingsGroup(page, "通用与数据", groupKey: "general.data");
         var startup = SettingsSwitch(DesktopOrganization.StartsWithWindows);
         var startupStatus = SettingsValue("");
         startupStatus.SetResourceReference(TextBlock.ForegroundProperty, "WarmDanger");
@@ -486,7 +487,7 @@ public partial class MainWindow
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         AddStorageUsageSettings(page);
 
-        var about = AddSettingsGroup(page, "关于 QBox");
+        var about = AddSettingsGroup(page, "关于 QBox", groupKey: "general.about");
         var introduction = new TextBlock
         {
             Text = "QBox 是 Windows 桌面工具箱。双击 Ctrl 搜索文件和应用，也能找回剪贴板内容、截图识字、翻译和整理桌面。",
@@ -534,7 +535,7 @@ public partial class MainWindow
 
     private void AddStorageUsageSettings(Panel page)
     {
-        var group = AddSettingsGroup(page, "存储空间与清理");
+        var group = AddSettingsGroup(page, "存储空间与清理", groupKey: "general.storage");
         var listPanel = new StackPanel { Margin = new Thickness(14, 4, 14, 8) };
         var statusText = Text("点击「统计占用」查看各模块空间占用（仅日志目录中超过 7 天的旧 .log 文件可清理）。", 12, Muted);
         statusText.TextWrapping = TextWrapping.Wrap;
@@ -658,7 +659,7 @@ public partial class MainWindow
 
     private void AddRadialMenuSettings(Panel page)
     {
-        var group = AddSettingsGroup(page, "快捷轮盘");
+        var group = AddSettingsGroup(page, "快捷轮盘", groupKey: "general.radial");
         // 右键接管因钩子异常或丢失抬起而暂停时，在此分组持续提示本次运行的降级状态。
         _radialPauseNote = new TextBlock
         {
@@ -1171,7 +1172,7 @@ public partial class MainWindow
     private void AddDesktopSettings(Panel page)
     {
         page.Children.Add(DesktopOrganization.BuildSettingsMessage());
-        var group = AddSettingsGroup(page, "快捷与交互");
+        var group = AddSettingsGroup(page, "快捷与交互", groupKey: "desktop.hotkeys");
         string Display() => _hotkey?.DesktopBoxesSetting is { Length: > 0 } active
             ? HotkeyRegistration.FormatClipboardDisplay(active)
             : DesktopOrganization.Hotkey.Length == 0 ? "已禁用" : "未生效，可重新录入";
@@ -1193,7 +1194,7 @@ public partial class MainWindow
 
     private void AddSearchSettings(Panel page)
     {
-        var p = AddSettingsGroup(page, "快捷与交互");
+        var p = AddSettingsGroup(page, "快捷与交互", groupKey: "search.hotkeys");
         var searchPresets = new[]
         {
             new KeyValuePair<string, string>("DoubleCtrl", "双击 Ctrl"),
@@ -1218,7 +1219,7 @@ public partial class MainWindow
         realtime.Unchecked += (_, _) => ToggleAutoUpdate();
         AddSettingsRow(p, "启动时实时更新索引", realtime);
 
-        p = AddSettingsGroup(page, "文件对话框极速跳转");
+        p = AddSettingsGroup(page, "文件对话框极速跳转", groupKey: "search.dialogjump");
         var jumpEnabled = SettingsSwitch(_settings.DialogJumpEnabled);
         var jumpBarSwitch = SettingsSwitch(_settings.DialogJumpShowBar);
         jumpBarSwitch.IsEnabled = _settings.DialogJumpEnabled;
@@ -1283,7 +1284,7 @@ public partial class MainWindow
         AddSettingsRow(p, "搜到具体文件按 Enter 动作", fileActionCombo,
             "「另存为」场景下跳转文件夹时始终自动保留已输入的文件名");
 
-        p = AddSettingsGroup(page, "索引");
+        p = AddSettingsGroup(page, "索引", groupKey: "search.index");
         AddSettingsRow(p, "当前目录", SettingsValue(_indexDirectory));
 
         var indexActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
@@ -1294,7 +1295,7 @@ public partial class MainWindow
         indexActions.Children.Add(cancelUpdateBtn);
         indexActions.Children.Add(Button("重新载入索引 (Ctrl+R)", async (_, _) => await ReloadAsync()));
         AddSettingsRow(p, "索引管理", indexActions);
-        var editorGroup = AddSettingsGroup(page, "编辑器定位");
+        var editorGroup = AddSettingsGroup(page, "编辑器定位", groupKey: "search.editor");
         var editorPathText = SettingsValue(string.IsNullOrWhiteSpace(_settings.PreferredEditorPath) ? "自动检测 VS Code（未检测到时普通打开）" : _settings.PreferredEditorPath);
         editorPathText.TextTrimming = TextTrimming.CharacterEllipsis;
         var editorActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
@@ -1323,7 +1324,7 @@ public partial class MainWindow
 
     private void AddClipboardSettings(Panel page)
     {
-        var p = AddSettingsGroup(page, "快捷键");
+        var p = AddSettingsGroup(page, "快捷键", groupKey: "clipboard.hotkeys");
         var clipPresets = new[]
         {
             new KeyValuePair<string, string>("Ctrl+Oem3", "Ctrl + `（默认）"),
@@ -1339,7 +1340,7 @@ public partial class MainWindow
             () => _hotkey?.ClipboardSetting ?? _settings.ClipboardHotkey,
             () => _hotkey?.ClipboardDisplay ?? HotkeyRegistration.FormatClipboardDisplay(_settings.ClipboardHotkey)));
 
-        p = AddSettingsGroup(page, "历史保留");
+        p = AddSettingsGroup(page, "历史保留", groupKey: "clipboard.retention");
         var maxCombo = new ComboBox { Width = 110, ItemsSource = new[] { 100, 200, 500, 1000, 2000 }, SelectedItem = _settings.ClipboardMaxEntries };
         var daysCombo = new ComboBox { Width = 110, ItemsSource = new[] { 7, 14, 30, 90, 365 }, SelectedItem = _settings.ClipboardRetentionDays };
         maxCombo.SelectionChanged += (_, _) =>
@@ -1455,7 +1456,7 @@ public partial class MainWindow
         AddSettingsRow(p, "按时间范围清理", rangeActions, "支持先预览条数与占用，再确认清理");
         p.Children.Add(rangeStatus);
 
-        var privacyGroup = AddSettingsGroup(page, "隐私与排除应用");
+        var privacyGroup = AddSettingsGroup(page, "隐私与排除应用", groupKey: "clipboard.privacy");
         var pauseStatus = Text("", 12, Muted);
         void RefreshPauseStatus()
         {
@@ -1508,7 +1509,7 @@ public partial class MainWindow
         AddSettingsRow(privacyGroup, "排除来源应用", excludedActions, "逗号分隔进程名，匹配的前台应用复制内容不会入库");
         privacyGroup.Children.Add(excludedStatus);
 
-        p = AddSettingsGroup(page, "备份与恢复");
+        p = AddSettingsGroup(page, "备份与恢复", groupKey: "clipboard.backup");
         var backupMessage = Text("单文件 .qboxclip 包含文本、图片与置顶状态；导入将按哈希无损合并，不覆盖已有记录。", 12, Muted);
         var backupActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         async Task ExportAsync(bool pinnedOnly)
@@ -1570,7 +1571,7 @@ public partial class MainWindow
 
     private void AddCaptureSettings(Panel page)
     {
-        var p = AddSettingsGroup(page, "快捷键");
+        var p = AddSettingsGroup(page, "快捷键", groupKey: "capture.hotkeys");
         var capturePresets = new[]
         {
             new KeyValuePair<string, string>("Ctrl+D1", "Ctrl + 1（默认）"),
@@ -1603,12 +1604,12 @@ public partial class MainWindow
         var defaultSaveDir = string.IsNullOrWhiteSpace(_settings.CaptureSaveDirectory)
             ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "QBox")
             : _settings.CaptureSaveDirectory;
-        p = AddSettingsGroup(page, "保存");
+        p = AddSettingsGroup(page, "保存", groupKey: "capture.save");
         var saveDirText = SettingsValue(defaultSaveDir);
         AddSettingsRow(p, "保存目录", saveDirText);
         AddSettingsRow(p, "更改目录", Button("选择保存目录…", (_, _) => ChooseCaptureSaveDirectory(saveDirText)));
 
-        p = AddSettingsGroup(page, "历史保留");
+        p = AddSettingsGroup(page, "历史保留", groupKey: "capture.history");
         var historyLimit = new ComboBox
         {
             Width = 105, Margin = new Thickness(0, 0, 8, 0),

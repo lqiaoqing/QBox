@@ -186,7 +186,7 @@ public partial class MainWindow
 
     private void AddTranslationSettings(Panel page)
     {
-        var shortcuts = AddSettingsGroup(page, "快捷与交互");
+        var shortcuts = AddSettingsGroup(page, "快捷与交互", groupKey: "translation.hotkeys");
         var presets = new[]
         {
             new KeyValuePair<string, string>(DesktopDefaults.TranslateHotkey, "Ctrl + 2"),
@@ -207,7 +207,7 @@ public partial class MainWindow
         grab.Unchecked += SaveGrabSelection;
         AddSettingsRow(shortcuts, "唤起时读取选中文本", grab);
 
-        var offline = AddSettingsGroup(page, "离线翻译");
+        var offline = AddSettingsGroup(page, "离线翻译", groupKey: "translation.engines");
         var status = SettingsValue(TranslationInstalledSummary());
         var manage = Button("离线引擎管理…", (_, _) => { ShowTranslationInstaller(false); status.Text = TranslationInstalledSummary(); });
         AddSettingsRow(offline, "离线模型", manage);
@@ -253,7 +253,7 @@ public partial class MainWindow
         AddSettingsRow(offline, "加速后端", backendCombo);
         AddSettingsRow(offline, "闲置释放（分钟）", idleRow);
 
-        var network = AddSettingsGroup(page, "联网翻译");
+        var network = AddSettingsGroup(page, "联网翻译", groupKey: "translation.network");
         var online = SettingsSwitch(_settings.TranslateAllowOnline);
         AddSettingsRow(network, "允许联网翻译", online);
         var configuration = new StackPanel { Visibility = _settings.TranslateAllowOnline ? Visibility.Visible : Visibility.Collapsed };
