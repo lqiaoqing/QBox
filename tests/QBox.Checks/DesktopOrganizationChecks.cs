@@ -705,6 +705,11 @@ internal static class DesktopOrganizationChecks
             var beforeB = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(state, "切换布局前", now, TimeSpan.Zero, maxAutoSnapshots: 5);
             var beforeC = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(beforeB, "切换布局前", now.AddSeconds(2), TimeSpan.Zero, maxAutoSnapshots: 5);
             Equal(3, beforeC.SavedLayouts.Length);
+
+            // Fix #9：同一秒内连续两次切换不得产生重名快照
+            var sameSec1 = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(state, "切换布局前", now, TimeSpan.Zero, maxAutoSnapshots: 5);
+            var sameSec2 = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(sameSec1, "切换布局前", now, TimeSpan.Zero, maxAutoSnapshots: 5);
+            Equal(3, sameSec2.SavedLayouts.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
         });
 
         checks.Run("便签和待办使用同一列并复用空位", () =>

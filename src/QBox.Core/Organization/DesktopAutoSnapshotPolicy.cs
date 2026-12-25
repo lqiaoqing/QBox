@@ -66,6 +66,12 @@ public static class DesktopAutoSnapshotPolicy
         }
 
         var name = $"{AutoPrefix}{reason} {nowUtc:yyyy-MM-dd HH:mm:ss}Z";
+        var seq = 2;
+        while (existing.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            // 同秒内多次切换时在时间戳前追加序号，既保证名称唯一，又保留尾部 UTC 时间戳可解析。
+            name = $"{AutoPrefix}{reason} ({seq++}) {nowUtc:yyyy-MM-dd HH:mm:ss}Z";
+        }
         var captured = state.CaptureLayout(name);
         var manual = existing.Where(s => !IsAutoSnapshot(s)).ToList();
         var autos = existing.Where(IsAutoSnapshot).ToList();

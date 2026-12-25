@@ -14,7 +14,21 @@ internal sealed partial class DesktopOrganizer
     {
         var panel = new WrapPanel { Margin = new(14, 4, 6, 4) };
         _switchLayoutButton = MenuButton("切换布局 ▾", "切换布局", () =>
-            _state.SavedLayouts.Select(layout => MenuAction(layout.Name, () => ApplySavedLayout(layout))).ToArray());
+        {
+            var items = new List<MenuItem>();
+            var manual = _state.SavedLayouts.Where(l => !DesktopAutoSnapshotPolicy.IsAutoSnapshot(l)).ToArray();
+            var autos = _state.SavedLayouts.Where(DesktopAutoSnapshotPolicy.IsAutoSnapshot).ToArray();
+            foreach (var layout in manual)
+                items.Add(MenuAction(layout.Name, () => ApplySavedLayout(layout)));
+            if (autos.Length > 0)
+            {
+                var autoGroup = new MenuItem { Header = $"自动备份历史（{autos.Length}）" };
+                foreach (var layout in autos.Reverse())
+                    autoGroup.Items.Add(MenuAction(layout.Name[DesktopAutoSnapshotPolicy.AutoPrefix.Length..], () => ApplySavedLayout(layout)));
+                items.Add(autoGroup);
+            }
+            return items.ToArray();
+        });
         panel.Children.Add(_switchLayoutButton);
         panel.Children.Add(Button("保存当前布局", SaveCurrentLayout));
         panel.Children.Add(MenuButton("···", "布局与备份的更多操作", () =>
