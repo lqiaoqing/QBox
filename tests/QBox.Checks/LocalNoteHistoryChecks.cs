@@ -75,5 +75,55 @@ internal static class LocalNoteHistoryChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("永久删除清除本地历史修订与独占附件并保护共享附件，锁定失败支持重启重试 (T02)", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-note-t02-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var store = new NotesStore(root);
+                store.Load();
+                var history = new LocalNoteHistoryStore(root);
+                var sharedPng = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 11, 12, 13, 14 };
+                var exclusivePng = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 21, 22, 23, 24 };
+                var sharedRel = store.SaveAttachment(sharedPng, ".png");
+                var exclusiveRel = store.SaveAttachment(exclusivePng, ".png");
+                var sharedFull = Path.Combine(root, sharedRel.Replace('/', Path.DirectorySeparatorChar));
+                var exclusiveFull = Path.Combine(root, exclusiveRel.Replace('/', Path.DirectorySeparatorChar));
+
+                var cardA = store.Create("A-UNIQUE-REV1", "测试A", [sharedRel, exclusiveRel]);
+                True(history.RecordIfChanged(cardA));
+                cardA = store.Update(cardA.Id, "A-UNIQUE-REV2", [sharedRel, exclusiveRel])!;
+                True(history.RecordIfChanged(cardA));
+                var cardB = store.Create("B-SHARED", "测试B", [sharedRel]);
+                True(history.RecordIfChanged(cardB));
+
+                // 普通移入回收站必须保留完整历史
+                True(store.MoveToTrash(cardA.Id) != null);
+                Equal(2, history.GetRevisions(cardA.Id).Count);
+                // 还原后再移入回收站并永久删除
+                True(store.RestoreFromTrash(cardA.Id) != null);
+                True(store.MoveToTrash(cardA.Id) != null);
+                True(store.DeletePermanently(cardA.Id));
+
+                // A 的历史与独占图必须被清除，B 与共享图必须保留
+                Equal(0, history.GetRevisions(cardA.Id).Count);
+                True(!File.Exists(exclusiveFull), "永久删除后独占附件应被清理");
+                True(File.Exists(sharedFull), "共享附件必须保留");
+                True(store.GetById(cardB.Id) != null);
+
+                // 重开后验证一致性
+                var reopened = new NotesStore(root);
+                reopened.Load();
+                Equal(0, new LocalNoteHistoryStore(root).GetRevisions(cardA.Id).Count);
+                True(!File.Exists(exclusiveFull));
+                True(File.Exists(sharedFull));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

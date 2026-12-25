@@ -909,6 +909,7 @@ internal sealed class NotesService
             var publishedTips = _sqlite.GetLastPublishedTipIds(id);
             _sqlite.ExecuteCommand(new NoteWriteCommand(Guid.NewGuid().ToString("N"), NoteCommandKind.RemoveCard, id, publishedTips, null, null, SyncRevisionKind.Remove, DateTimeOffset.UtcNow));
             _sqlite.PurgeCardLocalContentAndQueueCloudCleanup(id);
+            _ = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
             NotifyChanged();
             return true;
         }
@@ -918,6 +919,7 @@ internal sealed class NotesService
             if (existing == null) return false;
             var tips = _sync?.GetCurrentTipIds(id);
             _store.RemoveCardMarkerFromSync(id);
+            _ = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
             _sync?.RecordLocalCardChange(existing with { IsDeleted = true }, SyncRevisionKind.Remove, tips);
             NotifyChanged();
             return true;
@@ -942,8 +944,12 @@ internal sealed class NotesService
                 return new NoteWriteCommand($"{batchId}:{card.Id}", NoteCommandKind.RemoveCard, card.Id, publishedTips, null, null, SyncRevisionKind.Remove, now);
             }).ToArray();
             _sqlite.ExecuteBatch(commands);
+            var history = new LocalNoteHistoryStore(StorageDirectory);
             foreach (var card in trashed)
+            {
                 _sqlite.PurgeCardLocalContentAndQueueCloudCleanup(card.Id);
+                _ = history.TryDeleteCardHistory(card.Id, out _);
+            }
             NotifyChanged();
             return commands.Length;
         }
@@ -952,10 +958,12 @@ internal sealed class NotesService
             var trashed = _store.Query(new NoteQuery(Filter: NoteFilterKind.Trash));
             if (trashed.Length == 0) return 0;
             var opId = Guid.NewGuid().ToString("N");
+            var history = new LocalNoteHistoryStore(StorageDirectory);
             foreach (var card in trashed)
             {
                 var tips = _sync?.GetCurrentTipIds(card.Id);
                 _store.RemoveCardMarkerFromSync(card.Id);
+                _ = history.TryDeleteCardHistory(card.Id, out _);
                 _sync?.RecordLocalCardChange(card with { IsDeleted = true }, SyncRevisionKind.Remove, tips, $"{opId}:{card.Id}");
             }
             NotifyChanged();

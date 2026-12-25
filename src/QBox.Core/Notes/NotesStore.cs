@@ -177,7 +177,10 @@ public sealed class NotesStore
                                File.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName, Sync.SyncProtocolConstants.JournalFileName));
             if (hasSyncState) SyncProtectionEnabled = true;
             if (loaded.Length > 0 && !SyncProtectionEnabled && !health.HasMissingAssets)
+            {
+                new LocalNoteHistoryStore(_directory).RetryPendingPurges();
                 CleanupOrphanAssetsLocked();
+            }
         }
     }
 
@@ -496,6 +499,8 @@ public sealed class NotesStore
             var mdPath = ResolveMarkdownPath(removed);
             if (File.Exists(mdPath)) File.Delete(mdPath);
             SaveIndexLocked();
+            // 先移除被永久删除卡片的本地修订历史，再执行孤儿附件清理以回收其独占图片。
+            _ = new LocalNoteHistoryStore(_directory).TryDeleteCardHistory(id, out _);
             CleanupOrphanAssetsLocked();
             return true;
         }
@@ -508,10 +513,12 @@ public sealed class NotesStore
             var trashed = _cards.Where(c => c.IsDeleted).ToArray();
             if (trashed.Length == 0) return 0;
             _cards.RemoveAll(c => c.IsDeleted);
+            var history = new LocalNoteHistoryStore(_directory);
             foreach (var card in trashed)
             {
                 var mdPath = ResolveMarkdownPath(card);
                 if (File.Exists(mdPath)) File.Delete(mdPath);
+                _ = history.TryDeleteCardHistory(card.Id, out _);
             }
             SaveIndexLocked();
             CleanupOrphanAssetsLocked();
