@@ -1167,6 +1167,35 @@ internal sealed class NotesWorkbenchView : UserControl
         _statusText.Visibility = Visibility.Visible;
     }
 
+    /// <summary>
+    /// 在当前速记工作台中定位并高亮指定卡片，供统一搜索跳转使用。
+    /// </summary>
+    public bool FocusCard(string cardId)
+    {
+        if (string.IsNullOrWhiteSpace(cardId)) return false;
+        var index = -1;
+        for (var i = 0; i < _cardEntries.Count; i++)
+        {
+            if (string.Equals(_cardEntries[i].Card?.Id, cardId, StringComparison.Ordinal))
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) return false;
+        _selectedIds.Clear();
+        _selectedIds.Add(cardId);
+        var entry = _cardEntries[index];
+        _cardEntries[index] = entry with { IsSelected = true };
+        Dispatcher.BeginInvoke(() =>
+        {
+            _cardItems.UpdateLayout();
+            if (_cardItems.ItemContainerGenerator.ContainerFromIndex(index) is FrameworkElement el)
+                el.BringIntoView();
+        });
+        return true;
+    }
+
     private static TextBlock CreateSectionHeading(string text)
     {
         var tb = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(9, 0, 0, 6) };

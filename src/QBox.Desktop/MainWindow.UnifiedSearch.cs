@@ -13,15 +13,17 @@ namespace QBox.Desktop;
 public partial class MainWindow
 {
     private SearchSourceKind _searchSource = SearchSourceKind.FilesAndApps;
+    private SearchSourceKind _resultSource = SearchSourceKind.FilesAndApps;
     private readonly Dictionary<SearchSourceKind, string?> _sourceSelectionIds = new();
     private bool _updatingSourceUi;
 
     private void UpdateSourceBarVisibility()
     {
         if (SourceBar == null) return;
-        var show = _searchSource != SearchSourceKind.FilesAndApps ||
-                   QueryBox.Text.Length > 0 ||
-                   _chrome.Kind == SearchChromeKind.Full;
+        var show = _page == "Search" &&
+                   (_searchSource != SearchSourceKind.FilesAndApps ||
+                    QueryBox.Text.Length > 0 ||
+                    _chrome.Kind == SearchChromeKind.Full);
         SourceBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         SourceResetBtn.Visibility = _searchSource != SearchSourceKind.FilesAndApps
             ? Visibility.Visible
@@ -142,7 +144,10 @@ public partial class MainWindow
                 var pinnedSet = pinned is { Length: > 0 } ? new HashSet<string>(pinned, StringComparer.Ordinal) : null;
                 foreach (var cmd in cmds)
                 {
-                    var label = pinnedSet != null && pinnedSet.Contains(cmd.Id) ? $"★ {cmd.Title}" : cmd.Title;
+                    var displayTitle = cmd.Id == "desktop-organize"
+                        ? (DesktopOrganization.ArrangementActive ? "恢复桌面（退出桌面整理）" : "一键整理桌面")
+                        : cmd.Title;
+                    var label = pinnedSet != null && pinnedSet.Contains(cmd.Id) ? $"★ {displayTitle}" : displayTitle;
                     var candidate = new SearchCandidate(
                         "cmd:" + cmd.Id,
                         label,
@@ -161,6 +166,7 @@ public partial class MainWindow
         }
 
         if (version != _inputVersion || token.IsCancellationRequested || source != _searchSource) return;
+        _resultSource = source;
         _resultVersion = version;
         _resultQuery = query;
         _searchElapsed = Stopwatch.GetElapsedTime(started);
@@ -174,6 +180,19 @@ public partial class MainWindow
         if (_rows.Length == 0) SetEmpty(emptyMessage ?? "无匹配结果", "可切换来源或清空关键词返回默认搜索。", false);
         if (_chrome.Kind != SearchChromeKind.Compact) ApplyChrome();
         RefreshStatus();
+    }
+
+    private void CopyUnifiedCandidate(SearchCandidate candidate)
+    {
+        if (candidate.Id.StartsWith("clip:", StringComparison.Ordinal))
+            CopyUnifiedClipboardEntry(candidate.Target, plain: false);
+        else if (candidate.Id.StartsWith("note:", StringComparison.Ordinal))
+        {
+            var (storageDir, cardId) = SplitNoteTarget(candidate.Target);
+            CopyUnifiedNoteContent(storageDir, cardId);
+        }
+        else if (candidate.Id.StartsWith("cmd:", StringComparison.Ordinal))
+            CopyTextNotice(candidate.Name, "已复制命令名称");
     }
 
     private bool IsUnifiedCandidate(SearchCandidate candidate) =>
@@ -272,7 +291,7 @@ public partial class MainWindow
             RefreshStatus();
             return;
         }
-        ExpandNotesToWorkbench();
+        ExpandNotesToWorkbench(cardId);
     }
 
     private void CopyUnifiedNoteContent(string storageDir, string cardId)
@@ -337,8 +356,16 @@ public partial class MainWindow
         if (!ToolCommandCatalog.IsRegistered(commandId)) return;
         var current = (_settings.PinnedToolCommands ?? []).ToList();
         if (!current.Remove(commandId)) current.Insert(0, commandId);
-        _settings = _settings with { PinnedToolCommands = current.ToArray() };
-        SaveSettings();
+        var next = _settings with { PinnedToolCommands = current.ToArray() };
+        try { _store.Save(next); }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+        {
+            _store.Log(error);
+            _notice = "常用命令收藏保存失败，请重试";
+            RefreshStatus();
+            return;
+        }
+        _settings = next;
         _ = SearchAsync();
     }
 

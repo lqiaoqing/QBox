@@ -43,7 +43,8 @@ public partial class MainWindow
     private void OnPreviewCopy(object sender, RoutedEventArgs e)
     {
         if (CurrentResults && _previewRow is { } row)
-            CopyTextNotice(row.Hit.Candidate.Target, row.Hit.Candidate.AppUserModelId == null ? "已复制路径" : "已复制应用入口");
+            if (IsUnifiedCandidate(row.Hit.Candidate)) CopyUnifiedCandidate(row.Hit.Candidate);
+            else CopyTextNotice(row.Hit.Candidate.Target, row.Hit.Candidate.AppUserModelId == null ? "已复制路径" : "已复制应用入口");
     }
 
     private async void RefreshFilePreview()

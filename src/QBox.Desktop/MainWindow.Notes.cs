@@ -114,7 +114,9 @@ public partial class MainWindow
         RecordGraphics("quick-notes");
     }
 
-    internal void ExpandNotesToWorkbench()
+    internal void ExpandNotesToWorkbench() => ExpandNotesToWorkbench(null);
+
+    internal void ExpandNotesToWorkbench(string? focusCardId)
     {
         var wasVisible = IsVisible;
         if (!wasVisible) { _chrome.ShowFromHidden(); Show(); }
@@ -124,6 +126,14 @@ public partial class MainWindow
         if (!wasVisible) PlaceWindow(true);
         WindowState = WindowState.Normal;
         ActivateWindow();
+        if (!string.IsNullOrWhiteSpace(focusCardId))
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (ToolHost.Content is QBox.Desktop.Notes.NotesWorkbenchView view)
+                    view.FocusCard(focusCardId);
+            });
+        }
     }
 
     internal void SaveToNotes(string? content, string sourceTitle, byte[]? imageBytes = null) =>

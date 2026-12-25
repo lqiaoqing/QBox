@@ -786,7 +786,7 @@ public partial class MainWindow : Window
         if (_quitting || !IsVisible || _chrome.Kind == SearchChromeKind.Full && _page != "Search") return;
         var query = QueryBox.Text;
         if (_selectionQuery != query) { _selectionId = null; _selectionQuery = query; }
-        if (_resultQuery == query && Results.SelectedItem is ResultRow selectedRow)
+        if (_resultQuery == query && _resultSource == _searchSource && Results.SelectedItem is ResultRow selectedRow)
             _selectionId = selectedRow.Hit.Candidate.Id;
         // 已有当前查询的展示结果时静默换新视图，避免实时更新把底栏闪成「正在搜索…」。
         var silent = SearchProgress.SilentRefresh(query, _resultQuery, Results.IsEnabled);
@@ -890,6 +890,7 @@ public partial class MainWindow : Window
                 }
                 return row;
             }).ToArray();
+            _resultSource = SearchSourceKind.FilesAndApps;
             PublishSearchRows();
             if (categoryChanged && Results.SelectedItem != null) Results.ScrollIntoView(Results.SelectedItem);
             EmptyPanel.Visibility = _rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1079,6 +1080,7 @@ public partial class MainWindow : Window
         { e.Handled = true; await OpenAsync((int)key - (int)Key.D1); }
         else if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.C && CurrentResults && Results.SelectedItem is ResultRow selected)
         {
+            if (IsUnifiedCandidate(selected.Hit.Candidate)) { CopyUnifiedCandidate(selected.Hit.Candidate); e.Handled = true; return; }
             try { System.Windows.Clipboard.SetText(selected.Hit.Candidate.Target); _notice = selected.Hit.Candidate.AppUserModelId == null ? "已复制路径" : "已复制应用入口"; RefreshStatus(); }
             catch (System.Runtime.InteropServices.COMException error) { _store.Log(error); _notice = "剪贴板暂时不可用"; RefreshStatus(); }
             e.Handled = true;
@@ -1454,6 +1456,7 @@ public partial class MainWindow : Window
         _notice = target.LineNumber is > 0 && target.ExistsAsFile
             ? $"Enter 使用编辑器定位至第 {target.LineNumber} 行（未配置时普通打开）"
             : null;
+        _resultSource = SearchSourceKind.FilesAndApps;
         PublishSearchRows();
         EmptyPanel.Visibility = _rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_rows.Length == 0) SetEmpty(emptyMessage ?? "当前目录为空", "支持 Tab 补全，尾部为空时 Backspace 返回上一层。", false);

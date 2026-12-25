@@ -56,6 +56,7 @@ public partial class MainWindow
         _page = page;
         if (_chrome.Kind == QBox.Core.Search.SearchChromeKind.Full) _lastPage = page;
         UpdateNavigation();
+        UpdateSourceBarVisibility();
         if (page == "Search")
         {
             ToolHost.Content = null;
