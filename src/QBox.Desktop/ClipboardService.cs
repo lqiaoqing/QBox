@@ -372,31 +372,42 @@ internal sealed class ClipboardService : IDisposable
         }
     }
 
+    private readonly Lock _saveGate = new();
+
     public void FlushSave()
     {
-        _saveTimer.Stop();
-        if (!Volatile.Read(ref _dirty)) return;
-        var targetVersion = Volatile.Read(ref _changeVersion);
-        try
+        var onUi = _dispatcher.CheckAccess();
+        if (onUi) _saveTimer.Stop();
+        FlushSaveCore(fromUiThread: onUi);
+    }
+
+    private void FlushSaveCore(bool fromUiThread)
+    {
+        lock (_saveGate)
         {
-            _store.Save();
-            // 仅当保存期间没有新增变更时才清除待写标志，避免并发入库被误判为已落盘。
-            if (Volatile.Read(ref _changeVersion) == targetVersion)
-                Volatile.Write(ref _dirty, false);
-            else if (!_disposed)
+            if (!Volatile.Read(ref _dirty)) return;
+            var targetVersion = Volatile.Read(ref _changeVersion);
+            try
             {
-                _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
-                _saveTimer.Start();
+                _store.Save();
+                // 仅当保存期间没有新增变更时才清除待写标志，避免并发入库被误判为已落盘。
+                if (Volatile.Read(ref _changeVersion) == targetVersion)
+                    Volatile.Write(ref _dirty, false);
+                else if (fromUiThread && !_disposed)
+                {
+                    _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
+                    _saveTimer.Start();
+                }
             }
-        }
-        catch (Exception error)
-        {
-            // 不清除待写标志，临时占用解除后重试，退出时也可再次提交。
-            _log(error);
-            if (!_disposed)
+            catch (Exception error)
             {
-                _saveTimer.Interval = TimeSpan.FromSeconds(10);
-                _saveTimer.Start();
+                // 不清除待写标志，临时占用解除后重试，退出时也可再次提交。
+                _log(error);
+                if (fromUiThread && !_disposed)
+                {
+                    _saveTimer.Interval = TimeSpan.FromSeconds(10);
+                    _saveTimer.Start();
+                }
             }
         }
     }
@@ -480,7 +491,7 @@ internal sealed class ClipboardService : IDisposable
                     _captureWorker = null;
                     // 若 Dispose 等待超时后后台线程才完成入库，退出前必须同步落盘以防最后一条丢失。
                     if (_disposed && Volatile.Read(ref _dirty))
-                        FlushSave();
+                        FlushSaveCore(fromUiThread: false);
                     return;
                 }
                 raw = _pendingCaptures.Dequeue();
@@ -512,7 +523,7 @@ internal sealed class ClipboardService : IDisposable
                     else
                     {
                         // 已进入退出流程时直接同步提交，确保最后一次复制不依赖 UI 派发。
-                        FlushSave();
+                        FlushSaveCore(fromUiThread: false);
                     }
                 }
             }
