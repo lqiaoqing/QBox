@@ -59,7 +59,9 @@ public static class StorageUsageAnalyzer
             ScanDirectory("notes", "速记与附件", paths.NotesDir, now, token, allowOldLogsCleanup: false, logCutoffUtc, activeCutoffUtc, note: "正文、附件与历史修订仅只读统计"),
             ScanSingleFile("desktop-layout", "桌面布局", paths.DesktopLayoutPath, now),
             ScanDirectory("index", "搜索索引", paths.IndexDir, now, token, allowOldLogsCleanup: false, logCutoffUtc, activeCutoffUtc, note: "索引主体仅只读统计"),
-            ScanDirectory("logs", "运行日志与缓存", paths.LogsDir, now, token, allowOldLogsCleanup: true, logCutoffUtc, activeCutoffUtc, note: "仅超过 7 天的旧 .log 文件可清理")
+            File.Exists(paths.LogsDir)
+                ? ScanSingleFile("logs", "运行日志与缓存", paths.LogsDir, now)
+                : ScanDirectory("logs", "运行日志与缓存", paths.LogsDir, now, token, allowOldLogsCleanup: true, logCutoffUtc, activeCutoffUtc, note: "仅超过 7 天的旧 .log 文件可清理")
         ];
     }
 

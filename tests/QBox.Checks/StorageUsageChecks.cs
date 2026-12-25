@@ -62,6 +62,15 @@ internal static class StorageUsageChecks
                 True(File.Exists(unrelatedNoteTmp));
                 True(File.Exists(freshLog));
                 True(!File.Exists(oldLog));
+
+                // Fix #5：当 LogsDir 指向单个 errors.log 文件时，仅统计该文件大小，绝不扫描父目录中的其他业务数据
+                var singleErrLog = Path.Combine(root, "errors.log");
+                File.WriteAllBytes(singleErrLog, new byte[64]);
+                var singleReports = StorageUsageAnalyzer.Analyze(paths with { LogsDir = singleErrLog });
+                var singleLogReport = singleReports.Single(r => r.Id == "logs");
+                Equal(64L, singleLogReport.Bytes);
+                Equal(1, singleLogReport.FileCount);
+                True(!singleLogReport.SizeUnknown);
             }
             finally
             {
