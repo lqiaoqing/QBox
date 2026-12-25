@@ -332,6 +332,10 @@ internal sealed class NoteCardControl : Border
             {
                 NotesExportDialog.Export(Window.GetWindow(anchor), service, card);
             }));
+            entries.Add(new("本地历史版本…", NotesThemeHelpers.RestoreGlyph, () =>
+            {
+                ShowLocalHistoryDialog(Window.GetWindow(anchor), card, service, onNotify);
+            }));
             entries.Add(new(card.IsPinned ? "取消置顶" : "置顶卡片", NotesThemeHelpers.PinGlyph, () => service.TogglePin(card.Id)));
             entries.Add(new(card.IsArchived ? "取消归档" : "归档", NotesThemeHelpers.ArchiveGlyph, () => service.ToggleArchive(card.Id)));
             entries.Add(new(null, null, null, IsSeparator: true));
@@ -342,5 +346,90 @@ internal sealed class NoteCardControl : Border
             }, Danger: true));
         }
         NotesThemeHelpers.ShowIconPopupMenu(anchor, entries, minWidth: 146);
+    }
+
+    /// <summary>
+    /// 离线本地修订查看、对比与「恢复为新卡」弹窗，不覆盖当前卡片正文。
+    /// </summary>
+    private static void ShowLocalHistoryDialog(Window? owner, NoteCard card, NotesService service, Action<string>? onNotify)
+    {
+        var revisions = service.GetLocalCardRevisions(card.Id);
+        if (revisions.Count == 0)
+        {
+            onNotify?.Invoke("当前卡片暂无离线本地历史版本");
+            return;
+        }
+
+        var dlg = new Window
+        {
+            Title = "本地历史版本（仅本机修订，恢复为新卡）",
+            Width = 640,
+            Height = 440,
+            WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+            Owner = owner,
+            ResizeMode = ResizeMode.CanResize
+        };
+        dlg.SetResourceReference(Control.BackgroundProperty, "WarmShell");
+
+        var root = new DockPanel { Margin = new Thickness(12) };
+        var bottom = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var status = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        status.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        var restoreBtn = new Button { Content = "恢复为新卡", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
+        var closeBtn = new Button { Content = "关闭", Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(8, 0, 0, 0) };
+        closeBtn.Click += (_, _) => dlg.Close();
+        DockPanel.SetDock(closeBtn, Dock.Right);
+        DockPanel.SetDock(restoreBtn, Dock.Right);
+        bottom.Children.Add(closeBtn);
+        bottom.Children.Add(restoreBtn);
+        bottom.Children.Add(status);
+        DockPanel.SetDock(bottom, Dock.Bottom);
+        root.Children.Add(bottom);
+
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var list = new ListBox { DisplayMemberPath = "Label" };
+        var preview = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetColumn(list, 0);
+        Grid.SetColumn(preview, 2);
+        body.Children.Add(list);
+        body.Children.Add(preview);
+        root.Children.Add(body);
+        dlg.Content = root;
+
+        var latest = revisions[0];
+        var items = revisions.Select((rev, idx) => new
+        {
+            Revision = rev,
+            Label = idx == 0
+                ? $"{rev.RecordedAtUtc.ToLocalTime():MM-dd HH:mm:ss}（最新）\n{rev.Summary}"
+                : $"{rev.RecordedAtUtc.ToLocalTime():MM-dd HH:mm:ss}（{LocalNoteHistoryStore.Compare(rev, latest).Summary}）\n{rev.Summary}"
+        }).ToArray();
+        list.ItemsSource = items;
+        list.SelectionChanged += (_, _) =>
+        {
+            if (list.SelectedIndex >= 0 && list.SelectedIndex < items.Length)
+            {
+                var r = items[list.SelectedIndex].Revision;
+                var attInfo = r.Attachments.Length > 0 ? $"附件：{string.Join("、", r.Attachments)}\n---\n" : "";
+                preview.Text = attInfo + r.Content;
+            }
+        };
+        list.SelectedIndex = 0;
+
+        restoreBtn.Click += (_, _) =>
+        {
+            if (list.SelectedIndex < 0 || list.SelectedIndex >= items.Length) return;
+            var picked = items[list.SelectedIndex].Revision;
+            var created = service.RestoreLocalRevisionAsNewCard(card.Id, picked.RevisionId, out var msg);
+            status.Text = msg;
+            onNotify?.Invoke(msg);
+            if (created != null) dlg.Close();
+        };
+
+        dlg.ShowDialog();
     }
 }
