@@ -235,6 +235,8 @@
                 <TextBlock Text="转翻译" FontSize="13" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
+            <CheckBox x:Name="ChkRefoldEnglish" Content="整理英文断行" FontSize="11.5" Foreground="{StaticResource WarmMuted}"
+                      VerticalAlignment="Center" Margin="6,0,4,0" ToolTip="存为速记时合并英文软换行并保留代码换行"/>
             <Button x:Name="BtnSaveToNotes" Style="{StaticResource TopBarBtn}" Height="30" Padding="10,0" Click="OnSaveToNotesClick" ToolTip="将原图与当前识别文字一键存入同一张速记卡片">
               <TextBlock Text="存为速记" FontSize="13" Foreground="{StaticResource WarmInk}" VerticalAlignment="Center"/>
             </Button>

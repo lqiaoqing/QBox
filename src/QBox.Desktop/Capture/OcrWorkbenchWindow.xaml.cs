@@ -374,8 +374,9 @@ public partial class OcrWorkbenchWindow : Window
             return;
         }
         var rawText = ResultTextBox.Text.Trim();
-        var composed = OcrNoteComposer.Compose(rawText, translatedText: null, refoldEnglishLines: false, preserveCodeLines: true);
-        byte[]? pngBytes = null;
+        var refold = ChkRefoldEnglish?.IsChecked == true;
+        var composed = OcrNoteComposer.Compose(rawText, translatedText: null, refoldEnglishLines: refold, preserveCodeLines: true);
+        byte[]? pngBytes;
         try
         {
             var encoder = new PngBitmapEncoder();
@@ -384,9 +385,10 @@ public partial class OcrWorkbenchWindow : Window
             encoder.Save(ms);
             pngBytes = ms.ToArray();
         }
-        catch
+        catch (Exception ex)
         {
-            pngBytes = null;
+            StatusSummaryText.Text = $"原图编码失败（未保存）：{ex.Message}";
+            return;
         }
         var fingerprint = OcrNoteComposer.ComputeFingerprint(composed, pngBytes);
         if (fingerprint == _lastSavedFingerprint)

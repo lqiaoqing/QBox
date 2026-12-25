@@ -159,7 +159,7 @@ public partial class MainWindow : Window
         _capture = new CaptureService(_clipboard, () => _settings.CaptureSaveDirectory, _store.Log,
             _store.SettingsUnavailable ? int.MaxValue : _settings.CaptureHistoryMaxEntries, _options.StateDirectory, OpenTranslateWithText,
             enabled => { _settings = _settings with { UseEnhancedOcrEngine = enabled }; SaveSettings(); },
-            SaveToNotes);
+            TrySaveToNotes);
         _capture.CaptureRendered += () => RecordGraphics("capture-open");
         _capture.CaptureSessionEnded += () => Dispatcher.BeginInvoke(() =>
         {

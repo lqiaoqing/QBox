@@ -20,7 +20,7 @@ internal sealed partial class CaptureService : IDisposable
     private readonly Func<string?> _getSaveDirectory;
     private readonly Action<Exception> _log;
     private readonly Action<string>? _openTranslate;
-    private readonly Action<string?, string, byte[]?>? _saveToNotes;
+    private readonly Func<string?, string, byte[]?, bool>? _saveToNotes;
     private readonly Action<bool>? _onEnhancedEngineChanged;
     private readonly CaptureRegionHistory _regionHistory = new();
     private readonly CaptureHistoryStore _historyStore;
@@ -51,7 +51,7 @@ internal sealed partial class CaptureService : IDisposable
         string? stateDirectory = null,
         Action<string>? openTranslate = null,
         Action<bool>? onEnhancedEngineChanged = null,
-        Action<string?, string, byte[]?>? saveToNotes = null)
+        Func<string?, string, byte[]?, bool>? saveToNotes = null)
     {
         _clipboard = clipboard;
         _getSaveDirectory = getSaveDirectory;
@@ -149,7 +149,7 @@ internal sealed partial class CaptureService : IDisposable
                         ? null
                         : (text, imageBytes) =>
                         {
-                            try { _saveToNotes(text, "来自截图 OCR", imageBytes); return true; }
+                            try { return _saveToNotes(text, "来自截图 OCR", imageBytes); }
                             catch (Exception ex) { _log(ex); return false; }
                         });
                 win.Show();

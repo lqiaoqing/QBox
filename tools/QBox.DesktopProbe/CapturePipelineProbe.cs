@@ -116,6 +116,33 @@ internal static class CapturePipelineProbe
                     throw new InvalidDataException("空 OCR 文本不应返回成功");
             }
 
+            // F07/R5：验证持久化回调返回 false 时绝不误报成功，且保留重试能力。
+            var saveCalls = 0;
+            var failNext = true;
+            var ocrWin = new OcrWorkbenchWindow(
+                crop,
+                new CaptureOcrResult("Hello OCR", []),
+                (_, _) => QBox.Windows.Clipboard.ClipboardWriteStatus.Written,
+                _ => { },
+                null,
+                false,
+                saveToNotes: (_, _) => { saveCalls++; return !failNext; });
+            var resultBox = (System.Windows.Controls.TextBox)ocrWin.FindName("ResultTextBox");
+            var statusText = (System.Windows.Controls.TextBlock)ocrWin.FindName("StatusSummaryText");
+            resultBox.Text = "Hello OCR";
+            var onSave = typeof(OcrWorkbenchWindow).GetMethod("OnSaveToNotesClick", Private)!;
+            onSave.Invoke(ocrWin, [ocrWin, new System.Windows.RoutedEventArgs()]);
+            if (!statusText.Text.Contains("失败", StringComparison.Ordinal))
+                throw new InvalidDataException($"R5 复现失败：持久化失败却提示：{statusText.Text}");
+            failNext = false;
+            onSave.Invoke(ocrWin, [ocrWin, new System.Windows.RoutedEventArgs()]);
+            if (!statusText.Text.Contains("已将原图", StringComparison.Ordinal))
+                throw new InvalidDataException($"重试保存应成功，实际：{statusText.Text}");
+            onSave.Invoke(ocrWin, [ocrWin, new System.Windows.RoutedEventArgs()]);
+            if (saveCalls != 2 || !statusText.Text.Contains("未重复建卡", StringComparison.Ordinal))
+                throw new InvalidDataException($"重复点击应防重，实际调用={saveCalls}，提示={statusText.Text}");
+            ocrWin.Close();
+
             Console.WriteLine("Capture pipeline and OCR selection checks passed");
         }
         finally { root.Delete(recursive: true); }
