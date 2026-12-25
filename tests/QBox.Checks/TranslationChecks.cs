@@ -72,5 +72,32 @@ internal static partial class TranslationChecks
             }
             finally { Directory.Delete(root, recursive: true); }
         });
+        checks.Run("取词剪贴板格式分类与无效目标诊断 (T03)", () =>
+        {
+            // 常见应用附带格式允许按原始字节备份写回
+            True(!QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC123, "vscode-editor-data"));
+            True(!QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC124, "Chromium Web Custom MIME Data Format"));
+            True(!QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC125, "Rich Text Format"));
+            // 真正不可通过 HGLOBAL 字节无损还原的 GDI/OLE/Excel 格式必须拒绝临时取词
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(14, null));
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC126, "DataObject"));
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC127, "Ole Private Data"));
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC128, "XML Spreadsheet"));
+            True(QBox.Windows.Clipboard.NativeClipboard.IsStrictlyUnrestorableFormat(0xC129, "Biff12"));
+
+            var diag = QBox.Windows.Translation.SelectionTextGrabber.GrabWithDiagnosticsAsync(
+                0, 0, 0,
+                (_, _) => Task.FromResult(new QBox.Windows.Translation.AccessibleSelection(false, null)),
+                () => new DummyDisposable(),
+                _ => { },
+                CancellationToken.None).GetAwaiter().GetResult();
+            Equal(QBox.Windows.Translation.SelectionGrabFailureReason.FocusChanged, diag.Reason);
+            True(diag.Text == null);
+        });
+    }
+
+    private sealed class DummyDisposable : IDisposable
+    {
+        public void Dispose() { }
     }
 }

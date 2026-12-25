@@ -109,6 +109,8 @@ public partial class TranslationEditor : UserControl
 
     private string SelectedEngine => PrimaryEngine.SelectedValue as string ?? TranslationEngineIds.OfflineHyMt;
 
+    internal void SetNotice(string message) => Status.Text = message ?? "";
+
     internal void SetSource(string text, bool translate)
     {
         CancelCurrent();

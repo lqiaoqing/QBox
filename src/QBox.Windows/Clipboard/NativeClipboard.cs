@@ -270,6 +270,24 @@ public static class NativeClipboard
         }
     }
 
+    internal enum ClipboardBackupFailureReason
+    {
+        None = 0,
+        Busy = 1,
+        UnrestorableFormat = 2,
+        ReadFailed = 3,
+        TooLarge = 4
+    }
+
+    internal enum ClipboardReadCopyStatus
+    {
+        Success = 0,
+        Busy = 1,
+        SequenceChanged = 2,
+        ThirdPartyOwner = 3,
+        NoUnicodeText = 4
+    }
+
     internal readonly record struct RestorableClipboardSnapshot(
         uint Sequence,
         string? Text,
@@ -281,11 +299,13 @@ public static class NativeClipboard
         bool HasExcludeMonitor,
         bool HasViewerIgnore,
         byte[]? CanIncludeHistoryBytes,
-        bool IsEmpty);
+        bool IsEmpty,
+        KeyValuePair<uint, byte[]>[]? ExtraFormats = null);
 
-    private static bool IsRestorableFormat(uint format)
+    private const long MaxExtraBackupBytes = 16L * 1024 * 1024;
+
+    private static bool IsKnownHandledFormat(uint format)
     {
-        // 仅允许能无损读写的标准文本/图片/文件及隐私标记格式，遇到 Excel/OLE/自定义格式时放弃临时取词。
         if (format is 1 /* CF_TEXT */ or 7 /* CF_OEMTEXT */ or CfUnicodeText or 16 /* CF_LOCALE */
             or 2 /* CF_BITMAP */ or CfDib or CfDibV5 or CfHDrop)
             return true;
@@ -297,21 +317,62 @@ public static class NativeClipboard
         return false;
     }
 
-    internal static bool TryBackupClipboard(out RestorableClipboardSnapshot snapshot)
+    /// <summary>
+    /// 识别真正不可通过 HGLOBAL 字节无损还原的 GDI/OLE/Excel 专用格式。
+    /// 其他常见应用附带格式（如 vscode-editor-data、Chromium MIME、RTF）按原始字节备份并写回。
+    /// </summary>
+    public static bool IsStrictlyUnrestorableFormat(uint format, string? formatName)
+    {
+        if (format is 3 /* CF_METAFILEPICT */ or 4 /* CF_SYLK */ or 5 /* CF_DIF */
+            or 6 /* CF_TIFF */ or 9 /* CF_PALETTE */ or 14 /* CF_ENHMETAFILE */)
+            return true;
+        if (string.IsNullOrWhiteSpace(formatName)) return false;
+        return formatName.Equals("DataObject", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("Ole Private Data", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("Embed Source", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("Embedded Object", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("Object Descriptor", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("Link Source", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("Link Source Descriptor", StringComparison.OrdinalIgnoreCase)
+               || formatName.Equals("XML Spreadsheet", StringComparison.OrdinalIgnoreCase)
+               || formatName.StartsWith("Biff", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? GetFormatName(uint format)
+    {
+        if (format < 0xC000) return null;
+        var buf = new char[256];
+        var len = GetClipboardFormatName(format, buf, buf.Length);
+        return len > 0 ? new string(buf, 0, len) : null;
+    }
+
+    internal static bool TryBackupClipboard(out RestorableClipboardSnapshot snapshot) =>
+        TryBackupClipboard(out snapshot, out _);
+
+    internal static bool TryBackupClipboard(out RestorableClipboardSnapshot snapshot, out ClipboardBackupFailureReason failure)
     {
         snapshot = default;
-        if (!TryOpenClipboard()) return false;
+        failure = ClipboardBackupFailureReason.None;
+        if (!TryOpenClipboard()) { failure = ClipboardBackupFailureReason.Busy; return false; }
         try
         {
             var seq = GetClipboardSequenceNumber();
             var hasBitmap = false;
             var hasAnyFormat = false;
+            var extraFormats = new List<uint>();
             uint format = 0;
             while ((format = EnumClipboardFormats(format)) != 0)
             {
                 hasAnyFormat = true;
                 if (format == 2 /* CF_BITMAP */) hasBitmap = true;
-                if (!IsRestorableFormat(format)) return false;
+                if (IsKnownHandledFormat(format)) continue;
+                var name = GetFormatName(format);
+                if (IsStrictlyUnrestorableFormat(format, name))
+                {
+                    failure = ClipboardBackupFailureReason.UnrestorableFormat;
+                    return false;
+                }
+                if (format >= 0xC000) extraFormats.Add(format);
             }
             if (!hasAnyFormat)
             {
@@ -368,21 +429,46 @@ public static class NativeClipboard
                 if (canInclude is not { Length: >= 4 }) return false;
             }
 
-            snapshot = new(seq, text, html, png, dib, dibV5, files, hasExclude, hasIgnore, canInclude, IsEmpty: false);
+            KeyValuePair<uint, byte[]>[]? extraBytes = null;
+            if (extraFormats.Count > 0)
+            {
+                long totalExtra = 0;
+                var savedExtras = new List<KeyValuePair<uint, byte[]>>(extraFormats.Count);
+                foreach (var ef in extraFormats)
+                {
+                    var raw = ReadGlobalBytes(ef);
+                    if (raw == null) continue;
+                    totalExtra += raw.LongLength;
+                    if (totalExtra > MaxExtraBackupBytes)
+                    {
+                        failure = ClipboardBackupFailureReason.TooLarge;
+                        return false;
+                    }
+                    savedExtras.Add(new KeyValuePair<uint, byte[]>(ef, raw));
+                }
+                if (savedExtras.Count > 0) extraBytes = savedExtras.ToArray();
+            }
+
+            snapshot = new(seq, text, html, png, dib, dibV5, files, hasExclude, hasIgnore, canInclude, IsEmpty: false, extraBytes);
             return true;
         }
         finally { CloseClipboard(); }
     }
 
     internal static bool TryReadCopiedText(uint expectedSequence, out string? text, out uint copiedSequence,
-        nint expectedOwnerWindow = 0)
+        nint expectedOwnerWindow = 0) =>
+        TryReadCopiedTextWithStatus(expectedSequence, out text, out copiedSequence, expectedOwnerWindow) == ClipboardReadCopyStatus.Success;
+
+    internal static ClipboardReadCopyStatus TryReadCopiedTextWithStatus(uint expectedSequence, out string? text,
+        out uint copiedSequence, nint expectedOwnerWindow = 0)
     {
         text = null;
         copiedSequence = 0;
-        if (expectedSequence == 0 || !TryOpenClipboard()) return false;
+        if (expectedSequence == 0) return ClipboardReadCopyStatus.SequenceChanged;
+        if (!TryOpenClipboard()) return ClipboardReadCopyStatus.Busy;
         try
         {
-            if (GetClipboardSequenceNumber() != expectedSequence) return false;
+            if (GetClipboardSequenceNumber() != expectedSequence) return ClipboardReadCopyStatus.SequenceChanged;
             // 若能取得剪贴板所有者窗口且其进程与划词目标进程不一致，视作中途第三方复制，不自动恢复与翻译。
             if (expectedOwnerWindow != 0)
             {
@@ -392,13 +478,14 @@ public static class NativeClipboard
                     _ = GetWindowThreadProcessId(expectedOwnerWindow, out var targetPid);
                     _ = GetWindowThreadProcessId(owner, out var ownerPid);
                     if (targetPid != 0 && ownerPid != 0 && targetPid != ownerPid)
-                        return false;
+                        return ClipboardReadCopyStatus.ThirdPartyOwner;
                 }
             }
             if (!IsIgnoredSnapshot() && IsClipboardFormatAvailable(CfUnicodeText))
                 text = ReadUnicodeText();
             copiedSequence = GetClipboardSequenceNumber();
-            return copiedSequence != 0;
+            if (copiedSequence == 0) return ClipboardReadCopyStatus.Busy;
+            return text == null ? ClipboardReadCopyStatus.NoUnicodeText : ClipboardReadCopyStatus.Success;
         }
         finally { CloseClipboard(); }
     }
@@ -427,6 +514,11 @@ public static class NativeClipboard
                     ok &= SetBytes(CfViewerIgnore, new byte[4], appendNullByte: false);
                 if (original.CanIncludeHistoryBytes is { Length: >= 4 } && CfCanIncludeHistory != 0)
                     ok &= SetBytes(CfCanIncludeHistory, original.CanIncludeHistoryBytes, appendNullByte: false);
+                if (original.ExtraFormats is { Length: > 0 })
+                {
+                    foreach (var extra in original.ExtraFormats)
+                        ok &= SetBytes(extra.Key, extra.Value, appendNullByte: false);
+                }
             }
         }
         finally { CloseClipboard(); }
@@ -436,6 +528,9 @@ public static class NativeClipboard
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint EnumClipboardFormats(uint format);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetClipboardFormatName(uint format, [Out] char[] lpszFormatName, int cchMaxCount);
 
     private static bool TryOpenClipboard(nint hwnd = 0)
     {

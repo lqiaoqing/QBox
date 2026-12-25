@@ -84,6 +84,7 @@ public partial class TranslationQuickWindow : Window
         finally { _modal = false; }
     }
 
+    internal void SetNotice(string message) => _editor.SetNotice(message);
     internal void RefreshOptions() => _editor.RefreshOptions();
     internal void RefreshInstalledComponents(bool retry) => _editor.RefreshInstalledComponents(retry && IsVisible);
 

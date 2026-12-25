@@ -50,35 +50,53 @@ public partial class MainWindow
         }
 
         var text = "";
+        var grabReason = SelectionGrabFailureReason.None;
         if (_settings.TranslateGrabSelection)
         {
             _translationHotkeyActive = true;
             try
             {
-                text = await SelectionTextGrabber.GrabAsync(target, new WindowInteropHelper(this).Handle,
+                var grabbed = await SelectionTextGrabber.GrabWithDiagnosticsAsync(target, new WindowInteropHelper(this).Handle,
                     _hotkey?.TranslateVirtualKey ?? 0, AccessibleSelectionReader.ReadAsync,
-                    _clipboard.SuspendCapture, _clipboard.SuppressCaptureSequence, _lifetime.Token) ?? "";
+                    _clipboard.SuspendCapture, _clipboard.SuppressCaptureSequence, _lifetime.Token);
+                text = grabbed.Text ?? "";
+                grabReason = grabbed.Reason;
             }
             catch (OperationCanceledException) { return; }
             catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.ExternalException)
             {
                 _store.Log(error);
+                grabReason = SelectionGrabFailureReason.ClipboardBusy;
             }
             finally { _translationHotkeyActive = false; }
         }
         if (_quitting) return;
+        var grabNotice = FormatSelectionGrabNotice(grabReason);
         // 划词可能异步等待复制，始终沿用触发翻译时所在的屏幕。
         if (!preferCursor && IsVisible && WindowState != WindowState.Minimized &&
             Screen.FromHandle(new WindowInteropHelper(this).Handle).DeviceName == screen.DeviceName)
         {
             _translationQuick?.HidePanel();
             OpenTranslationWorkbench(text);
+            if (text.Length == 0 && grabNotice != null) _translationWorkbench?.SetNotice(grabNotice);
         }
         else
         {
             ShowTranslationQuick(text, target, screen, cursor);
+            if (text.Length == 0 && grabNotice != null) _translationQuick?.SetNotice(grabNotice);
         }
     }
+
+    private static string? FormatSelectionGrabNotice(SelectionGrabFailureReason reason) => reason switch
+    {
+        SelectionGrabFailureReason.PasswordField => "当前为密码输入框，已出于安全原因跳过自动取词，请手动输入。",
+        SelectionGrabFailureReason.ClipboardUnrestorable => "当前剪贴板包含不可保真恢复的格式（如 Excel/OLE），已保留原内容，请手动粘贴翻译。",
+        SelectionGrabFailureReason.ClipboardBusy => "剪贴板暂时被其他程序占用，未改动原内容，请稍后重试或手动粘贴。",
+        SelectionGrabFailureReason.ThirdPartyCopy => "取词期间检测到剪贴板发生外部变更，已保留最新内容，请手动粘贴。",
+        SelectionGrabFailureReason.FocusChanged => "触发窗口焦点已变化，已取消自动取词，请手动粘贴。",
+        SelectionGrabFailureReason.NoSelection => "未读取到选中文字，可直接输入或粘贴翻译。",
+        _ => null
+    };
 
     private void ShowTranslationQuick(string text, nint target, Screen? screen = null, System.Drawing.Point? cursor = null)
     {
