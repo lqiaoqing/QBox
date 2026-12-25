@@ -373,6 +373,12 @@ public static class NativeClipboard
                     return false;
                 }
                 if (format >= 0xC000) extraFormats.Add(format);
+                else
+                {
+                    // 未显式处理的标准/私有格式（<0xC000）拒绝临时覆盖，避免静默丢失。
+                    failure = ClipboardBackupFailureReason.UnrestorableFormat;
+                    return false;
+                }
             }
             if (!hasAnyFormat)
             {
@@ -384,40 +390,40 @@ public static class NativeClipboard
             if (IsClipboardFormatAvailable(CfHDrop))
             {
                 files = ReadDropFiles();
-                if (files is not { Length: > 0 }) return false;
+                if (files is not { Length: > 0 }) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
             byte[]? png = null;
             if (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
             {
                 png = ReadGlobalBytes(CfPng);
-                if (png is not { Length: > 0 }) return false;
+                if (png is not { Length: > 0 }) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
             byte[]? dib = null;
             if (IsClipboardFormatAvailable(CfDib))
             {
                 dib = ReadGlobalBytes(CfDib);
-                if (dib is not { Length: > 0 }) return false;
+                if (dib is not { Length: > 0 }) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
             byte[]? dibV5 = null;
             if (IsClipboardFormatAvailable(CfDibV5))
             {
                 dibV5 = ReadGlobalBytes(CfDibV5);
-                if (dibV5 is not { Length: > 0 }) return false;
+                if (dibV5 is not { Length: > 0 }) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
             // 若仅有 CF_BITMAP 而没有可保真还原的 PNG/DIB/DIBV5，则拒绝临时覆盖。
-            if (hasBitmap && png == null && dib == null && dibV5 == null) return false;
+            if (hasBitmap && png == null && dib == null && dibV5 == null) { failure = ClipboardBackupFailureReason.UnrestorableFormat; return false; }
 
             byte[]? html = null;
             if (CfHtml != 0 && IsClipboardFormatAvailable(CfHtml))
             {
                 html = ReadGlobalBytes(CfHtml, trimNullTerminator: true);
-                if (html is not { Length: > 0 }) return false;
+                if (html is not { Length: > 0 }) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
             string? text = null;
             if (IsClipboardFormatAvailable(CfUnicodeText))
             {
                 text = ReadUnicodeText();
-                if (text == null) return false;
+                if (text == null) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
 
             var hasExclude = CfExcludeMonitor != 0 && IsClipboardFormatAvailable(CfExcludeMonitor);
@@ -426,7 +432,7 @@ public static class NativeClipboard
             if (CfCanIncludeHistory != 0 && IsClipboardFormatAvailable(CfCanIncludeHistory))
             {
                 canInclude = ReadGlobalBytes(CfCanIncludeHistory);
-                if (canInclude is not { Length: >= 4 }) return false;
+                if (canInclude is not { Length: >= 4 }) { failure = ClipboardBackupFailureReason.ReadFailed; return false; }
             }
 
             KeyValuePair<uint, byte[]>[]? extraBytes = null;
@@ -437,7 +443,11 @@ public static class NativeClipboard
                 foreach (var ef in extraFormats)
                 {
                     var raw = ReadGlobalBytes(ef);
-                    if (raw == null) continue;
+                    if (raw == null)
+                    {
+                        failure = ClipboardBackupFailureReason.UnrestorableFormat;
+                        return false;
+                    }
                     totalExtra += raw.LongLength;
                     if (totalExtra > MaxExtraBackupBytes)
                     {
@@ -477,7 +487,7 @@ public static class NativeClipboard
                 {
                     _ = GetWindowThreadProcessId(expectedOwnerWindow, out var targetPid);
                     _ = GetWindowThreadProcessId(owner, out var ownerPid);
-                    if (targetPid != 0 && ownerPid != 0 && targetPid != ownerPid)
+                    if (targetPid != 0 && ownerPid != 0 && targetPid != ownerPid && !IsUwpHostProcess(targetPid))
                         return ClipboardReadCopyStatus.ThirdPartyOwner;
                 }
             }
@@ -524,6 +534,16 @@ public static class NativeClipboard
         finally { CloseClipboard(); }
         sequence = GetClipboardSequenceNumber();
         return ok && sequence != 0;
+    }
+
+    private static bool IsUwpHostProcess(uint pid)
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
+            return string.Equals(proc.ProcessName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     [DllImport("user32.dll", SetLastError = true)]

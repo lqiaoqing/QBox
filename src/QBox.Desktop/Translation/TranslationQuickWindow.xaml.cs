@@ -31,7 +31,7 @@ public partial class TranslationQuickWindow : Window
     internal static Screen InvocationScreen(nint target, System.Drawing.Point cursor) =>
         target == 0 ? Screen.FromPoint(cursor) : Screen.FromHandle(target);
 
-    internal void Present(nint target, string text, Screen screen, System.Drawing.Point cursor, double? savedLeft, double? savedTop)
+    internal void Present(nint target, string text, Screen screen, System.Drawing.Point cursor, double? savedLeft, double? savedTop, bool preserveExistingWhenEmpty = false)
     {
         _target = target;
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
@@ -40,7 +40,7 @@ public partial class TranslationQuickWindow : Window
         Position(hwnd, screen.WorkingArea, cursor, savedLeft, savedTop);
         if (!Activate()) ClipboardTargetPaster.RestoreFocus(hwnd);
         _editor.RefreshOptions();
-        _editor.SetSource(text, translate: !string.IsNullOrWhiteSpace(text));
+        _editor.SetSource(text, translate: !string.IsNullOrWhiteSpace(text), preserveExistingWhenEmpty: preserveExistingWhenEmpty);
     }
 
     private static void Position(nint hwnd, System.Drawing.Rectangle work, System.Drawing.Point cursor, double? left, double? top)

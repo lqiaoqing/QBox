@@ -111,12 +111,15 @@ public partial class TranslationEditor : UserControl
 
     internal void SetNotice(string message) => Status.Text = message ?? "";
 
-    internal void SetSource(string text, bool translate)
+    internal void SetSource(string text, bool translate, bool preserveExistingWhenEmpty = false)
     {
         CancelCurrent();
-        _updating = true;
-        Input.Text = text;
-        _updating = false;
+        if (!(preserveExistingWhenEmpty && string.IsNullOrEmpty(text)))
+        {
+            _updating = true;
+            Input.Text = text;
+            _updating = false;
+        }
         UpdateCount();
         SetupCards();
         Status.Text = "";

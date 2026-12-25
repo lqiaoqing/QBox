@@ -13,7 +13,7 @@ public partial class TranslationWorkbenchView : UserControl
         EditorHost.Content = editor;
     }
 
-    internal void Present(string text) => _editor.SetSource(text, translate: !string.IsNullOrWhiteSpace(text));
+    internal void Present(string text, bool preserveExistingWhenEmpty = false) => _editor.SetSource(text, translate: !string.IsNullOrWhiteSpace(text), preserveExistingWhenEmpty: preserveExistingWhenEmpty);
     internal void SetNotice(string message) => _editor.SetNotice(message);
     internal void RefreshOptions() => _editor.RefreshOptions();
     internal void RefreshInstalledComponents(bool retry) => _editor.RefreshInstalledComponents(retry && IsVisible);

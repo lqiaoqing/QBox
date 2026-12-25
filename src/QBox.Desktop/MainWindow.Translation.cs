@@ -77,12 +77,12 @@ public partial class MainWindow
             Screen.FromHandle(new WindowInteropHelper(this).Handle).DeviceName == screen.DeviceName)
         {
             _translationQuick?.HidePanel();
-            OpenTranslationWorkbench(text);
+            OpenTranslationWorkbench(text, preserveExistingWhenEmpty: text.Length == 0 && grabReason != SelectionGrabFailureReason.None);
             if (text.Length == 0 && grabNotice != null) _translationWorkbench?.SetNotice(grabNotice);
         }
         else
         {
-            ShowTranslationQuick(text, target, screen, cursor);
+            ShowTranslationQuick(text, target, screen, cursor, preserveExistingWhenEmpty: text.Length == 0 && grabReason != SelectionGrabFailureReason.None);
             if (text.Length == 0 && grabNotice != null) _translationQuick?.SetNotice(grabNotice);
         }
     }
@@ -98,17 +98,17 @@ public partial class MainWindow
         _ => null
     };
 
-    private void ShowTranslationQuick(string text, nint target, Screen? screen = null, System.Drawing.Point? cursor = null)
+    private void ShowTranslationQuick(string text, nint target, Screen? screen = null, System.Drawing.Point? cursor = null, bool preserveExistingWhenEmpty = false)
     {
         if (_translation == null || _quitting) return;
-        _translationQuick ??= new TranslationQuickWindow(CreateTranslationEditor(quick: true), OpenTranslationWorkbench, (left, top) =>
+        _translationQuick ??= new TranslationQuickWindow(CreateTranslationEditor(quick: true), t => OpenTranslationWorkbench(t), (left, top) =>
         {
             _settings = _settings with { TranslateQuickLeft = left, TranslateQuickTop = top };
             SaveSettings();
         });
         var pointer = cursor ?? System.Windows.Forms.Cursor.Position;
         _translationQuick.Present(target, text, screen ?? TranslationQuickWindow.InvocationScreen(target, pointer), pointer,
-            _settings.TranslateQuickLeft, _settings.TranslateQuickTop);
+            _settings.TranslateQuickLeft, _settings.TranslateQuickTop, preserveExistingWhenEmpty);
     }
 
     private TranslationWorkbenchView GetTranslationWorkbench()
@@ -145,7 +145,7 @@ public partial class MainWindow
     /// </summary>
     internal void OpenTranslateWorkbenchEmpty() => OpenTranslationWorkbench("");
 
-    private void OpenTranslationWorkbench(string text)
+    private void OpenTranslationWorkbench(string text, bool preserveExistingWhenEmpty = false)
     {
         if (_quitting || _translation == null) return;
         ShowTranslationPage("Translate");
