@@ -54,18 +54,21 @@ public sealed class ClipboardPasteQueue
         RebuildOrder(getTimestamp);
     }
 
-    public void AdvanceOnSuccess()
-    {
-        if (!IsActive) return;
-        _currentIndex++;
-        if (_currentIndex >= _activeOrder.Count) Clear();
-    }
+    public void AdvanceOnSuccess() => RemoveCurrentAndAdvance();
 
-    public void SkipCurrent()
+    public void SkipCurrent() => RemoveCurrentAndAdvance();
+
+    private void RemoveCurrentAndAdvance()
     {
         if (!IsActive) return;
-        _currentIndex++;
-        if (_currentIndex >= _activeOrder.Count) Clear();
+        var doneId = _activeOrder[_currentIndex];
+        _activeOrder.RemoveAt(_currentIndex);
+        _selectionOrder.Remove(doneId);
+        if (_activeOrder.Count == 0 || _currentIndex >= _activeOrder.Count)
+        {
+            if (_activeOrder.Count == 0) Clear();
+            else _currentIndex = 0;
+        }
     }
 
     public void Clear()
@@ -75,18 +78,27 @@ public sealed class ClipboardPasteQueue
         _currentIndex = 0;
     }
 
-    public string BuildMergedText(Func<string, string?> readText, string separator)
+    /// <summary>
+    /// 预检可合并的纯文本内容并列出无法合并的条目 ID，避免静默跳过图片或无效项。
+    /// </summary>
+    public (string MergedText, string[] SkippedIds) InspectMerge(Func<string, string?> readText, string separator)
     {
         ArgumentNullException.ThrowIfNull(readText);
         var sep = separator ?? Environment.NewLine;
         var parts = new List<string>(_activeOrder.Count - _currentIndex);
+        var skipped = new List<string>();
         for (var i = _currentIndex; i < _activeOrder.Count; i++)
         {
-            var text = readText(_activeOrder[i]);
+            var id = _activeOrder[i];
+            var text = readText(id);
             if (!string.IsNullOrEmpty(text)) parts.Add(text);
+            else skipped.Add(id);
         }
-        return string.Join(sep, parts);
+        return (string.Join(sep, parts), skipped.ToArray());
     }
+
+    public string BuildMergedText(Func<string, string?> readText, string separator) =>
+        InspectMerge(readText, separator).MergedText;
 
     private void RebuildOrder(Func<string, DateTimeOffset>? getTimestamp)
     {

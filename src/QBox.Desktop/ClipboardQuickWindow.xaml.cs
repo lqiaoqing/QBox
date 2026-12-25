@@ -621,11 +621,16 @@ public partial class ClipboardQuickWindow : Window
     private async void OnQueueMergePaste(object sender, RoutedEventArgs e)
     {
         if (!_pasteQueue.IsActive || _pasteInFlight) return;
-        var merged = _pasteQueue.BuildMergedText(id =>
+        var (merged, skippedIds) = _pasteQueue.InspectMerge(id =>
         {
             var entry = _service.Store.FindById(id);
             return entry != null && NativeClipboard.CanWriteAsPlainText(entry) ? _service.Store.ReadText(entry) : null;
         }, Environment.NewLine);
+        if (skippedIds.Length > 0)
+        {
+            System.Windows.MessageBox.Show($"队列包含 {skippedIds.Length} 项无法合并为纯文本（如图片或已删除项），已中止合并并保留队列。", "QBox");
+            return;
+        }
         if (string.IsNullOrEmpty(merged)) return;
         var status = _service.TryPublishCapturedTextGuarded(merged, "QBox 队列合并", out var seq, expectedSequence: null);
         if (status != ClipboardWriteStatus.Written)

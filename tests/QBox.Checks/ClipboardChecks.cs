@@ -581,6 +581,27 @@ internal static class ClipboardChecks
             queue.ToggleEnqueue("sn");
             queue.Clear();
             True(!queue.IsActive);
+
+            // T04：仅重排未完成项，已发出的 A 不得在切换排序后重现
+            var t = new DateTimeOffset(2026, 12, 25, 0, 0, 0, TimeSpan.Zero);
+            var orderTimes = new Dictionary<string, DateTimeOffset> { ["A"] = t.AddSeconds(3), ["B"] = t.AddSeconds(2), ["C"] = t.AddSeconds(1) };
+            queue.ToggleEnqueue("A");
+            queue.ToggleEnqueue("B");
+            queue.ToggleEnqueue("C");
+            Equal("A", queue.CurrentEntryId);
+            queue.AdvanceOnSuccess();
+            queue.SetOrderMode(ClipboardQueueOrderMode.CopyTimeOrder, id => orderTimes[id]);
+            Equal("C,B", string.Join(",", queue.EntryIds));
+            Equal("C", queue.CurrentEntryId);
+
+            // T04：合并预检必须报告无法合并的项，禁止静默跳过
+            queue.Clear();
+            queue.ToggleEnqueue("A");
+            queue.ToggleEnqueue("img");
+            queue.ToggleEnqueue("B");
+            var (mergedText, skipped) = queue.InspectMerge(id => id == "img" ? null : id, "|");
+            Equal("A|B", mergedText);
+            Equal("img", string.Join(",", skipped));
         });
 
         checks.Run("剪贴板30轮混合长文本与图片按采集顺序入库并重启一致", () =>
