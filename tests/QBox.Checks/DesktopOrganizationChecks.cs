@@ -700,6 +700,11 @@ internal static class DesktopOrganizationChecks
             var preview = DesktopAutoSnapshotPolicy.BuildRestorePreview(manual, [@"\\.\DISPLAY2"]);
             Equal(1, preview.MissingScreens);
             Equal(0, preview.MatchedScreens);
+
+            // T08：显式切换布局传入零合并窗口时，5 秒内连续 A→B→C 保留两个独立撤销点
+            var beforeB = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(state, "切换布局前", now, TimeSpan.Zero, maxAutoSnapshots: 5);
+            var beforeC = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(beforeB, "切换布局前", now.AddSeconds(2), TimeSpan.Zero, maxAutoSnapshots: 5);
+            Equal(3, beforeC.SavedLayouts.Length);
         });
 
         checks.Run("便签和待办使用同一列并复用空位", () =>

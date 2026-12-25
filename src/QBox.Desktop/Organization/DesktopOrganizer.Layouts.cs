@@ -64,19 +64,23 @@ internal sealed partial class DesktopOrganizer
         }
         var activeMonitors = System.Windows.Forms.Screen.AllScreens.Select(s => s.DeviceName).ToArray();
         var preview = DesktopAutoSnapshotPolicy.BuildRestorePreview(layout, activeMonitors);
-        var confirm = MessageBox.Show(
-            _owner,
-            $"将恢复布局「{layout.Name}」：{preview.Summary}。{Environment.NewLine}恢复前会自动备份当前布局。是否继续？",
-            "确认恢复布局",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Question,
-            MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK)
+        if (preview.MissingScreens > 0)
         {
-            Report($"已取消切换到「{layout.Name}」。");
-            return;
+            var confirm = MessageBox.Show(
+                _owner,
+                $"将恢复布局「{layout.Name}」：{preview.Summary}。{Environment.NewLine}存在失联显示器，恢复前会自动备份当前布局。是否继续？",
+                "确认恢复布局",
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Warning,
+                MessageBoxResult.Cancel);
+            if (confirm != MessageBoxResult.OK)
+            {
+                Report($"已取消切换到「{layout.Name}」。");
+                return;
+            }
         }
-        var withBackup = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(_state, "切换布局前", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5));
+        // 显式切换布局不合并相邻撤销点，保证短时间内 A→B→C 连续切换后仍可退回 B。
+        var withBackup = DesktopAutoSnapshotPolicy.TryCaptureAutoSnapshot(_state, "切换布局前", DateTimeOffset.UtcNow, TimeSpan.Zero);
         if (!Save(WithLivePositions(withBackup.WithLayout(layout)))) return;
         _ = ApplyDesktopPresentationAsync();
         Report($"已切换到「{layout.Name}」：{preview.Summary}。");
