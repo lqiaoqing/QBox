@@ -125,5 +125,43 @@ internal static class LocalNoteHistoryChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("删除最后一张卡时历史文件被占用返回 false，解锁重开后即使空库也自动完成清理", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-note-lock-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var store = new NotesStore(root);
+                store.Load();
+                var history = new LocalNoteHistoryStore(root);
+                var png = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 31, 32, 33, 34 };
+                var rel = store.SaveAttachment(png, ".png");
+                var fullImg = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+
+                var onlyCard = store.Create("ONLY-CARD", "测试", [rel]);
+                True(history.RecordIfChanged(onlyCard));
+                True(store.MoveToTrash(onlyCard.Id) != null);
+
+                var histPath = Path.Combine(history.HistoryDirectory, onlyCard.Id + ".json");
+                using (var locked = new FileStream(histPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    // 被占用时必须返回 false 且独占附件仍被保守保留，同时登记待清理队列
+                    True(!store.DeletePermanently(onlyCard.Id, requireTrashed: true));
+                    True(File.Exists(Path.Combine(history.HistoryDirectory, ".pending-purge.json")));
+                }
+
+                // 解锁后重开（此时库中已无任何卡片），Load 仍须重试待清理队列并回收独占附件
+                var reopened = new NotesStore(root);
+                reopened.Load();
+                True(!File.Exists(histPath));
+                True(!File.Exists(fullImg));
+                True(!File.Exists(Path.Combine(history.HistoryDirectory, ".pending-purge.json")));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

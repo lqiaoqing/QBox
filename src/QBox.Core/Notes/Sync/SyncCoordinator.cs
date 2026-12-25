@@ -1831,6 +1831,7 @@ public sealed class SyncCoordinator
             if (rev.Kind == SyncRevisionKind.Remove)
             {
                 _store.RemoveCardMarkerFromSync(rev.EntityId);
+                _ = new LocalNoteHistoryStore(_store.DirectoryPath).TryDeleteCardHistory(rev.EntityId, out _);
                 return;
             }
             if (rev.Card != null)

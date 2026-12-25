@@ -176,10 +176,12 @@ public sealed class NotesStore
             var hasSyncState = File.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName, "state.json")) ||
                                File.Exists(Path.Combine(_directory, Sync.SyncProtocolConstants.LocalSyncFolderName, Sync.SyncProtocolConstants.JournalFileName));
             if (hasSyncState) SyncProtectionEnabled = true;
-            if (loaded.Length > 0 && !SyncProtectionEnabled && !health.HasMissingAssets)
+            if (!_loadBlocked && !SyncProtectionEnabled)
             {
-                new LocalNoteHistoryStore(_directory).RetryPendingPurges();
-                CleanupOrphanAssetsLocked();
+                // 即使删除的是库中最后一张卡（loaded.Length == 0），重启仍必须重试待清理的本地历史队列。
+                var purgedPending = new LocalNoteHistoryStore(_directory).RetryPendingPurges();
+                if ((loaded.Length > 0 || purgedPending > 0) && !health.HasMissingAssets)
+                    CleanupOrphanAssetsLocked();
             }
         }
     }
@@ -488,21 +490,24 @@ public sealed class NotesStore
     /// <summary>
     /// 彻底删除卡片、移除本地 .md 文件并清理孤立图片附件。
     /// </summary>
-    public bool DeletePermanently(string id)
+    public bool DeletePermanently(string id) => DeletePermanently(id, requireTrashed: false);
+
+    public bool DeletePermanently(string id, bool requireTrashed)
     {
         lock (_gate)
         {
             var index = _cards.FindIndex(item => item.Id == id);
             if (index < 0) return false;
             var removed = _cards[index];
+            if (requireTrashed && !removed.IsDeleted) return false;
             _cards.RemoveAt(index);
             var mdPath = ResolveMarkdownPath(removed);
             if (File.Exists(mdPath)) File.Delete(mdPath);
             SaveIndexLocked();
             // 先移除被永久删除卡片的本地修订历史，再执行孤儿附件清理以回收其独占图片。
-            _ = new LocalNoteHistoryStore(_directory).TryDeleteCardHistory(id, out _);
+            var historyPurged = new LocalNoteHistoryStore(_directory).TryDeleteCardHistory(id, out _);
             CleanupOrphanAssetsLocked();
-            return true;
+            return historyPurged;
         }
     }
 

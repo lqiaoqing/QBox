@@ -904,28 +904,28 @@ internal sealed class NotesService
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
-            if (existing == null) return false;
+            if (existing == null || !existing.IsDeleted) return false;
             // 取最近已发布修订作为父节点（合并掉未发布的 Trash/Put，确保其他设备快进删除不产生冲突）。
             var publishedTips = _sqlite.GetLastPublishedTipIds(id);
             _sqlite.ExecuteCommand(new NoteWriteCommand(Guid.NewGuid().ToString("N"), NoteCommandKind.RemoveCard, id, publishedTips, null, null, SyncRevisionKind.Remove, DateTimeOffset.UtcNow));
             _sqlite.PurgeCardLocalContentAndQueueCloudCleanup(id);
-            _ = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
+            var historyPurged = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
             NotifyChanged();
-            return true;
+            return historyPurged;
         }
         if (IsSyncEnabled)
         {
             var existing = _store.GetById(id);
-            if (existing == null) return false;
+            if (existing == null || !existing.IsDeleted) return false;
             var tips = _sync?.GetCurrentTipIds(id);
             _store.RemoveCardMarkerFromSync(id);
-            _ = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
+            var historyPurged = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
             _sync?.RecordLocalCardChange(existing with { IsDeleted = true }, SyncRevisionKind.Remove, tips);
             NotifyChanged();
-            return true;
+            return historyPurged;
         }
-        var ok = _store.DeletePermanently(id);
-        if (ok) NotifyChanged();
+        var ok = _store.DeletePermanently(id, requireTrashed: true);
+        NotifyChanged();
         return ok;
     }
 
