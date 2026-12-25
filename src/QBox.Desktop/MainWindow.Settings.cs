@@ -33,6 +33,7 @@ public partial class MainWindow
     private int _productUpdatePercent;
     private Action? _refreshProductUpdateControls;
     private Action? _refreshProductUpdateMenu;
+    private Action<SettingsCategory, string>? _navigateSettingsGroup;
 
     internal void OpenDesktopSettings()
     {
@@ -172,6 +173,23 @@ public partial class MainWindow
             (SettingsCategory.Desktop, "桌面整理", "desktop.hotkeys", "整理快捷键", "热键 快捷键 桌面整理 格子 桌面助手")
         };
 
+        Border? activeHighlightBorder = null;
+        Brush? activeHighlightOldBrush = null;
+        Thickness activeHighlightOldThickness = default;
+        System.Windows.Threading.DispatcherTimer? activeHighlightTimer = null;
+
+        void ClearActiveHighlight()
+        {
+            activeHighlightTimer?.Stop();
+            activeHighlightTimer = null;
+            if (activeHighlightBorder != null)
+            {
+                activeHighlightBorder.BorderBrush = activeHighlightOldBrush;
+                activeHighlightBorder.BorderThickness = activeHighlightOldThickness;
+                activeHighlightBorder = null;
+            }
+        }
+
         void HighlightGroup(Panel section, string groupKey)
         {
             foreach (var child in section.Children)
@@ -179,17 +197,21 @@ public partial class MainWindow
                 if (child is not Border border || border.Child is not StackPanel group || group.Children.Count == 0) continue;
                 if (string.Equals(border.Tag as string, groupKey, StringComparison.Ordinal))
                 {
+                    ClearActiveHighlight();
                     border.BringIntoView();
-                    var oldBrush = border.BorderBrush;
-                    var oldThickness = border.BorderThickness;
+                    activeHighlightBorder = border;
+                    activeHighlightOldBrush = border.BorderBrush;
+                    activeHighlightOldThickness = border.BorderThickness;
                     border.BorderBrush = Accent;
                     border.BorderThickness = new Thickness(2);
                     var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+                    activeHighlightTimer = timer;
                     timer.Tick += (_, _) =>
                     {
-                        timer.Stop();
-                        border.BorderBrush = oldBrush;
-                        border.BorderThickness = oldThickness;
+                        if (ReferenceEquals(activeHighlightTimer, timer))
+                            ClearActiveHighlight();
+                        else
+                            timer.Stop();
                     };
                     timer.Start();
                     return;
@@ -246,6 +268,13 @@ public partial class MainWindow
             searchResultsBorder.Visibility = Visibility.Visible;
         }
 
+        _navigateSettingsGroup = (category, groupKey) =>
+        {
+            if (tabButtons.TryGetValue(category, out var tab))
+                tab.IsChecked = true;
+            if (sections.TryGetValue(category, out var section))
+                Dispatcher.BeginInvoke(() => HighlightGroup(section, groupKey));
+        };
         settingsSearchBox.TextChanged += (_, _) => UpdateSettingsSearch();
         settingsSearchBox.PreviewKeyDown += (_, e) =>
         {
@@ -397,6 +426,7 @@ public partial class MainWindow
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 var actionText = Text(entry.Action, 12.5, (Brush)FindResource("WarmInk"));
                 var bindingText = Text(entry.Binding, 12.5, entry.Enabled ? (Brush)FindResource("WarmInk") : Muted);
@@ -417,6 +447,22 @@ public partial class MainWindow
                 row.Children.Add(bindingText);
                 row.Children.Add(scopeText);
                 row.Children.Add(statusText);
+                var jumpTarget = entry.Action switch
+                {
+                    var a when a.Contains("搜索") => (SettingsCategory.Search, "search.hotkeys"),
+                    var a when a.Contains("剪贴板") => (SettingsCategory.Clipboard, "clipboard.hotkeys"),
+                    var a when a.Contains("截图") || a.Contains("贴图") => (SettingsCategory.Capture, "capture.hotkeys"),
+                    var a when a.Contains("翻译") => (SettingsCategory.Translation, "translation.hotkeys"),
+                    var a when a.Contains("速记") => (SettingsCategory.Notes, "notes.sync"),
+                    var a when a.Contains("桌面") => (SettingsCategory.Desktop, "desktop.hotkeys"),
+                    _ => (SettingsCategory.Search, "search.hotkeys")
+                };
+                var jumpBtn = Button("前往设置", (_, _) => _navigateSettingsGroup?.Invoke(jumpTarget.Item1, jumpTarget.Item2));
+                jumpBtn.FontSize = 11;
+                jumpBtn.Padding = new Thickness(7, 2, 7, 2);
+                jumpBtn.Margin = new Thickness(8, 0, 0, 0);
+                Grid.SetColumn(jumpBtn, 4);
+                row.Children.Add(jumpBtn);
                 hkList.Children.Add(row);
             }
         }
@@ -871,6 +917,7 @@ public partial class MainWindow
                 var row = new Grid { MinHeight = 34, Margin = new Thickness(14, 2, 14, 2) };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
