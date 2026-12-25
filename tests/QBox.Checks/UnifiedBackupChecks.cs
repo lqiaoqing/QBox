@@ -208,5 +208,79 @@ internal static class UnifiedBackupChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("校验备份只读不修改数据且隐私/授权/保留期字段不随可移植设置迁移 (T01)", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-ubackup-t01-" + Guid.NewGuid().ToString("N"));
+            var settingsTarget = Path.Combine(root, "target-settings.json");
+            var oldArchive = Path.Combine(root, "old-package.qboxbak");
+            var recovery = Path.Combine(root, "recovery");
+            Directory.CreateDirectory(root);
+            try
+            {
+                // 构造一个包含旧版敏感策略字段的备份包（模拟历史包或外部包）
+                var oldPortableBytes = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
+                {
+                    ["appearance"] = "dark",
+                    ["translateAllowOnline"] = true,
+                    ["clipboardExcludedApps"] = Array.Empty<string>(),
+                    ["clipboardRetentionDays"] = 1,
+                    ["clipboardMaxEntries"] = 10,
+                    ["clipboardImageRetentionDays"] = 1,
+                    ["captureHistoryMaxEntries"] = 5
+                });
+                var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(oldPortableBytes));
+                var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(new UnifiedBackupManifest(
+                    FormatVersion: UnifiedBackupCenter.CurrentFormatVersion,
+                    SourceVersion: "2.5.1",
+                    CreatedAtUtc: DateTimeOffset.UtcNow,
+                    Modules: [new("settings", "settings-portable.json", 7, oldPortableBytes.LongLength, sha)],
+                    ExcludedItems: UnifiedBackupCenter.DefaultExcludedItems), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                using (var fs = File.Create(oldArchive))
+                using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                {
+                    using (var ms = zip.CreateEntry("manifest.json").Open()) ms.Write(manifestBytes);
+                    using (var ss = zip.CreateEntry("settings-portable.json").Open()) ss.Write(oldPortableBytes);
+                }
+
+                // 目标机已禁用联网翻译、排除 demo、保留期 365 天
+                var originalJson = """
+                {
+                  "appearance": "light",
+                  "translateAllowOnline": false,
+                  "clipboardExcludedApps": ["demo"],
+                  "clipboardRetentionDays": 365,
+                  "clipboardMaxEntries": 1000,
+                  "clipboardImageRetentionDays": 90,
+                  "captureHistoryMaxEntries": 50
+                }
+                """;
+                File.WriteAllText(settingsTarget, originalJson);
+                var hashBefore = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(settingsTarget)));
+
+                // 只读校验不得改动任何文件或生成恢复点
+                var verify = UnifiedBackupCenter.VerifyBackup(oldArchive);
+                True(verify.Valid);
+                Equal(hashBefore, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(settingsTarget))));
+                True(!Directory.Exists(recovery));
+
+                // 即使在隔离测试里执行 RestoreBackup，也必须过滤掉联网授权、排除应用与保留期字段
+                var restore = UnifiedBackupCenter.RestoreBackup(oldArchive, new(null, null, settingsTarget, recovery));
+                True(restore.Succeeded);
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(settingsTarget));
+                var el = doc.RootElement;
+                Equal("dark", el.GetProperty("appearance").GetString());
+                Equal(false, el.GetProperty("translateAllowOnline").GetBoolean());
+                Equal("demo", el.GetProperty("clipboardExcludedApps")[0].GetString());
+                Equal(365, el.GetProperty("clipboardRetentionDays").GetInt32());
+                Equal(1000, el.GetProperty("clipboardMaxEntries").GetInt32());
+                Equal(90, el.GetProperty("clipboardImageRetentionDays").GetInt32());
+                Equal(50, el.GetProperty("captureHistoryMaxEntries").GetInt32());
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }
