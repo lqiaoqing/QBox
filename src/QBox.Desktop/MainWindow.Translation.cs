@@ -140,6 +140,11 @@ public partial class MainWindow
         SaveSettings();
     }
 
+    /// <summary>
+    /// 打开空白翻译工作台供手动输入，供工具命令面板调用（不抓取旧选区、不拒绝空文本）。
+    /// </summary>
+    internal void OpenTranslateWorkbenchEmpty() => OpenTranslationWorkbench("");
+
     private void OpenTranslationWorkbench(string text)
     {
         if (_quitting || _translation == null) return;

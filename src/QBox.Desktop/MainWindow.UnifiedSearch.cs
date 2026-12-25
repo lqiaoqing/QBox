@@ -237,11 +237,9 @@ public partial class MainWindow
         {
             var cmdId = candidate.Target;
             var registered = ToolCommandCatalog.IsRegistered(cmdId);
-            var isPinned = _settings.PinnedToolCommands?.Contains(cmdId, StringComparer.Ordinal) == true;
             return
             [
-                new("运行工具命令 (Enter)", registered, () => ExecuteToolCommand(cmdId)),
-                new(isPinned ? "取消固定常用" : "固定为常用", registered, () => TogglePinToolCommand(cmdId))
+                new("运行工具命令 (Enter)", registered, () => ExecuteToolCommand(cmdId))
             ];
         }
         return null;
@@ -343,7 +341,7 @@ public partial class MainWindow
                 ToggleClipboard();
                 break;
             case "translate":
-                OpenTranslateWithText("");
+                OpenTranslateWorkbenchEmpty();
                 break;
             case "notes":
                 if (_notes == null) { _notice = "速记服务不可用"; RefreshStatus(); return; }
