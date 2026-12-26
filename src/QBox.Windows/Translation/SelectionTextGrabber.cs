@@ -15,7 +15,7 @@ public enum SelectionGrabFailureReason
 }
 
 public readonly record struct AccessibleSelection(bool Blocked, string? Text);
-public readonly record struct SelectionGrabResult(string? Text, SelectionGrabFailureReason Reason);
+public readonly record struct SelectionGrabResult(string? Text, SelectionGrabFailureReason Reason, bool ClipboardRestored = true);
 
 public static class SelectionTextGrabber
 {
@@ -86,20 +86,21 @@ public static class SelectionTextGrabber
                 return new(null, SelectionGrabFailureReason.ThirdPartyCopy);
             }
 
+            var restoredOk = true;
             if (copiedSequence != 0)
             {
                 suppressSequence(copiedSequence);
-                if (NativeClipboard.TryRestoreClipboard(original, copiedSequence, clipboardOwner, out var restored))
-                    suppressSequence(restored);
+                restoredOk = NativeClipboard.TryRestoreClipboard(original, copiedSequence, clipboardOwner, out var restored);
+                if (restoredOk) suppressSequence(restored);
             }
 
             token.ThrowIfCancellationRequested();
             if (!ClipboardTargetPaster.IsForeground(targetWindow))
-                return new(null, SelectionGrabFailureReason.FocusChanged);
+                return new(null, SelectionGrabFailureReason.FocusChanged, ClipboardRestored: restoredOk);
             var clean = NonBlank(selected);
             return clean != null
-                ? new(clean, SelectionGrabFailureReason.None)
-                : new(null, SelectionGrabFailureReason.NoSelection);
+                ? new(clean, SelectionGrabFailureReason.None, ClipboardRestored: restoredOk)
+                : new(null, SelectionGrabFailureReason.NoSelection, ClipboardRestored: restoredOk);
         }
         return new(null, sawBusy ? SelectionGrabFailureReason.ClipboardBusy : SelectionGrabFailureReason.NoSelection);
     }

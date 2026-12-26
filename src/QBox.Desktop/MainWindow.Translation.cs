@@ -51,6 +51,7 @@ public partial class MainWindow
 
         var text = "";
         var grabReason = SelectionGrabFailureReason.None;
+        var clipboardRestored = true;
         if (_settings.TranslateGrabSelection)
         {
             _translationHotkeyActive = true;
@@ -61,6 +62,7 @@ public partial class MainWindow
                     _clipboard.SuspendCapture, _clipboard.SuppressCaptureSequence, _lifetime.Token);
                 text = grabbed.Text ?? "";
                 grabReason = grabbed.Reason;
+                clipboardRestored = grabbed.ClipboardRestored;
             }
             catch (OperationCanceledException) { return; }
             catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.ExternalException)
@@ -71,19 +73,21 @@ public partial class MainWindow
             finally { _translationHotkeyActive = false; }
         }
         if (_quitting) return;
-        var grabNotice = FormatSelectionGrabNotice(grabReason);
+        var grabNotice = text.Length > 0 && !clipboardRestored
+            ? "已填入选中文本，但未能恢复原剪贴板内容（可能被其他程序占用或已变更）。"
+            : FormatSelectionGrabNotice(grabReason);
         // 划词可能异步等待复制，始终沿用触发翻译时所在的屏幕。
         if (!preferCursor && IsVisible && WindowState != WindowState.Minimized &&
             Screen.FromHandle(new WindowInteropHelper(this).Handle).DeviceName == screen.DeviceName)
         {
             _translationQuick?.HidePanel();
             OpenTranslationWorkbench(text, preserveExistingWhenEmpty: text.Length == 0 && grabReason != SelectionGrabFailureReason.None);
-            if (text.Length == 0 && grabNotice != null) _translationWorkbench?.SetNotice(grabNotice);
+            if (grabNotice != null) _translationWorkbench?.SetNotice(grabNotice);
         }
         else
         {
             ShowTranslationQuick(text, target, screen, cursor, preserveExistingWhenEmpty: text.Length == 0 && grabReason != SelectionGrabFailureReason.None);
-            if (text.Length == 0 && grabNotice != null) _translationQuick?.SetNotice(grabNotice);
+            if (grabNotice != null) _translationQuick?.SetNotice(grabNotice);
         }
     }
 
@@ -149,7 +153,7 @@ public partial class MainWindow
     {
         if (_quitting || _translation == null) return;
         ShowTranslationPage("Translate");
-        _translationWorkbench?.Present(text);
+        _translationWorkbench?.Present(text, preserveExistingWhenEmpty);
     }
 
     private void ShowTranslationSettings()

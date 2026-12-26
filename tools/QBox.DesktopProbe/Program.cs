@@ -21,6 +21,7 @@ internal static class Program
         AppContext.SetSwitch("Switch.System.Windows.Controls.Text.UseAdornerForTextboxSelectionRendering", false);
         if (args is ["--notes-editor-only"]) return NotesEditorProbe.Run();
         if (args is ["--clipboard-paste-only"]) return ClipboardPasteProbe.Run();
+        if (args is ["--r4-r6-only"]) return UnifiedInteractionsProbe.Run();
         if (args.Length == 3 && args[0] == "--clipboard-exit-child") return ClipboardPasteProbe.RunExitChild(args[1], args[2]);
         if (args.Length >= 1 && args[0] == "--jianguoyun-p0-probe") return QBox.DesktopProbe.JianguoyunP0Probe.RunAsync(args[1..]).GetAwaiter().GetResult();
         if (args is ["--stage1-crash-probe"]) return QBox.DesktopProbe.Stage1CrashProbe.RunParent();
