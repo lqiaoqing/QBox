@@ -193,6 +193,11 @@ internal static class CoreChecks
             True(!SearchResultActivation.CanActivateDisplayed(false, false, false, false, "1", "1", 1, 1));
             True(!SearchResultActivation.CanActivateDisplayed(false, false, false, true, "", "", 1, 1));
             True(!SearchResultActivation.CanActivateDisplayed(false, false, false, true, "1", "1", 1, 2));
+            // R6：非文件来源允许空查询及文件索引加载中执行当前结果，仍拒绝版本不匹配与查询不一致
+            True(SearchResultActivation.CanActivateDisplayed(false, false, false, true, "", "", 1, 1, allowEmptyQuery: true, requiresIndexReady: false));
+            True(SearchResultActivation.CanActivateDisplayed(true, false, false, true, "tr", "tr", 1, 1, allowEmptyQuery: true, requiresIndexReady: false));
+            True(!SearchResultActivation.CanActivateDisplayed(true, false, false, true, "tr", "tr", 1, 2, allowEmptyQuery: true, requiresIndexReady: false));
+            True(!SearchResultActivation.CanActivateDisplayed(true, false, false, true, "", "tr", 1, 1, allowEmptyQuery: true, requiresIndexReady: false));
             True(SearchResultActivation.ShouldOpenOnRelease(true, 1, false, true, 0, 0, 4, 4));
             True(!SearchResultActivation.ShouldOpenOnRelease(true, 2, false, true, 0, 0, 4, 4));
             True(!SearchResultActivation.ShouldOpenOnRelease(true, 1, true, true, 0, 0, 4, 4));

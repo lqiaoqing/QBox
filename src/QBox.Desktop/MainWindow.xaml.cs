@@ -985,8 +985,13 @@ public partial class MainWindow : Window
     }
 
     // 切换分类时保留原预览，直到新结果就绪；期间不能打开上一个分类中的条目。
-    private bool CurrentResults => _category == _displayedCategory && SearchResultActivation.CanActivateDisplayed(
-        _loading, _searching, _silentRefresh, Results.IsEnabled, _resultQuery, QueryBox.Text, _resultVersion, _inputVersion);
+    private bool CurrentResults =>
+        _searchSource == _resultSource &&
+        (_searchSource != SearchSourceKind.FilesAndApps || _category == _displayedCategory) &&
+        SearchResultActivation.CanActivateDisplayed(
+            _loading, _searching, _silentRefresh, Results.IsEnabled, _resultQuery, QueryBox.Text, _resultVersion, _inputVersion,
+            allowEmptyQuery: _searchSource != SearchSourceKind.FilesAndApps,
+            requiresIndexReady: _searchSource == SearchSourceKind.FilesAndApps);
     private async Task OpenAsync(int index)
     {
         if (_opening || !CurrentResults || (uint)index >= _rows.Length) return;

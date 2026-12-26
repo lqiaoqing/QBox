@@ -11,11 +11,31 @@ public static class SearchResultActivation
         string displayedQuery,
         string queryText,
         long resultVersion,
-        long inputVersion)
+        long inputVersion) =>
+        CanActivateDisplayed(loading, searching, silentRefresh, resultsDisplayed,
+            displayedQuery, queryText, resultVersion, inputVersion,
+            allowEmptyQuery: false, requiresIndexReady: true);
+
+    /// <summary>
+    /// 按来源能力统一判断当前展示结果是否允许执行；仅文件来源强制要求索引就绪且关键词非空。
+    /// </summary>
+    public static bool CanActivateDisplayed(
+        bool loading,
+        bool searching,
+        bool silentRefresh,
+        bool resultsDisplayed,
+        string displayedQuery,
+        string queryText,
+        long resultVersion,
+        long inputVersion,
+        bool allowEmptyQuery,
+        bool requiresIndexReady)
     {
         ArgumentNullException.ThrowIfNull(displayedQuery);
         ArgumentNullException.ThrowIfNull(queryText);
-        if (loading || !resultsDisplayed || displayedQuery.Length == 0 || displayedQuery != queryText)
+        if ((requiresIndexReady && loading) || !resultsDisplayed ||
+            (!allowEmptyQuery && displayedQuery.Length == 0) ||
+            displayedQuery != queryText)
             return false;
         if (!searching) return resultVersion == inputVersion;
         return silentRefresh;
