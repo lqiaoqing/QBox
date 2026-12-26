@@ -567,7 +567,9 @@ internal static class ClipboardChecks
 
             // 失败时不调用 AdvanceOnSuccess，当前位置保持不变
             Equal("sn", queue.CurrentEntryId);
-            Equal("SN-001|IMEI-002|ICCID-003", queue.BuildMergedText(id => texts[id], "|"));
+            var (initialMerged, initialSkipped) = queue.InspectMerge(id => texts[id], "|");
+            Equal("SN-001|IMEI-002|ICCID-003", initialMerged);
+            Equal(0, initialSkipped.Length);
 
             // 切换为按复制时间顺序
             queue.SetOrderMode(ClipboardQueueOrderMode.CopyTimeOrder, id => timestamps[id]);

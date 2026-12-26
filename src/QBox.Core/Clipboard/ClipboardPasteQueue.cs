@@ -16,15 +16,13 @@ public sealed class ClipboardPasteQueue
 {
     private readonly List<string> _selectionOrder = [];
     private readonly List<string> _activeOrder = [];
-    private int _currentIndex;
     private ClipboardQueueOrderMode _orderMode = ClipboardQueueOrderMode.SelectionOrder;
 
     public IReadOnlyList<string> EntryIds => _activeOrder;
-    public int CurrentIndex => _currentIndex;
     public ClipboardQueueOrderMode OrderMode => _orderMode;
-    public bool IsActive => _activeOrder.Count > 0 && _currentIndex < _activeOrder.Count;
-    public int RemainingCount => IsActive ? _activeOrder.Count - _currentIndex : 0;
-    public string? CurrentEntryId => IsActive ? _activeOrder[_currentIndex] : null;
+    public bool IsActive => _activeOrder.Count > 0;
+    public int RemainingCount => _activeOrder.Count;
+    public string? CurrentEntryId => _activeOrder.Count > 0 ? _activeOrder[0] : null;
 
     public bool Contains(string entryId) =>
         !string.IsNullOrEmpty(entryId) && _selectionOrder.Contains(entryId, StringComparer.Ordinal);
@@ -60,22 +58,16 @@ public sealed class ClipboardPasteQueue
 
     private void RemoveCurrentAndAdvance()
     {
-        if (!IsActive) return;
-        var doneId = _activeOrder[_currentIndex];
-        _activeOrder.RemoveAt(_currentIndex);
+        if (_activeOrder.Count == 0) return;
+        var doneId = _activeOrder[0];
+        _activeOrder.RemoveAt(0);
         _selectionOrder.Remove(doneId);
-        if (_activeOrder.Count == 0 || _currentIndex >= _activeOrder.Count)
-        {
-            if (_activeOrder.Count == 0) Clear();
-            else _currentIndex = 0;
-        }
     }
 
     public void Clear()
     {
         _selectionOrder.Clear();
         _activeOrder.Clear();
-        _currentIndex = 0;
     }
 
     /// <summary>
@@ -85,11 +77,10 @@ public sealed class ClipboardPasteQueue
     {
         ArgumentNullException.ThrowIfNull(readText);
         var sep = separator ?? Environment.NewLine;
-        var parts = new List<string>(_activeOrder.Count - _currentIndex);
+        var parts = new List<string>(_activeOrder.Count);
         var skipped = new List<string>();
-        for (var i = _currentIndex; i < _activeOrder.Count; i++)
+        foreach (var id in _activeOrder)
         {
-            var id = _activeOrder[i];
             var text = readText(id);
             if (!string.IsNullOrEmpty(text)) parts.Add(text);
             else skipped.Add(id);
@@ -97,34 +88,12 @@ public sealed class ClipboardPasteQueue
         return (string.Join(sep, parts), skipped.ToArray());
     }
 
-    public string BuildMergedText(Func<string, string?> readText, string separator) =>
-        InspectMerge(readText, separator).MergedText;
-
     private void RebuildOrder(Func<string, DateTimeOffset>? getTimestamp)
     {
-        var currentId = CurrentEntryId;
         _activeOrder.Clear();
         if (_orderMode == ClipboardQueueOrderMode.CopyTimeOrder && getTimestamp != null)
-        {
             _activeOrder.AddRange(_selectionOrder.OrderBy(getTimestamp));
-        }
         else
-        {
             _activeOrder.AddRange(_selectionOrder);
-        }
-
-        if (_activeOrder.Count == 0 || _currentIndex == 0)
-        {
-            _currentIndex = 0;
-        }
-        else if (currentId != null)
-        {
-            var idx = _activeOrder.IndexOf(currentId);
-            _currentIndex = idx >= 0 ? idx : 0;
-        }
-        else
-        {
-            _currentIndex = 0;
-        }
     }
 }

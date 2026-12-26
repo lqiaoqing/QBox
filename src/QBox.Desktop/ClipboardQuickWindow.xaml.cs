@@ -607,11 +607,10 @@ public partial class ClipboardQuickWindow : Window
             QueueBar.Visibility = Visibility.Visible;
             return;
         }
-        var total = _pasteQueue.EntryIds.Count;
-        var done = _pasteQueue.CurrentIndex;
+        var remaining = _pasteQueue.RemainingCount;
         var next = _pasteQueue.CurrentEntryId != null ? _service.Store.FindById(_pasteQueue.CurrentEntryId) : null;
         var nextLabel = next?.Summary ?? "（条目已删除）";
-        QueueStatusText.Text = $"队列 {done + 1}/{total} · 下一项：{nextLabel}";
+        QueueStatusText.Text = $"剩余 {remaining} 项 · 下一项：{nextLabel}";
         QueueBar.Visibility = Visibility.Visible;
     }
 
