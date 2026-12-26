@@ -1,5 +1,21 @@
 # 版本说明
 
+## 2.5.5（三批整改候选版：R1–R6、S1–S3 · 不含 Rust 引擎）
+
+- **第一批 · 数据可靠性（R1–R3）**：
+  - **R1**：`ClipboardService.FlushSave` 返回显式 `ClipboardSaveResult`（`Committed/Pending/Failed`）；`ExportArchiveAsync`/`ImportArchiveAsync` 与统一备份导出在未提交或已选模块缺失时立即中止并保住旧包字节不变（含锁定 `index.json` 与缺失模块回归）。
+  - **R2**：新增 `LocalHistoryDeleteStatus` 与 `NotePermanentDeleteResult`，单删/批删跨 SQLite、旧同步和离线后端统一区分已完成、待清理与失败/状态变化；`GetLocalCardRevisions`/`RestoreLocalRevisionAsNewCard` 禁止从已删或待清理历史恢复新卡。
+  - **R3**：所有主动退出与更新入口统一经过 `RequestQuitAsync` + `PrepareShutdownAsync`，停止接收新采集并确认最后一条已落盘后才释放不可逆资源；超时/失败支持继续等待或取消并恢复监听（含真实子进程超 5 秒阻塞退出验证）。
+- **第二批 · 真实操作恢复（R4–R6）**：
+  - **R4**：修复 `OpenTranslationWorkbench` 漏传 `preserveExistingWhenEmpty` 导致工作台草稿丢失；`SelectionGrabResult` 新增 `ClipboardRestored`，取词成功但原剪贴板恢复失败时准确提示且不覆盖新内容。
+  - **R5**：剪贴板队列切换目标重唤统一走 `UpdateQueueBar()`，使「继续队列」按钮立即可见；继续仅重绑新目标而不直接发项。
+  - **R6**：`SearchResultActivation` 按来源区分空查询与索引就绪条件，非文件来源空查询及索引加载期均可正常执行当前项，文件来源原有保护完整保留。
+- **第三批 · 限定范围精简（S1–S3）**：
+  - **S1**：移除 `ClipboardPasteQueue` 中已失效的 `_currentIndex` 游标与 `BuildMergedText` 包装，统一使用剩余项列表与 `InspectMerge`。
+  - **S2**：移除无调用的 `TogglePinToolCommand`（保留旧 `PinnedToolCommands` 读取兼容）与 `StorageUsageAnalyzer` 遗留删除 API，改为纯只读并支持 `logs/` 目录与根目录 `errors.log` 并存汇总。
+  - **S3**：`HotkeyOverviewEntry` 新增稳定键 `TargetGroupKey`，热键总览按稳定键直达分组并自动刷新，移除冗余手动「刷新状态」按钮。
+- **打包说明**：本版明确**不包含 Rust 引擎（`qbox_engine.dll`）**，使用 `-SkipRust` 构建。
+
 ## 2.5.4（实测发现的两个 Win32 剪贴板关键修复 · 不含 Rust 引擎）
 
 - **修复真实粘贴 100% 误报 `ClipboardChanged`**：`NativeClipboard.TryWriteText` 与 `WriteEntry` 此前在 `CloseClipboard()` 前读取剪贴板序列号，而 Windows 在释放剪贴板锁时会合成 `CF_TEXT`/`CF_OEMTEXT`/`CF_LOCALE` 并递增序列号，导致粘贴前校验必然失效。现统一移至 `CloseClipboard()` 后读取最终序列号（真实双接收框实测：`SN-001IMEI-002ICCID-003` 全中，序列号冲突拦截使第二窗口实收为空）。
