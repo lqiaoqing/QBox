@@ -19,7 +19,8 @@ internal sealed record HotkeyOverviewEntry(
     bool Enabled,
     bool Registered,
     string StatusDetail,
-    bool HasConflict = false);
+    bool HasConflict = false,
+    string? TargetGroupKey = null);
 
 /// <summary>
 /// 全局快捷键注册（RegisterHotKey）与轮盘输入协调器的界面入口；
@@ -271,7 +272,7 @@ internal sealed class HotkeyRegistration : IDisposable
     /// </summary>
     public IReadOnlyList<HotkeyOverviewEntry> GetOverview(DesktopSettings settings)
     {
-        HotkeyOverviewEntry Slot(string action, string setting, string display, int slotIndex, string triggerType = "系统热键")
+        HotkeyOverviewEntry Slot(string action, string setting, string display, int slotIndex, string triggerType = "系统热键", string? targetGroupKey = null)
         {
             var enabled = !string.IsNullOrWhiteSpace(setting);
             var err = _slotErrors[slotIndex];
@@ -289,18 +290,18 @@ internal sealed class HotkeyRegistration : IDisposable
                             : reg
                                 ? "已生效"
                                 : "未注册";
-            return new HotkeyOverviewEntry(action, enabled ? display : "已禁用", "全局", triggerType, enabled, reg && !conflict, status, conflict);
+            return new HotkeyOverviewEntry(action, enabled ? display : "已禁用", "全局", triggerType, enabled, reg && !conflict, status, conflict, targetGroupKey);
         }
 
         var list = new List<HotkeyOverviewEntry>(16)
         {
-            Slot("搜索唤起", settings.Hotkey, Display, 0, settings.Hotkey == "DoubleCtrl" ? "双击修饰键" : "系统热键"),
-            Slot("剪贴板历史", settings.ClipboardHotkey, ClipboardDisplay, 1),
-            Slot("屏幕截图", settings.CaptureHotkey, CaptureDisplay, 2),
-            Slot("剪贴板贴图", settings.PinClipboardHotkey, PinClipboardDisplay, 3),
-            Slot("划词翻译", settings.TranslateHotkey, TranslateDisplay, 4),
-            Slot("桌面整理切换", DesktopBoxesSetting, FormatClipboardDisplay(DesktopBoxesSetting), 5),
-            Slot("速记窗口", settings.NotesHotkey, NotesDisplay, 6),
+            Slot("搜索唤起", settings.Hotkey, Display, 0, settings.Hotkey == "DoubleCtrl" ? "双击修饰键" : "系统热键", "search.hotkeys"),
+            Slot("剪贴板历史", settings.ClipboardHotkey, ClipboardDisplay, 1, targetGroupKey: "clipboard.hotkeys"),
+            Slot("屏幕截图", settings.CaptureHotkey, CaptureDisplay, 2, targetGroupKey: "capture.hotkeys"),
+            Slot("剪贴板贴图", settings.PinClipboardHotkey, PinClipboardDisplay, 3, targetGroupKey: "capture.hotkeys"),
+            Slot("划词翻译", settings.TranslateHotkey, TranslateDisplay, 4, targetGroupKey: "translation.hotkeys"),
+            Slot("桌面整理切换", DesktopBoxesSetting, FormatClipboardDisplay(DesktopBoxesSetting), 5, targetGroupKey: "desktop.hotkeys"),
+            Slot("速记窗口", settings.NotesHotkey, NotesDisplay, 6, targetGroupKey: "notes.sync"),
             new(
                 "快捷轮盘",
                 settings.RadialMenuEnabled ? $"长按 {settings.RadialMenuControlKey}（{settings.RadialMenuHoldMilliseconds}ms）" : "已禁用",
@@ -308,7 +309,8 @@ internal sealed class HotkeyRegistration : IDisposable
                 "长按手势",
                 settings.RadialMenuEnabled,
                 settings.RadialMenuEnabled && !RightTakeoverPaused,
-                !settings.RadialMenuEnabled ? "已禁用" : (RightTakeoverPaused ? (RightPauseNotice ?? "已暂停") : "已启用")),
+                !settings.RadialMenuEnabled ? "已禁用" : (RightTakeoverPaused ? (RightPauseNotice ?? "已暂停") : "已启用"),
+                TargetGroupKey: "general.radial"),
             new(
                 "文件对话框快速跳转",
                 settings.DialogJumpEnabled ? FormatClipboardDisplay(settings.DialogJumpHotkey) : "已禁用",
@@ -316,7 +318,8 @@ internal sealed class HotkeyRegistration : IDisposable
                 "窗口内热键",
                 settings.DialogJumpEnabled,
                 settings.DialogJumpEnabled,
-                settings.DialogJumpEnabled ? "仅在打开/另存为对话框生效" : "已禁用"),
+                settings.DialogJumpEnabled ? "仅在打开/另存为对话框生效" : "已禁用",
+                TargetGroupKey: "search.dialogjump"),
             new("结果操作面板", "Ctrl + K", "搜索窗口", "窗口内快捷键", true, true, "按能力展示打开、定位、终端、编辑器等动作"),
             new("切换文件预览", "F4", "搜索窗口", "窗口内快捷键", true, true, "切换右侧预览面板"),
             new("复制路径/入口", "Ctrl + Shift + C", "搜索窗口", "窗口内快捷键", true, true, "复制当前选中项路径或应用入口"),

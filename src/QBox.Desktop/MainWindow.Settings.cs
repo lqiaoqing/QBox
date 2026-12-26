@@ -449,21 +449,20 @@ public partial class MainWindow
                 row.Children.Add(bindingText);
                 row.Children.Add(scopeText);
                 row.Children.Add(statusText);
-                (SettingsCategory, string)? jumpTarget = entry.Action switch
+                if (!string.IsNullOrEmpty(entry.TargetGroupKey))
                 {
-                    var a when a.Contains("搜索唤起") => (SettingsCategory.Search, "search.hotkeys"),
-                    var a when a.Contains("剪贴板历史") => (SettingsCategory.Clipboard, "clipboard.hotkeys"),
-                    var a when a.Contains("屏幕截图") || a.Contains("剪贴板贴图") => (SettingsCategory.Capture, "capture.hotkeys"),
-                    var a when a.Contains("划词翻译") => (SettingsCategory.Translation, "translation.hotkeys"),
-                    var a when a.Contains("速记窗口") => (SettingsCategory.Notes, "notes.sync"),
-                    var a when a.Contains("桌面整理") => (SettingsCategory.Desktop, "desktop.hotkeys"),
-                    var a when a.Contains("快捷轮盘") => (SettingsCategory.General, "general.radial"),
-                    var a when a.Contains("文件对话框") => (SettingsCategory.Search, "search.dialogjump"),
-                    _ => null
-                };
-                if (jumpTarget is { } jt)
-                {
-                    var jumpBtn = Button("前往设置", (_, _) => _navigateSettingsGroup?.Invoke(jt.Item1, jt.Item2));
+                    var targetKey = entry.TargetGroupKey;
+                    var targetCategory = targetKey switch
+                    {
+                        "search.hotkeys" or "search.dialogjump" => SettingsCategory.Search,
+                        "clipboard.hotkeys" => SettingsCategory.Clipboard,
+                        "capture.hotkeys" => SettingsCategory.Capture,
+                        "translation.hotkeys" => SettingsCategory.Translation,
+                        "notes.sync" => SettingsCategory.Notes,
+                        "desktop.hotkeys" => SettingsCategory.Desktop,
+                        _ => SettingsCategory.General
+                    };
+                    var jumpBtn = Button("前往设置", (_, _) => _navigateSettingsGroup?.Invoke(targetCategory, targetKey));
                     jumpBtn.FontSize = 11;
                     jumpBtn.Padding = new Thickness(7, 2, 7, 2);
                     jumpBtn.Margin = new Thickness(8, 0, 0, 0);
@@ -476,7 +475,6 @@ public partial class MainWindow
         _refreshHotkeyOverview = RenderHotkeyOverview;
         RenderHotkeyOverview();
         var hkActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        hkActions.Children.Add(Button("刷新状态", (_, _) => RenderHotkeyOverview()));
         hkActions.Children.Add(Button("恢复默认热键", (_, _) =>
         {
             _hotkey?.Set(DesktopDefaults.Hotkey);
