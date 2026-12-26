@@ -1150,8 +1150,11 @@ internal sealed class NotesWorkbenchView : UserControl
             "确认清空",
             danger: true);
         if (!ok) return;
-        var count = _service.EmptyTrash();
-        ShowStatus($"已彻底清空回收站中的 {count} 张卡片");
+        var res = _service.EmptyTrashWithResult();
+        if (res.PendingCleanupCount == 0 && res.FailedOrChangedCount == 0)
+            ShowStatus($"已彻底清空回收站中的 {res.CompletedCount} 张卡片");
+        else
+            ShowStatus($"清空结果：完成 {res.CompletedCount}，待清理 {res.PendingCleanupCount}，失败/状态变化 {res.FailedOrChangedCount}（待清理项将在下次启动重试）。");
     }
 
     private void UpdateBatchButtons()

@@ -163,5 +163,62 @@ internal static class LocalNoteHistoryChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("清空回收站区分已完成与待清理且禁止凭旧 ID 读取待清理历史 (R2)", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-note-r2-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var store = new NotesStore(root);
+                store.Load();
+                var history = new LocalNoteHistoryStore(root);
+                var sharedPng = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 41, 42, 43, 44 };
+                var exclusivePng = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 51, 52, 53, 54 };
+                var sharedRel = store.SaveAttachment(sharedPng, ".png");
+                var exclusiveRel = store.SaveAttachment(exclusivePng, ".png");
+                var sharedFull = Path.Combine(root, sharedRel.Replace('/', Path.DirectorySeparatorChar));
+                var exclusiveFull = Path.Combine(root, exclusiveRel.Replace('/', Path.DirectorySeparatorChar));
+
+                var cardA = store.Create("R2-A-V1", "测试", [sharedRel, exclusiveRel]);
+                True(history.RecordIfChanged(cardA));
+                cardA = store.Update(cardA.Id, "R2-A-V2", [sharedRel, exclusiveRel])!;
+                True(history.RecordIfChanged(cardA));
+                var cardB = store.Create("R2-B-V1", "测试", []);
+                True(history.RecordIfChanged(cardB));
+                var cardC = store.Create("R2-C-SHARED", "测试", [sharedRel]);
+                True(history.RecordIfChanged(cardC));
+
+                True(store.MoveToTrash(cardA.Id) != null);
+                True(store.MoveToTrash(cardB.Id) != null);
+
+                var histA = Path.Combine(history.HistoryDirectory, cardA.Id + ".json");
+                using (var readLock = new FileStream(histA, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var result = store.EmptyTrashWithResult();
+                    Equal(2, result.RequestedCount);
+                    Equal(1, result.CompletedCount);
+                    Equal(1, result.PendingCleanupCount);
+                    Equal(0, result.FailedOrChangedCount);
+
+                    // 关键断言：A 已进入待清理队列，旧 ID 不得再通过 GetRevisions 读回！
+                    Equal(0, history.GetRevisions(cardA.Id).Count);
+                    Equal(0, history.GetRevisions(cardB.Id).Count);
+                    True(File.Exists(sharedFull));
+                }
+
+                // 解锁重开后 A 的历史与独占图彻底消失，C 与共享图完好
+                var reopened = new NotesStore(root);
+                reopened.Load();
+                True(!File.Exists(histA));
+                True(!File.Exists(exclusiveFull));
+                True(File.Exists(sharedFull));
+                True(reopened.GetById(cardC.Id) != null);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

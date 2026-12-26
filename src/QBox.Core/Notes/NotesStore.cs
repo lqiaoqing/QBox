@@ -9,6 +9,16 @@ namespace QBox.Core.Notes;
 /// <summary>
 /// 管理卡片流速记的本地持久化、检索排序、回收站软删除、图片去重附件与碎片合并。
 /// </summary>
+/// <summary>
+/// 永久删除与清空回收站的结果汇总：Completed + PendingCleanup + FailedOrChanged 恒等于 RequestedCount。
+/// </summary>
+public sealed record NotePermanentDeleteResult(
+    int RequestedCount,
+    int CompletedCount,
+    int PendingCleanupCount,
+    int FailedOrChangedCount,
+    string? Detail = null);
+
 public sealed class NotesStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -492,42 +502,57 @@ public sealed class NotesStore
     /// </summary>
     public bool DeletePermanently(string id) => DeletePermanently(id, requireTrashed: false);
 
-    public bool DeletePermanently(string id, bool requireTrashed)
+    public bool DeletePermanently(string id, bool requireTrashed) =>
+        DeletePermanentlyWithResult(id, requireTrashed).CompletedCount == 1;
+
+    public NotePermanentDeleteResult DeletePermanentlyWithResult(string id, bool requireTrashed = true)
     {
         lock (_gate)
         {
             var index = _cards.FindIndex(item => item.Id == id);
-            if (index < 0) return false;
+            if (index < 0) return new(1, 0, 0, 1, "卡片不存在");
             var removed = _cards[index];
-            if (requireTrashed && !removed.IsDeleted) return false;
+            if (requireTrashed && !removed.IsDeleted) return new(1, 0, 0, 1, "卡片已不在回收站");
             _cards.RemoveAt(index);
             var mdPath = ResolveMarkdownPath(removed);
             if (File.Exists(mdPath)) File.Delete(mdPath);
             SaveIndexLocked();
             // 先移除被永久删除卡片的本地修订历史，再执行孤儿附件清理以回收其独占图片。
-            var historyPurged = new LocalNoteHistoryStore(_directory).TryDeleteCardHistory(id, out _);
+            var status = new LocalNoteHistoryStore(_directory).DeleteCardHistoryWithStatus(id, out var err);
             CleanupOrphanAssetsLocked();
-            return historyPurged;
+            return status switch
+            {
+                LocalHistoryDeleteStatus.Deleted => new(1, 1, 0, 0),
+                LocalHistoryDeleteStatus.PendingCleanup => new(1, 0, 1, 0, err),
+                _ => new(1, 0, 0, 1, err)
+            };
         }
     }
 
-    public int EmptyTrash()
+    public int EmptyTrash() => EmptyTrashWithResult().CompletedCount;
+
+    public NotePermanentDeleteResult EmptyTrashWithResult()
     {
         lock (_gate)
         {
             var trashed = _cards.Where(c => c.IsDeleted).ToArray();
-            if (trashed.Length == 0) return 0;
+            if (trashed.Length == 0) return new(0, 0, 0, 0);
             _cards.RemoveAll(c => c.IsDeleted);
             var history = new LocalNoteHistoryStore(_directory);
+            int completed = 0, pending = 0, failed = 0;
+            string? firstError = null;
             foreach (var card in trashed)
             {
                 var mdPath = ResolveMarkdownPath(card);
                 if (File.Exists(mdPath)) File.Delete(mdPath);
-                _ = history.TryDeleteCardHistory(card.Id, out _);
+                var status = history.DeleteCardHistoryWithStatus(card.Id, out var err);
+                if (status == LocalHistoryDeleteStatus.Deleted) completed++;
+                else if (status == LocalHistoryDeleteStatus.PendingCleanup) { pending++; firstError ??= err; }
+                else { failed++; firstError ??= err; }
             }
             SaveIndexLocked();
             CleanupOrphanAssetsLocked();
-            return trashed.Length;
+            return new(trashed.Length, completed, pending, failed, firstError);
         }
     }
 

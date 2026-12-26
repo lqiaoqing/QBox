@@ -167,14 +167,26 @@ internal sealed class NotesService
 
     private LocalNoteHistoryStore LocalHistory => new(StorageDirectory);
 
-    public IReadOnlyList<NoteLocalRevision> GetLocalCardRevisions(string cardId) =>
-        LocalHistory.GetRevisions(cardId);
+    public IReadOnlyList<NoteLocalRevision> GetLocalCardRevisions(string cardId)
+    {
+        if (string.IsNullOrWhiteSpace(cardId)) return [];
+        var exists = _sqlite != null ? _sqlite.GetById(cardId) != null : _store.GetById(cardId) != null;
+        if (!exists || LocalHistory.IsPendingPurge(cardId)) return [];
+        return LocalHistory.GetRevisions(cardId);
+    }
 
     /// <summary>
     /// 从离线本地修订恢复为新卡，保留当前版本不变，并在附件缺失时明确提示数量。
+    /// 若源卡已永久删除或处于待清理状态，则拒绝恢复。
     /// </summary>
     public NoteCard? RestoreLocalRevisionAsNewCard(string cardId, string revisionId, out string message)
     {
+        var exists = _sqlite != null ? _sqlite.GetById(cardId) != null : _store.GetById(cardId) != null;
+        if (!exists || LocalHistory.IsPendingPurge(cardId))
+        {
+            message = "该卡片已永久删除，无法从历史恢复。";
+            return null;
+        }
         var rev = LocalHistory.GetRevisions(cardId).FirstOrDefault(r => r.RevisionId == revisionId);
         if (rev == null)
         {
@@ -898,44 +910,58 @@ internal sealed class NotesService
         return card;
     }
 
-    public bool DeletePermanently(string id)
+    public bool DeletePermanently(string id) => DeletePermanentlyWithResult(id).CompletedCount == 1;
+
+    public NotePermanentDeleteResult DeletePermanentlyWithResult(string id)
     {
         EnsureWritable();
         if (_sqlite != null)
         {
             var existing = _sqlite.GetById(id);
-            if (existing == null || !existing.IsDeleted) return false;
+            if (existing == null || !existing.IsDeleted) return new(1, 0, 0, 1, "卡片已不在回收站");
             // 取最近已发布修订作为父节点（合并掉未发布的 Trash/Put，确保其他设备快进删除不产生冲突）。
             var publishedTips = _sqlite.GetLastPublishedTipIds(id);
             _sqlite.ExecuteCommand(new NoteWriteCommand(Guid.NewGuid().ToString("N"), NoteCommandKind.RemoveCard, id, publishedTips, null, null, SyncRevisionKind.Remove, DateTimeOffset.UtcNow));
             _sqlite.PurgeCardLocalContentAndQueueCloudCleanup(id);
-            var historyPurged = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
+            var status = LocalHistory.DeleteCardHistoryWithStatus(id, out var err);
             NotifyChanged();
-            return historyPurged;
+            return status switch
+            {
+                LocalHistoryDeleteStatus.Deleted => new(1, 1, 0, 0),
+                LocalHistoryDeleteStatus.PendingCleanup => new(1, 0, 1, 0, err),
+                _ => new(1, 0, 0, 1, err)
+            };
         }
         if (IsSyncEnabled)
         {
             var existing = _store.GetById(id);
-            if (existing == null || !existing.IsDeleted) return false;
+            if (existing == null || !existing.IsDeleted) return new(1, 0, 0, 1, "卡片已不在回收站");
             var tips = _sync?.GetCurrentTipIds(id);
             _store.RemoveCardMarkerFromSync(id);
-            var historyPurged = new LocalNoteHistoryStore(StorageDirectory).TryDeleteCardHistory(id, out _);
+            var status = LocalHistory.DeleteCardHistoryWithStatus(id, out var err);
             _sync?.RecordLocalCardChange(existing with { IsDeleted = true }, SyncRevisionKind.Remove, tips);
             NotifyChanged();
-            return historyPurged;
+            return status switch
+            {
+                LocalHistoryDeleteStatus.Deleted => new(1, 1, 0, 0),
+                LocalHistoryDeleteStatus.PendingCleanup => new(1, 0, 1, 0, err),
+                _ => new(1, 0, 0, 1, err)
+            };
         }
-        var ok = _store.DeletePermanently(id, requireTrashed: true);
+        var res = _store.DeletePermanentlyWithResult(id, requireTrashed: true);
         NotifyChanged();
-        return ok;
+        return res;
     }
 
-    public int EmptyTrash()
+    public int EmptyTrash() => EmptyTrashWithResult().CompletedCount;
+
+    public NotePermanentDeleteResult EmptyTrashWithResult()
     {
         EnsureWritable();
         if (_sqlite != null)
         {
             var trashed = _sqlite.Query(new NoteQuery(Filter: NoteFilterKind.Trash));
-            if (trashed.Length == 0) return 0;
+            if (trashed.Length == 0) return new(0, 0, 0, 0);
             var batchId = Guid.NewGuid().ToString("N");
             var now = DateTimeOffset.UtcNow;
             var commands = trashed.Select(card =>
@@ -944,34 +970,44 @@ internal sealed class NotesService
                 return new NoteWriteCommand($"{batchId}:{card.Id}", NoteCommandKind.RemoveCard, card.Id, publishedTips, null, null, SyncRevisionKind.Remove, now);
             }).ToArray();
             _sqlite.ExecuteBatch(commands);
-            var history = new LocalNoteHistoryStore(StorageDirectory);
+            var history = LocalHistory;
+            int completed = 0, pending = 0, failed = 0;
+            string? firstError = null;
             foreach (var card in trashed)
             {
                 _sqlite.PurgeCardLocalContentAndQueueCloudCleanup(card.Id);
-                _ = history.TryDeleteCardHistory(card.Id, out _);
+                var status = history.DeleteCardHistoryWithStatus(card.Id, out var err);
+                if (status == LocalHistoryDeleteStatus.Deleted) completed++;
+                else if (status == LocalHistoryDeleteStatus.PendingCleanup) { pending++; firstError ??= err; }
+                else { failed++; firstError ??= err; }
             }
             NotifyChanged();
-            return commands.Length;
+            return new(trashed.Length, completed, pending, failed, firstError);
         }
         if (IsSyncEnabled)
         {
             var trashed = _store.Query(new NoteQuery(Filter: NoteFilterKind.Trash));
-            if (trashed.Length == 0) return 0;
+            if (trashed.Length == 0) return new(0, 0, 0, 0);
             var opId = Guid.NewGuid().ToString("N");
-            var history = new LocalNoteHistoryStore(StorageDirectory);
+            var history = LocalHistory;
+            int completed = 0, pending = 0, failed = 0;
+            string? firstError = null;
             foreach (var card in trashed)
             {
                 var tips = _sync?.GetCurrentTipIds(card.Id);
                 _store.RemoveCardMarkerFromSync(card.Id);
-                _ = history.TryDeleteCardHistory(card.Id, out _);
+                var status = history.DeleteCardHistoryWithStatus(card.Id, out var err);
+                if (status == LocalHistoryDeleteStatus.Deleted) completed++;
+                else if (status == LocalHistoryDeleteStatus.PendingCleanup) { pending++; firstError ??= err; }
+                else { failed++; firstError ??= err; }
                 _sync?.RecordLocalCardChange(card with { IsDeleted = true }, SyncRevisionKind.Remove, tips, $"{opId}:{card.Id}");
             }
             NotifyChanged();
-            return trashed.Length;
+            return new(trashed.Length, completed, pending, failed, firstError);
         }
-        var count = _store.EmptyTrash();
-        if (count > 0) NotifyChanged();
-        return count;
+        var res = _store.EmptyTrashWithResult();
+        NotifyChanged();
+        return res;
     }
 
     public bool TogglePinTag(string tag)

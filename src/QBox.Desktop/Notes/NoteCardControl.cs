@@ -317,8 +317,10 @@ internal sealed class NoteCardControl : Border
             entries.Add(new(null, null, null, IsSeparator: true));
             entries.Add(new("彻底删除", NotesThemeHelpers.TrashGlyph, () =>
             {
-                var purged = service.DeletePermanently(card.Id);
-                onNotify?.Invoke(purged ? "已彻底删除卡片" : "卡片已移出，但本地历史暂被占用，将在下次启动重试清理");
+                var res = service.DeletePermanentlyWithResult(card.Id);
+                if (res.CompletedCount == 1) onNotify?.Invoke("已彻底删除卡片");
+                else if (res.PendingCleanupCount == 1) onNotify?.Invoke("卡片已移出，但本地历史暂被占用，将在下次启动重试清理");
+                else onNotify?.Invoke($"删除未完成：{res.Detail ?? "卡片状态已变化"}");
             }, Danger: true));
         }
         else

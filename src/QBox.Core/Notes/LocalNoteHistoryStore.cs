@@ -15,6 +15,13 @@ public sealed record NoteLocalRevision(
 
 public sealed record NoteRevisionDiff(int AddedLines, int RemovedLines, string Summary);
 
+public enum LocalHistoryDeleteStatus
+{
+    Deleted = 0,
+    PendingCleanup = 1,
+    Failed = 2
+}
+
 /// <summary>
 /// 按卡保存离线本地修订历史（{notesDirectory}/local-history/{cardId}.json），支持对比与恢复为新卡。
 /// </summary>
@@ -71,10 +78,21 @@ public sealed class LocalNoteHistoryStore
         }
     }
 
+    public bool IsPendingPurge(string cardId)
+    {
+        if (string.IsNullOrWhiteSpace(cardId)) return false;
+        lock (_gate) return ReadPendingPurges().Contains(cardId);
+    }
+
     public IReadOnlyList<NoteLocalRevision> GetRevisions(string cardId)
     {
         if (string.IsNullOrWhiteSpace(cardId)) return [];
-        lock (_gate) return ReadList(cardId);
+        lock (_gate)
+        {
+            // 已提交永久删除并登记待清理的卡片，禁止再通过旧 ID 读回历史正文。
+            if (ReadPendingPurges().Contains(cardId)) return [];
+            return ReadList(cardId);
+        }
     }
 
     public HashSet<string> GetAllReferencedAttachments()
@@ -139,33 +157,45 @@ public sealed class LocalNoteHistoryStore
 
     /// <summary>
     /// 永久删除指定卡片的本地历史文件；若文件被占用导致删除失败，则登记到待清理队列供下次启动重试。
+    /// 返回状态明确区分「已删除」「已登记待清理」「连待办都写入失败」。
     /// </summary>
-    public bool TryDeleteCardHistory(string cardId, out string? error)
+    public LocalHistoryDeleteStatus DeleteCardHistoryWithStatus(string cardId, out string? error)
     {
         error = null;
-        if (string.IsNullOrWhiteSpace(cardId)) return true;
+        if (string.IsNullOrWhiteSpace(cardId)) return LocalHistoryDeleteStatus.Deleted;
         lock (_gate)
         {
             var path = PathFor(cardId);
             if (!File.Exists(path))
             {
                 RemovePendingPurge(cardId);
-                return true;
+                return LocalHistoryDeleteStatus.Deleted;
             }
             try
             {
                 File.Delete(path);
                 RemovePendingPurge(cardId);
-                return true;
+                return LocalHistoryDeleteStatus.Deleted;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 error = ex.Message;
-                AddPendingPurge(cardId);
-                return false;
+                try
+                {
+                    AddPendingPurge(cardId);
+                    return LocalHistoryDeleteStatus.PendingCleanup;
+                }
+                catch (Exception pendingEx) when (pendingEx is IOException or UnauthorizedAccessException)
+                {
+                    error = $"{ex.Message}; 待清理队列写入失败: {pendingEx.Message}";
+                    return LocalHistoryDeleteStatus.Failed;
+                }
             }
         }
     }
+
+    public bool TryDeleteCardHistory(string cardId, out string? error) =>
+        DeleteCardHistoryWithStatus(cardId, out error) == LocalHistoryDeleteStatus.Deleted;
 
     /// <summary>
     /// 重试上次因文件占用而未完成的本地历史清理，返回本次成功清理的数量。
