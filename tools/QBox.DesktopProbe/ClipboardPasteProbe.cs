@@ -201,6 +201,42 @@ internal static class ClipboardPasteProbe
             {
                 r3Dir.Delete(recursive: true);
             }
+
+            // R5：队列切换到新目标重唤后，「继续队列」按钮必须立即 Visible，暂停期间不发旧队列项，点击继续只绑定新目标不立即发送
+            var r5Dir = Directory.CreateTempSubdirectory("qbox-r5-");
+            try
+            {
+                using var svc = new ClipboardService(r5Dir.FullName, 100, 30, Dispatcher.CurrentDispatcher, _ => { });
+                var e1 = svc.Store.Add(new ClipboardCapture(ClipboardEntryKind.Text, Text: "SN-R5"))!;
+                var e2 = svc.Store.Add(new ClipboardCapture(ClipboardEntryKind.Text, Text: "IMEI-R5"))!;
+                var e3 = svc.Store.Add(new ClipboardCapture(ClipboardEntryKind.Text, Text: "ICCID-R5"))!;
+                var r5Quick = new ClipboardQuickWindow(svc, (_, _, _) => { }, _ => { });
+                var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var r5Queue = (ClipboardPasteQueue)typeof(ClipboardQuickWindow).GetField("_pasteQueue", flags)!.GetValue(r5Quick)!;
+                r5Queue.ToggleEnqueue(e1.Id);
+                r5Queue.ToggleEnqueue(e2.Id);
+                r5Queue.ToggleEnqueue(e3.Id);
+                typeof(ClipboardQuickWindow).GetField("_queueTargetWindow", flags)!.SetValue(r5Quick, (nint)0x12345);
+                r5Quick.ShowAtTarget();
+
+                var paused = (bool)typeof(ClipboardQuickWindow).GetField("_queuePausedOnTargetChange", flags)!.GetValue(r5Quick)!;
+                var bar = (System.Windows.FrameworkElement)typeof(ClipboardQuickWindow).GetField("QueueBar", flags)!.GetValue(r5Quick)!;
+                var resumeBtn = (System.Windows.Controls.Button)typeof(ClipboardQuickWindow).GetField("QueueResumeBtn", flags)!.GetValue(r5Quick)!;
+                if (!paused || bar.Visibility != System.Windows.Visibility.Visible || resumeBtn.Visibility != System.Windows.Visibility.Visible)
+                    throw new InvalidDataException($"R5 复现失败：paused={paused}, bar={bar.Visibility}, resume={resumeBtn.Visibility}");
+
+                // 点击「继续队列」只解除暂停并绑定新目标，不得直接消费队首
+                typeof(ClipboardQuickWindow).GetMethod("OnQueueResumeNewTarget", flags)!.Invoke(r5Quick, [resumeBtn, new System.Windows.RoutedEventArgs()]);
+                var pausedAfter = (bool)typeof(ClipboardQuickWindow).GetField("_queuePausedOnTargetChange", flags)!.GetValue(r5Quick)!;
+                if (pausedAfter || resumeBtn.Visibility != System.Windows.Visibility.Collapsed || r5Queue.RemainingCount != 3)
+                    throw new InvalidDataException($"R5 恢复状态异常：paused={pausedAfter}, resume={resumeBtn.Visibility}, remaining={r5Queue.RemainingCount}");
+                r5Quick.ShutdownClose();
+                Console.WriteLine("Clipboard queue target-change resume button probe passed (R5)");
+            }
+            finally
+            {
+                r5Dir.Delete(recursive: true);
+            }
             return 0;
         }
         finally

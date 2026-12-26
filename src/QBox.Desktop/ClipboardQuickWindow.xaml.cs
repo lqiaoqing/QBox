@@ -80,8 +80,7 @@ public partial class ClipboardQuickWindow : Window
         FilterAll.IsChecked = true;
         _selectedId = null;
         RefreshList();
-        if (_queuePausedOnTargetChange)
-            QueueStatusText.Text = "目标窗口已切换，队列已暂停（点击「继续队列」或按 Esc 清空）";
+        UpdateQueueBar();
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
         PositionWindow(hwnd, cursor);
         Show();
@@ -601,12 +600,18 @@ public partial class ClipboardQuickWindow : Window
             return;
         }
         QueueResumeBtn.Visibility = _queuePausedOnTargetChange ? Visibility.Visible : Visibility.Collapsed;
+        QueueOrderBtn.Content = _pasteQueue.OrderMode == ClipboardQueueOrderMode.SelectionOrder ? "按选择" : "按时间";
+        if (_queuePausedOnTargetChange)
+        {
+            QueueStatusText.Text = $"目标窗口已切换，队列已暂停（剩余 {_pasteQueue.RemainingCount} 项）";
+            QueueBar.Visibility = Visibility.Visible;
+            return;
+        }
         var total = _pasteQueue.EntryIds.Count;
         var done = _pasteQueue.CurrentIndex;
         var next = _pasteQueue.CurrentEntryId != null ? _service.Store.FindById(_pasteQueue.CurrentEntryId) : null;
         var nextLabel = next?.Summary ?? "（条目已删除）";
         QueueStatusText.Text = $"队列 {done + 1}/{total} · 下一项：{nextLabel}";
-        QueueOrderBtn.Content = _pasteQueue.OrderMode == ClipboardQueueOrderMode.SelectionOrder ? "按选择" : "按时间";
         QueueBar.Visibility = Visibility.Visible;
     }
 
