@@ -157,7 +157,97 @@ internal static class NotesSyncProbe
         nA.ShutdownSync();
         nB.ShutdownSync();
         nC.ShutdownSync();
+        await VerifyRemoteRemoveCleansLocalHistoryAsync(root, account, Open, ConnectTo, Check);
         await VerifyLegacyMigrationAsync(root, account, Check);
+    }
+
+    private static async Task VerifyRemoteRemoveCleansLocalHistoryAsync(
+        string root,
+        string account,
+        Func<string, bool, NotesService> open,
+        Func<NotesService, string, InMemoryCloudNoteStore, Task> connectTo,
+        Action<bool, string> check)
+    {
+        var rrRoot = Path.Combine(root, "remote-remove-history");
+        var rA = Path.Combine(rrRoot, "A");
+        var rB = Path.Combine(rrRoot, "B");
+        var rCloud = new InMemoryCloudNoteStore();
+
+        var nB = open(rB, false);
+        await connectTo(nB, rB, rCloud);
+        var nA = open(rA, false);
+        await connectTo(nA, rA, rCloud);
+        check(nA.IsSqliteActive && nB.IsSqliteActive, "RR1 双端 SQLite 连接就绪");
+
+        // 在已连接的 B 端创建目标卡与对照卡，并各自写入两版以生成本地历史文件。
+        var targetCard = nB.Create("remote-remove-v1-unique");
+        nB.Update(targetCard.Id, "remote-remove-v2-unique");
+        var revs = nB.GetLocalCardRevisions(targetCard.Id);
+        check(revs.Count >= 2, "RR2 目标卡存在两版历史修订");
+        var oldRevId = revs[^1].RevisionId;
+        var targetHistoryPath = Path.Combine(nB.StorageDirectory, "local-history", targetCard.Id + ".json");
+        check(File.Exists(targetHistoryPath), "RR2 目标历史文件已存在");
+        var targetHistoryText = File.ReadAllText(targetHistoryPath);
+        check(targetHistoryText.Contains("remote-remove-v1-unique", StringComparison.Ordinal) &&
+              targetHistoryText.Contains("remote-remove-v2-unique", StringComparison.Ordinal),
+            "RR2 目标历史文件包含两版合成正文");
+
+        var keepCard = nB.Create("remote-remove-keep-v1");
+        nB.Update(keepCard.Id, "remote-remove-keep-v2");
+        var keepHistoryPath = Path.Combine(nB.StorageDirectory, "local-history", keepCard.Id + ".json");
+        check(File.Exists(keepHistoryPath), "RR2 对照卡历史文件已存在");
+        var keepHistoryBefore = File.ReadAllText(keepHistoryPath);
+
+        // B 上传，A 拉取并确认可见。
+        await nB.RunConfiguredSyncAsync(default);
+        await nA.RunConfiguredSyncAsync(default);
+        check(nA.GetById(targetCard.Id)?.Content == "remote-remove-v2-unique" &&
+              nA.GetById(keepCard.Id)?.Content == "remote-remove-keep-v2", "RR3 A 端已同步两张卡");
+
+        // A 对目标卡移入回收站并永久删除后上传；B 拉取。
+        nA.MoveToTrash(targetCard.Id);
+        var delRes = nA.DeletePermanentlyWithResult(targetCard.Id);
+        check(delRes.CompletedCount == 1, "RR4 A 端永久删除目标卡完成");
+        await nA.RunConfiguredSyncAsync(default);
+
+        await nB.RunConfiguredSyncAsync(default);
+        Console.WriteLine($"REMOTE-REMOVE B after first sync: card={nB.GetById(targetCard.Id) != null} historyExists={File.Exists(targetHistoryPath)} keepHistoryExists={File.Exists(keepHistoryPath)}");
+        check(!File.Exists(targetHistoryPath), "RR5 B 首次同步远端永久删除后目标历史文件必须立即消失");
+        check(nB.GetById(targetCard.Id) == null, "RR5 B 首次同步后目标卡不存在");
+
+        // B 再同步一次并关闭重开同一库。
+        await nB.RunConfiguredSyncAsync(default);
+        nB.ShutdownSync();
+        var nB2 = open(rB, false);
+        nB2.ConfigureSync(Path.Combine(rB, "notes-backups"), rCloud, account);
+        await nB2.RunConfiguredSyncAsync(default);
+        var restoreCard = nB2.RestoreLocalRevisionAsNewCard(targetCard.Id, oldRevId, out _);
+        var keepMatch = nB2.GetById(keepCard.Id)?.Content == "remote-remove-keep-v2" &&
+                        File.Exists(keepHistoryPath) &&
+                        File.ReadAllText(keepHistoryPath) == keepHistoryBefore;
+        Console.WriteLine($"REMOTE-REMOVE B after reopen: card={nB2.GetById(targetCard.Id) != null} historyExists={File.Exists(targetHistoryPath)} restoreOk={restoreCard != null} keepMatch={keepMatch}");
+        check(nB2.IsSqliteActive, "RR6 B 重开仍为 SQLite 模式");
+        check(!File.Exists(targetHistoryPath), "RR6 B 重开后目标历史文件仍不存在");
+        check(nB2.GetById(targetCard.Id) == null, "RR6 B 重开后目标卡不复活");
+        check(restoreCard == null, "RR6 旧修订 ID 不可恢复");
+        check(keepMatch, "RR6 对照卡及其历史文件内容未变");
+
+        // 对照卡普通移入回收站并还原回归。
+        nA.MoveToTrash(keepCard.Id);
+        await nA.RunConfiguredSyncAsync(default);
+        await nB2.RunConfiguredSyncAsync(default);
+        check(nB2.GetById(keepCard.Id)?.IsDeleted == true, "RR7 对照卡已同步移入回收站");
+        check(File.Exists(keepHistoryPath) && File.ReadAllText(keepHistoryPath) == keepHistoryBefore,
+            "RR7 普通移入回收站不清除本地历史");
+        nB2.RestoreFromTrash(keepCard.Id);
+        await nB2.RunConfiguredSyncAsync(default);
+        check(nB2.GetById(keepCard.Id) is { IsDeleted: false, Content: "remote-remove-keep-v2" },
+            "RR7 对照卡从回收站还原成功");
+        check(File.Exists(keepHistoryPath) && File.ReadAllText(keepHistoryPath).Contains("remote-remove-keep-v2", StringComparison.Ordinal),
+            "RR7 对照卡还原后本地历史仍保留");
+
+        nA.ShutdownSync();
+        nB2.ShutdownSync();
     }
 
     private static async Task VerifyLegacyMigrationAsync(string root, string account, Action<bool, string> check)

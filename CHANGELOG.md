@@ -1,5 +1,11 @@
 # 版本说明
 
+## 2.5.6（远端永久删除清理接收端本地历史 · 不含 Rust 引擎）
+
+- **修复远端永久删除后接收端本地历史文件残留**：`SqliteNoteLibrary` 在 `ApplyRemoteBatch` 与 `AutoResolveConflicts` 中记录当次实际生效的 `Card + Remove` 卡片 ID（不含 `Trash`、待决冲突或重复投递跳过的修订），在事务 `tx.Commit()` 前通过 `IsCardRemovedNoLock` 确认终态已生效且 `CurrentCards` 行已移除，提交后再调用 `LocalNoteHistoryStore.DeleteCardHistoryWithStatus` 按卡清理 `local-history/<cardId>.json`。冲突副本、对照卡、回收站可还原卡片及历史文件完整保留。
+- **回归测试**：在 `tools/QBox.DesktopProbe/NotesSyncProbe.cs` 新增双端 `RR1–RR7` 实测（覆盖首次同步即删、重开不复活、旧修订不可恢复、对照卡普通回收站与还原保留历史）；在 `tests/QBox.Checks/Stage218AutoResolveChecks.cs` 新增 `stage218-remote-remove-cleans-local-history-and-keeps-conflict-copy`。
+- **打包说明**：本版明确**不包含 Rust 引擎（`qbox_engine.dll`）**，使用 `-SkipRust` 构建。
+
 ## 2.5.5（三批整改候选版：R1–R6、S1–S3 · 不含 Rust 引擎）
 
 - **第一批 · 数据可靠性（R1–R3）**：

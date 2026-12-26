@@ -800,26 +800,43 @@ public sealed class SqliteNoteLibrary : INoteLibrary
 
     public sealed record PendingCloudDeleteJob(string JobId, string CardId, string[] RemainingPaths, DateTimeOffset CreatedAt);
 
-    /// <summary>判断卡片当前是否已处于终态 Remove（唯一有效头为 Remove 且无未决冲突）。</summary>
+    /// <summary>判断卡片当前是否已处于终态 Remove（唯一有效头为 Remove、无未决冲突且投影行已移除）。</summary>
     public bool IsCardRemoved(string cardId)
     {
         lock (_writeGate)
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = """
-                SELECT COUNT(*) FROM Heads h
-                INNER JOIN Revisions r ON r.revision_id = h.revision_id
-                WHERE h.entity_type = 'Card' AND h.entity_id = $cid
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ConflictSets c
-                      WHERE c.entity_type = 'Card' AND c.entity_id = $cid
-                  )
-                  AND (SELECT COUNT(*) FROM Heads h2 WHERE h2.entity_type = 'Card' AND h2.entity_id = $cid) = 1
-                  AND r.kind = 'Remove';
-                """;
-            cmd.Parameters.AddWithValue("$cid", cardId);
-            return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
-        }
+            return IsCardRemovedNoLock(cardId, null);
+    }
+
+    private bool IsCardRemovedNoLock(string cardId, SqliteTransaction? tx)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT COUNT(*) FROM Heads h
+            INNER JOIN Revisions r ON r.revision_id = h.revision_id
+            WHERE h.entity_type = 'Card' AND h.entity_id = $cid
+              AND NOT EXISTS (
+                  SELECT 1 FROM ConflictSets c
+                  WHERE c.entity_type = 'Card' AND c.entity_id = $cid
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM CurrentCards cc
+                  WHERE cc.card_id = $cid
+              )
+              AND (SELECT COUNT(*) FROM Heads h2 WHERE h2.entity_type = 'Card' AND h2.entity_id = $cid) = 1
+              AND r.kind = 'Remove';
+            """;
+        cmd.Parameters.AddWithValue("$cid", cardId);
+        return Convert.ToInt32(cmd.ExecuteScalar()) > 0;
+    }
+
+    /// <summary>事务提交后按卡清除已确认永久删除的本地历史文件，复用既有缺失跳过与占用登记逻辑。</summary>
+    private void DeleteLocalCardHistories(IReadOnlyList<string>? cardIds)
+    {
+        if (cardIds == null || cardIds.Count == 0) return;
+        var history = new LocalNoteHistoryStore(_libraryDir);
+        foreach (var cardId in cardIds)
+            history.DeleteCardHistoryWithStatus(cardId, out _);
     }
 
     /// <summary>
@@ -1180,6 +1197,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
             var resolved = 0;
             var createdIds = new List<string>();
             var now = DateTimeOffset.UtcNow;
+            HashSet<string>? removedCardIds = null;
 
             using var tx = _connection.BeginTransaction();
             foreach (var (entityType, entityId, _) in targets)
@@ -1232,6 +1250,11 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                     var sole = effectiveRevs[0];
                     ReplaceHeadsAndProjectNoLock(entityType, entityId, sole, tx);
                     DeleteConflictRowsNoLock(entityType, entityId, tx);
+                    if (string.Equals(entityType, SyncEntityType.Card.ToString(), StringComparison.Ordinal) &&
+                        sole.Kind == SyncRevisionKind.Remove)
+                    {
+                        (removedCardIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(entityId);
+                    }
                     resolved++;
                     continue;
                 }
@@ -1463,10 +1486,27 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 // 更新原卡唯一头与投影，清除 ConflictSets 记录。
                 ReplaceHeadsAndProjectNoLock(entityType, entityId, primaryWinner, tx);
                 DeleteConflictRowsNoLock(entityType, entityId, tx);
+                if (string.Equals(entityType, SyncEntityType.Card.ToString(), StringComparison.Ordinal) &&
+                    primaryWinner.Kind == SyncRevisionKind.Remove)
+                {
+                    // 仅记录最终被 Remove 胜出的原卡 ID，不涉及任何派生的冲突副本。
+                    (removedCardIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(entityId);
+                }
                 resolved++;
             }
 
+            List<string>? confirmedRemovedCardIds = null;
+            if (removedCardIds != null)
+            {
+                foreach (var cardId in removedCardIds)
+                {
+                    if (IsCardRemovedNoLock(cardId, tx))
+                        (confirmedRemovedCardIds ??= []).Add(cardId);
+                }
+            }
+
             tx.Commit();
+            DeleteLocalCardHistories(confirmedRemovedCardIds);
             return new(resolved, createdIds.Count, 0, [.. createdIds]);
         }
     }
@@ -1739,6 +1779,7 @@ public sealed class SqliteNoteLibrary : INoteLibrary
             }
 
             // 2. 应用每条远端修订（保留原始 revisionId，不写入 Outbox）。
+            HashSet<string>? removedCardIds = null;
             foreach (var rev in revisions.OrderBy(r => r.CreatedAt))
             {
                 using var existCmd = _connection.CreateCommand();
@@ -1848,10 +1889,19 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                         insH.ExecuteNonQuery();
                     }
                     ProjectRevisionNoLock(rev, tx);
+                    if (rev.EntityType == SyncEntityType.Card)
+                    {
+                        if (rev.Kind == SyncRevisionKind.Remove)
+                            (removedCardIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(rev.EntityId);
+                        else
+                            removedCardIds?.Remove(rev.EntityId);
+                    }
                 }
                 else
                 {
                     // 并发冲突：保留全部头部分支（绝不覆盖当前本地编辑），写入 ConflictSets 提示人工核对。
+                    if (rev.EntityType == SyncEntityType.Card)
+                        removedCardIds?.Remove(rev.EntityId);
                     using (var insH = _connection.CreateCommand())
                     {
                         insH.Transaction = tx;
@@ -1913,7 +1963,18 @@ public sealed class SqliteNoteLibrary : INoteLibrary
                 cpCmd.ExecuteNonQuery();
             }
 
+            List<string>? confirmedRemovedCardIds = null;
+            if (removedCardIds != null)
+            {
+                foreach (var cardId in removedCardIds)
+                {
+                    if (IsCardRemovedNoLock(cardId, tx))
+                        (confirmedRemovedCardIds ??= []).Add(cardId);
+                }
+            }
+
             tx.Commit();
+            DeleteLocalCardHistories(confirmedRemovedCardIds);
             return (applied, conflicts);
         }
     }

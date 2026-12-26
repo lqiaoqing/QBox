@@ -297,6 +297,62 @@ internal static class Stage218AutoResolveChecks
             finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
         });
 
+        // 2.5.6: 远端永久删除经 AutoResolveConflicts 胜出后清理原卡本地历史，保留冲突副本与对照卡历史。
+        checks.Run("stage218-remote-remove-cleans-local-history-and-keeps-conflict-copy", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-256-rr-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var acct = "rr256@example.invalid";
+                var vid = "v-rr-256";
+                var now = DateTimeOffset.UtcNow;
+                var cloud = new InMemoryCloudNoteStore();
+                var dirA = Path.Combine(root, "a");
+                var dirB = Path.Combine(root, "b");
+
+                using var a = new SqliteNoteLibrary(dirA, MakeIdentity("sA", acct, vid, "devA"));
+                using var b = new SqliteNoteLibrary(dirB, MakeIdentity("sB", acct, vid, "devB"));
+                var ea = new SqliteSyncEngine(a);
+                var eb = new SqliteSyncEngine(b);
+
+                var p1 = new CardSyncPayload("orig-c1", [], [], "src", now, now, false, false, false, null);
+                var pKeep = new CardSyncPayload("orig-keep", [], [], "src", now, now, false, false, false, null);
+                var r1 = a.ExecuteCommand(new NoteWriteCommand("op-c1", NoteCommandKind.PutCard, "c1", [], p1, null, SyncRevisionKind.Put, now));
+                a.ExecuteCommand(new NoteWriteCommand("op-keep", NoteCommandKind.PutCard, "cKeep", [], pKeep, null, SyncRevisionKind.Put, now));
+                CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct, allowCreateVault: true).GetAwaiter().GetResult().Kind, "rr256 A init");
+                CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "rr256 B init");
+
+                // 在 B 目录写入 c1 与 cKeep 的本地历史文件，先确认存在。
+                var historyB = new LocalNoteHistoryStore(dirB);
+                historyB.RecordIfChanged(b.GetById("c1")!, now);
+                historyB.RecordIfChanged(b.GetById("cKeep")!, now);
+                var c1HistoryPath = Path.Combine(dirB, "local-history", "c1.json");
+                var keepHistoryPath = Path.Combine(dirB, "local-history", "cKeep.json");
+                if (!File.Exists(c1HistoryPath) || !File.Exists(keepHistoryPath))
+                    throw new InvalidOperationException("前置条件：B 端本地历史文件未创建");
+                var keepHistoryBefore = File.ReadAllText(keepHistoryPath);
+
+                // A 离线彻底删除 c1 并上传；B 离线修改 c1 正文制造并发冲突。
+                a.ExecuteCommand(new NoteWriteCommand("op-a-rem", NoteCommandKind.RemoveCard, "c1", [r1.RevisionId], null, null, SyncRevisionKind.Remove, now.AddSeconds(1)));
+                a.PurgeCardLocalContentAndQueueCloudCleanup("c1");
+                CheckSuite.Equal(SyncResultKind.Verified, ea.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "rr256 A push remove");
+
+                b.ExecuteCommand(new NoteWriteCommand("op-b-edit", NoteCommandKind.PutCard, "c1", [r1.RevisionId], p1 with { Content = "b-conflict-edit", UpdatedAt = now.AddSeconds(2) }, null, SyncRevisionKind.Put, now.AddSeconds(2)));
+                CheckSuite.Equal(SyncResultKind.Verified, eb.RunRoundAsync(cloud, acct).GetAwaiter().GetResult().Kind, "rr256 B sync conflict");
+
+                if (b.GetById("c1") != null)
+                    throw new InvalidOperationException("原卡 c1 已被 Remove 胜出，不得残留");
+                if (File.Exists(c1HistoryPath))
+                    throw new InvalidOperationException("AutoResolveConflicts 裁决 Remove 胜出后，原卡 c1 本地历史文件应已清理");
+                if (!b.GetCurrentCards().Any(c => c.Content == "b-conflict-edit"))
+                    throw new InvalidOperationException("B 端并发编辑冲突副本必须保留");
+                CheckSuite.Equal("orig-keep", b.GetById("cKeep")?.Content, "对照卡 cKeep 必须保留");
+                if (!File.Exists(keepHistoryPath) || File.ReadAllText(keepHistoryPath) != keepHistoryBefore)
+                    throw new InvalidOperationException("对照卡 cKeep 的本地历史文件不得被误删或修改");
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        });
+
         await Task.CompletedTask;
     }
 }
