@@ -578,7 +578,8 @@ public partial class MainWindow
             notesDir,
             Path.Combine(stateDir, "desktop-organization.json"),
             _indexDirectory,
-            Directory.Exists(Path.Combine(stateDir, "logs")) ? Path.Combine(stateDir, "logs") : (File.Exists(Path.Combine(stateDir, "errors.log")) ? Path.Combine(stateDir, "errors.log") : Path.Combine(stateDir, "logs")));
+            Path.Combine(stateDir, "logs"),
+            Path.Combine(stateDir, "errors.log"));
     }
 
     private static string FormatBytes(long bytes)

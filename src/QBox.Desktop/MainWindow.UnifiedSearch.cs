@@ -357,24 +357,6 @@ public partial class MainWindow
         }
     }
 
-    private void TogglePinToolCommand(string commandId)
-    {
-        if (!ToolCommandCatalog.IsRegistered(commandId)) return;
-        var current = (_settings.PinnedToolCommands ?? []).ToList();
-        if (!current.Remove(commandId)) current.Insert(0, commandId);
-        var next = _settings with { PinnedToolCommands = current.ToArray() };
-        try { _store.Save(next); }
-        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
-        {
-            _store.Log(error);
-            _notice = "常用命令收藏保存失败，请重试";
-            RefreshStatus();
-            return;
-        }
-        _settings = next;
-        _ = SearchAsync();
-    }
-
     private void ExpandSettingsToWorkbench()
     {
         var wasVisible = IsVisible;
