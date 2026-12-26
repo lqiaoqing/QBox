@@ -2001,7 +2001,54 @@ public partial class MainWindow : Window
     }
 
     private void OnClosing(object? sender, CancelEventArgs e) { if (!_quitting) { e.Cancel = true; Hide(); } }
-    private void Quit()
+    private bool _quitPreparing;
+
+    private void Quit() => _ = RequestQuitAsync();
+
+    /// <summary>
+    /// 所有主动退出入口共用的可失败退出准备流程：确认剪贴板最后一条记录已提交后再执行不可逆资源释放。
+    /// </summary>
+    internal async Task<bool> RequestQuitAsync(Func<bool>? onReadyBeforeShutdown = null)
+    {
+        if (_quitting || _quitPreparing) return false;
+        _quitPreparing = true;
+        try
+        {
+            if (_clipboard != null)
+            {
+                while (true)
+                {
+                    var save = await _clipboard.PrepareShutdownAsync(TimeSpan.FromSeconds(5));
+                    if (save.Status == ClipboardSaveStatus.Committed) break;
+                    var retry = System.Windows.MessageBox.Show(
+                        this,
+                        $"{save.ErrorMessage ?? "剪贴板最后一条记录尚未完成保存。"}{Environment.NewLine}{Environment.NewLine}选择「是」继续等待/重试保存，选择「否」取消退出并返回应用。",
+                        "QBox 退出前保存确认",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning,
+                        MessageBoxResult.Yes);
+                    if (retry != MessageBoxResult.Yes)
+                    {
+                        _clipboard.ResumeAfterCancelledShutdown();
+                        return false;
+                    }
+                }
+            }
+            if (onReadyBeforeShutdown != null && !onReadyBeforeShutdown())
+            {
+                _clipboard?.ResumeAfterCancelledShutdown();
+                return false;
+            }
+            FinalizeQuit();
+            return true;
+        }
+        finally
+        {
+            _quitPreparing = false;
+        }
+    }
+
+    private void FinalizeQuit()
     {
         if (_quitting) return;
         _quitting = true;

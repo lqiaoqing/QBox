@@ -45,6 +45,7 @@ internal sealed class ClipboardService : IDisposable
     private HwndSource? _hwndSource;
     private nint _hwnd;
     private bool _listening;
+    private volatile bool _acceptingCaptures = true;
     private bool _dirty;
     private bool _disposed;
     private long _changeVersion;
@@ -446,7 +447,8 @@ internal sealed class ClipboardService : IDisposable
     private sealed class CaptureSuspension(ClipboardService service) : IDisposable
     {
         private ClipboardService? _service = service;
-        public void Dispose()
+    
+    public void Dispose()
         {
             if (_service is not { } owner) return;
             _service = null;
@@ -456,6 +458,7 @@ internal sealed class ClipboardService : IDisposable
 
     private void ObserveClipboard()
     {
+        if (!_acceptingCaptures || _disposed) return;
         var sequence = NativeClipboard.GetSequenceNumber();
         if (sequence != 0 && sequence == _lastObservedSequence) return;
         _lastObservedSequence = sequence;
@@ -465,14 +468,14 @@ internal sealed class ClipboardService : IDisposable
 
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
-        if (msg == NativeClipboard.WmClipboardUpdate && _captureSuspensionCount == 0)
+        if (msg == NativeClipboard.WmClipboardUpdate && _captureSuspensionCount == 0 && _acceptingCaptures)
             ObserveClipboard();
         return 0;
     }
 
     private void CaptureFromSystemClipboard()
     {
-        if (_disposed) return;
+        if (_disposed || !_acceptingCaptures) return;
         try
         {
             // 仅在系统剪贴板锁内快速读取原始字节，并在入队前执行隐私判定（防止暂停期间入队、恢复后漏入历史）。
@@ -692,6 +695,42 @@ internal sealed class ClipboardService : IDisposable
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 退出前准备：停止接受新采集、在指定超时内异步排空后台任务，并复用 FlushSave 返回真实提交结果。
+    /// </summary>
+    internal async Task<ClipboardSaveResult> PrepareShutdownAsync(TimeSpan timeout)
+    {
+        _acceptingCaptures = false;
+        if (_listening && _hwnd != 0)
+        {
+            NativeClipboard.RemoveListener(_hwnd);
+            _listening = false;
+        }
+        Task? worker;
+        lock (_captureQueueGate) worker = _captureWorker;
+        if (worker != null && !worker.IsCompleted)
+        {
+            var finished = await Task.WhenAny(worker, Task.Delay(timeout));
+            if (!ReferenceEquals(finished, worker))
+                return new(ClipboardSaveStatus.Pending, "剪贴板后台入库任务尚未完成，是否继续等待？");
+            try { await worker; }
+            catch (Exception error) { _log(error); }
+        }
+        return FlushSave();
+    }
+
+    /// <summary>
+    /// 用户取消退出后恢复剪贴板监听，避免丢失取消期间的新复制内容或重复采集当前剪贴板。
+    /// </summary>
+    internal void ResumeAfterCancelledShutdown()
+    {
+        if (_disposed) return;
+        _acceptingCaptures = true;
+        _lastObservedSequence = NativeClipboard.GetSequenceNumber();
+        if (!_listening && _hwnd != 0)
+            _listening = NativeClipboard.AddListener(_hwnd);
     }
 
     public void Dispose()

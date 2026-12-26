@@ -1281,9 +1281,12 @@ public partial class MainWindow
                 });
                 var path = await ProductUpdates.DownloadAsync(update, _options.StateDirectory, progress, cancellation);
                 cancellation.ThrowIfCancellationRequested();
-                ProductUpdates.StartInstaller(path);
-                installerStarted = true;
-                ReportProductUpdate("正在退出 QBox 以安装更新…", ProductUpdatePhase.Installing);
+                installerStarted = await RequestQuitAsync(() =>
+                {
+                    ProductUpdates.StartInstaller(path);
+                    ReportProductUpdate("正在退出 QBox 以安装更新…", ProductUpdatePhase.Installing);
+                    return true;
+                });
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -1300,7 +1303,6 @@ public partial class MainWindow
             _productUpdateRunning = false;
             RefreshProductUpdateControls();
         }
-        if (installerStarted) Quit();
     }
 
     private void AddDesktopSettings(Panel page)

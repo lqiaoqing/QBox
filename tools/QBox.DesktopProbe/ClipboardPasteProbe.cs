@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -159,11 +160,92 @@ internal static class ClipboardPasteProbe
             {
                 r1aDir.Delete(recursive: true);
             }
+
+            // R3a：真实子进程退出验证——父进程阻塞工作线程超过 5 秒，释放后等待子进程真实退出再重开读回 LATE-CHILD-R3
+            var r3Dir = Directory.CreateTempSubdirectory("qbox-r3a-");
+            try
+            {
+                var eventName = "QBoxR3Exit-" + Guid.NewGuid().ToString("N");
+                using var gate = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+                var exePath = Environment.ProcessPath!;
+                var child = Process.Start(new ProcessStartInfo(exePath)
+                {
+                    ArgumentList = { "--clipboard-exit-child", r3Dir.FullName, eventName },
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                }) ?? throw new InvalidOperationException("无法启动 R3 子进程");
+                var outTask = child.StandardOutput.ReadToEndAsync();
+                var errTask = child.StandardError.ReadToEndAsync();
+
+                // 等待 5.2 秒超过单次 PrepareShutdownAsync(5s) 超时，再释放工作线程
+                Thread.Sleep(5200);
+                gate.Set();
+                if (!child.WaitForExit(15000))
+                {
+                    child.Kill(entireProcessTree: true);
+                    throw new TimeoutException("R3 子进程未在 15 秒内正常退出");
+                }
+                var stdout = outTask.GetAwaiter().GetResult();
+                var stderr = errTask.GetAwaiter().GetResult();
+                if (child.ExitCode != 0)
+                    throw new InvalidOperationException($"R3 子进程退出码异常 {child.ExitCode}: {stdout} {stderr}");
+
+                var reopened = new ClipboardStore(Path.Combine(r3Dir.FullName, "clipboard"));
+                reopened.Load();
+                if (reopened.Count != 1 || reopened.ReadText(reopened.Query(null)[0]) != "LATE-CHILD-R3")
+                    throw new InvalidDataException($"R3a 失败：子进程退出后重开条数={reopened.Count}");
+                Console.WriteLine($"Clipboard real child-process exit persistence probe passed (R3a, pid={child.Id})");
+            }
+            finally
+            {
+                r3Dir.Delete(recursive: true);
+            }
             return 0;
         }
         finally
         {
             root.Delete(recursive: true);
         }
+    }
+
+    internal static int RunExitChild(string stateDir, string eventName)
+    {
+        using var gate = EventWaitHandle.OpenExisting(eventName);
+        using var svc = new ClipboardService(stateDir, 100, 30, Dispatcher.CurrentDispatcher, _ => { });
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var gateField = typeof(ClipboardService).GetField("_captureQueueGate", flags)!;
+        var workerField = typeof(ClipboardService).GetField("_captureWorker", flags)!;
+        var dirtyField = typeof(ClipboardService).GetField("_dirty", flags)!;
+        var verField = typeof(ClipboardService).GetField("_changeVersion", flags)!;
+
+        // 在工作线程中等待父进程释放事件后延迟 200ms 再入库，模拟超 5 秒才完成的最后一条复制
+        lock (gateField.GetValue(svc)!)
+        {
+            var realTask = Task.Run(() =>
+            {
+                gate.WaitOne(TimeSpan.FromSeconds(15));
+                Thread.Sleep(200);
+                svc.Store.Add(new ClipboardCapture(ClipboardEntryKind.Text, Text: "LATE-CHILD-R3"));
+                verField.SetValue(svc, Convert.ToInt64(verField.GetValue(svc)!) + 1L);
+                dirtyField.SetValue(svc, true);
+            });
+            workerField.SetValue(svc, realTask);
+        }
+
+        // 模拟 RequestQuitAsync 循环：第一次 1s 超时必须返回 Pending（不得直接退出），继续等待后返回 Committed
+        var first = svc.PrepareShutdownAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        if (first.Status != ClipboardSaveStatus.Pending)
+            throw new InvalidOperationException($"首次超时应返回 Pending，实际 {first.Status}");
+
+        // 模拟用户取消退出后恢复监听，再重试直至 Committed
+        svc.ResumeAfterCancelledShutdown();
+        ClipboardSaveResult final;
+        do
+        {
+            final = svc.PrepareShutdownAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        } while (final.Status != ClipboardSaveStatus.Committed);
+
+        return 0;
     }
 }
