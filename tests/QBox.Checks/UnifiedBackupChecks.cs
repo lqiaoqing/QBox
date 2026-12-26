@@ -282,5 +282,50 @@ internal static class UnifiedBackupChecks
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        checks.Run("统一备份勾选缺失模块必须中止导出并保持旧包字节不变 (R1b)", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "qbox-ubackup-r1b-" + Guid.NewGuid().ToString("N"));
+            var srcClip = Path.Combine(root, "src-clip");
+            var missingClip = Path.Combine(root, "missing-clip");
+            var archive = Path.Combine(root, "good-520.qboxbak");
+            Directory.CreateDirectory(root);
+            try
+            {
+                var store = new ClipboardStore(srcClip, maxEntries: 1000, retentionDays: 365);
+                for (var i = 0; i < 520; i++)
+                    store.Add(new(ClipboardEntryKind.Text, Text: $"R1B-{i:D4}"));
+                store.Save();
+
+                var settings = new Dictionary<string, JsonElement>
+                {
+                    ["appearance"] = JsonSerializer.SerializeToElement("dark")
+                };
+                var manifest1 = UnifiedBackupCenter.ExportBackup(archive, new("2.5.5", srcClip, null, settings));
+                Equal(2, manifest1.Modules.Length);
+                Equal(520, manifest1.Modules.Single(m => m.ModuleId == "clipboard").RecordCount);
+                var oldHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(archive)));
+
+                // 再次导出到同一路径，勾选缺失剪贴板目录 + 有效设置：必须抛出且旧包 SHA-256 不变
+                Throws<DirectoryNotFoundException>(() =>
+                    UnifiedBackupCenter.ExportBackup(archive, new("2.5.5", missingClip, null, settings)));
+                var afterHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(archive)));
+                Equal(oldHash, afterHash);
+                var verify = UnifiedBackupCenter.VerifyBackup(archive);
+                True(verify.Valid);
+                Equal(520, verify.Manifest!.Modules.Single(m => m.ModuleId == "clipboard").RecordCount);
+
+                // 恢复存在但为空的剪贴板目录：允许按 0 条正常导出
+                var emptyClip = Path.Combine(root, "empty-clip");
+                Directory.CreateDirectory(emptyClip);
+                var emptyManifest = UnifiedBackupCenter.ExportBackup(archive, new("2.5.5", emptyClip, null, settings));
+                Equal(2, emptyManifest.Modules.Length);
+                Equal(0, emptyManifest.Modules.Single(m => m.ModuleId == "clipboard").RecordCount);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
     }
 }

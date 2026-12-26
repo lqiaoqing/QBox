@@ -140,8 +140,10 @@ public static class UnifiedBackupCenter
         {
             var modules = new List<UnifiedBackupModuleEntry>();
 
-            if (!string.IsNullOrWhiteSpace(request.ClipboardDir) && Directory.Exists(request.ClipboardDir))
+            if (request.ClipboardDir != null)
             {
+                if (string.IsNullOrWhiteSpace(request.ClipboardDir) || !Directory.Exists(request.ClipboardDir))
+                    throw new DirectoryNotFoundException("所选剪贴板目录不存在，已中止导出并保留原备份。");
                 var clipZip = Path.Combine(staging, "clipboard.qboxclip");
                 // 使用只读快照导出，绝不触发默认策略裁剪或修改源库 index.json / blobs。
                 var exported = ClipboardStore.ExportArchiveReadOnly(request.ClipboardDir, clipZip, pinnedOnly: false);
@@ -149,8 +151,10 @@ public static class UnifiedBackupCenter
                 modules.Add(new("clipboard", "clipboard.qboxclip", exported.TotalCount, bytes.LongLength, Sha256Hex(bytes)));
             }
 
-            if (!string.IsNullOrWhiteSpace(request.DesktopLayoutPath) && File.Exists(request.DesktopLayoutPath))
+            if (request.DesktopLayoutPath != null)
             {
+                if (string.IsNullOrWhiteSpace(request.DesktopLayoutPath) || !File.Exists(request.DesktopLayoutPath))
+                    throw new FileNotFoundException("所选桌面布局文件不存在，已中止导出并保留原备份。");
                 var bytes = File.ReadAllBytes(request.DesktopLayoutPath);
                 var dest = Path.Combine(staging, "desktop-organization.json");
                 File.WriteAllBytes(dest, bytes);
@@ -166,16 +170,20 @@ public static class UnifiedBackupCenter
                 modules.Add(new("settings", "settings-portable.json", filtered.Count, bytes.LongLength, Sha256Hex(bytes)));
             }
 
-            if (request.IncludeCaptureHistory && !string.IsNullOrWhiteSpace(request.CaptureHistoryDir) && Directory.Exists(request.CaptureHistoryDir))
+            if (request.IncludeCaptureHistory)
             {
+                if (string.IsNullOrWhiteSpace(request.CaptureHistoryDir) || !Directory.Exists(request.CaptureHistoryDir))
+                    throw new DirectoryNotFoundException("所选截图历史目录不存在，已中止导出并保留原备份。");
                 var capZip = Path.Combine(staging, "capture-history.zip");
                 var count = CreateDirectorySnapshotZip(request.CaptureHistoryDir, capZip);
                 var bytes = File.ReadAllBytes(capZip);
                 modules.Add(new("capture-history", "capture-history.zip", count, bytes.LongLength, Sha256Hex(bytes)));
             }
 
-            if (request.IncludeNotesLocal && !string.IsNullOrWhiteSpace(request.NotesLocalDir) && Directory.Exists(request.NotesLocalDir))
+            if (request.IncludeNotesLocal)
             {
+                if (string.IsNullOrWhiteSpace(request.NotesLocalDir) || !Directory.Exists(request.NotesLocalDir))
+                    throw new DirectoryNotFoundException("所选速记目录不存在，已中止导出并保留原备份。");
                 var notesZip = Path.Combine(staging, "notes-local.zip");
                 var count = CreateDirectorySnapshotZip(request.NotesLocalDir, notesZip);
                 var bytes = File.ReadAllBytes(notesZip);

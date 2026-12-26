@@ -730,7 +730,23 @@ public partial class MainWindow
                     CaptureHistoryDir: paths.CaptureHistoryDir,
                     IncludeNotesLocal: false,
                     NotesLocalDir: null);
-                if (chkClipboard.IsChecked == true && _clipboard is { } clip) { await clip.DrainPendingCapturesAsync(); clip.FlushSave(); }
+                if (chkSettings.IsChecked == true && rawSettings == null)
+                {
+                    statusText.Foreground = (Brush)FindResource("WarmDanger");
+                    statusText.Text = "导出已中止：所选「可移植设置」文件不存在，原备份未改动。";
+                    return;
+                }
+                if (chkClipboard.IsChecked == true && _clipboard is { } clip)
+                {
+                    await clip.DrainPendingCapturesAsync();
+                    var saveResult = clip.FlushSave();
+                    if (saveResult.Status != ClipboardSaveStatus.Committed)
+                    {
+                        statusText.Foreground = (Brush)FindResource("WarmDanger");
+                        statusText.Text = $"导出已中止：{saveResult.ErrorMessage ?? "剪贴板待写数据未提交"}（原备份未改动）。";
+                        return;
+                    }
+                }
                 var manifest = await Task.Run(() => UnifiedBackupCenter.ExportBackup(picker.FileName, req));
                 statusText.Foreground = Accent;
                 var missingModules = new List<string>();

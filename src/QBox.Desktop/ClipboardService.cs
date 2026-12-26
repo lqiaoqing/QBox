@@ -10,6 +10,18 @@ using QBox.Windows.Clipboard;
 namespace QBox.Desktop;
 
 /// <summary>
+/// 剪贴板落盘提交状态，供导出、导入与退出流程统一判断。
+/// </summary>
+public enum ClipboardSaveStatus
+{
+    Committed = 0,
+    Pending = 1,
+    Failed = 2
+}
+
+public readonly record struct ClipboardSaveResult(ClipboardSaveStatus Status, string? ErrorMessage = null);
+
+/// <summary>
 /// 协调剪贴板系统监听、防抖持久化、图片编解码与缩略图内存缓存。
 /// </summary>
 internal sealed class ClipboardService : IDisposable
@@ -190,14 +202,18 @@ internal sealed class ClipboardService : IDisposable
     public async Task<ClipboardExportResult> ExportArchiveAsync(string archivePath, bool pinnedOnly = false)
     {
         await DrainPendingCapturesAsync();
-        FlushSave();
+        var save = FlushSave();
+        if (save.Status != ClipboardSaveStatus.Committed)
+            throw new IOException(save.ErrorMessage ?? "剪贴板待写数据尚未提交，已中止导出并保留原备份。");
         return await Task.Run(() => _store.ExportArchive(archivePath, pinnedOnly));
     }
 
     public async Task<ClipboardImportResult> ImportArchiveAsync(string archivePath)
     {
         await DrainPendingCapturesAsync();
-        FlushSave();
+        var save = FlushSave();
+        if (save.Status != ClipboardSaveStatus.Committed)
+            throw new IOException(save.ErrorMessage ?? "剪贴板待写数据尚未提交，已中止导入以避免覆盖当前库。");
         var result = await Task.Run(() => _store.ImportArchive(archivePath));
         ReleaseIdleCache();
         Changed?.Invoke();
@@ -374,30 +390,35 @@ internal sealed class ClipboardService : IDisposable
 
     private readonly Lock _saveGate = new();
 
-    public void FlushSave()
+    public ClipboardSaveResult FlushSave()
     {
         var onUi = _dispatcher.CheckAccess();
         if (onUi) _saveTimer.Stop();
-        FlushSaveCore(fromUiThread: onUi);
+        return FlushSaveCore(fromUiThread: onUi);
     }
 
-    private void FlushSaveCore(bool fromUiThread)
+    private ClipboardSaveResult FlushSaveCore(bool fromUiThread)
     {
         lock (_saveGate)
         {
-            if (!Volatile.Read(ref _dirty)) return;
+            if (!Volatile.Read(ref _dirty))
+                return new(ClipboardSaveStatus.Committed);
             var targetVersion = Volatile.Read(ref _changeVersion);
             try
             {
                 _store.Save();
                 // 仅当保存期间没有新增变更时才清除待写标志，避免并发入库被误判为已落盘。
                 if (Volatile.Read(ref _changeVersion) == targetVersion)
+                {
                     Volatile.Write(ref _dirty, false);
-                else if (fromUiThread && !_disposed)
+                    return new(ClipboardSaveStatus.Committed);
+                }
+                if (fromUiThread && !_disposed)
                 {
                     _saveTimer.Interval = TimeSpan.FromMilliseconds(350);
                     _saveTimer.Start();
                 }
+                return new(ClipboardSaveStatus.Pending, "保存期间产生了新的剪贴板变更，请重试。");
             }
             catch (Exception error)
             {
@@ -408,6 +429,7 @@ internal sealed class ClipboardService : IDisposable
                     _saveTimer.Interval = TimeSpan.FromSeconds(10);
                     _saveTimer.Start();
                 }
+                return new(ClipboardSaveStatus.Failed, $"剪贴板保存失败：{error.Message}");
             }
         }
     }

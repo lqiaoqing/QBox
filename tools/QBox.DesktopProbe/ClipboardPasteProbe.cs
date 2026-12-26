@@ -118,6 +118,47 @@ internal static class ClipboardPasteProbe
             {
                 t05Dir.Delete(recursive: true);
             }
+
+            // R1a：模拟 clipboard/index.json 被只读句柄锁定（允许读、禁止替换），验证 FlushSave 返回 Failed 且导出中止、旧包摘要不变
+            var r1aDir = Directory.CreateTempSubdirectory("qbox-r1a-");
+            try
+            {
+                var clipDir = Path.Combine(r1aDir.FullName, "clipboard");
+                var archivePath = Path.Combine(r1aDir.FullName, "good.qboxbak");
+                using var svc = new ClipboardService(r1aDir.FullName, 100, 30, Dispatcher.CurrentDispatcher, _ => { });
+                var added1 = svc.Store.Add(new ClipboardCapture(ClipboardEntryKind.Text, Text: "local"));
+                if (added1 == null) throw new InvalidDataException("R1a 写入 local 失败");
+                svc.Store.Save();
+                QBox.Core.Backup.UnifiedBackupCenter.ExportBackup(archivePath, new("2.5.5", clipDir, null, null));
+                var oldHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(archivePath)));
+
+                var indexPath = Path.Combine(clipDir, "index.json");
+                var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                using (var readLock = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    svc.Store.Add(new ClipboardCapture(ClipboardEntryKind.Text, Text: "next"));
+                    typeof(ClipboardService).GetField("_dirty", flags)!.SetValue(svc, true);
+                    var failSave = svc.FlushSave();
+                    if (failSave.Status != ClipboardSaveStatus.Failed)
+                        throw new InvalidDataException($"R1a 复现失败：锁定 index.json 时 FlushSave 应返回 Failed，实际 {failSave.Status}");
+                }
+                var afterFailHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(archivePath)));
+                if (afterFailHash != oldHash)
+                    throw new InvalidDataException("R1a 复现失败：旧备份包摘要被破坏");
+
+                // 解锁后重试 FlushSave，应返回 Committed 且新包包含 local 与 next 两条
+                var retrySave = svc.FlushSave();
+                if (retrySave.Status != ClipboardSaveStatus.Committed)
+                    throw new InvalidDataException($"R1a 解锁重试失败：{retrySave.Status} {retrySave.ErrorMessage}");
+                var manifest = QBox.Core.Backup.UnifiedBackupCenter.ExportBackup(archivePath, new("2.5.5", clipDir, null, null));
+                if (manifest.Modules.Single(m => m.ModuleId == "clipboard").RecordCount != 2)
+                    throw new InvalidDataException("R1a 解锁重导出条数不为 2");
+                Console.WriteLine("Clipboard locked index export preservation probe passed (R1a)");
+            }
+            finally
+            {
+                r1aDir.Delete(recursive: true);
+            }
             return 0;
         }
         finally
