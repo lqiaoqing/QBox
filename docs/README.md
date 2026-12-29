@@ -6,7 +6,11 @@
 
 用户入口为 [项目首页](../README.md)、[使用指南](USER-GUIDE.md) 和 [版本说明](../CHANGELOG.md)。第三方读音表许可见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 
-下一阶段见 [Windows 原生工作台 UI 实施计划](plans/2026-11-19-qbox-workbench-ui.md)。先接入现有搜索并完成工具界面，再逐项实现新功能。
+日常设计和评审参见 [QBox 产品与开发原则](QBox-PRINCIPLES.md)。下一版交接见 [QBox 2.5.5 三批整改实施计划](plans/QBox-2.5.5-PLAN.md) 和 [验收记录模板](validation/QBox-2.5.5-acceptance-template.md)。
+
+前版范围和复验依据见 [2.5.2 精简与体验恢复实施计划](plans/QBox-2.5.2-PLAN.md) 与 [2.5.4 独立复验](validation/QBox-2.5.4-independent-review.md)。
+
+历史设计参见 [Windows 原生工作台 UI 实施计划](plans/2026-11-19-qbox-workbench-ui.md)。
 
 后续完善界面以 [QBox 界面设计基线、原图与核对清单](ui-baseline/README.md) 为准；0.2.8 尚未确认对齐。
 
