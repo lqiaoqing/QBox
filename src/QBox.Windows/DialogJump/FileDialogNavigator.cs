@@ -204,7 +204,7 @@ public static class FileDialogNavigator
     {
         var text = ReadControlText(toolbarHwnd);
         if (string.IsNullOrWhiteSpace(text)) return false;
-        // 典型面包屑文案形如 "地址: D:\Work\Reports" 或 "Address: D:\Work\Reports"。
+        // 典型面包屑文案形如 "地址: D:\Example\Reports" 或 "Address: D:\Example\Reports"。
         var colonIndex = text.IndexOf(':');
         if (colonIndex >= 0 && colonIndex + 1 < text.Length)
         {

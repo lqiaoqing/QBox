@@ -24,7 +24,7 @@ internal static class DialogJumpChecks
             True(DialogJumpRules.IsPreservableFileName("2026年度总结.docx"));
             True(DialogJumpRules.IsPreservableFileName("report"));
             True(!DialogJumpRules.IsPreservableFileName(""));
-            True(!DialogJumpRules.IsPreservableFileName(@"D:\Work\Reports\"));
+            True(!DialogJumpRules.IsPreservableFileName(@"D:\Example\Reports\"));
             True(!DialogJumpRules.IsPreservableFileName("a/b.txt"));
             True(!DialogJumpRules.IsPreservableFileName("C:test.txt"));
 
@@ -43,8 +43,8 @@ internal static class DialogJumpChecks
         {
             Equal(@"C:\", DialogJumpRules.NormalizeDirectoryPath(@"C:\"));
             Equal(@"C:\", DialogJumpRules.GetDisplayName(@"C:\"));
-            Equal(@"C:\Users\Demo", DialogJumpRules.NormalizeDirectoryPath(@"C:\Users\Demo\"));
-            Equal("Demo", DialogJumpRules.GetDisplayName(@"C:\Users\Demo"));
+            Equal(@"C:\Example\Demo", DialogJumpRules.NormalizeDirectoryPath(@"C:\Example\Demo\"));
+            Equal("Demo", DialogJumpRules.GetDisplayName(@"C:\Example\Demo"));
             Equal("", DialogJumpRules.NormalizeDirectoryPath("   "));
         });
 

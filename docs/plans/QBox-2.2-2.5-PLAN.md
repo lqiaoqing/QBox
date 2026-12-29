@@ -226,7 +226,7 @@ dotnet run --project $probe -c Release --no-build -- --resources-only
 3. 打包验证通过后只暂存并提交当前任务相关文件。遵照 AGENTS 规则，不更改无关暂存内容，不擅自推送、打标签或发布。更新用户操作说明及已知限制。
 
 ~~~powershell
-$project = [xml](Get-Content src/QBox.Desktop/QBox.Desktop.csproj -Raw)
+$project = [xml] (Get-Content src/QBox.Desktop/QBox.Desktop.csproj -Raw)
 $version = ($project.Project.PropertyGroup | Where-Object { -not $_.Condition } | Select-Object -First 1).Version
 if (-not $version) { throw '未读取到项目版本' }
 pwsh -NoProfile -File scripts/publish-desktop.ps1 -OutputDirectory "releases/$version"
