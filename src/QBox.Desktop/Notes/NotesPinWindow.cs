@@ -62,6 +62,8 @@ internal sealed class NotesPinWindow : Window
     private readonly Border _cardStage;
     private readonly Grid _stageHost;
     private readonly WrapPanel _themeBar;
+    private readonly StackPanel _sizeBar = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 0) };
+    private const int ExportScale = 2;
     private readonly Button _footerMoodButton;
     private readonly TextBlock _statusLabel;
     private PinTheme _currentTheme = Themes[0];
@@ -158,6 +160,7 @@ internal sealed class NotesPinWindow : Window
 
         _themeBar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         topStack.Children.Add(_themeBar);
+        topStack.Children.Add(_sizeBar);
         topBar.Child = topStack;
         DockPanel.SetDock(topBar, Dock.Top);
         dock.Children.Add(topBar);
@@ -168,12 +171,13 @@ internal sealed class NotesPinWindow : Window
         _cardStage = new Border
         {
             Padding = new Thickness(18),
-            CornerRadius = new CornerRadius(0, 0, 13, 13),
+            Width = 800 / ExportScale,
             Child = _stageHost,
             UseLayoutRounding = true,
             SnapsToDevicePixels = true
         };
-        scroll.Content = _cardStage;
+        // 只缩放预览，正文始终按导出宽度换行，滚动条不再改变图片尺寸。
+        scroll.Content = new Viewbox { Child = _cardStage, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Top };
         dock.Children.Add(scroll);
 
         shell.Child = dock;
@@ -184,10 +188,39 @@ internal sealed class NotesPinWindow : Window
         _service.Changed += RefreshCard;
 
         RebuildThemeButtons();
+        RebuildSizeButtons();
         RenderCard(card);
     }
 
     public string CardId => _cardId;
+
+    private void RebuildSizeButtons()
+    {
+        _sizeBar.Children.Clear();
+        var label = new TextBlock { Text = "图片宽度 (px)", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 10, 0) };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "WarmMuted");
+        _sizeBar.Children.Add(label);
+        foreach (var (name, pixels) in new[] { ("标准", 800), ("宽版", 1200), ("长文", 1600) })
+        {
+            var button = NotesThemeHelpers.CreatePillButton($"{name} {pixels}", () =>
+            {
+                _cardStage.Width = pixels / ExportScale;
+                // 宽版预览尽量保持原来的字号，屏幕空间不足时才由 Viewbox 缩小。
+                var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                var area = System.Windows.Forms.Screen.FromHandle(handle).WorkingArea;
+                var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+                var width = Math.Min(_cardStage.Width + 24, area.Width / scale);
+                var center = Left + ActualWidth / 2;
+                Width = width;
+                if (center >= area.Left / scale && center < area.Right / scale)
+                    Left = Math.Clamp(center - width / 2, area.Left / scale, Math.Max(area.Left / scale, area.Right / scale - width));
+                RebuildSizeButtons();
+            }, accentSoft: _cardStage.Width * ExportScale == pixels);
+            button.Padding = new Thickness(9, 3, 9, 3);
+            button.ToolTip = $"图片宽度 {pixels} 像素，按内容自动调整高度，复制和保存均生效";
+            _sizeBar.Children.Add(button);
+        }
+    }
 
     private void RebuildThemeButtons()
     {
@@ -471,8 +504,7 @@ internal sealed class NotesPinWindow : Window
                 BorderThickness = new Thickness(1.2),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(5),
-                Child = innerFrame,
-                Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Opacity = 0.1, Color = Colors.Black }
+                Child = innerFrame
             };
         }
         else if (t.Kind == PinStyleKind.Ticket)
@@ -485,8 +517,7 @@ internal sealed class NotesPinWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(19, 16, 19, 14),
-                Child = contentStack,
-                Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Opacity = 0.09, Color = Colors.Black }
+                Child = contentStack
             };
             ticketGrid.Children.Add(mainCard);
 
@@ -507,11 +538,17 @@ internal sealed class NotesPinWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(20, 17, 20, 16),
-                Child = contentStack,
-                Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 2.5, Opacity = 0.11, Color = Colors.Black }
+                Child = contentStack
             };
         }
 
+        // 阴影只作用于底板，避免 WPF 将超长正文和阴影一起栅格化、再拉伸。
+        _stageHost.Children.Add(new Border
+        {
+            Background = FreezeBrush(t.CardBg),
+            CornerRadius = new CornerRadius(t.Kind == PinStyleKind.Journal ? 10 : 12),
+            Effect = new DropShadowEffect { BlurRadius = 14, ShadowDepth = 2, Opacity = 0.1, Color = Colors.Black }
+        });
         _stageHost.Children.Add(cardVisual);
     }
 
@@ -641,39 +678,15 @@ internal sealed class NotesPinWindow : Window
         _ => "星期日"
     };
 
-    /// <summary>
-    /// 2× 高清无黑边导出：先用不透明舞台画刷铺满整数像素画布，彻底杜绝透明边缘在剪贴板中变成黑线。
-    /// </summary>
-    private RenderTargetBitmap? RenderHighDpiCardBitmap()
+    internal RenderTargetBitmap? RenderHighDpiCardBitmap()
     {
         _cardStage.UpdateLayout();
-        var width = Math.Floor(_cardStage.ActualWidth);
-        var height = Math.Floor(_cardStage.ActualHeight);
-        if (width < 2 || height < 2) return null;
-
-        const double scale = 2.0;
-        var pixelWidth = (int)(width * scale);
-        var pixelHeight = (int)(height * scale);
-        var bitmap = new RenderTargetBitmap(pixelWidth, pixelHeight, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
-
-        var visual = new DrawingVisual();
-        RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
-        using (var dc = visual.RenderOpen())
-        {
-            var fullRect = new Rect(0, 0, width, height);
-            // 关键：先用不透明实色/渐变铺底，再绘制圆角舞台内容，保证 100% 零透明边界、零黑边。
-            dc.DrawRectangle(CreateStageBrush(_currentTheme), null, fullRect);
-            var brush = new VisualBrush(_cardStage)
-            {
-                Stretch = Stretch.None,
-                AlignmentX = AlignmentX.Left,
-                AlignmentY = AlignmentY.Top,
-                ViewboxUnits = BrushMappingMode.Absolute,
-                Viewbox = fullRect
-            };
-            dc.DrawRectangle(brush, null, fullRect);
-        }
-        bitmap.Render(visual);
+        var pixelWidth = (int)(_cardStage.Width * ExportScale);
+        var pixelHeight = (int)Math.Floor(_cardStage.ActualHeight * ExportScale);
+        if (pixelHeight < 2) return null;
+        // 直接绘制不透明舞台，绕过预览缩放和滚动视口。
+        var bitmap = new RenderTargetBitmap(pixelWidth, pixelHeight, 96 * ExportScale, 96 * ExportScale, PixelFormats.Pbgra32);
+        bitmap.Render(_cardStage);
         bitmap.Freeze();
         return bitmap;
     }

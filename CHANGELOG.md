@@ -1,5 +1,10 @@
 # 版本说明
 
+## 2.5.7（速记卡片图片宽度可选 · 不含 Rust 引擎）
+
+- 悬浮速记新增「图片宽度」，可选标准 800、宽版 1200、长文 1600 像素。预览、复制图片和保存 PNG 共用所选排版，高度随正文自动变化。
+- 将卡片阴影与正文分层，直接以两倍分辨率渲染文字，改善长图文字模糊。
+
 ## 2.5.6（远端永久删除清理接收端本地历史 · 不含 Rust 引擎）
 
 - **修复远端永久删除后接收端本地历史文件残留**：`SqliteNoteLibrary` 在 `ApplyRemoteBatch` 与 `AutoResolveConflicts` 中记录当次实际生效的 `Card + Remove` 卡片 ID（不含 `Trash`、待决冲突或重复投递跳过的修订），在事务 `tx.Commit()` 前通过 `IsCardRemovedNoLock` 确认终态已生效且 `CurrentCards` 行已移除，提交后再调用 `LocalNoteHistoryStore.DeleteCardHistoryWithStatus` 按卡清理 `local-history/<cardId>.json`。冲突副本、对照卡、回收站可还原卡片及历史文件完整保留。

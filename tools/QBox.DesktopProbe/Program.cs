@@ -83,6 +83,11 @@ internal static class Program
         icon.Freeze();
         foreach (var key in new[] { "AppIcon", "FolderIcon", "FileIcon" }) app.Resources[key] = icon;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        if (args is ["--note-image-only", var imageOutput])
+        {
+            NoteImageProbe.Run(imageOutput);
+            return 0;
+        }
         if (args is ["--notes-sync-only"])
         {
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
