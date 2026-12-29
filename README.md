@@ -10,11 +10,11 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **2.5.7（速记卡片支持标准、宽版和长文三档图片宽度 · 不含 Rust 引擎）**。如果发布页暂时没有对应安装包，也可先使用 [1.2.17 安装包](https://raw.githubusercontent.com/lqiaoqing/QBox/c5585331191fc7d832f6603a65a422bf0c3636af/releases/1.2.17/QBox-Setup-1.2.17-x64.exe)。
+> 当前源码版本为 **2.5.7**。查看 [2.0.0 至 2.5.7 累计发布说明](docs/releases/2.5.7/RELEASE.md)，安装包以 [GitHub Releases](https://github.com/lqiaoqing/QBox/releases/latest) 为准。
 
 **坚果云旧库升级**　先让各台电脑完成旧版同步，再把所有设备更新到 2.1.7 或更高版本。已连接的旧库在「设置 → 速记」选择「备份并升级同步库」，仅需一台设备确认。首次连接按预览页提示操作。转换期间需要额外的云端空间，校验新副本后清理旧文件。升级后旧客户端不能继续同步。中断后使用同一账号重试，切勿手工删除云库目录。
 
-QBox 2.0 正式发布：全新快捷轮盘支持左右 Ctrl、单侧 Ctrl、鼠标右键及「Ctrl 或右键」双触发模式；卡片流速记支持所见即所得与 Markdown 源码切换、标签搜索、图片附件和导出；文件对话框支持快速目录跳转；原生截图画布、桌面整理与桌面助手九宫格持续升级；采用全新朱砂白主题与深色主题；新增版本更新说明弹窗，支持主要更新摘要、完整 Release 链接与一键下载安装。详见 [QBox 2.0.0 发布说明](docs/releases/2.0.0/RELEASE.md)。
+自 [2.0.0](docs/releases/2.0.0/RELEASE.md) 以来，QBox 增加了可选的坚果云速记同步、统一搜索、连续粘贴和桌面布局快照。2.5.7 支持三档速记图片宽度，改善了长文图片的清晰度。
 
 1.3.44 恢复原版截图主工具栏和左侧栏的图标轮廓、尺寸与线宽，保留 1.3.43 的原生双 DIB 画布、工具栏布局、配色、阴影和选区控制点。设置 `QBOX_NATIVE_CAPTURE=0` 可回退到 WPF。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 
