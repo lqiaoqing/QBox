@@ -10,11 +10,11 @@ QBox 是一款面向 Windows 桌面的轻量级效率工具箱，将日常开发
 
 [下载 QBox（Windows x64）](https://github.com/lqiaoqing/QBox/releases) · [使用指南](docs/USER-GUIDE.md) · [版本说明](CHANGELOG.md) · [反馈问题](https://github.com/lqiaoqing/QBox/issues)
 
-> 当前源码版本为 **2.5.7**。查看 [2.0.0 至 2.5.7 累计发布说明](docs/releases/2.5.7/RELEASE.md)，安装包以 [GitHub Releases](https://github.com/lqiaoqing/QBox/releases/latest) 为准。
+> 当前源码版本为 **2.5.8**。查看 [2.0.0 至 2.5.7 累计发布说明](docs/releases/2.5.7/RELEASE.md)，安装包以 [GitHub Releases](https://github.com/lqiaoqing/QBox/releases/latest) 为准。
 
 **坚果云旧库升级**　先让各台电脑完成旧版同步，再把所有设备更新到 2.1.7 或更高版本。已连接的旧库在「设置 → 速记」选择「备份并升级同步库」，仅需一台设备确认。首次连接按预览页提示操作。转换期间需要额外的云端空间，校验新副本后清理旧文件。升级后旧客户端不能继续同步。中断后使用同一账号重试，切勿手工删除云库目录。
 
-自 [2.0.0](docs/releases/2.0.0/RELEASE.md) 以来，QBox 增加了可选的坚果云速记同步、统一搜索、连续粘贴和桌面布局快照。2.5.7 支持三档速记图片宽度，改善了长文图片的清晰度。
+自 [2.0.0](docs/releases/2.0.0/RELEASE.md) 以来，QBox 增加了可选的坚果云速记同步、统一搜索、连续粘贴和桌面布局快照。2.5.8 修复了高 DPI 下截图贴图边框取整导致的模糊与多屏物理像素对齐问题；2.5.7 支持三档速记图片宽度，改善了长文图片的清晰度。
 
 1.3.44 恢复原版截图主工具栏和左侧栏的图标轮廓、尺寸与线宽，保留 1.3.43 的原生双 DIB 画布、工具栏布局、配色、阴影和选区控制点。设置 `QBOX_NATIVE_CAPTURE=0` 可回退到 WPF。详见[操作说明](docs/USER-GUIDE.md)和[截图对照测试](tools/QBox.CaptureLab/README.md)。
 

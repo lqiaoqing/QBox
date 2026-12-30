@@ -101,7 +101,7 @@ internal sealed partial class CaptureService : IDisposable
                 text => _saveToNotes?.Invoke(text, "来自截图 OCR", null),
                 (bmp, res) => OpenOcrWorkbench(bmp, res, autoCopyWhenReady: res == null),
                 () => _preferOpenOcrPanelOnShiftC,
-                (bmp, x, y, w, h) => CreatePin(bmp, x, y, w, h),
+                (bmp, xPx, yPx) => CreatePin(bmp, xPx, yPx),
                 SaveBitmap,
                 initialHistoryIndex);
             _activeOverlay = overlay;
@@ -181,16 +181,21 @@ internal sealed partial class CaptureService : IDisposable
         if (img == null) return false;
         img.Freeze();
         var (cx, cy) = ScreenCapture.GetCursorPosition();
-        var work = SystemParameters.WorkArea;
-        var left = Math.Clamp(cx * 0.8, work.Left + 24, Math.Max(work.Left + 24, work.Right - 240));
-        var top = Math.Clamp(cy * 0.8, work.Top + 24, Math.Max(work.Top + 24, work.Bottom - 240));
-        CreatePin(img, left, top, null, null);
+        var work = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(cx, cy)).WorkingArea;
+        var maxZoomW = Math.Max(0.2, (work.Width * 0.90) / Math.Max(1, img.PixelWidth));
+        var maxZoomH = Math.Max(0.2, (work.Height * 0.90) / Math.Max(1, img.PixelHeight));
+        var initialZoom = Math.Min(1.0, Math.Min(maxZoomW, maxZoomH));
+        var estW = (int)Math.Round(img.PixelWidth * initialZoom);
+        var estH = (int)Math.Round(img.PixelHeight * initialZoom);
+        var leftPx = Math.Clamp(cx, work.Left + 24, Math.Max(work.Left + 24, work.Right - Math.Min(estW, work.Width - 48) - 24));
+        var topPx = Math.Clamp(cy, work.Top + 24, Math.Max(work.Top + 24, work.Bottom - Math.Min(estH, work.Height - 48) - 24));
+        CreatePin(img, leftPx, topPx, initialZoom);
         return true;
     }
 
-    public PinImageWindow CreatePin(BitmapSource source, double leftDip, double topDip, double? widthDip = null, double? heightDip = null)
+    public PinImageWindow CreatePin(BitmapSource source, int anchorLeftPx, int anchorTopPx, double initialZoom = 1.0)
     {
-        var pin = new PinImageWindow(source, leftDip, topDip, widthDip, heightDip, CopyBitmap, CopyOcrText, s => OpenOcrWorkbench(s), OnPinClosed, CloseAllPins, OnPinCollapseChanged);
+        var pin = new PinImageWindow(source, anchorLeftPx, anchorTopPx, initialZoom, CopyBitmap, CopyOcrText, s => OpenOcrWorkbench(s), OnPinClosed, CloseAllPins, OnPinCollapseChanged);
         _pins.Add(pin);
         pin.Show();
         PinsChanged?.Invoke();

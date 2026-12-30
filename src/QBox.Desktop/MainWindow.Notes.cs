@@ -41,19 +41,14 @@ public partial class MainWindow
         if (_quitting || _capture == null) return;
         var cursor = System.Windows.Forms.Cursor.Position;
         var area = System.Windows.Forms.Screen.FromPoint(cursor).WorkingArea;
-        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
-        var scaleX = dpi.DpiScaleX <= 0 ? 1.0 : dpi.DpiScaleX;
-        var scaleY = dpi.DpiScaleY <= 0 ? 1.0 : dpi.DpiScaleY;
-        var dipW = bitmap.PixelWidth / scaleX;
-        var dipH = bitmap.PixelHeight / scaleY;
-        var maxW = (area.Width / scaleX) * 0.78;
-        var maxH = (area.Height / scaleY) * 0.78;
-        var ratio = Math.Min(1.0, Math.Min(maxW / Math.Max(1, dipW), maxH / Math.Max(1, dipH)));
-        var targetW = Math.Max(120, dipW * ratio);
-        var targetH = Math.Max(90, dipH * ratio);
-        var left = (area.Left / scaleX) + ((area.Width / scaleX) - targetW) / 2.0;
-        var top = (area.Top / scaleY) + ((area.Height / scaleY) - targetH) / 2.0;
-        _capture.CreatePin(bitmap, left, top, targetW, targetH);
+        var ratio = Math.Min(1.0, Math.Min(
+            (area.Width * 0.78) / Math.Max(1, bitmap.PixelWidth),
+            (area.Height * 0.78) / Math.Max(1, bitmap.PixelHeight)));
+        var targetW = (int)Math.Round(bitmap.PixelWidth * ratio);
+        var targetH = (int)Math.Round(bitmap.PixelHeight * ratio);
+        var leftPx = area.Left + (area.Width - targetW) / 2;
+        var topPx = area.Top + (area.Height - targetH) / 2;
+        _capture.CreatePin(bitmap, leftPx, topPx, ratio);
     }
 
     private string ResolveNotesDirectory()

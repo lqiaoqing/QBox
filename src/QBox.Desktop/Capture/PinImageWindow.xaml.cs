@@ -13,6 +13,7 @@ namespace QBox.Desktop.Capture;
 
 /// <summary>
 /// PixPin 风格置顶贴图浮窗：支持拖动、滚轮缩放、Ctrl+滚轮透明度调节及右键操作。
+/// 以虚拟桌面物理像素作为单一真相源，避免高 DPI 下边框取整差 1px 触发全图重采样。
 /// </summary>
 public partial class PinImageWindow : Window
 {
@@ -24,15 +25,16 @@ public partial class PinImageWindow : Window
     private readonly Action _closeAllPins;
     private readonly Action<PinImageWindow>? _onCollapseChanged;
     private readonly DispatcherTimer _hudTimer;
-    private double _zoom = 1.0;
-    private double _baseWidthDip;
-    private double _baseHeightDip;
+    private readonly int _anchorLeftPx;
+    private readonly int _anchorTopPx;
+    private double _zoom;
     private bool _showBorder = true;
     private bool _isCollapsed;
-    private double _expandedLeft;
-    private double _expandedTop;
-    private double _expandedWidth;
-    private double _expandedHeight;
+    private int _expandedLeftPx;
+    private int _expandedTopPx;
+    private bool _hasExpandedRect;
+    private bool _isDragging;
+    private bool _pendingDpiSync;
     private MenuItem? _collapseMenuItem;
 
     public string PinId { get; } = Guid.NewGuid().ToString("N");
@@ -45,10 +47,9 @@ public partial class PinImageWindow : Window
 
     internal PinImageWindow(
         BitmapSource source,
-        double leftDip,
-        double topDip,
-        double? initialWidthDip,
-        double? initialHeightDip,
+        int anchorLeftPx,
+        int anchorTopPx,
+        double initialZoom,
         Action<BitmapSource> copyToClipboard,
         Action<string> copyOcrToClipboard,
         Action<BitmapSource> openOcrPanel,
@@ -57,6 +58,10 @@ public partial class PinImageWindow : Window
         Action<PinImageWindow>? onCollapseChanged = null)
     {
         _source = source;
+        _anchorLeftPx = anchorLeftPx;
+        _anchorTopPx = anchorTopPx;
+        _zoom = Math.Clamp(initialZoom, 0.2, 5.0);
+        if (Math.Abs(_zoom - 1.0) < 0.005) _zoom = 1.0;
         _copyToClipboard = copyToClipboard;
         _copyOcrToClipboard = copyOcrToClipboard;
         _openOcrPanel = openOcrPanel;
@@ -74,26 +79,26 @@ public partial class PinImageWindow : Window
         };
         _hudTimer.Tick += (_, _) => { _hudTimer.Stop(); HudBadge.Visibility = Visibility.Collapsed; };
 
-        _baseWidthDip = Math.Max(24, initialWidthDip ?? source.PixelWidth);
-        _baseHeightDip = Math.Max(24, initialHeightDip ?? source.PixelHeight);
-        var borderPad = _showBorder ? 4.0 : 0.0;
-        Width = _baseWidthDip + borderPad;
-        Height = _baseHeightDip + borderPad;
-        // 原位贴图：直接贴在截图选区对应的虚拟桌面 DIP 坐标（扣除 2px 外框偏移），兼容多显示器。
-        Left = leftDip - (_showBorder ? 2.0 : 0.0);
-        Top = topDip - (_showBorder ? 2.0 : 0.0);
+        // 首次创建前按目标显示器 DPI 预填近似 DIP 尺寸与位置，使窗口尽量直接落在目标屏上。
+        var (scaleX, scaleY) = GetDpiScaleAtPoint(_anchorLeftPx, _anchorTopPx);
+        var (borderX, borderY, imgW, imgH, winW, winH) = ComputeLayoutPixels(scaleX, scaleY);
+        ApplyVisualMetrics(scaleX, scaleY, borderX, borderY, imgW, imgH);
+        Left = (_anchorLeftPx - borderX) / scaleX;
+        Top = (_anchorTopPx - borderY) / scaleY;
+        Width = winW / scaleX;
+        Height = winH / scaleY;
+
+        // HWND 已创建且尚未首帧绘制时，以整数物理像素精确落位，避免混合 DPI 跨屏偏移。
+        SourceInitialized += (_, _) =>
+        {
+            var (curScaleX, curScaleY) = GetCurrentDpiScale();
+            var (bx, by, iw, ih, ww, wh) = ComputeLayoutPixels(curScaleX, curScaleY);
+            ApplyVisualMetrics(curScaleX, curScaleY, bx, by, iw, ih);
+            SetPhysicalBounds(_anchorLeftPx - bx, _anchorTopPx - by, ww, wh);
+        };
 
         Loaded += (_, _) =>
         {
-            if (initialWidthDip == null || initialHeightDip == null)
-            {
-                var ps = PresentationSource.FromVisual(this);
-                var scaleX = ps?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
-                var scaleY = ps?.CompositionTarget?.TransformFromDevice.M22 ?? 1.0;
-                _baseWidthDip = Math.Max(24, source.PixelWidth * scaleX);
-                _baseHeightDip = Math.Max(24, source.PixelHeight * scaleY);
-                ApplyZoom(anchorCenter: false);
-            }
             Activate();
             Focus();
             ShowHud("已贴图 · 滚轮缩放 / 双击关闭");
@@ -118,6 +123,23 @@ public partial class PinImageWindow : Window
     public void CollapseToIcon()
     {
         if (!_isCollapsed) ToggleCollapseToIcon();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (_isCollapsed) return;
+
+        var scaleX = newDpi.DpiScaleX > 0 ? newDpi.DpiScaleX : 1.0;
+        var scaleY = newDpi.DpiScaleY > 0 ? newDpi.DpiScaleY : 1.0;
+        var (borderX, borderY, imgW, imgH, _, _) = ComputeLayoutPixels(scaleX, scaleY);
+        ApplyVisualMetrics(scaleX, scaleY, borderX, borderY, imgW, imgH);
+
+        // 拖拽模态循环中不强改窗口位置，避免和系统拖动冲突；松手后再校准物理尺寸。
+        if (_isDragging)
+            _pendingDpiSync = true;
+        else
+            ApplyZoom(anchorCenter: true);
     }
 
     private void SetupContextMenu()
@@ -170,16 +192,18 @@ public partial class PinImageWindow : Window
     }
 
     /// <summary>
-    /// 在完整贴图与 56×56 桌面右侧收纳小图标之间零延迟切换；展开时严格还原到收纳前的原位置与原大小。
+    /// 在完整贴图与 56×56 桌面右侧收纳小图标之间零延迟切换；展开时严格还原到收纳前的物理像素位置与尺寸。
     /// </summary>
     public void ToggleCollapseToIcon()
     {
         if (!_isCollapsed)
         {
-            _expandedLeft = Left;
-            _expandedTop = Top;
-            _expandedWidth = Width;
-            _expandedHeight = Height;
+            if (TryGetPhysicalRect(out var rect))
+            {
+                _expandedLeftPx = rect.Left;
+                _expandedTopPx = rect.Top;
+                _hasExpandedRect = true;
+            }
             _isCollapsed = true;
             CollapseBtn.Visibility = Visibility.Collapsed;
             PinImage.Visibility = Visibility.Collapsed;
@@ -196,21 +220,20 @@ public partial class PinImageWindow : Window
             CollapsedBadge.Visibility = Visibility.Collapsed;
             PinImage.Visibility = Visibility.Visible;
             FrameBorder.CornerRadius = new CornerRadius(0);
-            FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
             FrameBorder.Background = (Brush)FindResource("WarmSurface");
 
-            var borderPad = _showBorder ? 4.0 : 0.0;
-            var targetW = _expandedWidth >= 24 ? _expandedWidth : Math.Max(28, _baseWidthDip * _zoom + borderPad);
-            var targetH = _expandedHeight >= 24 ? _expandedHeight : Math.Max(28, _baseHeightDip * _zoom + borderPad);
-            var minX = SystemParameters.VirtualScreenLeft;
-            var minY = SystemParameters.VirtualScreenTop;
-            var maxX = minX + SystemParameters.VirtualScreenWidth - targetW;
-            var maxY = minY + SystemParameters.VirtualScreenHeight - targetH;
-            var targetLeft = Math.Clamp(_expandedLeft, minX, Math.Max(minX, maxX));
-            var targetTop = Math.Clamp(_expandedTop, minY, Math.Max(minY, maxY));
+            var savedLeftPx = _hasExpandedRect ? _expandedLeftPx : _anchorLeftPx;
+            var savedTopPx = _hasExpandedRect ? _expandedTopPx : _anchorTopPx;
+            var (scaleX, scaleY) = GetDpiScaleAtPoint(savedLeftPx, savedTopPx);
+            var (borderX, borderY, imgW, imgH, winW, winH) = ComputeLayoutPixels(scaleX, scaleY);
+            ApplyVisualMetrics(scaleX, scaleY, borderX, borderY, imgW, imgH);
+
+            var vs = System.Windows.Forms.SystemInformation.VirtualScreen;
+            var targetLeftPx = Math.Clamp(savedLeftPx, vs.Left, Math.Max(vs.Left, vs.Right - winW));
+            var targetTopPx = Math.Clamp(savedTopPx, vs.Top, Math.Max(vs.Top, vs.Bottom - winH));
 
             if (_collapseMenuItem != null) _collapseMenuItem.Header = "收纳为小图标 (M)";
-            SetBoundsAtomic(targetLeft, targetTop, targetW, targetH);
+            SetPhysicalBounds(targetLeftPx, targetTopPx, winW, winH);
             _onCollapseChanged?.Invoke(this);
             Activate();
             ShowHud("已还原");
@@ -223,27 +246,99 @@ public partial class PinImageWindow : Window
     internal void SetCollapsedSlot(double targetLeft, double targetTop, double iconSize = 56.0)
     {
         if (!_isCollapsed) return;
-        SetBoundsAtomic(targetLeft, targetTop, iconSize, iconSize);
-    }
-
-    private void SetBoundsAtomic(double leftDip, double topDip, double widthDip, double heightDip)
-    {
         var hwnd = new WindowInteropHelper(this).Handle;
         var ps = PresentationSource.FromVisual(this);
         if (hwnd != 0 && ps?.CompositionTarget != null)
         {
             var m = ps.CompositionTarget.TransformToDevice;
-            var px = (int)Math.Round(leftDip * m.M11);
-            var py = (int)Math.Round(topDip * m.M22);
-            var pw = Math.Max(24, (int)Math.Round(widthDip * m.M11));
-            var ph = Math.Max(24, (int)Math.Round(heightDip * m.M22));
-            SetWindowPos(hwnd, 0, px, py, pw, ph, 0x0014); // SWP_NOZORDER | SWP_NOACTIVATE
+            var px = (int)Math.Round(targetLeft * m.M11);
+            var py = (int)Math.Round(targetTop * m.M22);
+            var pw = Math.Max(24, (int)Math.Round(iconSize * m.M11));
+            var ph = Math.Max(24, (int)Math.Round(iconSize * m.M22));
+            SetWindowPos(hwnd, 0, px, py, pw, ph, SwpNoZOrder | SwpNoActivate);
             return;
         }
-        Left = leftDip;
-        Top = topDip;
-        Width = widthDip;
-        Height = heightDip;
+        Left = targetLeft;
+        Top = targetTop;
+        Width = iconSize;
+        Height = iconSize;
+    }
+
+    private (double ScaleX, double ScaleY) GetCurrentDpiScale()
+    {
+        var ct = PresentationSource.FromVisual(this)?.CompositionTarget;
+        if (ct != null)
+        {
+            var sx = ct.TransformToDevice.M11;
+            var sy = ct.TransformToDevice.M22;
+            if (sx > 0 && sy > 0) return (sx, sy);
+        }
+        return GetDpiScaleAtPoint(_anchorLeftPx, _anchorTopPx);
+    }
+
+    private static (double ScaleX, double ScaleY) GetDpiScaleAtPoint(int xPx, int yPx)
+    {
+        var monitor = MonitorFromPoint(new NativePoint { X = xPx, Y = yPx }, MonitorDefaultToNearest);
+        if (monitor != 0 && GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpiX, out var dpiY) == 0 && dpiX > 0 && dpiY > 0)
+            return (dpiX / 96.0, dpiY / 96.0);
+        return (1.0, 1.0);
+    }
+
+    private int ComputeBorderPx(double dpiScale) =>
+        _showBorder ? Math.Max(1, (int)Math.Round(2.0 * dpiScale)) : 0;
+
+    /// <summary>
+    /// 在物理像素空间计算边框、图像与窗口尺寸。最小 24px 保护仅作用于窗口槽位，
+    /// 并将槽位与图像差值补为偶数，保证细长图居中起点始终落在整数物理像素上。
+    /// </summary>
+    private (int BorderX, int BorderY, int ImgW, int ImgH, int WinW, int WinH) ComputeLayoutPixels(double scaleX, double scaleY)
+    {
+        var borderX = ComputeBorderPx(scaleX);
+        var borderY = ComputeBorderPx(scaleY);
+        var isExact100 = Math.Abs(_zoom - 1.0) < 0.0001;
+        var imgW = isExact100 ? _source.PixelWidth : Math.Max(1, (int)Math.Round(_source.PixelWidth * _zoom));
+        var imgH = isExact100 ? _source.PixelHeight : Math.Max(1, (int)Math.Round(_source.PixelHeight * _zoom));
+
+        var slotW = Math.Max(24, imgW);
+        var slotH = Math.Max(24, imgH);
+        if (slotW > imgW && ((slotW - imgW) & 1) != 0) slotW++;
+        if (slotH > imgH && ((slotH - imgH) & 1) != 0) slotH++;
+
+        return (borderX, borderY, imgW, imgH, slotW + borderX * 2, slotH + borderY * 2);
+    }
+
+    private void ApplyVisualMetrics(double scaleX, double scaleY, int borderX, int borderY, int imgW, int imgH)
+    {
+        FrameBorder.BorderThickness = new Thickness(borderX / scaleX, borderY / scaleY, borderX / scaleX, borderY / scaleY);
+        PinImage.Width = imgW / scaleX;
+        PinImage.Height = imgH / scaleY;
+        var isExact1To1 = imgW == _source.PixelWidth && imgH == _source.PixelHeight;
+        // 严格 1:1 时启用最近邻作为浮点尾差兜底保险；缩放态保持高质量插值。
+        RenderOptions.SetBitmapScalingMode(PinImage, isExact1To1 ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
+    }
+
+    private bool TryGetPhysicalRect(out NativeRect rect)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0 && GetWindowRect(hwnd, out rect))
+            return true;
+        rect = default;
+        return false;
+    }
+
+    private void SetPhysicalBounds(int leftPx, int topPx, int widthPx, int heightPx)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != 0)
+        {
+            SetWindowPos(hwnd, 0, leftPx, topPx, widthPx, heightPx, SwpNoZOrder | SwpNoActivate);
+            return;
+        }
+        var (scaleX, scaleY) = GetDpiScaleAtPoint(leftPx, topPx);
+        Left = leftPx / scaleX;
+        Top = topPx / scaleY;
+        Width = widthPx / scaleX;
+        Height = heightPx / scaleY;
     }
 
     private static BitmapSource CreateCollapsedThumbnail(BitmapSource source, int maxSide)
@@ -256,33 +351,46 @@ public partial class PinImageWindow : Window
         return tb;
     }
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
-
     private void ToggleBorder()
     {
         if (_isCollapsed) return;
+        var (scaleX, scaleY) = GetCurrentDpiScale();
+        var oldBorderX = ComputeBorderPx(scaleX);
+        var oldBorderY = ComputeBorderPx(scaleY);
+        var hasRect = TryGetPhysicalRect(out var rect);
+
         _showBorder = !_showBorder;
-        FrameBorder.BorderThickness = _showBorder ? new Thickness(2) : new Thickness(0);
-        ApplyZoom(anchorCenter: true);
+        var (borderX, borderY, imgW, imgH, winW, winH) = ComputeLayoutPixels(scaleX, scaleY);
+        ApplyVisualMetrics(scaleX, scaleY, borderX, borderY, imgW, imgH);
+
+        // 按边框像素差值反向平移左上角，切换外框时画面内容纹丝不动。
+        if (hasRect)
+            SetPhysicalBounds(rect.Left + (oldBorderX - borderX), rect.Top + (oldBorderY - borderY), winW, winH);
+        else
+            ApplyZoom(anchorCenter: false);
     }
 
     private void ApplyZoom(bool anchorCenter = true)
     {
-        var borderPad = _showBorder ? 4.0 : 0.0;
-        var nextW = Math.Max(28, _baseWidthDip * _zoom + borderPad);
-        var nextH = Math.Max(28, _baseHeightDip * _zoom + borderPad);
-        var nextL = Left;
-        var nextT = Top;
+        var (scaleX, scaleY) = GetCurrentDpiScale();
+        var (borderX, borderY, imgW, imgH, winW, winH) = ComputeLayoutPixels(scaleX, scaleY);
+        ApplyVisualMetrics(scaleX, scaleY, borderX, borderY, imgW, imgH);
+
+        if (!TryGetPhysicalRect(out var rect))
+        {
+            SetPhysicalBounds(_anchorLeftPx - borderX, _anchorTopPx - borderY, winW, winH);
+            return;
+        }
+        var nextLeftPx = rect.Left;
+        var nextTopPx = rect.Top;
         if (anchorCenter && IsLoaded)
         {
-            var cx = Left + Width / 2.0;
-            var cy = Top + Height / 2.0;
-            nextL = cx - nextW / 2.0;
-            nextT = cy - nextH / 2.0;
+            var cx = rect.Left + (rect.Right - rect.Left) / 2.0;
+            var cy = rect.Top + (rect.Bottom - rect.Top) / 2.0;
+            nextLeftPx = (int)Math.Round(cx - winW / 2.0);
+            nextTopPx = (int)Math.Round(cy - winH / 2.0);
         }
-        SetBoundsAtomic(nextL, nextT, nextW, nextH);
+        SetPhysicalBounds(nextLeftPx, nextTopPx, winW, winH);
     }
 
     private void ShowHud(string text)
@@ -319,8 +427,16 @@ public partial class PinImageWindow : Window
         if (e.ChangedButton != MouseButton.Left) return;
         var startLeft = Left;
         var startTop = Top;
+        _isDragging = true;
         try { DragMove(); }
         catch (InvalidOperationException) { }
+        finally { _isDragging = false; }
+
+        if (!_isCollapsed && _pendingDpiSync)
+        {
+            _pendingDpiSync = false;
+            ApplyZoom(anchorCenter: false);
+        }
         // 收纳为小图标状态下，单击（未明显拖拽）即展开还原贴图
         if (_isCollapsed && Math.Abs(Left - startLeft) < 3 && Math.Abs(Top - startTop) < 3)
             ToggleCollapseToIcon();
@@ -347,14 +463,21 @@ public partial class PinImageWindow : Window
             e.Handled = true;
             return;
         }
-        var borderPad = _showBorder ? 4.0 : 0.0;
-        var work = SystemParameters.WorkArea;
-        var maxScaleW = Math.Max(1.0, (work.Width * 0.96 - borderPad) / Math.Max(1.0, _baseWidthDip));
-        var maxScaleH = Math.Max(1.0, (work.Height * 0.96 - borderPad) / Math.Max(1.0, _baseHeightDip));
+        var (scaleX, scaleY) = GetCurrentDpiScale();
+        var borderX = ComputeBorderPx(scaleX);
+        var borderY = ComputeBorderPx(scaleY);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var workPx = hwnd != 0
+            ? System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea
+            : System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
+        var maxScaleW = Math.Max(1.0, (workPx.Width * 0.96 - borderX * 2) / Math.Max(1.0, _source.PixelWidth));
+        var maxScaleH = Math.Max(1.0, (workPx.Height * 0.96 - borderY * 2) / Math.Max(1.0, _source.PixelHeight));
         var maxZoom = Math.Min(5.0, Math.Min(maxScaleW, maxScaleH));
 
         var factor = e.Delta > 0 ? 1.1 : 1.0 / 1.1;
         _zoom = Math.Clamp(_zoom * factor, 0.2, maxZoom);
+        // 磁吸回精确 1.0，避免反复滚轮缩放因浮点累乘无法回到严格 1:1。
+        if (Math.Abs(_zoom - 1.0) < 0.015) _zoom = 1.0;
         ApplyZoom(anchorCenter: true);
         ShowHud($"{(int)Math.Round(_zoom * 100)}%");
         e.Handled = true;
@@ -436,4 +559,29 @@ public partial class PinImageWindow : Window
         _onClosedCallback(this);
         base.OnClosed(e);
     }
+
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint MonitorDefaultToNearest = 2;
+    private const int MdtEffectiveDpi = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromPoint(NativePoint pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 }

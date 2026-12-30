@@ -709,8 +709,8 @@ public partial class MainWindow
                 {
                     var fullBmp = capture.LoadHistoryCropBitmap(entry);
                     if (fullBmp == null) return;
-                    var work = SystemParameters.WorkArea;
-                    capture.CreatePin(fullBmp, work.Left + 80, work.Top + 80);
+                    var area = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
+                    capture.CreatePin(fullBmp, area.Left + 80, area.Top + 80);
                 }, glyph: pinGlyph));
                 actionsWrap.Children.Add(MakeMiniAction("OCR 排版", (_, _) =>
                 {

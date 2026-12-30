@@ -45,7 +45,7 @@ public partial class CaptureOverlayWindow : Window
     private readonly Action<string>? _onSaveOcrToNotes;
     private readonly Action<BitmapSource, CaptureOcrResult?> _onOpenOcrPanel;
     private readonly Func<bool> _getPreferOpenOcrPanel;
-    private readonly Action<BitmapSource, double, double, double, double> _onPin;
+    private readonly Action<BitmapSource, int, int> _onPin;
     private const string EmptyOcrPlaceholder = "（当前选区内未检测到可识别的文字）";
     private readonly Func<BitmapSource, bool> _onSave;
 
@@ -113,7 +113,7 @@ public partial class CaptureOverlayWindow : Window
         Action<string>? onSaveOcrToNotes,
         Action<BitmapSource, CaptureOcrResult?> onOpenOcrPanel,
         Func<bool> getPreferOpenOcrPanel,
-        Action<BitmapSource, double, double, double, double> onPin,
+        Action<BitmapSource, int, int> onPin,
         Func<BitmapSource, bool> onSave,
         int initialHistoryIndex = -1)
     {
@@ -1813,12 +1813,10 @@ public partial class CaptureOverlayWindow : Window
         if (target.IsEmpty) return;
         _selection = target;
         var bmp = RenderSelectionBitmap(recordHistory: true);
-        var leftDip = (_screen.VirtualLeft + _selection.X) * _scaleX;
-        var topDip = (_screen.VirtualTop + _selection.Y) * _scaleY;
-        var widthDip = _selection.Width * _scaleX;
-        var heightDip = _selection.Height * _scaleY;
+        var leftPx = _screen.VirtualLeft + _selection.X;
+        var topPx = _screen.VirtualTop + _selection.Y;
         Close();
-        _onPin(bmp, leftDip, topDip, widthDip, heightDip);
+        _onPin(bmp, leftPx, topPx);
     }
 
     private void ExecuteSave()

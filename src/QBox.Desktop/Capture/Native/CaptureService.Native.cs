@@ -79,8 +79,7 @@ internal sealed partial class CaptureService
             switch (kind)
             {
                 case NativeCanvas.ActionKind.Pin:
-                    CreatePin(image, (origin.X + rect.X) * scale, (origin.Y + rect.Y) * scale,
-                        rect.Width * scale, rect.Height * scale);
+                    CreatePin(image, origin.X + rect.X, origin.Y + rect.Y);
                     break;
                 case NativeCanvas.ActionKind.Copy: CopyBitmap(image); break;
                 case NativeCanvas.ActionKind.Quick when !_preferOpenOcrPanelOnShiftC:
